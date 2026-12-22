@@ -51,9 +51,8 @@ Probio/
 
 ## Building (Prerequisites)
 
-- **Rust toolchain** (stable, edition 2021+) via [rustup](https://rustup.rs/)
+- **Rust toolchain** (stable, edition 2021+) via [rustup](https://rustup.rs/) — **zero Node.js, zero Bun, zero `node_modules`** (`probio-desktop` uses pure-Cargo Tauri v2 with zero-build native ES modules & `tokens.css`)
 - **KiCad 8/9+** (provides `kicad-cli` and bundled `libngspice`, or system `ngspice`)
-- **Node.js 20+ / Bun** (for `apps/probio-desktop` Tauri v2 frontend)
 
 ```bash
 cargo fmt --all -- --check

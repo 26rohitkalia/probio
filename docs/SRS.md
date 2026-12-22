@@ -1,7 +1,7 @@
 # Probio — Software Requirements Specification (SRS)
 
-- **Document Version:** 0.5.0
-- **Status:** Baseline Architecture, Probium 5-Plane UI System, KiCad Boundary & Roadmap
+- **Document Version:** 0.6.0
+- **Status:** Baseline Architecture, Pure-Cargo Probium UI System, KiCad Boundary & Roadmap
 - **License:** GNU General Public License v3.0 or later (`GPL-3.0-or-later`)
 - **Maintainer:** Rohit Kalia (`26rohitkalia@gmail.com`)
 
@@ -15,7 +15,7 @@ Probio delivers enterprise-grade circuit simulation, statistical/reliability ver
 
 ### 1.1 Non-Goals
 - Probio is **not** a schematic capture editor or PCB layout tool. KiCad remains the undisputed CAD source of truth for wiring, symbol placement, ERC/DRC, and PCB layout.
-- Probio does **not** ship a bundled Chromium browser runtime or a JVM.
+- Probio does **not** ship a bundled Chromium browser runtime, a JVM, or require Node.js/Bun/`node_modules` to build or run.
 - Probio does **not** require cloud accounts, telemetry, or internet access for simulation or verification.
 
 ---
@@ -42,7 +42,7 @@ Probio enforces a four-part architecture designed for maximum DRYness, strict se
 
 4. **Crash-Isolated Simulation Worker Pool + Thin Reactive View**
    - `apps/probio-sim-worker` executes `libngspice` via direct Rust C FFI inside isolated child processes communicating over length-prefixed binary IPC / shared memory. A segfault or infinite convergence hang inside C solver code cannot crash the desktop UI, can be cancelled instantaneously, and enables warm-worker `< 50 ms` interactive tuning plus multi-core parallel Monte Carlo/FMEA/Optimization.
-   - `apps/probio-desktop` hosts a Tauri v2 OS-native WebView (`WKWebView` / `WebView2` / `WebKitGTK`) rendering the **Probium UI** with two-layer GPU-accelerated Canvas2D/WebGL canvases.
+   - `apps/probio-desktop` hosts a **pure-Cargo Tauri v2** OS-native WebView (`WKWebView` / `WebView2` / `WebKitGTK`) serving zero-build native ES modules + `tokens.css` (zero Node.js, zero Bun, zero `node_modules`) to render **Probium UI** with two-layer GPU-accelerated Canvas2D/WebGL canvases.
 
 ---
 
@@ -129,6 +129,7 @@ Every detail below runs at 60 FPS with `0%` idle CPU using pure CSS precision, c
 - **Oscilloscope Trigger Lock, Timeline Bookmarks & Drag-to-Compose Math:** Hardware-style **Trigger Lock** with subtle emerald phosphor persistence (`100%` newest → `15%` older cycles) for spotting switching jitter and sub-harmonic drift; auto-detected clickable **X-Ruler Region Bookmarks** (`[Startup]`, `[Peak Overshoot]`, `[Steady-State]`, `[SOA Peak]`); drag-to-compose math chips (drop trace `V(/vout)` onto `I(M1)` with `×`/`−`/`/` for automatic unit propagation and window energy integration); automatic `f₀..5f₀` FFT harmonic `-dBc` pins and toggleable CISPR/FCC EMC conducted-emissions limit masks.
 - **DC Bias Map, Probe Magnet & Signal-Flow Spotlight:** Press `B` to toggle compact `9px` transistor/diode operating-region pills (`SAT`/`LIN`/`CUT`/`FWD`/`REV` color-coded emerald/amber/red); `12px` **Probe Magnet** snapping with live pre-click node preview (`V(/vout) = 3.31 V`); press `F` to spotlight forward signal paths or high-`di/dt` switching return loops while dimming unrelated subcircuits to `20%`.
 - **1-Key Workspace Presets, Run Diffs, Live SOA Derating & Publication Export:** Single-key workspace presets (`1` Schematic Focus, `2` Split Lab `50/50`, `3` Scope Focus, `4` Verification Matrix, `⌘\` full-bleed **Zen Scope Mode**); automatic 1-line "What Changed?" parameter/spec diff captions under every run in Step 4 (`Results`); instant **SOA Derating Preset Switcher** (`Commercial 100% | Industrial 80% | Hi-Rel 50%`) recalculating margins without re-running SPICE; 1-click **`Obsidian Dark` vs. `Crisp Paper White`** vector export (`SVG`, `PNG`, `CSV`, Touchstone `.s2p`); atomic crash-safe workspace restore (`.probio/ui-state.json`).
+- **Scope Precision & Review Micro-Polishes:** **Locked-Decade Y-Axis Mode** (`Auto SI` vs. `Lock Scale`, e.g., lock to `mV` while scrubbing Bench Knobs so scales never jitter across decades); **On-Waveform Annotation Pins** (`#1 48 MHz ringing — add 10 Ω gate R`) exported directly into HTML Review Bundles & Lab Notebook; **Precision Keyboard Cursor Stepping** (`←`/`→` 1 sample, `⇧←`/`⇧→` 10 samples, `⌥←`/`⌥→` jump next peak/trough/edge); **1-Click "Copy As..."** (Markdown table, LaTeX tabular, CSV, SPICE `.meas` snippet) on any measurement or Stress BOM view.
 
 ---
 
@@ -153,6 +154,7 @@ Every detail below runs at 60 FPS with `0%` idle CPU using pure CSS precision, c
 - **FR-PARAM-03 (Curated Model Library & Vendor `.lib` Importer):** Bundle a verified library of common diodes, BJTs, MOSFETs, op-amps, and regulators with datasheet ratings; support vendor `.lib`/`.mod`/`.cir` import with automatic `.model`/`.subckt` pin extraction and an interactive visual **KiCad Pin ↔ SPICE Node Pin-Mapper**.
 - **FR-PARAM-04 (Assumed Defaults Transparency):** Allow 1-click E24/typical default population explicitly badged `Assumed` until verified and synced back to KiCad.
 - **FR-PARAM-05 (Real-World Component Physics — MLCC DC-Bias & Saturation):** Map KiCad `MPN` / `Package` / `Dielectric` fields to real-world derating models: MLCC DC-bias capacitance collapse (e.g., X5R/X7R voltage coefficient), inductor soft `Isat` saturation curves, ESR/DCR parasitics, and thermal `RθJA` temperature rise.
+- **FR-PARAM-06 (Offline Datasheet Curve Digitizer — PNG → SPICE):** Import a datasheet curve image (`Id vs Vds`, `C_MLCC vs Vdc`, `L vs Idc`), calibrate two axis points, trace the curve interactively, and generate a clean behavioral SPICE `TABLE` / `.model` automatically when no vendor SPICE model exists.
 
 ### 4.3 Simulation Engine, Virtual Bench & Advanced Analyses (`FR-SIM`)
 - **FR-SIM-01 (Engine Discovery & `probio doctor`):** Auto-discover KiCad-bundled `libngspice`, system `ngspice`, XSPICE codemodels, OpenVAF/OSDI libraries, and `kicad-cli`.
@@ -161,12 +163,13 @@ Every detail below runs at 60 FPS with `0%` idle CPU using pure CSS precision, c
 - **FR-SIM-04 (Warm-Worker "Bench Knobs"):** Interactive logarithmic parameter sliders / scroll-wheel tuning on any component value backed by warm pooled `probio-sim-worker` instances (`< 50 ms` re-sim for small/medium circuits), with 1-click E12/E24/E96 snapping and KiCad write-back.
 - **FR-SIM-05 (Zero-Mutation Virtual Bench Elements):** Non-destructive schematic overlay elements (temporary net cut, jumper, parasitic scope-probe load `10 pF // 10 MΩ`, per-component `OPEN`/`SHORT` faults, and **Tian / Middlebrook AC loop-gain injection probes** for 2-click closed-loop Gain/Phase Margin) that modify only the generated simulation deck without touching `.kicad_sch`.
 - **FR-SIM-06 (Statistical, Reliability & Device Suites):**
-  - Parallel Monte Carlo (harvesting tolerances from KiCad), OAT Tornado Sensitivity, and Extreme Value Worst-Case Analysis (WCA).
+  - Parallel Monte Carlo (harvesting tolerances from KiCad), OAT Tornado Sensitivity, Extreme Value Worst-Case Analysis (WCA), and **Manufacturing Yield & `Cp`/`Cpk`/PPM Analysis** identifying the single highest-leverage BOM tolerance upgrade to hit target yield.
   - Timestamped Transient Safe Operating Area (SOA) Stress Auditor (V, I, P peak & RMS vs. derated limits) + Stress BOM CSV export.
+  - **Drop-In Part "Substitute Shootout" Matrix:** Run 2–6 candidate replacement parts (MOSFETs, diodes, op-amps) in parallel across workers and present a side-by-side scorecard (`Switching Loss`, `SOA Margin`, `Overshoot`, `Efficiency`) with overlaid traces.
   - Parallel Automated FMEA (`OPEN` / `SHORT` fault sweep).
   - MOSFET & BJT Curve Tracer (`Id vs Vds`, `Id vs Vgs`, `Ic vs Vce`).
   - 2-Port RF S-Parameters (`S11`, `S21`, `S12`, `S22`), Smith Chart, and stability factor.
-  - Smart Convergence Rescue wizard (`gmin`, `reltol`, source stepping, `uic`).
+  - **Root-Cause SPICE Convergence Pinpointer & Rescue:** Map cryptic solver convergence failures (`Timestep too small; node ...`) directly back to the offending KiCad symbol & pin, spotlight it on the schematic with a plain-English cause diagnosis, and offer 1-click non-destructive fixes (`gmin`, `reltol`, source stepping, transition rise time, snubber, `uic`).
 - **FR-SIM-07 (Automated Goal-Seek & E-Series Optimizer):** Parallel derivative-free optimizer (Nelder-Mead / Differential Evolution across workers) solving for component values (optionally snapped to E12/E24/E96) meeting multi-objective design targets (cutoff frequency, phase margin, quiescent current, ripple).
 - **FR-SIM-08 (Mixed-Signal Digital Co-Simulation):** Tightly coupled digital/analog co-simulation supporting Verilog (via Verilator) and native Rust behavioral blocks (PWM controllers, SPI/I2C masters, digital state machines) alongside SPICE analog subcircuits.
 
@@ -175,13 +178,15 @@ Every detail below runs at 60 FPS with `0%` idle CPU using pure CSS precision, c
 - **FR-DSP-02 (Expression Calculator & Measurements):** Unit-aware expression engine (`V(a)-V(b)`, `V(x)*I(x)`, `d/dt`, `integ`, `fft`, `db20`, `phase`), live `Vpp`/`Vrms`/`Mean`/`Max`/`Min`/`Freq`/`Duty`/`Rise`/`Fall`/`Overshoot`, `A`/`B` cursors with `ΔX`/`ΔY`/`1/ΔX`, peak/trough snapping, and `▲/▼` baseline deltas.
 - **FR-DSP-03 (Domain Analyzers):**
   - FFT Spectrum (`Hann`/`Blackman-Harris`/`Flat-Top`), THD, THD+N, SFDR, SNR, ENOB.
-  - SMPS / Power Electronics: efficiency, ripple, switching vs. conduction loss, inductor saturation margin.
+  - SMPS / Power Electronics: efficiency, ripple, switching vs. conduction loss, inductor saturation margin, and **Interactive Power Tree & Thermal Sankey Waterfall** aggregating supply-to-load power budgets with click-to-highlight on schematic & KiCad PCB.
+  - **PDN (Power Distribution Network) Target Impedance Analyzer:** Sweep `Z_PDN(f)` across `100 Hz – 100 MHz` with capacitor ESR/ESL + PCB trace inductance against a target mask (`Z_target = ΔV_max / ΔI_max`) to detect parallel decoupling anti-resonance peaks.
   - Filter & Loop Stability: `-3 dB` cutoff, passband ripple, group delay, GM/PM, port impedance `Z(f) = V / (-I)`.
-  - Audio & Bench Correlation: 16-bit PCM `.wav` read/write, 2-tone IMD, bench oscilloscope `.csv` auto-align overlay.
+  - **Differential Pair & Common-Mode Intelligence:** Probing differential pairs (`IN+`/`IN−`, shunts) provides 1-click paired `V_dm = V+ − V−` and `V_cm = (V+ + V−)/2` traces plus automatic **CMRR** calculation.
+  - Audio & Bench Correlation: 16-bit PCM `.wav` read/write, **Real-Time Dry/Wet A/B Audio Audition** with synchronized THD/FFT, 2-tone IMD, bench oscilloscope `.csv` auto-align overlay.
   - Digital & SI: parallel bus & 8N1 UART decoding, eye diagram, setup/hold timing, TDR `Z(t)`.
 - **FR-DSP-04 (Live Bench Oscilloscope Integration — SCPI):** Optional `BenchInstrumentPort` adapter supporting SCPI over USBTMC/LAN (and CSV fallback) to capture real physical PCB waveforms and overlay them directly against simulated waveforms.
 - **FR-DSP-05 (Plain-English Circuit Linter & Operating-Point Diagnostics):** Automated plain-English anomaly detection after `.op`/`.tran` (e.g., MOSFET stuck in cutoff, op-amp output rail saturation, floating gate, excessive MLCC DC-bias loss, reversed polarized capacitor).
-- **FR-DSP-06 (Git-Native Hardware CI Gate — `probio.toml` & `probio verify`):** Declarative `probio.toml` testbench & spec manifest stored alongside `.kicad_pro`. `probio verify [--markdown pr-report.md]` runs parameter audit, ERC, simulation, SOA, and numeric spec assertions with deterministic CI exit codes and Markdown PR regression tables.
+- **FR-DSP-06 (Git-Native Hardware CI Gate & Scriptable Data Export — `probio.toml` & `probio verify`):** Declarative `probio.toml` testbench & spec manifest stored alongside `.kicad_pro`. `probio verify [--markdown pr-report.md]` runs parameter audit, ERC, simulation, SOA, and numeric spec assertions with deterministic CI exit codes and Markdown PR regression tables. Support structured CLI data exports (`--json`, `--csv`, `--parquet`) for Python/Jupyter/Makefile automation.
 - **FR-DSP-07 (Self-Contained Interactive HTML Design Review Bundles):** One-click export of a single offline `.html` bundle containing crisp SVG schematic, interactive zoomable waveforms, spec pass/fail summary, SOA Stress BOM, and Living Lab Notes (`{{metric}}` tokens).
 
 ---

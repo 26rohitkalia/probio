@@ -11,7 +11,7 @@ CPU-only immediate-mode toolkits force single-threaded software repaints over Re
 
 ## Decision
 
-1. **Tauri v2 Native OS WebView:** Use Tauri v2 (`WKWebView` on macOS, `WebView2` on Windows, `WebKitGTK` on Linux) for `apps/probio-desktop`. All chrome and dialogs render uniformly in Probio's Stealth Obsidian Black & Surgical Emerald Green design system with zero OS widget style clashes.
+1. **Pure-Cargo Tauri v2 Native OS WebView (Zero Node / Zero Bundler):** Use Tauri v2 (`WKWebView` on macOS, `WebView2` on Windows, `WebKitGTK` on Linux) built strictly via `cargo` (`cargo-tauri`), serving zero-build native ES modules + `tokens.css` + GPU Canvas2D directly from `apps/probio-desktop/ui/`. Zero `node_modules`, zero npm supply-chain overhead, zero OS widget style clashes.
 2. **Probium UI (4-Zone Docked Workbench):**
    - **Top Bar (`38px`):** Project/sheet breadcrumb, probe tools, 1-click Split View (`◫`), `⌘K` palette, and Run.
    - **Left Dock:** 4-Step Simulation Dashboard (`1. Verification` → `2. Preparation` → `3. Analysis Setup` → `4. Results`).
@@ -25,5 +25,5 @@ CPU-only immediate-mode toolkits force single-threaded software repaints over Re
 
 ## Consequences
 
-- **Positive:** Small installer size, `< 80 MB` idle RSS, hardware-accelerated compositing, zero cramped-column clipping, calm schematic clarity, and full portability of `probio-app-core`.
-- **Negative:** Requires Node.js/Bun alongside Rust for desktop frontend builds; IPC payloads for waveforms must remain strictly binary rather than JSON.
+- **Positive:** Single Rust (`cargo`) toolchain only (ideal for contributors and Linux distro packaging), small installer size, `< 80 MB` idle RSS, hardware-accelerated compositing, zero cramped-column clipping, calm schematic clarity, and full portability of `probio-app-core`.
+- **Negative:** Frontend ES modules must stay disciplined and modular without framework magic; IPC payloads for waveforms must remain strictly binary rather than JSON.

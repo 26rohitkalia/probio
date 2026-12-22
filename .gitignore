@@ -4,14 +4,7 @@
 **/*.rs.bk
 *.pdb
 
-# Frontend / Tauri
-node_modules/
-**/node_modules/
-dist/
-**/dist/
-build/
-.vite/
-.svelte-kit/
+# Tauri generated build artifacts (zero-Node pure-Cargo frontend)
 apps/probio-desktop/src-tauri/gen/
 apps/probio-desktop/src-tauri/target/
 
