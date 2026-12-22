@@ -1,7 +1,7 @@
 # Probio — Software Requirements Specification (SRS)
 
-- **Document Version:** 1.0.0-baseline
-- **Status:** Baseline Architecture, Complete Probium UI & Subscreen Choreography Spec, KiCad Boundary & Roadmap
+- **Document Version:** 1.1.0-baseline
+- **Status:** Baseline Architecture, Complete Probium UI, Interaction Matrices & KiCad Boundary Spec
 - **License:** GNU General Public License v3.0 or later (`GPL-3.0-or-later`)
 - **Maintainer:** Rohit Kalia (`26rohitkalia@gmail.com`)
 
@@ -183,6 +183,58 @@ Every interactive surface obeys one deterministic choreography contract:
 - **Living Lab Notebook (`Plane 0`):** `{{` live metric autocomplete chips updating after every run (hover spotlights Schematic & Scope), plus `/plot` embedded live vector mini-charts carried intact into HTML Review Bundles.
 - **Datasheet Curve Digitizer (`Plane 3/4`):** `84px` circular `4×` pixel loupe tracking cursor for axis/point calibration + live fitted emerald curve overlay with real-time RMS error (`Fit err: 0.8%`) and draggable control points.
 - **Universal Microelements:** Sliding `100 ms` GPU `translateX` segmented pills (instant in Reduced Motion); custom `14×14px` obsidian checkboxes (with `−` tri-state) eliminating OS checkboxes; `6px` ghost scrollbars visible only on dock hover/scroll; middle-ellipsis truncation (`/power…gate_drv_hs`) preserving signal suffixes with inline hover expansion; unified `18px` pill anatomy (`10%` fill / `30%` border); strictly toast-free feedback (single quiet `22px` status-rail slot + inline `✓ Copied` flashes).
+
+### 3.9 Quick-Change, Drag-and-Drop & Hover Timing Matrices
+
+#### 3.9.1 Quick-Change Values on the Fly (`< 1 s`, Zero Dialogs)
+1. **`⌥ + Scroll` Directly Over Schematic Value Text:** Steps cleanly through E24 standard values (`⌥⇧ + Scroll` jumps full decades) and triggers warm-worker live re-sim (`< 50 ms`).
+2. **Double-Click Schematic Value Text:** Borderless inline editor (`4.7k` or `5V/20mA`; `↵` local sim + amber `●` unsynced dot; `⌥↵` sync to KiCad).
+3. **Horizontal Drag-Scrub on Any Numeric Label:** `1%` default, `⇧` `10×` coarse, `⌥` `0.1×` fine vernier, tap `E` for E24/E96 snap.
+4. **Pinned Multi-Part Bench Knob Strip (`Plane 2`):** Pin 1–4 knobs over the Scope to tune multiple components simultaneously with magnetic nominal detents.
+5. **Fast Command-Bar Override (`⌘K`):** `⌘K` → `R1 4.7k` → `↵` edits and re-sims without touching the mouse.
+
+#### 3.9.2 Drag-and-Drop Matrix
+| Drag Source | Drop Target | Action & Preview |
+|---|---|---|
+| OS `.kicad_pro` / `.kicad_sch` | Anywhere on Probio window | Translucent emerald overlay → opens project |
+| OS `.lib` / `.mod` / `.cir` | Component (Schematic) or Inspector | Imports model & opens pre-loaded visual Pin-Mapper |
+| OS `.csv` (bench) / `.wav` | Any Oscilloscope Pane | Auto-aligns trigger edge & overlays dashed bench trace |
+| OS Datasheet `.png` / `.jpg` | Inspector Model Card or Digitizer | Opens Datasheet Curve Digitizer with `4×` loupe |
+| Document Tab | Right half of Center Canvas | Translucent 50% emerald drop zone → snaps 50/50 Split View |
+| Document Tab | Tab Bar | Reorders document tabs |
+| Waveform Trace Chip | Middle of another Scope Pane | Moves trace & auto-rescales Y |
+| Waveform Trace Chip | Right edge (`24px` strip) of Pane | Attaches color-coded Secondary Right Y-Axis |
+| Waveform Trace Chip | Onto another Trace Chip | Compact `× − / +` chooser → unit-aware derived math trace |
+| Probe Row (Dashboard Step 2) | Probes List | Reorders probe & matching Scope legend |
+| Component (Schematic/Inspector) | Bench Knob Strip (`Plane 2`) | Pins live logarithmic tuning knob |
+| Component (Schematic/Dashboard) | Substitute Shootout Card | Adds part as side-by-side comparison baseline |
+| KiCad Pin (Pin-Mapper) | SPICE Node (Pin-Mapper) | Magnetic `16px` bezier latch; drop on occupied node swaps cleanly |
+| Measurement Metric | Top Watch Strip (`Plane 2`) | Pins tabular readout + `40px` sparkline |
+| Measurement Metric / Scope Pane | Living Lab Notebook | Inserts live `{{metric}}` chip or `/plot` vector chart |
+| Stimulus Preview Vertex | Inside `260×90px` Stimulus preview | Direct-manipulates `V_on`, `t_rise`, or period |
+| Cursor Rail `A`/`B` or Dock Sash | Horizontal / Vertical | Magnetic peak/edge snap (`⌥` free); sash `< 160px` snap-collapses to `28px` edge tab |
+
+#### 3.9.3 Hover Properties & 3-Tier Timing Matrix (`CLS = 0`)
+| Hover Target | Timing | Response |
+|---|---|---|
+| Schematic Wire / Net | `0 ms` · `180 ms` | `2px` emerald net glow + Scope legend highlight + `10px` pill (`VIN · 5.00 V`); at `180 ms` reveals `96×28px` sparkline |
+| Schematic Component | `0 ms` · `120 ms` | `1px` emerald outline; at `120 ms` Single-Focus Card opens in clearest quadrant (`150 ms` aiming-triangle corridor) |
+| Schematic Pin | `0 ms` | Dot grows `3px → 5px` emerald ring + pin name, SPICE node, `+ → −` branch current |
+| Schematic Value Text | `0 ms` | `1px` dotted emerald underline signaling inline edit / `⌥+Scroll` E24 stepping |
+| Probe Badge (`V`/`I`/`ΔV`) | `0 ms` · `120 ms` | Scope curve thickens (`2px`), others dim (`25%`); quiet `×` appears after `120 ms` |
+| Scope Plot Area / Trace Curve | `0 ms` | Synchronized crosshair across all panes + curve dots; within `6px` thickens curve (`2px`) + inline tag |
+| Scope Legend Chip | `0 ms` | Isolates trace (`100%` vs `25%`), glows schematic net, reveals `S`/`M`/`×` in reserved width (`CLS = 0`) |
+| Axis Gutters (Y / X) | `0 ms` | `ns-resize` / `ew-resize` cursor + `+3%` gutter luminance lift |
+| Step 1 Warning / SOA Row | `0 ms` | Spotlights schematic component & pulses Scope peak timestamp marker |
+| Step 3 Analysis Card | `0 ms` | Reveals single-analysis `▶` micro-button; `Stop/Step` hover shows cycle/MB estimate |
+| Step 4 Past Run Row | `100 ms` debounce | Temporarily ghost-overlays run curves on live Scope; clears on mouse-off |
+| Inspector Numeric Label | `0 ms` | `ew-resize` cursor + scrub micro-arrows |
+| Pin-Mapper Node / Model Row | `0 ms` | Highlights matching `.subckt` node in `.lib` preview & illuminates bezier wire |
+| Dock Resize Sash (`4px` hit zone) | `120 ms` intent | `1px` seam brightens to subtle `2px` emerald glow |
+| Collapsed Header / Truncated Path | `0 ms` | `+4%` lift; middle-ellipsis path expands full path inline |
+| Lab Notebook `{{metric}}` Pill | `0 ms` | Spotlights source component/net on Schematic & peak timestamp on Scope |
+| Toolbar Icon Buttons | `450 ms` cold · `0 ms` warm | `Title · hint · [Kbd]` tooltip with instant warm-cascade across neighbors |
+| Empty Space / Idle | — | Strictly `0%` CPU, zero timers, zero repaints |
 
 ---
 
