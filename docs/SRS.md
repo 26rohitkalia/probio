@@ -1,7 +1,7 @@
 # Probio — Software Requirements Specification (SRS)
 
-- **Document Version:** 0.1.0-draft
-- **Status:** Baseline Architecture & Requirements
+- **Document Version:** 0.2.0
+- **Status:** Baseline Architecture, Probium UI Blueprint & Roadmap
 - **License:** GNU General Public License v3.0 or later (`GPL-3.0-or-later`)
 - **Maintainer:** Rohit Kalia (`26rohitkalia@gmail.com`)
 
@@ -9,24 +9,24 @@
 
 ## 1. Purpose & Product Vision
 
-**Probio** is an open-source, KiCad-native analog and mixed-signal SPICE simulation, waveform analysis, and verification workbench engineered in Rust.
+**Probio** is an open-source, KiCad-native analog and mixed-signal SPICE simulation, waveform analysis, and hardware verification workbench engineered in Rust.
 
-Probio exists to deliver the capability, analytical depth, and interaction polish of commercial EDA simulation suites (PSpice, Multisim, Cadence Virtuoso/Spectre ADE-class workflows, Keysight ADS/Micro-Cap) as free, fast, cross-platform open-source software — deeply integrated with KiCad rather than bolting a dated dialog onto a schematic editor.
+Probio delivers enterprise-grade circuit simulation, statistical/reliability verification, post-layout parasitic modeling, and modern bench-instrument ergonomics as free, fast, cross-platform open-source software — built from the ground up with KiCad as a first-class citizen.
 
 ### 1.1 Non-Goals
 - Probio is **not** a schematic capture editor or PCB layout tool. KiCad remains the undisputed CAD source of truth for wiring, symbol placement, ERC/DRC, and PCB layout.
-- Probio does **not** ship a bundled Chromium browser runtime (Electron) or a JVM.
-- Probio does **not** require cloud accounts, telemetry, or internet access for core simulation and verification.
+- Probio does **not** ship a bundled Chromium browser runtime or a JVM.
+- Probio does **not** require cloud accounts, telemetry, or internet access for simulation or verification.
 
 ---
 
 ## 2. System Architecture
 
-Probio enforces a four-part architecture designed for maximum DRYness, strict separation of concerns, testability, and hardware efficiency:
+Probio enforces a four-part architecture designed for maximum DRYness, strict separation of concerns, testability, and effortless speed on modest hardware:
 
 1. **Hexagonal Architecture (Ports & Adapters) + Functional Core, Imperative Shell**
-   - Domain logic (`probio-core`, `probio-kicad`, `probio-sim`) consists of pure deterministic functions and data structures with zero UI imports.
-   - External capabilities (`SimEngine`, `SchematicRepository`, `FileWatcher`, `KicadIpcPort`, `ModelCatalog`) are abstracted behind Rust traits ("Ports") and implemented by isolated adapters.
+   - Domain crates (`probio-core`, `probio-kicad`, `probio-sim`) consist of pure deterministic functions and data structures with zero UI imports.
+   - External capabilities (`SimEngine`, `SchematicRepository`, `FileWatcher`, `KicadIpcPort`, `ModelCatalog`, `BenchInstrumentPort`) are abstracted behind Rust traits ("Ports") and implemented by isolated adapters.
    - `probio-cli` and `probio-desktop` share 100% of domain services — zero duplicated logic between CLI and GUI.
 
 2. **Data-Oriented Design (DOD) + Typed IDs**
@@ -35,101 +35,160 @@ Probio enforces a four-part architecture designed for maximum DRYness, strict se
    - Waveform vectors are stored in contiguous `Vec<f64>` columns for cache locality and SIMD-friendly decimation.
 
 3. **MVU (Elm Architecture) + CQRS-Lite Command Bus (`probio-app-core`)**
-   - All state mutations enter through a single typed `Command` enum (`ProbeNet`, `SetComponentProperty`, `RunSimulation`, `ScrubPlayhead`, `ToggleFault`, `Undo`, `Redo`, etc.).
-   - A pure reducer `reduce(&mut AppState, Command) -> Vec<Effect>` updates state deterministically, manages Undo/Redo automatically, tracks granular dirty epochs, and emits explicit side-effect values (`Effect`).
-   - All UI reads pass through memoized, dirty-tracked **Selectors** so formatting, filtering, and decimation logic exists in exactly one place.
+   - All state mutations enter through a single typed `Command` enum (`ProbeNet`, `SetComponentProperty`, `RunSimulation`, `ScrubPlayhead`, `ToggleFault`, `SetVirtualElement`, `Undo`, `Redo`, etc.).
+   - A pure reducer `reduce(&mut AppState, Command) -> Vec<Effect>` updates state deterministically, manages Undo/Redo automatically, tracks granular dirty flags, and emits explicit side-effect values (`Effect`).
+   - All UI reads pass through memoized, dirty-tracked **Selectors** so formatting, filtering, and decimation logic lives in exactly one place.
    - Toolbar controls, keyboard shortcuts, `⌘K` command palette, context menus, KiCad IPC events, and headless tests all dispatch the exact same `Command`s.
 
-4. **Crash-Isolated Simulation Worker + Thin Reactive View**
-   - `apps/probio-sim-worker` executes `libngspice` via direct Rust C FFI inside an isolated child process communicating over length-prefixed binary IPC / shared memory. A segfault or infinite convergence hang inside C SPICE code cannot crash the desktop UI and can be terminated instantaneously.
-   - `apps/probio-desktop` hosts a Tauri v2 OS-native WebView (`WKWebView` / `WebView2` / `WebKitGTK`) rendering fine-grained reactive chrome and two-layer GPU-accelerated Canvas2D/WebGL canvases.
+4. **Crash-Isolated Simulation Worker Pool + Thin Reactive View**
+   - `apps/probio-sim-worker` executes `libngspice` via direct Rust C FFI inside isolated child processes communicating over length-prefixed binary IPC / shared memory. A segfault or infinite convergence hang inside C solver code cannot crash the desktop UI, can be cancelled instantaneously, and enables warm-worker `< 50 ms` interactive tuning plus multi-core parallel Monte Carlo/FMEA/Optimization.
+   - `apps/probio-desktop` hosts a Tauri v2 OS-native WebView (`WKWebView` / `WebView2` / `WebKitGTK`) rendering the **Probium UI** with two-layer GPU-accelerated Canvas2D/WebGL canvases.
 
 ---
 
-## 3. Functional Requirements
+## 3. Probium UI Architecture (4-Zone Docked Workbench)
 
-### 3.1 KiCad Integration (`FR-KICAD`)
-- **FR-KICAD-01 (Native S-Expression Parsing):** Parse KiCad 8, 9, and 10+ `.kicad_pro` and `.kicad_sch` files directly in Rust without requiring KiCad to be open. Emit non-fatal forward-compatibility warnings for newer format revisions.
-- **FR-KICAD-02 (Embedded `(lib_symbols ...)` Vector Geometry):** Parse and render the exact embedded symbol graphics (`polyline`, `rectangle`, `circle`, `arc`, `pin`, transformations, rotation, mirror, multi-unit symbols) from `.kicad_sch` so schematics render faithfully to Eeschema with exact `0.00 mm` pin-to-wire connectivity.
-- **FR-KICAD-03 (Hierarchical Multi-Sheet Projects):** Recursively load `(sheet ...)` sub-sheets with cycle detection, path-traversal guards, breadcrumb navigation, and cross-sheet net resolution.
-- **FR-KICAD-04 (Lossless CST Surgical Write-Back):** Parse `.kicad_sch` into a span-preserving Concrete Syntax Tree (CST) that preserves original whitespace, comments, and ordering. Writing back simulation parameters (`Value`, `Tolerance`, `Power_Rating`, `Sim.Model`, `Sim.Pins`, `Sim.Params`, `Sim.Device`) MUST patch only the targeted symbol UUID block, create a `.probio.bak` backup, write atomically via temp-file rename, pass round-trip parse verification, and display a diff preview before saving.
+Probio's desktop interface — **Probium UI** — eliminates cluttered multi-column layouts and modal sprawl in favor of four calm, structured, context-aware zones with KiCad documents at the center:
+
+```text
+┌──────────────────────────────────────────────────────────────────────────────┐
+│ [Project ▸ sheet.kicad_sch]   [Probe V | I | ΔV | W]   [Split ◫]  [⌘K] [Run] │
+├───────────────────┬─────────────────────────────────────┬────────────────────┤
+│ SIMULATION        │ [root.kicad_sch] [Waveforms] [+]    │ PROPERTIES         │
+│ DASHBOARD         ├─────────────────────────────────────┤ (Context-Sensitive)│
+│                   │                                     │                    │
+│ ▾ 1. Verification │     Full-bleed Schematic Canvas     │ Selected: M1       │
+│   ✓ ERC (0 err)   │   (KiCad lib_symbols vector art)    │ ────────────────── │
+│   ! 2 missing     │                                     │ Value:   2N7002    │
+│     models [Fix]  │   • Clean colored circular probes   │ Tol:     ±5%       │
+│                   │     pinned on wires (V, I, ΔV, W)   │ Rating:  60V/300mW │
+│ ▾ 2. Preparation  │   • Subtle .op voltage flags only   │ ────────────────── │
+│   Sources (V1,VDD)│   • Single crisp hover card on the  │ SPICE Model        │
+│   Probes (3)      │     active component (zero clutter) │ [2N7002_NMOS  ▾]   │
+│                   │                                     │ Pin Map: G-1 D-2…  │
+│ ▾ 3. Analysis     │     (Or 1-click 50/50 Split View    │                    │
+│   ☑ Transient     │      Schematic ◫ Multi-Chart Scope) │ [Sync to KiCad ↵]  │
+│   ☐ AC / Bode     │                                     │                    │
+│   ☐ Monte Carlo   │                                     │                    │
+│   [ ▶ Run ]       │                                     │                    │
+│                   │                                     │                    │
+│ ▸ 4. Results      │                                     │                    │
+├───────────────────┴─────────────────────────────────────┴────────────────────┤
+│ ▸ Problems (2)  |  Measurements & Specs (PASS)  |  Solver Console  |  Scrub  │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+### 3.1 Probium UI Zones
+- **Minimal Top Chrome (`38px`):** Project/sheet breadcrumb, quick Probe mode selector (`Select`, `V`, `I`, `ΔV`, `W`, `Virtual Bench`), 1-click **Split View (`◫`)**, `⌘K` Command Palette trigger, and primary emerald **Run** action. Zero cluttered multi-row ribbons.
+- **Left Dock — 4-Step Guided Simulation Dashboard (Collapsible):**
+  1. **Verification:** Live status checklist (`Parameters`, `Models`, `ERC`, `Circuit Linter`). Clicking any warning focuses that component directly on the schematic for inline resolution.
+  2. **Preparation:** Unified editor for stimulus sources (`DC`, `PULSE`, `SIN`, `PWL`, `AC`, `B-Source`), virtual bench elements, and placed probes (`V`, `I`, `ΔV`, `W`) with visibility & color toggles.
+  3. **Analysis Setup:** Clean collapsible analysis cards (`OP`, `DC`, `AC/Bode`, `Transient`, `Noise`, `Monte Carlo`, `Tornado/WCA`, `SOA Audit`, `FMEA`, `Curve Tracer`, `RF S-Params`, `Goal-Seek Optimizer`), including toggles for **Real-World Parasitics** and **PCB Trace Parasitics**, each with inline parameters and direct **Run**.
+  4. **Results:** Hierarchical run history, pinned baselines, delta comparisons, spec pass/fail badges, and one-click HTML Review Bundle export.
+- **Center Stage — Full-Bleed Document Tabs + 1-Click Split (`◫`):**
+  - First-class KiCad tabs (`root.kicad_sch`, hierarchical sub-sheets) alongside `Waveforms` (synchronized multi-chart scope), `Instruments` (Bode, FFT, MC/Tornado, SOA, Curve Tracer, Smith Chart, Eye/Digital Bus), and `Lab Notebook`.
+  - Any two tabs (typically `Schematic ◫ Waveforms`) can be viewed side-by-side via 1-click Split View with full width on demand.
+  - **Restrained Schematic Overlays:** Colored circular probe badges (`V`, `I`, `ΔV`, `W`) pinned neatly to wires/pins, subtle toggleable `.op` stamps, and a **single non-overlapping readout/sparkline card** on the active hovered or selected component. Never clutter unrelated components.
+- **Right Dock — Context-Sensitive Properties Inspector (Collapsible):**
+  - Adapts automatically to selection:
+    - *Component selected:* KiCad properties, live **Bench Knob** tuning slider + E-series snap, tolerance/rating fields, curated/vendor SPICE model picker, interactive visual **KiCad Pin ↔ SPICE Node Pin-Mapper**, fault mode (`NORMAL`/`OPEN`/`SHORT`), and **`Sync to .kicad_sch`** (with diff preview).
+    - *Probe selected:* Color, expression, math transform, target chart pane.
+    - *Waveform trace/axis selected:* Scale (Lin/Log), range, spec pass/fail band, reference baseline overlay.
+    - *Nothing selected:* Active sheet & `probio.toml` testbench settings.
+- **Bottom Drawer (Collapsed by Default):**
+  - Tabbed utility drawer for `Problems & Linter`, `Measurements & Specs Table` (with `A`/`B` cursor deltas and `▲/▼` baseline diffs), `Solver Console` (with Smart Convergence Rescue), and `Transient Scrubber`.
+
+---
+
+## 4. Functional Requirements
+
+### 4.1 KiCad First-Class Integration (`FR-KICAD`)
+- **FR-KICAD-01 (Native S-Expression Parsing):** Parse KiCad 8, 9, and 10+ `.kicad_pro` and `.kicad_sch` files natively in Rust without requiring KiCad to be open. Emit non-fatal forward-compatibility warnings for newer schema revisions.
+- **FR-KICAD-02 (Embedded `(lib_symbols ...)` Vector Geometry):** Parse and render exact embedded symbol graphics (`polyline`, `rectangle`, `circle`, `arc`, `pin`, transforms, rotation, mirror, multi-unit symbols) from `.kicad_sch` so schematics match KiCad Eeschema with `0.00 mm` pin-to-wire connectivity.
+- **FR-KICAD-03 (Hierarchical Multi-Sheet Projects):** Recursively load `(sheet ...)` sub-sheets with cycle detection, canonical path-traversal guards, tab/breadcrumb navigation, and cross-sheet net resolution.
+- **FR-KICAD-04 (Lossless CST Surgical Write-Back):** Parse `.kicad_sch` into a span-preserving Concrete Syntax Tree (CST) preserving original whitespace, comments, and ordering. Writing back simulation parameters (`Value`, `Tolerance`, `Power_Rating`, `Sim.Model`, `Sim.Pins`, `Sim.Params`, `Sim.Device`) MUST patch only the targeted symbol UUID block, create a `.probio.bak` backup, write atomically via temp-file rename, pass round-trip parse validation, and display a diff preview before committing.
 - **FR-KICAD-05 (Two-Tier Live Sync):**
-  - *Tier 1 (Default, Offline-Safe):* Debounced (`~250 ms`) filesystem watcher (`notify`) with self-write suppression so KiCad edits reload seamlessly and Probio write-backs do not re-trigger reloads.
-  - *Tier 2 (Optional KiCad 9+ Live IPC):* Adapter behind `KicadIpcPort` supporting KiCad 9's official Protobuf IPC socket for live cross-probing and selection sync when KiCad is running.
-- **FR-KICAD-06 (Netlist & Topology Reconciliation):** Support `kicad-cli sch export netlist --format spice`, normalize power nets (`GND`, `AGND`, `DGND`, `0`), and reconcile schematic symbols/nets against exported SPICE nodes and `libngspice` vectors.
+  - *Tier 1 (Default, Offline-Safe):* Debounced (`~250 ms`) filesystem watcher (`notify`) with self-write suppression so KiCad edits reload cleanly and Probio write-backs never trigger spurious reloads.
+  - *Tier 2 (Optional KiCad 9+ Live IPC):* Adapter behind `KicadIpcPort` supporting KiCad 9's official Protobuf IPC socket for live cross-probing and selection sync when KiCad is open.
+- **FR-KICAD-06 (Post-Layout `.kicad_pcb` Parasitic Extraction):** Parse `.kicad_pcb` board stackups, copper tracks, and vias to compute trace resistance, inductance, via parasitics, and characteristic impedance (`Z0`), injectable into simulation decks via a single Dashboard toggle.
+- **FR-KICAD-07 (Netlist & Topology Reconciliation):** Support `kicad-cli sch export netlist --format spice`, normalize power nets (`GND`, `AGND`, `DGND`, `0`), and reconcile schematic symbols/nets against SPICE nodes and solver vectors.
 
-### 3.2 Component Parameter Enforcement & Model Library (`FR-PARAM`)
-- **FR-PARAM-01 (Declarative Per-Class Schema):** Enforce simulation readiness across all standard device classes (`R`, `C`, `L`, `D`, `Zener`, `LED`, `BJT`, `MOSFET`, `JFET`, `OpAmp`, `Comparator`, `Regulator`, `Switch`, `Transformer`, `Source`, `Subcircuit`, `DNP/Mechanical`) with three severities:
-  - `REQUIRED_BEFORE_RUN` (blocks run until resolved or explicitly assumed)
-  - `REQUIRED_FOR_MC_SOA` (tolerance / rating requirements for statistical & stress audits)
-  - `OPTIONAL_PARASITIC` (ESR, DCR, Rser, Cpar for real-world fidelity)
-- **FR-PARAM-02 (SI & SPICE Pitfall Guards):** Reject placeholder values (`~`, `R`, `C`, `TBD`, `?`), flag the classic SPICE `10M` (= `10 milli`, not `10 Meg`) hazard with 1-click fix, and validate units rigorously.
-- **FR-PARAM-03 (Curated SPICE Library & Vendor `.lib` Importer):** Bundle a verified curated library of common diodes, BJTs, MOSFETs, op-amps, and regulators with datasheet default ratings; allow importing vendor `.lib`/`.mod`/`.cir` files with automatic `.model`/`.subckt` pin extraction and an interactive visual **KiCad Pin ↔ SPICE Node Pin-Mapper**.
-- **FR-PARAM-04 (Assumed Defaults Transparency):** Allow 1-click E24/typical default population explicitly badged `Assumed` until the user commits verified values back to KiCad.
+### 4.2 Component Parameter Enforcement, Models & Real-World Physics (`FR-PARAM`)
+- **FR-PARAM-01 (Declarative Per-Class Schema):** Enforce readiness across all 16+ device classes (`R`, `C`, `L`, `D`, `Zener`, `LED`, `BJT`, `MOSFET`, `JFET`, `OpAmp`, `Comparator`, `Regulator`, `Switch`, `Transformer`, `Source`, `Subcircuit`, `DNP/Mechanical`) with `REQUIRED_BEFORE_RUN`, `REQUIRED_FOR_MC_SOA`, and `OPTIONAL_PARASITIC` severities.
+- **FR-PARAM-02 (SI & SPICE Pitfall Guards):** Reject placeholder values (`~`, `R`, `C`, `TBD`, `?`), flag the classic SPICE `10M` (= `10 milli`, not `10 Meg`) hazard with 1-click correction, and validate engineering units strictly.
+- **FR-PARAM-03 (Curated Model Library & Vendor `.lib` Importer):** Bundle a verified library of common diodes, BJTs, MOSFETs, op-amps, and regulators with datasheet ratings; support vendor `.lib`/`.mod`/`.cir` import with automatic `.model`/`.subckt` pin extraction and an interactive visual **KiCad Pin ↔ SPICE Node Pin-Mapper**.
+- **FR-PARAM-04 (Assumed Defaults Transparency):** Allow 1-click E24/typical default population explicitly badged `Assumed` until verified and synced back to KiCad.
+- **FR-PARAM-05 (Real-World Component Physics — MLCC DC-Bias & Saturation):** Map KiCad `MPN` / `Package` / `Dielectric` fields to real-world derating models: MLCC DC-bias capacitance collapse (e.g., X5R/X7R voltage coefficient), inductor soft `Isat` saturation curves, ESR/DCR parasitics, and thermal `RθJA` temperature rise.
 
-### 3.3 Simulation Engine & Analyses (`FR-SIM`)
-- **FR-SIM-01 (Engine Discovery & `probio doctor`):** Auto-discover KiCad-bundled `libngspice`, system `ngspice`, XSPICE codemodels, and `kicad-cli`, with a clear diagnostic report.
-- **FR-SIM-02 (Core Analyses):** Support Operating Point (`.op`), DC Sweep (`.dc`), AC Small-Signal (`.ac`), Transient (`.tran` with intelligent timestep suggestion), Noise (`.noise`), Transfer Function (`.tf`), Pole-Zero (`.pz`), and Temperature Sweeps (`.temp`).
-- **FR-SIM-03 (Real-World Parasitics & Fault Injection):** Optional toggle to inject component ESR/DCR/Rser into generated decks; per-component temporary `NORMAL` / `OPEN` / `SHORT` fault overrides for interactive debugging and automated FMEA.
-- **FR-SIM-04 (Statistical, Reliability & Verification Suites):**
-  - Parallel Monte Carlo (harvesting tolerances directly from KiCad properties), One-At-a-Time Tornado Sensitivity, and Extreme Value Worst-Case Analysis (WCA).
-  - Timestamped Transient Safe Operating Area (SOA) Stress Auditor (V, I, P, peak & RMS vs. derated limits) + Stress BOM CSV export.
-  - Parallel Automated FMEA (`OPEN` / `SHORT` sweep across components).
+### 4.3 Simulation Engine, Virtual Bench & Advanced Analyses (`FR-SIM`)
+- **FR-SIM-01 (Engine Discovery & `probio doctor`):** Auto-discover KiCad-bundled `libngspice`, system `ngspice`, XSPICE codemodels, OpenVAF/OSDI libraries, and `kicad-cli`.
+- **FR-SIM-02 (Pluggable Multi-Engine Architecture):** Abstract `SimEngine` trait supporting `libngspice` (default), OpenVAF/OSDI Verilog-A compact device models (GaN HEMT, SiC MOSFET, BSIM-CMG), and optional parallel `Xyce` backends.
+- **FR-SIM-03 (Core Analyses):** `.op`, `.dc`, `.ac`, `.tran` (with intelligent timestep suggestion), `.noise`, `.tf`, `.pz`, and `.temp` sweeps.
+- **FR-SIM-04 (Warm-Worker "Bench Knobs"):** Interactive logarithmic parameter sliders / scroll-wheel tuning on any component value backed by warm pooled `probio-sim-worker` instances (`< 50 ms` re-sim for small/medium circuits), with 1-click E12/E24/E96 snapping and KiCad write-back.
+- **FR-SIM-05 (Zero-Mutation Virtual Bench Elements):** Non-destructive schematic overlay elements (temporary net cut, jumper, parasitic scope-probe load `10 pF // 10 MΩ`, per-component `OPEN`/`SHORT` faults, and **Tian / Middlebrook AC loop-gain injection probes** for 2-click closed-loop Gain/Phase Margin) that modify only the generated simulation deck without touching `.kicad_sch`.
+- **FR-SIM-06 (Statistical, Reliability & Device Suites):**
+  - Parallel Monte Carlo (harvesting tolerances from KiCad), OAT Tornado Sensitivity, and Extreme Value Worst-Case Analysis (WCA).
+  - Timestamped Transient Safe Operating Area (SOA) Stress Auditor (V, I, P peak & RMS vs. derated limits) + Stress BOM CSV export.
+  - Parallel Automated FMEA (`OPEN` / `SHORT` fault sweep).
   - MOSFET & BJT Curve Tracer (`Id vs Vds`, `Id vs Vgs`, `Ic vs Vce`).
-  - 2-Port RF S-Parameters (`S11`, `S21`, `S12`, `S22`) & Smith Chart / stability factor.
-  - Smart Convergence Rescue wizard for non-convergent decks (`gmin`, `reltol`, `source stepping`, `uic`).
-- **FR-SIM-05 (Headless CI Gate — `probio verify`):** Run parameter audit, simulation ERC, simulation execution, and numeric spec assertions (`--spec "v(/vout),0.0,5.0"`) from the CLI with deterministic exit codes (`0` pass, non-zero fail) for hardware CI/CD pipelines.
+  - 2-Port RF S-Parameters (`S11`, `S21`, `S12`, `S22`), Smith Chart, and stability factor.
+  - Smart Convergence Rescue wizard (`gmin`, `reltol`, source stepping, `uic`).
+- **FR-SIM-07 (Automated Goal-Seek & E-Series Optimizer):** Parallel derivative-free optimizer (Nelder-Mead / Differential Evolution across workers) solving for component values (optionally snapped to E12/E24/E96) meeting multi-objective design targets (cutoff frequency, phase margin, quiescent current, ripple).
+- **FR-SIM-08 (Mixed-Signal Digital Co-Simulation):** Tightly coupled digital/analog co-simulation supporting Verilog (via Verilator) and native Rust behavioral blocks (PWM controllers, SPI/I2C masters, digital state machines) alongside SPICE analog subcircuits.
 
-### 3.4 DSP, Measurements & Virtual Instruments (`FR-DSP`)
-- **FR-DSP-01 (Streaming Rawfile Reader):** Stream binary and ASCII SPICE `.raw` files directly from disk with O(buckets) memory footprint for multi-gigabyte datasets.
-- **FR-DSP-02 (Waveform Math & Measurements):** Unit-aware Viva Expression Calculator (`V(a)-V(b)`, `V(x)*I(x)`, `d/dt`, `integ`, `fft`, `db20`, `phase`), live `Vpp`/`Vrms`/`Mean`/`Max`/`Min`/`Freq`/`Duty`/`Rise`/`Fall`/`Overshoot`, and delta (`▲/▼`) comparison against pinned reference runs.
+### 4.4 DSP, Measurements, Bench Correlation & Hardware CI (`FR-DSP`)
+- **FR-DSP-01 (Streaming Rawfile Reader):** Stream binary and ASCII SPICE `.raw` files from disk with O(screen_buckets) memory regardless of file size.
+- **FR-DSP-02 (Expression Calculator & Measurements):** Unit-aware expression engine (`V(a)-V(b)`, `V(x)*I(x)`, `d/dt`, `integ`, `fft`, `db20`, `phase`), live `Vpp`/`Vrms`/`Mean`/`Max`/`Min`/`Freq`/`Duty`/`Rise`/`Fall`/`Overshoot`, `A`/`B` cursors with `ΔX`/`ΔY`/`1/ΔX`, peak/trough snapping, and `▲/▼` baseline deltas.
 - **FR-DSP-03 (Domain Analyzers):**
   - FFT Spectrum (`Hann`/`Blackman-Harris`/`Flat-Top`), THD, THD+N, SFDR, SNR, ENOB.
   - SMPS / Power Electronics: efficiency, ripple, switching vs. conduction loss, inductor saturation margin.
-  - Filter & Control Loop Stability: `-3 dB` cutoff, passband ripple, group delay, Loop-Gain Gain Margin (GM) & Phase Margin (PM), port impedance `Z(f) = V / (-I)`.
-  - Audio & Bench Correlation: 16-bit PCM `.wav` input/output, 2-tone IMD, bench oscilloscope `.csv` auto-align overlay.
-  - Digital & SI: parallel bus & 8N1 UART decoding, eye diagram, setup/hold timing, TDR `Z(t)`, E12/E24/E96/E192 component snapping.
-
-### 3.5 Workbench UI & Interaction Craft (`FR-UI`)
-- **FR-UI-01 (Calm, Progressive-Disclosure Schematic):** Clean schematic canvas by default. Hovering a net illuminates the entire net and shows a crisp non-overlapping tooltip; clicking probes voltage (`V`), clicking a pin/body probes current (`I`), Shift/Alt-click probes differential voltage (`V(A)−V(B)`). Rich V/I/W + mini-sparkline card appears on the hovered/selected component without cluttering unrelated parts.
-- **FR-UI-02 (Multi-Pane GPU Oscilloscope):** Synchronized multi-pane viewer auto-grouping `V`, `I`, and `W` onto independent Y-axes, secondary right Y-axis, drag-and-drop trace reordering, axis-gutter zoom/pan, interpolated cursors, peak/trough snapping, XY Lissajous mode, Split-Compare Wipe Curtain, Spec Pass/Fail bands, and Paper/Slides export toggle.
-- **FR-UI-03 (Unified Inspector & Living Lab Notebook):** Docked Inspector for editing KiCad fields, assigning curated/vendor models, mapping pins, configuring stimulus sources (`DC`/`PULSE`/`SIN`/`PWL`/`AC`/`B-Source`), inspecting Run History with ghost-trace comparison, and authoring Markdown Lab Notes with live `{{metric}}` tokens.
-- **FR-UI-04 (Command Palette & Zero-Friction Navigation):** Intent-aware `⌘K` command palette, `Q` quick probe radial menu, `Tab` signal-path stepping, and persistent DMM Watch Strip + Circuit Health Bar (`Params · Models · ERC · SOA · Specs`).
+  - Filter & Loop Stability: `-3 dB` cutoff, passband ripple, group delay, GM/PM, port impedance `Z(f) = V / (-I)`.
+  - Audio & Bench Correlation: 16-bit PCM `.wav` read/write, 2-tone IMD, bench oscilloscope `.csv` auto-align overlay.
+  - Digital & SI: parallel bus & 8N1 UART decoding, eye diagram, setup/hold timing, TDR `Z(t)`.
+- **FR-DSP-04 (Live Bench Oscilloscope Integration — SCPI):** Optional `BenchInstrumentPort` adapter supporting SCPI over USBTMC/LAN (and CSV fallback) to capture real physical PCB waveforms and overlay them directly against simulated waveforms.
+- **FR-DSP-05 (Plain-English Circuit Linter & Operating-Point Diagnostics):** Automated plain-English anomaly detection after `.op`/`.tran` (e.g., MOSFET stuck in cutoff, op-amp output rail saturation, floating gate, excessive MLCC DC-bias loss, reversed polarized capacitor).
+- **FR-DSP-06 (Git-Native Hardware CI Gate — `probio.toml` & `probio verify`):** Declarative `probio.toml` testbench & spec manifest stored alongside `.kicad_pro`. `probio verify [--markdown pr-report.md]` runs parameter audit, ERC, simulation, SOA, and numeric spec assertions with deterministic CI exit codes and Markdown PR regression tables.
+- **FR-DSP-07 (Self-Contained Interactive HTML Design Review Bundles):** One-click export of a single offline `.html` bundle containing crisp SVG schematic, interactive zoomable waveforms, spec pass/fail summary, SOA Stress BOM, and Living Lab Notes (`{{metric}}` tokens).
 
 ---
 
-## 4. Non-Functional Requirements & Engineering Budgets
+## 5. Non-Functional Requirements & Engineering Budgets
 
-### 4.1 Performance Budgets (Must Hold on Modest / Older Dual-Core Laptops)
-- **NFR-PERF-01 (Idle CPU):** `0%` CPU utilization when no simulation or user interaction is active. Zero always-on background repaint loops.
+### 5.1 Performance Budgets (Enforced Across Modest & High-Spec Hardware)
+- **NFR-PERF-01 (Idle CPU):** `0%` CPU utilization when idle. Zero always-on background repaint or animation timers.
 - **NFR-PERF-02 (Cold Start):** Desktop UI interactive in `< 500 ms` warm / `< 1.0 s` cold; CLI `probio doctor` in `< 150 ms`.
-- **NFR-PERF-03 (Interactive Frame Time):** Hover, cursor scrub, and playhead overlay redraw MUST complete in `< 2 ms` (target `< 0.5 ms`) via two-layer cached rendering (static schematic/waveform layer cached separately from dynamic overlay layer).
-- **NFR-PERF-04 (Large Dataset Decimation):** 1,000,000-point `f64` min/max envelope decimation MUST preserve 1-sample glitches with zero loss and complete in `< 2 ms` native Rust (`< 8 ms` debug).
-- **NFR-PERF-05 (Memory Footprint):** Idle desktop app `< 80 MB` RSS; streaming `.raw` decimation bounded to O(screen_width) regardless of rawfile size.
-- **NFR-PERF-06 (Reduced Motion Mode):** Built-in `Reduced Motion` / instant-transition setting disabling all non-essential transitions without losing visual clarity.
+- **NFR-PERF-03 (Interactive Frame Time):** Hover, cursor scrub, and playhead overlay redraw MUST complete in `< 2 ms` (target `< 0.5 ms`) via two-layer cached rendering.
+- **NFR-PERF-04 (Large Dataset Decimation):** 1,000,000-point `f64` min/max envelope decimation MUST preserve 1-sample glitches with zero loss and complete in `< 2 ms` native Rust release (`< 8 ms` debug).
+- **NFR-PERF-05 (Memory Footprint):** Idle desktop app `< 80 MB` RSS; streaming `.raw` decimation bounded to O(screen_width).
+- **NFR-PERF-06 (Reduced Motion Mode):** Built-in `Reduced Motion` setting disabling non-essential transitions without sacrificing clarity.
 
-### 4.2 Correctness, Precision & Reliability
-- **NFR-ACC-01 (Double-Precision Invariant):** Every electrical quantity, waveform sample, expression evaluation, FFT bin, and measurement MUST use IEEE 754 `f64`. `f32` is allowed strictly for final screen-space raster vertices.
-- **NFR-REL-01 (Crash Isolation):** Native SPICE execution MUST run inside an isolated worker process (`probio-sim-worker`) so C-level faults cannot crash the host UI or corrupt user schematics.
-- **NFR-REL-02 (Data Safety):** `.kicad_sch` writes MUST be atomic, backed up, and verified by round-trip parsing before replacing the user's file.
+### 5.2 Correctness, Precision & Reliability
+- **NFR-ACC-01 (Double-Precision Invariant):** All electrical quantities, waveform storage, expressions, FFT bins, and measurements MUST use IEEE 754 `f64`. `f32` is permitted strictly at final screen-space rasterization.
+- **NFR-REL-01 (Crash Isolation):** Native SPICE execution MUST run inside isolated worker processes (`probio-sim-worker`).
+- **NFR-REL-02 (Data Safety):** `.kicad_sch` writes MUST be backed up (`.probio.bak`), written atomically, and validated via round-trip re-parse.
 
-### 4.3 Security & Privacy
-- **NFR-SEC-01 (SPICE Deck Injection Hardening):** Reject or neutralize `.control`, `shell`, `sys`, `wrdata`, and arbitrary file-write directives injected via component values or untrusted schematic fields.
-- **NFR-SEC-02 (Path Traversal Guard):** Sub-sheet `.kicad_sch` and `.include`/`.lib` path resolution MUST validate canonical paths and block unintended directory escapes unless explicitly authorized by the user.
-- **NFR-SEC-03 (Offline-First Zero Telemetry):** Zero analytics, zero background phoning home; any optional update check must be opt-in and transparent.
+### 5.3 Security & Privacy
+- **NFR-SEC-01 (SPICE Deck Injection Hardening):** Reject or neutralize `.control`, `shell`, `sys`, `wrdata`, and arbitrary file-write directives injected via schematic properties or untrusted values.
+- **NFR-SEC-02 (Path Traversal Guard):** Sub-sheet `.kicad_sch` and `.include`/`.lib` resolution MUST canonicalize paths and block directory escapes unless explicitly authorized.
+- **NFR-SEC-03 (Offline-First Zero Telemetry):** Zero analytics, zero background network traffic; any optional update check must be opt-in.
 
-### 4.4 Brand & Accessibility
-- **NFR-UX-01 (Visual Identity):** Stealth Matte Obsidian surfaces (`#070908`, `#0E1210`, `#151B18`), Surgical Emerald primary accent (`#00E676`, `#10B981`), colorblind-safe high-contrast jewel trace palette, tabular numerals (`tabular-nums`) for all readouts, and the **Silicon Monolith** brand icon.
-- **NFR-UX-02 (Accessibility):** Full keyboard navigation, WCAG AA+ text contrast, high-contrast theme preset, and light/paper export mode for datasheets and papers.
+### 5.4 Brand & Accessibility
+- **NFR-UX-01 (Visual Identity):** Stealth Matte Obsidian surfaces (`#070908`, `#0E1210`, `#151B18`), Surgical Emerald primary accent (`#00E676`, `#10B981`), colorblind-safe high-contrast jewel trace palette, tabular numerals (`tabular-nums`) for all numeric readouts, and the **Silicon Monolith** brand icon.
+- **NFR-UX-02 (Accessibility):** Full keyboard navigation, WCAG AA+ contrast, high-contrast preset, and clean light/paper export mode for datasheets and publications.
 
 ---
 
-## 5. Verification & Quality Gates
+## 6. Phased Delivery Roadmap
 
-1. **Automated CI (`macOS`, `Linux`, `Windows`):**
-   - `cargo fmt --all -- --check`
-   - `cargo clippy --workspace --all-targets -- -D warnings`
-   - `cargo test --workspace` (unit, property-based, CST round-trip, security injection, and live `ngspice` integration suites)
-   - Architecture boundary verification ensuring zero UI dependencies in `probio-core`, `probio-kicad`, `probio-sim`, and `probio-app-core`.
-2. **Performance Regression Benchmarks:** Automated criterion benchmarks enforcing `< 2 ms` 1M-point decimation and `< 0.1 ms` spatial hit-testing.
-3. **Real-World Golden Corpus:** Automated end-to-end validation against real KiCad 8/9 multi-sheet schematics and diverse SPICE models (Diode, Zener, BJT, MOSFET L1/BSIM3/BSIM4, JFET, OpAmp, SMPS).
+- **Phase 1 — Foundation (`v0.1–v0.3`):** `probio-core` (`f64` SI parser, streaming `.raw`, `< 2 ms` envelope decimation, FFT/measurements), `probio-kicad` (S-expr CST parser/writer, `(lib_symbols)` geometry, 16-class parameter schema, curated model library, `notify` watcher), `probio-sim` + crash-isolated `probio-sim-worker` (`libngspice` C FFI), `probio-cli` (`doctor`, `check`, `run`, `verify` + `probio.toml`).
+- **Phase 2 — Probium UI & Core Verification (`v0.4–v0.6`):** Tauri v2 **Probium UI** (4-zone layout, 4-step Simulation Dashboard, full-bleed KiCad schematic & Multi-Pane GPU Scope tabs + 1-click Split View, Context Properties Inspector + Pin-Mapper + KiCad write-back), warm-worker Bench Knobs, Virtual Bench probes (cut/jumper/Tian-Middlebrook loop gain), Circuit Linter, parallel Monte Carlo / Tornado / WCA, SOA Stress BOM, and FMEA.
+- **Phase 3 — Flagship Capabilities (`v0.7–v1.0+`):** Post-layout `.kicad_pcb` trace parasitics, MLCC DC-bias & inductor `Isat` physics, E-series Goal-Seek Optimizer, Self-Contained Interactive HTML Review Bundles, Git PR Markdown regression reports, KiCad 9+ live IPC adapter, OpenVAF/OSDI & optional `Xyce` backend, SCPI live bench oscilloscope capture, and Verilator/Rust mixed-signal co-simulation.
+
+---
+
+## 7. Verification & Quality Gates
+
+1. **Automated CI (`macOS`, `Linux`, `Windows`):** `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace --all-targets`.
+2. **Boundary & Invariant Tests:** Automated verification that domain crates have zero UI dependencies, CST write-back preserves unmodified bytes identically, SPICE deck sanitizer blocks all injection vectors, and `f64` decimation never drops 1-sample glitches.
+3. **Performance Benchmarks:** Automated benchmarks enforcing `< 2 ms` 1M-point decimation and `< 0.1 ms` spatial hit-testing.
+4. **Golden KiCad Corpus:** End-to-end verification against real KiCad 8/9 multi-sheet schematics and diverse semiconductor models.

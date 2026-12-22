@@ -38,6 +38,10 @@ apps/probio-desktop/src-tauri/target/
 *.log
 recordings/
 
+# Local AI agent instructions (kept untracked)
+AGENTS.md
+agents.md
+
 # IDE & Editors
 .idea/
 .vscode/
