@@ -43,6 +43,7 @@ Probio/
 - [ADR-0001: Rust Workspace, Hexagonal Core, DOD & MVU Command Bus](docs/adr/0001-rust-workspace-and-hexagonal-mvu.md)
 - [ADR-0002: Tauri v2 & Two-Layer GPU Canvas UI](docs/adr/0002-tauri-v2-two-layer-canvas-ui.md)
 - [ADR-0003: Isolated `libngspice` Worker & Lossless KiCad CST Write-Back](docs/adr/0003-isolated-libngspice-worker-and-kicad-cst.md)
+- [ADR-0004: KiCad PCM Companion Plugin, Ownership Boundary & `probio.toml`](docs/adr/0004-kicad-companion-plugin-and-probio-toml.md)
 - [Contributing Guide](CONTRIBUTING.md)
 - [Changelog](CHANGELOG.md)
 

@@ -1,7 +1,7 @@
 # Probio — Software Requirements Specification (SRS)
 
-- **Document Version:** 0.2.0
-- **Status:** Baseline Architecture, Probium UI Blueprint & Roadmap
+- **Document Version:** 0.3.0
+- **Status:** Baseline Architecture, Probium UI Craft Spec, KiCad Boundary & Roadmap
 - **License:** GNU General Public License v3.0 or later (`GPL-3.0-or-later`)
 - **Maintainer:** Rohit Kalia (`26rohitkalia@gmail.com`)
 
@@ -98,6 +98,20 @@ Probio's desktop interface — **Probium UI** — eliminates cluttered multi-col
 - **Bottom Drawer (Collapsed by Default):**
   - Tabbed utility drawer for `Problems & Linter`, `Measurements & Specs Table` (with `A`/`B` cursor deltas and `▲/▼` baseline diffs), `Solver Console` (with Smart Convergence Rescue), and `Transient Scrubber`.
 
+### 3.2 Dual Workspace Modes (Companion & Standalone)
+- **Companion Mode (KiCad Open Side-by-Side):** Dedicates the center stage to the Multi-Pane GPU Scope and Instruments alongside the 4-Step Dashboard and Context Inspector while KiCad Eeschema stays open next to Probio; saving in KiCad triggers live re-sync and optional auto-rerun.
+- **Standalone Mode (KiCad Closed / Single-Screen / PR Review):** Opens Probio's built-in read-only KiCad `(lib_symbols)` Interactive Probe Canvas in the center tabs (or 1-click Split View `◫`) for full net probing, Virtual Bench elements, and Bench Knob tuning without launching KiCad.
+
+### 3.3 Probium UI Craft & Tactile Micro-UX Standard
+Every detail below runs at 60 FPS with `0%` idle CPU using pure CSS precision, crisp vectors, and two-layer cached canvases:
+- **Anodized 3-Tier Obsidian Surface Ladder:** Void `#070908` → Dock `#0D110F` → Elevated Control `#141A17` with crisp `1px` hairlines (`#1E2723`) and subtle `1px` top-edge rim highlights (`rgba(255,255,255,0.04)`). Surgical Emerald (`#00E676`) is used with restraint strictly for active focus, primary Run CTA, active probes, and PASS indicators.
+- **Typography & Engineering Micro-Formatting:** Clean sans (`SF Pro` / `Inter`) for UI chrome; monospace (`JetBrains Mono` / `SF Mono`) with `font-variant-numeric: tabular-nums` for every numeric readout, axis tick, and delta so digits never jitter horizontally. Always render authentic engineering symbols (`µF`, `kΩ`, `±1%`, `180°`, `Δt`, `1/Δt`, true minus `−3.24 V`) with thin value-unit spacing.
+- **Precision Scrubbable Inputs & Inline Math:** Horizontal drag or scroll-wheel tuning on any numeric field (`1%` default, `⇧` = `10×` coarse, `⌥` = `0.1×` fine vernier, `E` = E24/E96 snap). Inline engineering expressions (`5V / 20mA`, `1/(2*pi*10k*10n)`) evaluate in place, and SPICE pitfalls (`10M` → `10 Meg`) display quiet inline fix pills instead of intrusive modals.
+- **Direct Axis-Gutter Control & Magnetic Cursors:** Drag/scroll directly on Y-axis gutters or X-rulers to scale/pan independently; double-click any axis to auto-fit. Cursors `A`/`B` snap magnetically to peaks, troughs, zero-crossings, and 10%/90% edges (`⌥` glides freely with linear interpolation), and the on-trace Measurement Ruler draws a translucent emerald bracket (`Δt`, `1/Δt`, `ΔV`, `Vrms`) directly over any dragged span.
+- **Non-Blanking Refresh & Hover-to-Isolate:** Re-simulations dim existing traces softly to `55%` with a slim `2px` emerald progress hairline rather than flashing blank. Hovering any legend trace or schematic probe elevates it to `100%` while dimming unrelated traces to `25%` and illuminating the matching schematic net simultaneously.
+- **Ghost-Trace Baseline Diffing & Inline Micro-Feedback:** Pin any run as a subtle dashed ghost baseline with live `▲/▼` metric deltas. Clicking any readout copies to clipboard with a brief inline `✓ Copied` pill (no noisy toast popups); **`Copy Telemetry Card`** copies a dark-mode publication-ready PNG card (waveforms + specs + PASS/FAIL) directly to clipboard.
+- **Intent-Aware `⌘K` Palette, Universal Undo & 5-Second Welcome:** `⌘K` resolves refdes (`R1`), nets (`vout`), values (`10k`), and instruments (`bode`, `soa`) directly into MVU `Command`s; `⌘Z`/`⇧⌘Z` cleanly undoes probes, edits, faults, and tuning; first launch offers 1-click **Open KiCad Project** plus 3 built-in real-world demo circuits simulating in `< 100 ms`.
+
 ---
 
 ## 4. Functional Requirements
@@ -112,6 +126,8 @@ Probio's desktop interface — **Probium UI** — eliminates cluttered multi-col
   - *Tier 2 (Optional KiCad 9+ Live IPC):* Adapter behind `KicadIpcPort` supporting KiCad 9's official Protobuf IPC socket for live cross-probing and selection sync when KiCad is open.
 - **FR-KICAD-06 (Post-Layout `.kicad_pcb` Parasitic Extraction):** Parse `.kicad_pcb` board stackups, copper tracks, and vias to compute trace resistance, inductance, via parasitics, and characteristic impedance (`Z0`), injectable into simulation decks via a single Dashboard toggle.
 - **FR-KICAD-07 (Netlist & Topology Reconciliation):** Support `kicad-cli sch export netlist --format spice`, normalize power nets (`GND`, `AGND`, `DGND`, `0`), and reconcile schematic symbols/nets against SPICE nodes and solver vectors.
+- **FR-KICAD-08 (Ultra-Thin KiCad PCM Companion Extension — `probio-kicad-plugin`):** Provide a lightweight (`< 250 LOC`) KiCad Plugin and Content Manager extension with zero simulation/parsing logic that adds a 1-click **"Simulate in Probio"** launcher, bridges local IPC selection/probe/tune events (`KiCad 9+ IPC` ↔ `probio.sock`), and renders **Pcbnew SOA/Thermal Stress Highlighting** directly onto KiCad PCB footprints from Probio simulation results.
+- **FR-KICAD-09 (Clean Ownership Separation via `probio.toml`):** Persist all simulation-only configuration (analyses, stimulus sources, probes, Virtual Bench elements, spec bounds, pinned baselines, Lab Notes) in a Git-friendly `probio.toml` alongside `.kicad_pro`, keeping `.kicad_sch` clean of transient simulation/UI state.
 
 ### 4.2 Component Parameter Enforcement, Models & Real-World Physics (`FR-PARAM`)
 - **FR-PARAM-01 (Declarative Per-Class Schema):** Enforce readiness across all 16+ device classes (`R`, `C`, `L`, `D`, `Zener`, `LED`, `BJT`, `MOSFET`, `JFET`, `OpAmp`, `Comparator`, `Regulator`, `Switch`, `Transformer`, `Source`, `Subcircuit`, `DNP/Mechanical`) with `REQUIRED_BEFORE_RUN`, `REQUIRED_FOR_MC_SOA`, and `OPTIONAL_PARASITIC` severities.
