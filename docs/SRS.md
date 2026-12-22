@@ -1,6 +1,6 @@
 # Probio — Software Requirements Specification (SRS)
 
-- **Document Version:** 0.7.0
+- **Document Version:** 0.8.0
 - **Status:** Baseline Architecture, Probium 5-Plane UI & Interaction Choreography Spec, KiCad Boundary & Roadmap
 - **License:** GNU General Public License v3.0 or later (`GPL-3.0-or-later`)
 - **Maintainer:** Rohit Kalia (`26rohitkalia@gmail.com`)
@@ -150,6 +150,17 @@ Every interactive surface obeys one deterministic choreography contract:
   - *Bench Knobs & Inputs:* `ew-resize` scrub affordance on numeric labels; Bench Knob sliders display a subtle notch + gentle magnetic detent at the original KiCad nominal value (double-click resets to nominal).
   - *Headers, Clicks, Focus & Tooltips:* Whole-row clickable collapsible card headers; instant `< 60 ms` hover luminance step + tactile press settle; crisp `1.5px` emerald focus ring strictly on keyboard `:focus-visible` (never after mouse clicks); `450 ms` initial tooltip delay with `0 ms` warm-cascade switching across adjacent toolbar buttons (`Title · hint · [Shortcut]`).
   - *Zero Modal Spam & Zero Layout Shift (`CLS = 0`):* Never ask `"Are you sure?"` for reversible actions (universal `⌘Z` Undo covers probes, faults, and edits); reserve confirmation gates strictly for external disk writes (**KiCad Diff Preview**); reserve fixed geometry for all tabular numbers, status pills, and hover action icons so nothing ever jitters or reflows during interaction.
+
+### 3.6 Optical, Input & Micro-Interaction Polish Invariants
+- **Spring-Loaded Hold Keys:** Tapping `V`/`I`/`D`/`B`/`M` toggles the mode persistently; holding (`> 200 ms`), acting once, and releasing snaps straight back to `Select` (or hides the peeked DC Bias Map / Measure Ruler) with zero mode-switching fatigue.
+- **Native Trackpad vs. Mouse-Wheel Intelligence:** Automatically distinguishes laptop two-finger pan + pinch-to-zoom from discrete external mouse-wheel zoom-under-cursor without manual configuration.
+- **Aiming-Triangle Hover Corridor (`150 ms`):** Diagonal pointer travel from a parent context-menu item into its submenu — or from a hovered component into its floating Card's inline action pill — uses a geometric safe-triangle grace corridor so overlays never collapse mid-diagonal.
+- **Device-Pixel-Snapped Crisp Hairlines:** Snap every canvas grid dot, axis spine, cursor rail, and `1px` seam to physical pixel coordinates (`round(x * dpr) + 0.5`) for razor-sharp rendering on both `1×` 1080p and `2×`/`3×` HiDPI displays.
+- **Zoom-Adaptive Schematic LOD:** `< 35%` hides tiny pin/value noise to read as a crisp block diagram (preserving major net labels, probe badges, and SOA halos); `35%–140%` displays refdes, values, and probes; `> 140%` reveals pin numbers, SPICE node names, and fine branch currents.
+- **Sub-Millisecond Label Collision Solver (`< 0.2 ms`):** Greedy quadrant nudger separates clustered `.op` stamps and probe badges around dense IC pins with clean `1px` leader ticks so two labels never overlap.
+- **Partial Waveform Retention on Cancel:** Simulations exceeding `300 ms` show live simulated progress (`t = 1.82 ms / 5.00 ms`) + `< 10 ms` worker kill (`Stop ⎋`) and allow plotting partial captured data instead of discarding progress.
+- **Smart Context Paste (`⌘V`):** Pasting raw `.model`/`.subckt` text with a component selected opens the Pin-Mapper pre-loaded with that model; pasting comma-separated values (`10k, 22k, 47k`) into a sweep field creates clean removable value chips.
+- **Unified Native Titlebar & Multi-Monitor Safety:** Merge the `38px` Probium top bar directly with native macOS traffic lights / Windows caption controls (zero wasted double titlebar); clamp restored window bounds onto currently connected displays so unplugging an external monitor never strands Probio off-screen, and throttle background watchers cleanly when unfocused.
 
 ---
 
