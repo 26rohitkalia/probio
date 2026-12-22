@@ -12,12 +12,12 @@ CPU-only immediate-mode toolkits force single-threaded software repaints over Re
 ## Decision
 
 1. **Pure-Cargo Tauri v2 Native OS WebView (Zero Node / Zero Bundler):** Use Tauri v2 (`WKWebView` on macOS, `WebView2` on Windows, `WebKitGTK` on Linux) built strictly via `cargo` (`cargo-tauri`), serving zero-build native ES modules + `tokens.css` + GPU Canvas2D directly from `apps/probio-desktop/ui/`. Zero `node_modules`, zero npm supply-chain overhead, zero OS widget style clashes.
-2. **Probium UI (4-Zone Docked Workbench):**
-   - **Top Bar (`38px`):** Project/sheet breadcrumb, probe tools, 1-click Split View (`◫`), `⌘K` palette, and Run.
-   - **Left Dock:** 4-Step Simulation Dashboard (`1. Verification` → `2. Preparation` → `3. Analysis Setup` → `4. Results`).
-   - **Center Stage:** Full-bleed Document Tabs (KiCad sheets, `Waveforms`, `Instruments`, `Lab Notebook`) with 1-click side-by-side Split View.
-   - **Right Dock:** Context-sensitive Properties Inspector (component properties, Bench Knobs, SPICE model + visual Pin-Mapper, `Sync to .kicad_sch`, probe/trace settings).
-   - **Bottom Drawer (Collapsed by Default):** `Problems & Linter`, `Measurements & Specs`, `Solver Console`, and `Transient Scrubber`.
+2. **Probium UI (4-Zone Docked Workbench & 5-Plane Altitude System):**
+   - **Top Bar (`38px`, Unified Native Titlebar):** Project/sheet breadcrumb (`⎇ branch`), Probe strip (`V | I | D | P | Virtual Bench ▾`), 1-click Split View (`◫`), `⌘K`, and **single primary emerald `[ ▶ Run | ▾ ]` beacon** (including `Batch | ⚡ Live Bench` mode switch).
+   - **Left Dock:** 4-Step Simulation Dashboard (`1. Verification` → `2. Preparation` → `3. Analysis Setup` → `4. Results`, where `⌘⇧S` Design Snapshots are starred Runs).
+   - **Center Stage:** Full-bleed Document Tabs (`root.kicad_sch`, `Waveforms`) + grouped **`Instruments ▾` launcher** (`Loop & Freq`, `Device & Stress`, `Statistical`, `Digital & Lab`), 1-click Split View, and synced multi-monitor tab pop-outs.
+   - **Right Dock:** Context-sensitive Properties Inspector (component properties, Bench Knobs, SPICE model + visual Pin-Mapper, auto-hiding `Sync to .kicad_sch` footer).
+   - **Merged Bottom Drawer & Status Rail (`22px` Collapsed):** Single unified `22px` bar housing drawer tabs (`Problems`, `Specs & Meas`, `Console`, `Scrubber`), priority status slot, `[Zoom 100%]`, and worker pool state.
 3. **Two-Layer Cached GPU Canvases:** Both the Schematic Canvas and Multi-Pane Oscilloscope separate rendering into:
    - **Static Layer:** Renders wires, embedded KiCad `(lib_symbols)` geometry, or decimated waveform traces into a cached offscreen backing buffer, invalidated only on zoom/pan/data epoch change.
    - **Dynamic Overlay Layer:** Renders hover highlights, clean colored circular probe badges, single-focus active component readout card, cursors, and playhead in `< 0.5 ms/frame`.
