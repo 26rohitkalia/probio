@@ -12,6 +12,7 @@ description = "Headless MVU application state, typed Command/Effect bus, Undo st
 probio-core = { path = "../probio-core" }
 probio-kicad = { path = "../probio-kicad" }
 probio-sim = { path = "../probio-sim" }
+serde = { workspace = true }
 
 [lints]
 workspace = true
