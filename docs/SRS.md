@@ -1,7 +1,7 @@
 # Probio — Software Requirements Specification (SRS)
 
-- **Document Version:** 0.3.0
-- **Status:** Baseline Architecture, Probium UI Craft Spec, KiCad Boundary & Roadmap
+- **Document Version:** 0.4.0
+- **Status:** Baseline Architecture, Probium 5-Plane UI System, KiCad Boundary & Roadmap
 - **License:** GNU General Public License v3.0 or later (`GPL-3.0-or-later`)
 - **Maintainer:** Rohit Kalia (`26rohitkalia@gmail.com`)
 
@@ -102,15 +102,30 @@ Probio's desktop interface — **Probium UI** — eliminates cluttered multi-col
 - **Companion Mode (KiCad Open Side-by-Side):** Dedicates the center stage to the Multi-Pane GPU Scope and Instruments alongside the 4-Step Dashboard and Context Inspector while KiCad Eeschema stays open next to Probio; saving in KiCad triggers live re-sync and optional auto-rerun.
 - **Standalone Mode (KiCad Closed / Single-Screen / PR Review):** Opens Probio's built-in read-only KiCad `(lib_symbols)` Interactive Probe Canvas in the center tabs (or 1-click Split View `◫`) for full net probing, Virtual Bench elements, and Bench Knob tuning without launching KiCad.
 
-### 3.3 Probium UI Craft & Tactile Micro-UX Standard
+### 3.3 Probium 5-Plane Visual Altitude System (Planes → Subplanes → Sub-Subplanes)
+Every pixel in **Probium UI** lives on a strict, unified 5-plane spatial stack governed by a single Design Tokens source of truth (`tokens.css`: zero magic hex codes, strict `4px` spacing scale, unified radii `4px`/`6px`/`8px`, unified `z-index` layers):
+- **Plane 0 — Void Canvas (`#070908`):** The infinite stage (Schematic, Multi-Pane Scope, Instruments).
+  - *Subplane 0A (Reference Frame):* Subtle dot grid (`#141A17`), hairline zero-axes, interactive axis gutters.
+  - *Subplane 0B (Cached Data Layer):* Embedded KiCad `(lib_symbols)` vectors, anti-aliased `f64` traces, dashed ghost baselines.
+  - *Subplane 0C (Dynamic `< 0.5 ms` Overlay):* Circular probe badges (`V`/`I`/`ΔV`/`W`), magnetic cursor rails, translucent on-trace Measurement Ruler, Virtual Bench cut/Tian markers.
+- **Plane 1 — Primary Docks (`#0D110F`):** Left 4-Step Dashboard, Right Context Inspector, Bottom Utility Drawer, separated from Plane 0 by a single `1px` structural seam (`#1B2420`) with a `4px` invisible resize sash that illuminates subtle emerald only on hover/drag.
+  - *Subplane 1A (Collapsible Section Cards `#111714`):* Dashboard steps and Inspector groups. Collapsed headers MUST display live summary badges (`▸ 1. Verification [2 REQ]`, `▸ 3. Analysis [TRAN 5 ms · AC]`) so collapsing never hides critical state.
+  - *Subplane 1B (Field & Item Rows `#151C19`):* Unified label + scrubbable value + inline status pill (`Assumed`, `Unsynced ●`, `10M?`).
+  - *Subplane 1C (Micro-Controls `#1B231F`):* Segmented pills (`Lin | Log`), DAW-style Solo/Mute (`S` / `M`), E-series snaps (`E24`/`E96`), pin toggles — uniform `22px` height, `4px` radius, `1px` top-edge rim highlight (`rgba(255,255,255,0.04)`).
+- **Plane 2 — Floating Canvas HUDs (`#121815` @ 92% + `1px` rim):** Bounded, non-obstructive overlays — Single-Focus Active Component Card (V/I/W + mini sparkline), optional Compact PiP Scope (full-schematic mode), Zoom/Fit mini-pill (`100% · Fit`), and Pin-Any-Metric Watch Strip (`24px` top subplane with tabular digits + `40px` sparklines).
+- **Plane 3 — Transient Popovers & Radial Wheels (`#161D1A`):** `Q` Radial Probe Wheel, inline Model Picker, inline formula preview, object-aware context menu. Dismisses cleanly on `Esc` or click-outside.
+- **Plane 4 — High-Focus Gates (`#18201C` + subtle scrim):** Reserved strictly for `⌘K` Command Palette, **KiCad Diff Preview before `Sync to KiCad`**, and Blocking Pre-Flight Parameter Resolution.
+
+### 3.4 Universal Cross-Plane Interaction Grammar & Tactile Craft
 Every detail below runs at 60 FPS with `0%` idle CPU using pure CSS precision, crisp vectors, and two-layer cached canvases:
-- **Anodized 3-Tier Obsidian Surface Ladder:** Void `#070908` → Dock `#0D110F` → Elevated Control `#141A17` with crisp `1px` hairlines (`#1E2723`) and subtle `1px` top-edge rim highlights (`rgba(255,255,255,0.04)`). Surgical Emerald (`#00E676`) is used with restraint strictly for active focus, primary Run CTA, active probes, and PASS indicators.
-- **Typography & Engineering Micro-Formatting:** Clean sans (`SF Pro` / `Inter`) for UI chrome; monospace (`JetBrains Mono` / `SF Mono`) with `font-variant-numeric: tabular-nums` for every numeric readout, axis tick, and delta so digits never jitter horizontally. Always render authentic engineering symbols (`µF`, `kΩ`, `±1%`, `180°`, `Δt`, `1/Δt`, true minus `−3.24 V`) with thin value-unit spacing.
-- **Precision Scrubbable Inputs & Inline Math:** Horizontal drag or scroll-wheel tuning on any numeric field (`1%` default, `⇧` = `10×` coarse, `⌥` = `0.1×` fine vernier, `E` = E24/E96 snap). Inline engineering expressions (`5V / 20mA`, `1/(2*pi*10k*10n)`) evaluate in place, and SPICE pitfalls (`10M` → `10 Meg`) display quiet inline fix pills instead of intrusive modals.
-- **Direct Axis-Gutter Control & Magnetic Cursors:** Drag/scroll directly on Y-axis gutters or X-rulers to scale/pan independently; double-click any axis to auto-fit. Cursors `A`/`B` snap magnetically to peaks, troughs, zero-crossings, and 10%/90% edges (`⌥` glides freely with linear interpolation), and the on-trace Measurement Ruler draws a translucent emerald bracket (`Δt`, `1/Δt`, `ΔV`, `Vrms`) directly over any dragged span.
-- **Non-Blanking Refresh & Hover-to-Isolate:** Re-simulations dim existing traces softly to `55%` with a slim `2px` emerald progress hairline rather than flashing blank. Hovering any legend trace or schematic probe elevates it to `100%` while dimming unrelated traces to `25%` and illuminating the matching schematic net simultaneously.
-- **Ghost-Trace Baseline Diffing & Inline Micro-Feedback:** Pin any run as a subtle dashed ghost baseline with live `▲/▼` metric deltas. Clicking any readout copies to clipboard with a brief inline `✓ Copied` pill (no noisy toast popups); **`Copy Telemetry Card`** copies a dark-mode publication-ready PNG card (waveforms + specs + PASS/FAIL) directly to clipboard.
-- **Intent-Aware `⌘K` Palette, Universal Undo & 5-Second Welcome:** `⌘K` resolves refdes (`R1`), nets (`vout`), values (`10k`), and instruments (`bode`, `soa`) directly into MVU `Command`s; `⌘Z`/`⇧⌘Z` cleanly undoes probes, edits, faults, and tuning; first launch offers 1-click **Open KiCad Project** plus 3 built-in real-world demo circuits simulating in `< 100 ms`.
+- **Universal Cross-Plane Hover Link:** Hovering any component or net anywhere (Verification warning, Probe list, SOA Stress BOM row, Waveform legend, Schematic, Lab Notebook `{{metric}}` token, or KiCad) highlights it across every other visible plane simultaneously.
+- **Universal Double-Click = Fit / Reset / Focus:** Double-click canvas → Fit view; double-click X/Y axis gutter → Auto-fit that axis; double-click dock sash → Reset default proportion; double-click Bench Knob → Reset to KiCad nominal; double-click Warning/SOA row → Pan & spotlight component.
+- **Universal Modifier & Escape Discipline:** `Space + Drag` pans any canvas; `⌥` activates precision/free-glide everywhere (`0.1×` vernier on scrubbable inputs, free cursor glide, differential probe second click); `⇧` activates coarse/multi-select/axis-lock (`10×` step, multi-select, orthogonal pan); `Esc` peels back strictly one plane at a time (Popover → Radial Menu → Active Probe Tool → Selection → Clear Isolation).
+- **Typography & Engineering Micro-Formatting:** Clean sans (`SF Pro` / `Inter`) for UI chrome; monospace (`JetBrains Mono` / `SF Mono`) with `font-variant-numeric: tabular-nums` for every numeric readout, axis tick, and delta. Render authentic engineering symbols (`µF`, `kΩ`, `±1%`, `180°`, `Δt`, `1/Δt`, true minus `−3.24 V`) with thin value-unit spacing; reserve Surgical Emerald (`#00E676`) strictly for active focus, Run CTA, active probes, and PASS indicators.
+- **Precision Scrubbable Inputs & Inline Math:** Drag/scroll numeric fields (`1%` default, `⇧` `10×`, `⌥` `0.1×`, `E` E24/E96 snap), evaluate inline engineering math (`5V / 20mA`), and display quiet inline `10M → 10 Meg` fix pills.
+- **Multi-Pane Scope Choreography & DAW Controls:** Auto-split `V`, `I`, and `W` onto synchronized stacked sub-panes; drag any trace chip to a pane's right edge to attach a color-coded **Secondary Right Y-Axis**; per-trace/probe **Solo (`S`) & Mute (`M`)** buttons; axis-gutter zoom/pan; magnetic `A`/`B` cursors + translucent on-trace Measurement Ruler; non-blanking `55%` dim refresh with `2px` emerald progress hairline.
+- **Quiet Unsynced-to-KiCad Discipline & Design Snapshots:** Locally tuned values display a subtle amber dot (`4.7 kΩ ●`) with a calm `[Review Diff & Sync]` footer pill showing exact `.kicad_sch` line diffs before writing. **`⌘⇧S` Design Snapshots** save lightweight experimental checkpoints in `.probio/` with hover ghost-trace previews in Step 4 (`Results`).
+- **Interactive Breadcrumbs, Drag-and-Drop, Inline Feedback & Status Rail:** Clickable top-bar hierarchical sheet breadcrumbs with per-sheet health dots; actionable empty-state callouts (`No AC data yet · [Enable & Run AC ↵]`); drag-and-drop `.kicad_pro`/`.kicad_sch`, vendor `.lib`/`.mod` (auto-opens Pin-Mapper), and bench `.csv`/`.wav`; click-to-copy inline `✓ Copied` micro-pills + **`Copy Telemetry Card`** dark PNG clipboard export; `22px` bottom context status rail (live worker pool status, live cursor gesture hint, pre-run size estimate, Companion/Standalone & Reduced Motion toggles); 5-second welcome state with 3 built-in real-world demos.
 
 ---
 
