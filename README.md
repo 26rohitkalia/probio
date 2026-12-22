@@ -1,4 +1,10 @@
-# Probio
+<p align="left">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/probio-wordmark-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/brand/probio-wordmark-light.svg">
+    <img alt="probio" src="assets/brand/probio-wordmark-dark.svg" height="64">
+  </picture>
+</p>
 
 Probio is an open-source SPICE simulation and circuit verification workbench for KiCad, written in Rust.
 

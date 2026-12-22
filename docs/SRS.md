@@ -306,7 +306,7 @@ Every surface, spacing, color, opacity, and duration in Probium UI MUST referenc
 - **NFR-SEC-03 (Offline-First Zero Telemetry):** Zero analytics, zero background network traffic; any optional update check must be opt-in.
 
 ### 5.4 Visual Identity & Ergonomics
-- **NFR-UX-01 (Visual Identity):** Canonical Stealth Matte Obsidian palette (`#070908`, `#0D110F`, `#111714`, `#151C19`, `#1B231F`), Surgical Emerald primary accent (`#00E676`), strict 4-color semantic grammar, `tabular-nums` for all numeric readouts, and the **Silicon Monolith** brand icon.
+- **NFR-UX-01 (Visual Identity):** Canonical Stealth Matte Obsidian palette (`#070908`, `#0D110F`, `#111714`, `#151C19`, `#1B231F`), Surgical Emerald primary accent (`#00E676` / `#2CF296`), warm ivory ink (`#F7F4EC`), strict 4-color UI semantic grammar, `tabular-nums` for all numeric readouts, and the **Manta Glider** brand mark (`assets/brand/probio-mark.svg`).
 - **NFR-UX-02 (Keyboard & Export Polish):** Full keyboard navigation (`F6`, `⌘K`, `⌘F`, `⌘1–⌘4`, canonical `Esc` peel stack), High-Contrast theme preset in `⌘,`, and clean `Obsidian Dark` vs. `Crisp Paper White` vector exports.
 
 ---

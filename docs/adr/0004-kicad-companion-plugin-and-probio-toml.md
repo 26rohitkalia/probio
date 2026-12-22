@@ -22,7 +22,7 @@ Tight KiCad integration requires avoiding two opposite failure modes:
 3. **Ultra-Thin KiCad PCM Companion Extension (`probio-kicad-plugin`, `< 250 LOC`):**
    - Distributed via KiCad's Plugin and Content Manager (PCM) with **zero simulation, parsing, or heavy UI code**, communicating over a **per-project authenticated local IPC endpoint** (`0600` Unix socket / Windows named pipe with explicit current-user-SID SDDL + random session token exchanged via `0600` file, never CLI `argv`).
    - Uses explicit KiCad IPC capability negotiation (KiCad 9's official IPC API targets Pcbnew first while Eeschema lacks general Python ActionPlugins and stages IPC later — Eeschema hooks activate automatically when supported, with seamless Tier-1 file-watch fallback):
-     1. 1-click emerald Silicon Monolith **"Simulate in Probio"** launcher (opens or focuses Probio on the active `.kicad_pro`).
+     1. 1-click emerald **Manta Glider** **"Simulate in Probio"** launcher (`assets/brand/probio-kicad-toolbar-24.png`, opens or focuses Probio on the active `.kicad_pro`).
      2. Live IPC handshake for selection, probe/tune triggers, unsaved-buffer warnings, and ERC/SOA cross-highlighting where exposed.
      3. **Pcbnew SOA/Thermal Highlight Bridge:** Pulls per-component power dissipation, `Tj_peak`, and SOA stress percentages from Probio to highlight thermally stressed footprints directly on the user's KiCad PCB layout (marking highlights `Stale` once schematic edits invalidate the run).
 4. **Dual Probium UI Workspace Modes:**
