@@ -1,7 +1,7 @@
 # Probio — Software Requirements Specification (SRS)
 
-- **Document Version:** 1.3.0-baseline
-- **Status:** Baseline Architecture, Unified Probium Cohesion Architecture & KiCad Boundary Spec
+- **Document Version:** 1.4.0-baseline
+- **Status:** Baseline Architecture, Unified Probium 10-Law Cohesion System & KiCad Boundary Spec
 - **License:** GNU General Public License v3.0 or later (`GPL-3.0-or-later`)
 - **Maintainer:** Rohit Kalia (`26rohitkalia@gmail.com`)
 
@@ -250,13 +250,18 @@ Every interactive surface obeys one deterministic choreography contract:
 - **Multi-Marker X-Ruler Pins (`M1`, `M2`, `M3`):** Clicking the X-ruler drops named event pins (`Turn-On`, `Peak`, `Settled`) with live `Δt` bridges drawn cleanly between adjacent markers along the ruler.
 - **Reactive Trace Change Cue & Git Branch Pill:** Scrubbing a Bench Knob applies a crisp 1-frame highlight cue to traces shifting `> 0.5%` (omitted in Reduced Motion); when the KiCad folder is a Git repo, a quiet `18px` branch badge (`⎇ main`) sits beside the top project breadcrumb.
 
-### 3.11 Probium Cohesion Architecture (The 5 Unifying Laws)
-Every interaction across §§3.1–3.10 is governed by five shared primitives and laws so the entire workbench feels milled from one design system:
+### 3.11 Probium Cohesion Architecture (The 10 Unifying Laws)
+Every interaction across §§3.1–3.10 is governed by ten shared primitives and laws so the entire workbench feels milled from one design system:
 1. **Universal `SignalChip` Primitive:** Probe badges, Scope legend items, Dashboard rows, Watch Strip tiles, SOA BOM rows, Spec rows, Run Diff entries, and Lab Notebook `{{metric}}` pills are all instances of one `SignalChip` primitive with identical physics everywhere: left `6px` color dot (click recolors across all planes), middle identity (hover isolates/highlights across all planes, click selects in Inspector), right `tabular-nums` value (click copies with inline `✓ Copied`, `⌥+Scroll` steps E24 on component chips), and whole-chip dragging onto any valid target.
 2. **Unified `CoordinateSpine` (`Subplane 0A`):** Playhead, `A`/`B` cursors, `M1..M3` event markers, auto-bookmarks (`[Startup]`, `[SOA Peak]`), the `14px` DAW Overview Navigator, SOA red ticks, and Before/After **Wipe Curtain (`W`)** share one coordinate spine and one MVU focus command (`FocusTimestamp + SnapCursorA + SpotlightComponent`). The Wipe Curtain (`W`) operates uniformly across Transient Waveforms, Bode, FFT, and the Schematic Thermal/Bias Map (baseline on left, new run on right).
 3. **"Rule of One" Morphing Focus Card (`Plane 2`):** At most **one** floating `Plane 2` card exists on the canvas at any instant. Hover (`120 ms`) opens the compact read-only Focus Card; clicking the component locks that *exact* card and unfurls its `22px` bottom action strip (`[V] [I] [W] [Knob] [Fault]`) in place; clicking `[Knob]` expands the inline logarithmic slider inside that same card; `Esc` peels back one stage at a time (`Knob → Locked Card → Dismissed`).
 4. **Strict 4-Color Semantic Grammar:** Across all 5 planes with zero exceptions: **Surgical Emerald (`#00E676`)** = Live / Active Focus / PASS / Synced; **Warm Amber (`#F59E0B`)** = Diverged from KiCad / Experimental / Assumed / Caution (`SOA 80–99%`); **Crisp Crimson (`#EF4444`)** = Hard Fault / Blocking / FAIL / `SOA ≥ 100%`; **Dashed Ghost Slate (`45%`)** = Pinned Reference Baseline / KiCad Nominal.
 5. **Left → Center → Right → Bottom Gravity Flow:** Left (`Dashboard`) controls intent & setup and focuses Center + Right; Center (`Canvas`) drives visual exploration and updates Right + Bottom; Right (`Inspector`) tunes values/models and updates Center immediately (non-blanking `55%` dim) plus PASS/FAIL in Left & Bottom; Bottom (`Drawer`) holds verification tables/console and jumps Center + Right directly to any failing spec, peak SOA timestamp, or convergence node.
+6. **Unified Motion Rhythm ("Damped Instrument Physics"):** Every UI transition across all 5 planes shares strictly three quantized durations (snapping to `0 ms` in Reduced Motion): `50 ms` Snap (hover lift, press settle, border focus, Layer-1 net glow, crosshair), `110 ms` Glide (`cubic-bezier(0.2, 0, 0, 1)` — segmented pill slide, Focus Card `[Knob]` unfurl, collapse chevron, sash emerald glow), and `180 ms` Camera (schematic pan-to-spotlight). Zero bouncy/springy easing anywhere.
+7. **Universal `EngineeringInput` Primitive:** Every editable value box (Schematic inline editor, Inspector Value/Tol/Rating, Transient Stop/Step, Stimulus Amp/Freq, Spec Min/Max, Cursor timestamp handle, Sweep values) is one shared primitive natively supporting SI suffixes (`4.7u`, `2.2Meg`), inline math (`5V/20mA`), horizontal label drag-scrub (`1%` / `⇧ 10×` / `⌥ 0.1×`), `↑`/`↓` stepping, `E` E24/E96 snap, quiet `10M → 10 Meg` pitfall pills, `Esc` revert, and amber `●` unsynced dots.
+8. **Architectural Seam Alignment (`4px` Optical Grid):** Top unified titlebar = `38px`; Left Dock header, Center Document Tab strip, and Right Inspector sticky header share an identical `32px` height so a single unbroken `1px` hairline seam spans the entire window without stair-steps; Top Watch Strip and Bottom Status Rail match at `22px`; all list/table rows share a uniform `26px` (`Compact`) or `30px` (`Cozy`) cadence.
+9. **Seamless Mode Continuity:** Switching Companion ↔ Standalone, Workspace Presets `1`–`4`, or `⌘\` Zen Mode preserves selection, probes, cursors, Bench Knobs, and center viewport anchor (resizing or splitting keeps canvas center points pinned).
+10. **Universal `⌥`-Hover Formula X-Ray:** Holding `⌥` while hovering any derived or assumed metric (`[Assumed]`, `SOA 94%`, `PM 62.4°`, `Spec Margin 68%`, `THD 0.04%`, `{{Vpp(/vout)}}`) peeks a crisp 1-line monospace X-Ray pill showing the exact formula, inputs, and timestamp behind the number.
 
 ---
 
