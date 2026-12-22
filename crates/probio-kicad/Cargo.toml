@@ -10,6 +10,9 @@ description = "Lossless KiCad CST S-expression parser/writer, (lib_symbols) geom
 
 [dependencies]
 probio-core = { path = "../probio-core" }
+serde = { workspace = true }
+thiserror = { workspace = true }
+toml = { workspace = true }
 
 [lints]
 workspace = true

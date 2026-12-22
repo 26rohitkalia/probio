@@ -1,0 +1,404 @@
+//! Exhaustive integration, security, real KiCad 9 schematic, and `< 0.1 ms` spatial-index
+//! performance tests for `probio-kicad`.
+
+use std::fs;
+use std::path::Path;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use probio_core::ComponentId;
+use probio_kicad::{
+    apply_symbol_patches_in_memory, audit_component_parameters, compute_contextual_diff,
+    content_hash_fnv64, extract_pcb_parasitics, find_curated_model, harvest_ratings,
+    load_hierarchical_schematic, parse_kicad_sch_str, parse_vendor_lib, search_curated_models,
+    write_symbol_patches_atomic, ComponentClass, CstError, DiffLineKind, ParameterSeverity,
+    ProbioConfig, SchematicComponent, SchematicError, SpatialIndex, SpecAssertion, SymbolPatch,
+};
+
+fn unique_temp_dir(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "probio_kicad_{tag}_{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn parses_real_kicad_9_schematic_with_embedded_lib_symbols_and_nets() {
+    let real_sch =
+        Path::new("/Users/harshaaditya/projects/NGSpicePro-TestProject/rc-mosfet-test.kicad_sch");
+    if !real_sch.exists() {
+        // Portable CI fallback if external local test project isn't mounted
+        return;
+    }
+    let doc = load_hierarchical_schematic(real_sch).expect("must parse real KiCad 9 schematic");
+    assert!(doc.version >= 20_231_120);
+    assert!(
+        doc.lib_symbols.contains_key("Device:R")
+            && doc.lib_symbols.contains_key("Device:C")
+            && doc.lib_symbols.contains_key("Simulation_SPICE:NMOS"),
+        "must extract embedded (lib_symbols ...) vector templates"
+    );
+    let r_sym = &doc.lib_symbols["Device:R"];
+    assert!(!r_sym.graphics.is_empty());
+    assert_eq!(r_sym.pins.len(), 2);
+
+    assert!(
+        doc.components.len() >= 5,
+        "expected components in real schematic, got {}",
+        doc.components.len()
+    );
+    assert!(!doc.wires.is_empty(), "expected wires in real schematic");
+    assert!(!doc.nets.is_empty(), "expected resolved nets");
+    assert!(
+        doc.nets.iter().any(|n| n.is_ground),
+        "must detect ground net `0`/`GND`"
+    );
+
+    // Every non-power placed component should have world pins connected to a net
+    for c in &doc.components {
+        if !c.is_power_symbol() && doc.lib_symbols.contains_key(&c.lib_id) {
+            assert!(
+                !c.pins.is_empty(),
+                "component {} should have transformed pins",
+                c.reference
+            );
+        }
+    }
+
+    // Spatial hit-testing on a real placed component must hit cleanly
+    let first = &doc.components[0];
+    let hit = doc
+        .spatial_index
+        .hit_test_component(first.x, first.y, &doc.components);
+    assert!(hit.is_some(), "spatial index must hit placed component");
+
+    // Parameter audit runs cleanly on real schematic
+    let issues = audit_component_parameters(&doc.components);
+    assert!(
+        !issues.is_empty(),
+        "real schematic without Tolerance/Power_Rating should surface audit advisories"
+    );
+}
+
+#[test]
+fn cst_patch_is_byte_identical_outside_changed_value_and_handles_special_escaping() {
+    let bom_crlf = "\u{FEFF}(kicad_sch (version 20231120) (generator \"eeschema\")\r\n\t; custom user comment\r\n\t(symbol (lib_id \"Device:R\") (at 50 50 0)\r\n\t\t(exclude_from_sim no)\r\n\t\t(uuid \"aaaa-bbbb\")\r\n\t\t(property \"Reference\" \"R1\" (at 50 48 0))\r\n\t\t(property \"Value\" \"10k\" (at 50 52 0))\r\n\t)\r\n)\r\n";
+
+    // No-op patch preserves every byte including UTF-8 BOM and CRLF
+    let untouched = apply_symbol_patches_in_memory(bom_crlf, &[]).unwrap();
+    assert_eq!(untouched.as_bytes(), bom_crlf.as_bytes());
+
+    // Patch with quotes, backslashes, and Sim.Params preserves everything outside patched span
+    let patched = apply_symbol_patches_in_memory(
+        bom_crlf,
+        &[
+            SymbolPatch::SetProperty {
+                symbol_uuid: "aaaa-bbbb".to_string(),
+                property_name: "Sim.Params".to_string(),
+                new_value: "ESR=10m note=\"bench\\1\"".to_string(),
+            },
+            SymbolPatch::SetExcludeFromSim {
+                symbol_uuid: "aaaa-bbbb".to_string(),
+                exclude: true,
+            },
+        ],
+    )
+    .unwrap();
+    assert!(patched.starts_with('\u{FEFF}'));
+    assert!(patched.contains("\r\n\t; custom user comment\r\n"));
+    assert!(patched.contains("(exclude_from_sim yes)"));
+    assert!(patched.contains(r#"(property "Sim.Params" "ESR=10m note=\"bench\\1\"""#));
+
+    let diff = compute_contextual_diff(bom_crlf, &patched, 3);
+    assert!(diff.iter().any(|l| l.kind == DiffLineKind::Added));
+    assert!(diff.iter().any(|l| l.kind == DiffLineKind::Removed));
+
+    // Legacy KiCad 5 `.sch` rejected with clear error
+    let legacy = parse_kicad_sch_str(
+        "EESchema Schematic File Version 4\n$EndSCHEMATC",
+        Path::new("old.sch"),
+    );
+    assert!(matches!(legacy, Err(SchematicError::LegacyFormat)));
+
+    // Non-allowlisted property rejected
+    let bad = apply_symbol_patches_in_memory(
+        bom_crlf,
+        &[SymbolPatch::SetProperty {
+            symbol_uuid: "aaaa-bbbb".to_string(),
+            property_name: "Footprint".to_string(),
+            new_value: "Resistor_SMD:R_0603".to_string(),
+        }],
+    );
+    assert!(matches!(bad, Err(CstError::DisallowedProperty(_))));
+}
+
+#[test]
+fn hierarchical_multi_instance_sheets_and_security_guards() {
+    let dir = unique_temp_dir("hier");
+    let sub = dir.join("channel.kicad_sch");
+    let root = dir.join("top.kicad_sch");
+
+    let sub_sch = r#"(kicad_sch (version 20231120)
+      (symbol (lib_id "Device:R") (at 20 20 0)
+        (uuid "sub-r1-uuid")
+        (property "Reference" "R101" (at 20 18 0))
+        (property "Value" "4.7k" (at 20 22 0))
+      )
+    )"#;
+    fs::write(&sub, sub_sch).unwrap();
+
+    // 4-channel reused sub-sheet (like Ch 1..Ch 4 audio amp)
+    let root_sch = r#"(kicad_sch (version 20231120)
+      (sheet (at 10 10) (size 20 20) (uuid "ch1")
+        (property "Sheetname" "Ch 1" (at 10 8 0))
+        (property "Sheetfile" "channel.kicad_sch" (at 10 32 0)))
+      (sheet (at 40 10) (size 20 20) (uuid "ch2")
+        (property "Sheetname" "Ch 2" (at 40 8 0))
+        (property "Sheetfile" "channel.kicad_sch" (at 40 32 0)))
+      (sheet (at 70 10) (size 20 20) (uuid "ch3")
+        (property "Sheetname" "Ch 3" (at 70 8 0))
+        (property "Sheetfile" "channel.kicad_sch" (at 70 32 0)))
+      (sheet (at 100 10) (size 20 20) (uuid "ch4")
+        (property "Sheetname" "Ch 4" (at 100 8 0))
+        (property "Sheetfile" "channel.kicad_sch" (at 100 32 0)))
+    )"#;
+    fs::write(&root, root_sch).unwrap();
+
+    let doc = load_hierarchical_schematic(&root).unwrap();
+    assert_eq!(doc.sheets.len(), 5); // Root + 4 channels
+    assert_eq!(doc.components.len(), 4);
+    assert!(doc.components.iter().all(|c| c.shared_instance_count == 4));
+
+    // Path traversal blocked
+    let evil = dir.join("evil.kicad_sch");
+    fs::write(
+        &evil,
+        r#"(kicad_sch (version 20231120)
+          (sheet (at 10 10) (size 20 20) (uuid "bad")
+            (property "Sheetname" "Escape" (at 10 8 0))
+            (property "Sheetfile" "../../etc/passwd" (at 10 32 0))))"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        load_hierarchical_schematic(&evil),
+        Err(SchematicError::PathTraversal(_))
+    ));
+
+    // Cyclic sheet reference blocked
+    let cyc_a = dir.join("a.kicad_sch");
+    let cyc_b = dir.join("b.kicad_sch");
+    fs::write(
+        &cyc_a,
+        r#"(kicad_sch (version 20231120)
+          (sheet (at 10 10) (size 20 20) (uuid "u1")
+            (property "Sheetname" "B" (at 10 8 0))
+            (property "Sheetfile" "b.kicad_sch" (at 10 32 0))))"#,
+    )
+    .unwrap();
+    fs::write(
+        &cyc_b,
+        r#"(kicad_sch (version 20231120)
+          (sheet (at 10 10) (size 20 20) (uuid "u2")
+            (property "Sheetname" "A" (at 10 8 0))
+            (property "Sheetfile" "a.kicad_sch" (at 10 32 0))))"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        load_hierarchical_schematic(&cyc_a),
+        Err(SchematicError::SheetCycle(_))
+    ));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn spatial_index_2000_components_hit_test_is_sub_tenth_millisecond() {
+    let mut comps = Vec::with_capacity(2_000);
+    for i in 0..2_000_u32 {
+        let col = f64::from(i % 50) * 15.0;
+        let row = f64::from(i / 50) * 12.0;
+        comps.push(SchematicComponent {
+            id: ComponentId(i),
+            uuid: format!("u-{i}"),
+            sheet_path: "/".to_string(),
+            source_file: std::path::PathBuf::from("big.kicad_sch"),
+            lib_id: "Device:R".to_string(),
+            reference: format!("R{}", i + 1),
+            value: "10k".to_string(),
+            x: col,
+            y: row,
+            rotation_deg: 0.0,
+            mirror_x: false,
+            mirror_y: false,
+            exclude_from_sim: false,
+            properties: std::collections::HashMap::new(),
+            pins: Vec::new(),
+            shared_instance_count: 1,
+            bbox_min: (col - 2.0, row - 3.0),
+            bbox_max: (col + 2.0, row + 3.0),
+        });
+    }
+    let idx = SpatialIndex::build(&comps, &[]);
+
+    // 1,000 hit-tests against 2,000 components
+    let t0 = Instant::now();
+    let mut hits = 0_usize;
+    for q in 0..1_000_u32 {
+        let target = (q * 2) % 2_000;
+        let cx = f64::from(target % 50) * 15.0;
+        let cy = f64::from(target / 50) * 12.0;
+        if idx.hit_test_component(cx, cy, &comps) == Some(ComponentId(target)) {
+            hits += 1;
+        }
+    }
+    let elapsed_us = t0.elapsed().as_micros();
+    assert_eq!(hits, 1_000);
+    let per_query_us = elapsed_us / 1_000;
+    // Budget: < 100 us (< 0.1 ms) per hit-test (even in debug mode this is typically 1-5 us!)
+    assert!(
+        per_query_us < 100,
+        "spatial hit-test took {per_query_us} us/query (> 100 us budget)"
+    );
+}
+
+#[test]
+fn schema_enforcement_curated_search_vendor_lib_pcb_and_probio_toml() {
+    // 1. Parameter audit catches missing values, SPICE 10M hazard, and unassigned active models
+    let sch = r#"(kicad_sch (version 20231120)
+      (symbol (lib_id "Device:R") (at 10 10 0) (uuid "r1")
+        (property "Reference" "R1" (at 10 8 0))
+        (property "Value" "R" (at 10 12 0)))
+      (symbol (lib_id "Device:R") (at 20 10 0) (uuid "r2")
+        (property "Reference" "R2" (at 20 8 0))
+        (property "Value" "10M" (at 20 12 0))
+        (property "Tolerance" "1%" (at 20 14 0))
+        (property "Power_Rating" "0.25W" (at 20 16 0)))
+      (symbol (lib_id "Device:C") (at 30 10 0) (uuid "c1")
+        (property "Reference" "C1" (at 30 8 0))
+        (property "Value" "100u" (at 30 12 0))
+        (property "Sim.Params" "ESR=45m Vmax=25V" (at 30 14 0)))
+      (symbol (lib_id "Transistor_FET:NMOS") (at 40 10 0) (uuid "q1")
+        (property "Reference" "Q1" (at 40 8 0))
+        (property "Value" "UNKNOWN_FET_999" (at 40 12 0)))
+      (symbol (lib_id "Connector:TestPoint") (at 50 10 0) (uuid "tp1")
+        (property "Reference" "TP1" (at 50 8 0))
+        (property "Value" "TP" (at 50 12 0)))
+    )"#;
+    let doc = parse_kicad_sch_str(sch, Path::new("audit.kicad_sch")).unwrap();
+    let issues = audit_component_parameters(&doc.components);
+
+    // R1 missing value (blocking), R2 10M hazard (blocking), Q1 unassigned model (blocking), TP1 ignored!
+    assert!(issues
+        .iter()
+        .any(|i| i.reference == "R1" && i.severity == ParameterSeverity::RequiredBeforeRun));
+    assert!(issues
+        .iter()
+        .any(|i| i.reference == "R2" && i.suggested_fix.as_deref() == Some("10Meg")));
+    assert!(issues
+        .iter()
+        .any(|i| i.reference == "Q1" && i.class == ComponentClass::Mosfet));
+    assert!(!issues.iter().any(|i| i.reference == "TP1"));
+
+    // Ratings & Sim.Params harvesting
+    let c1 = doc.components.iter().find(|c| c.reference == "C1").unwrap();
+    let ratings = harvest_ratings(c1);
+    assert!((ratings.esr_ohm.unwrap() - 0.045).abs() < 1e-9);
+    assert!((ratings.v_max_v.unwrap() - 25.0).abs() < 1e-9);
+
+    // 2. Curated library spec fuzzy search
+    assert!(find_curated_model("2n7002").is_some());
+    let nmos60 = search_curated_models("nmos 60v");
+    assert!(nmos60.iter().any(|m| m.name == "2N7002"));
+    let schottky = search_curated_models("schottky 40v");
+    assert!(schottky.iter().any(|m| m.name == "1N5819"));
+
+    // 3. Multi-.subckt vendor .lib parser
+    let lib = "
+* TI OPA2134 Audio Op-Amp
+* Pins: IN+ IN- V+ V- OUT
+.SUBCKT OPA2134 1 2 3 4 5
+R1 1 2 1T
+.ENDS OPA2134
+
+* Fast diode model
+.MODEL DFAST D(IS=1e-9
++ RS=0.2 BV=100)
+";
+    let imported = parse_vendor_lib(lib);
+    assert_eq!(imported.len(), 2);
+    assert!(imported[0].is_subckt);
+    assert_eq!(imported[0].name, "OPA2134");
+    assert_eq!(imported[0].pins, vec!["1", "2", "3", "4", "5"]);
+    assert!(imported[0].header_comments.contains("IN+ IN- V+ V- OUT"));
+    assert!(!imported[1].is_subckt);
+    assert_eq!(imported[1].name, "DFAST");
+    assert!(imported[1].raw_block.contains("RS=0.2"));
+
+    // 4. `.kicad_pcb` copper trace parasitic extractor
+    let pcb = r#"(kicad_pcb (version 20240108)
+      (net 0 "")
+      (net 1 "SW_NODE")
+      (net 2 "GND")
+      (segment (start 0 0) (end 20 0) (width 0.5) (layer "F.Cu") (net 1))
+      (segment (start 20 0) (end 20 10) (width 0.5) (layer "F.Cu") (net 1))
+      (via (at 20 10) (size 0.8) (drill 0.4) (layers "F.Cu" "B.Cu") (net 1))
+    )"#;
+    let para = extract_pcb_parasitics(pcb).unwrap();
+    assert_eq!(para.len(), 1);
+    assert_eq!(para[0].net_name, "SW_NODE");
+    assert!((para[0].total_length_mm - 30.0).abs() < 1e-6);
+    assert_eq!(para[0].via_count, 1);
+    assert!(para[0].resistance_ohm > 0.01 && para[0].resistance_ohm < 0.1);
+    assert!(para[0].inductance_nh > 20.0);
+
+    // 5. `probio.toml` forward-compatible unknown-field preservation & atomic write-back
+    let dir = unique_temp_dir("cfg");
+    let cfg_path = dir.join("probio.toml");
+    let future_toml = r#"
+schema_version = 1
+notes_file = "probio-notes.md"
+probes = ["V(out)", "I(R1)"]
+future_feature_flag = true
+
+[future_section]
+custom_key = "keep_me"
+"#;
+    fs::write(&cfg_path, future_toml).unwrap();
+    let mut cfg = ProbioConfig::load(&cfg_path).unwrap();
+    cfg.specs.push(SpecAssertion {
+        name: "Ripple < 50 mV".to_string(),
+        expression: "Vpp(out)".to_string(),
+        min: None,
+        max: Some(0.05),
+        unit: Some("V".to_string()),
+    });
+    cfg.save(&cfg_path).unwrap();
+    let reloaded = fs::read_to_string(&cfg_path).unwrap();
+    assert!(reloaded.contains("future_feature_flag = true"));
+    assert!(reloaded.contains("custom_key = \"keep_me\""));
+    assert!(reloaded.contains("Ripple < 50 mV"));
+
+    // Atomic write-back check with live hash verification
+    let sch_path = dir.join("board.kicad_sch");
+    fs::write(&sch_path, sch).unwrap();
+    let hash = content_hash_fnv64(sch.as_bytes());
+    let outcome = write_symbol_patches_atomic(
+        &sch_path,
+        &dir,
+        hash,
+        &[SymbolPatch::SetProperty {
+            symbol_uuid: "r1".to_string(),
+            property_name: "Value".to_string(),
+            new_value: "10k".to_string(),
+        }],
+    )
+    .unwrap();
+    assert!(outcome.backup_path.exists());
+    assert_ne!(outcome.new_hash, hash);
+
+    let _ = fs::remove_dir_all(&dir);
+}

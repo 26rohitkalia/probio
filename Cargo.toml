@@ -20,6 +20,7 @@ repository = "https://github.com/26rohitkalia/probio"
 [workspace.dependencies]
 serde = { version = "1.0", features = ["derive"] }
 thiserror = "2.0"
+toml = "0.8"
 
 [workspace.lints.rust]
 unsafe_code = "warn"
