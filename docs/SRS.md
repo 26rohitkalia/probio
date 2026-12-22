@@ -1,7 +1,7 @@
 # Probio — Software Requirements Specification (SRS)
 
-- **Document Version:** 0.6.0
-- **Status:** Baseline Architecture, Pure-Cargo Probium UI System, KiCad Boundary & Roadmap
+- **Document Version:** 0.7.0
+- **Status:** Baseline Architecture, Probium 5-Plane UI & Interaction Choreography Spec, KiCad Boundary & Roadmap
 - **License:** GNU General Public License v3.0 or later (`GPL-3.0-or-later`)
 - **Maintainer:** Rohit Kalia (`26rohitkalia@gmail.com`)
 
@@ -130,6 +130,26 @@ Every detail below runs at 60 FPS with `0%` idle CPU using pure CSS precision, c
 - **DC Bias Map, Probe Magnet & Signal-Flow Spotlight:** Press `B` to toggle compact `9px` transistor/diode operating-region pills (`SAT`/`LIN`/`CUT`/`FWD`/`REV` color-coded emerald/amber/red); `12px` **Probe Magnet** snapping with live pre-click node preview (`V(/vout) = 3.31 V`); press `F` to spotlight forward signal paths or high-`di/dt` switching return loops while dimming unrelated subcircuits to `20%`.
 - **1-Key Workspace Presets, Run Diffs, Live SOA Derating & Publication Export:** Single-key workspace presets (`1` Schematic Focus, `2` Split Lab `50/50`, `3` Scope Focus, `4` Verification Matrix, `⌘\` full-bleed **Zen Scope Mode**); automatic 1-line "What Changed?" parameter/spec diff captions under every run in Step 4 (`Results`); instant **SOA Derating Preset Switcher** (`Commercial 100% | Industrial 80% | Hi-Rel 50%`) recalculating margins without re-running SPICE; 1-click **`Obsidian Dark` vs. `Crisp Paper White`** vector export (`SVG`, `PNG`, `CSV`, Touchstone `.s2p`); atomic crash-safe workspace restore (`.probio/ui-state.json`).
 - **Scope Precision & Review Micro-Polishes:** **Locked-Decade Y-Axis Mode** (`Auto SI` vs. `Lock Scale`, e.g., lock to `mV` while scrubbing Bench Knobs so scales never jitter across decades); **On-Waveform Annotation Pins** (`#1 48 MHz ringing — add 10 Ω gate R`) exported directly into HTML Review Bundles & Lab Notebook; **Precision Keyboard Cursor Stepping** (`←`/`→` 1 sample, `⇧←`/`⇧→` 10 samples, `⌥←`/`⌥→` jump next peak/trough/edge); **1-Click "Copy As..."** (Markdown table, LaTeX tabular, CSV, SPICE `.meas` snippet) on any measurement or Stress BOM view.
+
+### 3.5 Probium Interaction Choreography Specification (Hover / Click / Drag / Timing)
+Every interactive surface obeys one deterministic choreography contract:
+- **Schematic Canvas (`Plane 0`):**
+  - *Hover Wire/Net:* Instant (`0 ms` Layer 1) `2px` emerald net illumination across all connected segments + cross-highlight in Waveform legend + floating `10px` pill (`VIN · 5.00 V`); stationary `180 ms` hover reveals `96×28px` mini-sparkline if transient data exists.
+  - *Hover Component Body:* `1px` emerald symbol outline + **Single-Focus Active Component Card** (`Plane 2`) placed in the clearest open quadrant via collision avoidance (never blocking pins).
+  - *Hover Pin:* Pin dot expands (`3px → 5px` emerald ring) showing pin name/number, mapped SPICE node, and branch current arrow (`+ → −`).
+  - *Click:* Component click commits selection (hover never steals committed selection); wire click in `V` mode (or `⌥+Click` in Select) drops circular colored `V` probe; pin click in `I` mode drops directional `I` clamp; `ΔV` mode draws a live dashed emerald arc from Net A to Net B before committing.
+  - *Double-Click:* Value text opens borderless in-place inline editor (`↵` local sim + amber unsynced dot, `⌥↵` sync to KiCad, `Esc` cancel); empty space fits schematic with `10%` margin.
+  - *Right-Click (Object-Aware):* Tailored actions for Wire (`Probe V`, `Diff ΔV`, `Virtual Cut / Tian Probe`, `Signal Path`, `Copy Net`), Component (`Probe I/W`, `Edit Value`, `Bench Knob`, `Model & Pin Map`, `Fault`, `Compare Substitutes`, `Sync to KiCad`, `Highlight in KiCad`), and Empty Space (`Fit`, `DC Bias Map`, `.op Stamps`, `Run`).
+- **Multi-Pane Oscilloscope (`Plane 0`):**
+  - *Hover Plot Area:* Synchronized hairline vertical crosshair spans all stacked panes simultaneously with color-matched curve dots and live legend column updates (no giant tooltip obscuring traces).
+  - *Hover Trace Curve (`≤ 6px`):* Thickens to `2px`, dims unrelated traces to `25%`, highlights matching schematic probe, shows compact inline readout tag.
+  - *Axis Gutters & Zoom:* Explicit `ns-resize` / `ew-resize` cursors; plot scroll zooms X centered under cursor; `⇧+Scroll` or Y-gutter scroll zooms Y only; drag Y-gutter pans Y; double-click axis auto-fits that axis; translucent box zoom maintains a zoom history stack (`Esc`/Back pops zoom); `A`/`B` cursor top handle pills accept typed exact timestamps.
+  - *Legend Trace Chips:* Quiet at rest; hover reveals `S`/`M`/`×` with zero layout shift (`CLS = 0`); click color dot opens compact 8-swatch jewel popover; drag chip reorders panes, snaps to pane right edge for Secondary Right Y-Axis, or drops onto another chip to compose math.
+- **Docks, Controls & Micro-Timing (`Plane 1` & `Subplanes 1A–1C`):**
+  - *Resize Sashes:* `4px` invisible hit zone over `1px` seam; `120 ms` hover intent delay before illuminating subtle emerald; dragging below `160px` magnetically snap-collapses dock into a `28px` edge tab; double-click resets default width.
+  - *Bench Knobs & Inputs:* `ew-resize` scrub affordance on numeric labels; Bench Knob sliders display a subtle notch + gentle magnetic detent at the original KiCad nominal value (double-click resets to nominal).
+  - *Headers, Clicks, Focus & Tooltips:* Whole-row clickable collapsible card headers; instant `< 60 ms` hover luminance step + tactile press settle; crisp `1.5px` emerald focus ring strictly on keyboard `:focus-visible` (never after mouse clicks); `450 ms` initial tooltip delay with `0 ms` warm-cascade switching across adjacent toolbar buttons (`Title · hint · [Shortcut]`).
+  - *Zero Modal Spam & Zero Layout Shift (`CLS = 0`):* Never ask `"Are you sure?"` for reversible actions (universal `⌘Z` Undo covers probes, faults, and edits); reserve confirmation gates strictly for external disk writes (**KiCad Diff Preview**); reserve fixed geometry for all tabular numbers, status pills, and hover action icons so nothing ever jitters or reflows during interaction.
 
 ---
 
