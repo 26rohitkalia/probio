@@ -1,7 +1,7 @@
 # Probio — Software Requirements Specification (SRS)
 
-- **Document Version:** 0.8.0
-- **Status:** Baseline Architecture, Probium 5-Plane UI & Interaction Choreography Spec, KiCad Boundary & Roadmap
+- **Document Version:** 0.9.0
+- **Status:** Baseline Architecture, Complete Probium UI & Per-Screen Micro-UX Spec, KiCad Boundary & Roadmap
 - **License:** GNU General Public License v3.0 or later (`GPL-3.0-or-later`)
 - **Maintainer:** Rohit Kalia (`26rohitkalia@gmail.com`)
 
@@ -161,6 +161,18 @@ Every interactive surface obeys one deterministic choreography contract:
 - **Partial Waveform Retention on Cancel:** Simulations exceeding `300 ms` show live simulated progress (`t = 1.82 ms / 5.00 ms`) + `< 10 ms` worker kill (`Stop ⎋`) and allow plotting partial captured data instead of discarding progress.
 - **Smart Context Paste (`⌘V`):** Pasting raw `.model`/`.subckt` text with a component selected opens the Pin-Mapper pre-loaded with that model; pasting comma-separated values (`10k, 22k, 47k`) into a sweep field creates clean removable value chips.
 - **Unified Native Titlebar & Multi-Monitor Safety:** Merge the `38px` Probium top bar directly with native macOS traffic lights / Windows caption controls (zero wasted double titlebar); clamp restored window bounds onto currently connected displays so unplugging an external monitor never strands Probio off-screen, and throttle background watchers cleanly when unfocused.
+
+### 3.7 Per-Screen & Control-Level Micro-UX Specification
+- **Top Chrome & Document Tabs (`Plane 1`):** Drag any tab onto the right half of Plane 0 to snap directly into 50/50 Split View (translucent drop preview); middle-click closes; double-click italic preview tab pins; `4px` live status dots (fresh emerald, stale amber, fail red, active running ring); `[ ▶ Run | ▾ ]` split-button morphs in-place (`CLS = 0`) into crimson-bordered `■ Stop` with inner fill progress; active probe button previews a tiny dot of the **next trace color** to be placed.
+- **Left Dock — 4-Step Dashboard (`Subplanes 1A–1C`):**
+  - *Step 1 (`Verification`):* Clicking a missing-parameter row spotlights the component and focuses its Inspector `Value` box pre-selected; pressing `↵` commits and auto-advances focus to the next missing part (**Zero-Mouse Fix Chain**).
+  - *Step 2 (`Preparation`):* Each source row displays a `36×14px` live vector waveform glyph (DC/PULSE/SIN/PWL); clicking pops a compact `Plane 3` inline stimulus editor with live preview.
+  - *Step 3 (`Analysis Setup`):* Hovering any analysis card reveals a single-analysis `▶` button; hovering Transient stop/step shows live cycle/point/memory estimates alongside an `Auto` (`min_edge / 20`) timestep pill.
+  - *Step 4 (`Results`):* Hovering any past run (`100 ms` debounce) temporarily ghost-overlays its curves on the live Scope; `Pin` locks the baseline; double-click renames inline.
+- **Right Dock — Context Inspector (`Subplanes 1A–1C`):** Sticky component identity header (`M1 [NMOS] 2N7002 ●`) during scroll; drag-to-wire visual KiCad↔SPICE Pin-Mapper with 1-click `[Auto-Match]`; Bench Knob range bracket toggle (`×10 Log | ±20% Fine | Custom`) with live primary-metric delta directly beneath the slider; auto-hiding `32px` amber-rimmed `Sync to KiCad` footer appearing only when local edits diverge from `.kicad_sch`.
+- **Bottom Drawer (`22px` Rail):** Polite status badges (never hijacks viewport automatically on error); **Inline Spec Margin Sparkbars** (`[━━━●━━|━━━] 68% margin`) with inline bound editing and `Changed Only` filter; structured Solver Console with clickable refdes/net tokens; A–B looped Transient Scrubber synchronized across Scope and Schematic.
+- **Instrument Canvases:** Bode auto-draws `0 dB` (`f_c`) & `−180°` (`f_180`) stability gap arrows with synchronized Magnitude/Phase hairlines; Tornado bar hover highlights schematic component and clicking any Monte Carlo histogram outlier loads that exact random seed's waveform into the Scope; clicking any SOA Stress BOM row jumps the Scope directly to peak stress timestamp (`Cursor A` snapped to peak); Curve Tracer hover shows local `gm`/`ro`/`β`/`Rds(on)` plus circuit Load Line & Q-Point.
+- **Command Palette (`⌘K`), `?` Sheet & Empty States (`Plane 4`):** Empty-query `⌘K` ranks recent actions, failing specs, and active components first with inline `.op` status previews; `?` shows a context-aware 2-column shortcut sheet prioritizing the focused plane; every empty panel displays a 1-line next action with a clickable starter pill (`[Auto-Probe Outputs ↵]`).
 
 ---
 
