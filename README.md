@@ -8,7 +8,7 @@ Most circuit simulators either lock you into expensive Windows-only suites or fo
 
 ## What it does
 
-- **Direct KiCad integration.** Parses KiCad 8/9 `.kicad_sch` files (including embedded symbol graphics and hierarchical sheets), watches for saves, and patches component parameters (`Value`, `Tolerance`, `Power_Rating`, `Sim.Model`, `Sim.Pins`) without reformatting your schematic. Simulation-only state lives in `probio.toml`.
+- **Direct KiCad integration.** Parses KiCad 8/9/10+ `.kicad_sch` files (including embedded symbol graphics and multi-instance hierarchical sheets), watches for saves, and patches native KiCad simulation properties (`Value`, `Tolerance`, `Power_Rating`, `Sim.Library`, `Sim.Name`, `Sim.Device`, `Sim.Pins`, `Sim.Params`) without reformatting your schematic. Simulation-only state lives in `probio.toml`.
 - **Crash-isolated SPICE execution.** Talks to KiCad's bundled `libngspice` through out-of-process worker binaries so a bad vendor `.lib` model or convergence fault never takes down the UI.
 - **Verification beyond basic `.tran`.** Parameter enforcement, Monte Carlo / worst-case / sensitivity sweeps, transient SOA stress checks, FMEA, FFT/SMPS/loop-stability analysis, and a headless `probio verify` CLI for hardware CI.
 - **Fast native UI, no bloat.** Built with Rust and Tauri v2 using the OS WebView and zero-build ES modules. No Electron, no JVM, no Node/npm toolchain required.
@@ -28,7 +28,8 @@ Most circuit simulators either lock you into expensive Windows-only suites or fo
 Requirements:
 
 - Rust (stable, 1.80+) via [rustup](https://rustup.rs/)
-- KiCad 8/9+ (for `kicad-cli` and bundled `libngspice`) or a system `ngspice` install
+- KiCad 8/9/10+ (for `kicad-cli` and bundled `libngspice`) or a system `ngspice` install
+- On Linux desktop builds: `libwebkit2gtk-4.1-dev` (and standard Tauri GTK system headers)
 
 ```bash
 cargo test --workspace

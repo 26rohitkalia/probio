@@ -11,11 +11,10 @@ Two high-risk failure modes in KiCad-coupled SPICE workbenches are:
 
 ## Decision
 
-1. **Out-of-Process `probio-sim-worker`:** Execute `libngspice` via Rust `libloading` C FFI inside a tiny, stateless child binary (`apps/probio-sim-worker`) managed by `probio-sim`.
-   - Protects the desktop UI from C-level crashes.
-   - Enables instantaneous `SIGKILL` cancellation of stuck simulations.
-   - Enables safe multi-core parallel Monte Carlo, corner sweeps, and FMEA via worker pools.
-2. **Span-Preserving KiCad CST Write-Back:** Parse `.kicad_sch` into a Concrete Syntax Tree recording exact byte spans. Parameter write-backs patch only the target `(property ...)` span inside the matching `(symbol (uuid ...))` block, create a `.probio.bak` backup, perform atomic file replacement, validate via round-trip re-parse, and suppress the next local filesystem watcher event.
+1. **Out-of-Process `probio-sim-worker`:** Load `libngspice` dynamically via Rust `libloading` C FFI (resolving `SPICE_SCRIPTS` and XSPICE `*.cm` codemodels before `ngSpice_Init`) inside isolated child binaries (`apps/probio-sim-worker`) managed by `probio-sim`.
+   - Protects the desktop UI from C-level crashes; updates a **parent-owned `mmap` heartbeat slot** (anonymous temp file / `memfd`) so crash attribution (`Suspect: M1 @ t = 1.4 ms`) survives `SIGSEGV`/`SIGABRT`/`SIGKILL`.
+   - Keeps **1 warm interactive worker** idle (`alter`/`alterparam` + run-count/RSS recycle cap) for `< 50 ms` Bench Knob updates, and spawns batch workers lazily for multi-core Monte Carlo, PVT Corners, FRA, and FMEA. Cancellation tries `bg_halt` before `SIGKILL` + instant background pre-warm.
+2. **Span-Preserving KiCad CST Write-Back:** Parse `.kicad_sch` into a Concrete Syntax Tree recording exact byte spans (preserving `CRLF`/BOM, whitespace, comments, and escaping S-expr quotes/backslashes/newlines). Parameter write-backs target KiCad's native properties (`Value`, `Tolerance`, `Power_Rating`, `Sim.Library`, `Sim.Name`, `Sim.Device`, `Sim.Pins`, `Sim.Params`, `exclude_from_sim`), verify file hash/`mtime`, warn on multi-instance sub-sheet blast radius, store timestamped backups in `.probio/backups/`, perform atomic replacement (with Windows sharing-lock retry), validate via round-trip re-parse, and suppress the next local watcher event.
 3. **Embedded `(lib_symbols ...)` Rendering:** Parse KiCad's embedded vector graphics inside `.kicad_sch` directly so schematic symbols and pin locations match Eeschema with `0.00 mm` accuracy.
 
 ## Consequences
