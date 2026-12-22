@@ -1,7 +1,7 @@
 # Probio — Software Requirements Specification (SRS)
 
-- **Document Version:** 0.9.0
-- **Status:** Baseline Architecture, Complete Probium UI & Per-Screen Micro-UX Spec, KiCad Boundary & Roadmap
+- **Document Version:** 1.0.0-baseline
+- **Status:** Baseline Architecture, Complete Probium UI & Subscreen Choreography Spec, KiCad Boundary & Roadmap
 - **License:** GNU General Public License v3.0 or later (`GPL-3.0-or-later`)
 - **Maintainer:** Rohit Kalia (`26rohitkalia@gmail.com`)
 
@@ -173,6 +173,16 @@ Every interactive surface obeys one deterministic choreography contract:
 - **Bottom Drawer (`22px` Rail):** Polite status badges (never hijacks viewport automatically on error); **Inline Spec Margin Sparkbars** (`[━━━●━━|━━━] 68% margin`) with inline bound editing and `Changed Only` filter; structured Solver Console with clickable refdes/net tokens; A–B looped Transient Scrubber synchronized across Scope and Schematic.
 - **Instrument Canvases:** Bode auto-draws `0 dB` (`f_c`) & `−180°` (`f_180`) stability gap arrows with synchronized Magnitude/Phase hairlines; Tornado bar hover highlights schematic component and clicking any Monte Carlo histogram outlier loads that exact random seed's waveform into the Scope; clicking any SOA Stress BOM row jumps the Scope directly to peak stress timestamp (`Cursor A` snapped to peak); Curve Tracer hover shows local `gm`/`ro`/`β`/`Rds(on)` plus circuit Load Line & Q-Point.
 - **Command Palette (`⌘K`), `?` Sheet & Empty States (`Plane 4`):** Empty-query `⌘K` ranks recent actions, failing specs, and active components first with inline `.op` status previews; `?` shows a context-aware 2-column shortcut sheet prioritizing the focused plane; every empty panel displays a 1-line next action with a clickable starter pill (`[Auto-Probe Outputs ↵]`).
+
+### 3.8 Subscreen & Microelement Choreography
+- **KiCad Diff & Sync Gate (`Plane 4`):** Minimal contextual diff (±3 lines around changed `(symbol ...)` properties only) with per-component checkboxes for selective sync (updates live at `0 ms`), clickable `.probio.bak` path pill, and a 10-second `[Restore Backup]` undo pill on the bottom status rail after write.
+- **Model Picker & `.lib` Importer (`Plane 3`):** Arrow/hover live preview of key electrical ratings + compact `120×50px` static `Id–Vds` curve; fuzzy spec search (`"nmos 60v 2a"`, `"schottky 40v"`) alongside MPN search; hovering `.subckt` node names highlights matching `.lib` lines and pulses corresponding Pin-Mapper nodes.
+- **Interactive Visual Pin-Mapper (`Subplane 1B`):** Magnetic emerald bezier latching (`16px` radius), click-to-swap / drop-to-swap (zero dangling pins), and column-header hover peeking the raw vendor `.SUBCKT` pin-order comment block.
+- **Inline Visual Stimulus Editor (`Plane 3`):** Direct-manipulation waveform vertices inside the `260×90px` `PULSE`/`SIN`/`PWL` preview (drag `V_on`, `t_rise`, period live), `Freq ↔ Period` linked pair, and paste-friendly two-column CSV PWL table with row-to-vertex spotlighting.
+- **Netlist & Scratch Deck Tab (`Plane 0`):** Bidirectional line ↔ schematic highlight + click-net highlighting, auto-folded multi-line `.subckt` model blocks (`▸ .subckt ... (142 lines)`), and explicit amber `Scratch Mode (Detached)` pill with 1-click `[Reset to KiCad Netlist]`.
+- **Living Lab Notebook (`Plane 0`):** `{{` live metric autocomplete chips updating after every run (hover spotlights Schematic & Scope), plus `/plot` embedded live vector mini-charts carried intact into HTML Review Bundles.
+- **Datasheet Curve Digitizer (`Plane 3/4`):** `84px` circular `4×` pixel loupe tracking cursor for axis/point calibration + live fitted emerald curve overlay with real-time RMS error (`Fit err: 0.8%`) and draggable control points.
+- **Universal Microelements:** Sliding `100 ms` GPU `translateX` segmented pills (instant in Reduced Motion); custom `14×14px` obsidian checkboxes (with `−` tri-state) eliminating OS checkboxes; `6px` ghost scrollbars visible only on dock hover/scroll; middle-ellipsis truncation (`/power…gate_drv_hs`) preserving signal suffixes with inline hover expansion; unified `18px` pill anatomy (`10%` fill / `30%` border); strictly toast-free feedback (single quiet `22px` status-rail slot + inline `✓ Copied` flashes).
 
 ---
 
