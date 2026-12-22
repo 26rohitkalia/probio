@@ -1,0 +1,737 @@
+//! Engineering value parser, Unicode normalizer, inline math evaluator,
+//! Probium Unicode formatter, SPICE `10M` hazard guard, and E-series snapper.
+
+use std::f64::consts::PI;
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::Unit;
+
+/// Error returned when an engineering value or inline expression cannot be parsed.
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum ValueError {
+    #[error("empty value")]
+    Empty,
+    #[error("placeholder value `{0}` is not a concrete electrical quantity")]
+    Placeholder(String),
+    #[error("invalid engineering value `{0}`")]
+    InvalidSyntax(String),
+    #[error("division by zero in expression `{0}`")]
+    DivisionByZero(String),
+    #[error("non-finite result in expression `{0}`")]
+    NonFinite(String),
+}
+
+/// Parsed engineering value with SPICE pitfall metadata.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ParsedValue {
+    pub value: f64,
+    pub unit: Option<Unit>,
+    /// True when the user wrote uppercase `M` (e.g. `10M`), which SPICE treats as `10e-3` (milli)
+    /// rather than `10e6` (Mega).
+    pub spice_milli_mega_hazard: bool,
+    /// Suggested replacement string when `spice_milli_mega_hazard` is true (e.g. `10Meg`).
+    pub suggested_fix: Option<String>,
+    /// Original normalized formula when evaluated from an inline expression (e.g. `5V/20mA`).
+    pub source_formula: Option<String>,
+}
+
+/// Normalize copied datasheet / keyboard Unicode into clean ASCII engineering syntax:
+/// `µ`/`μ` → `u`, `Ω`/`Ω` → `ohm` (preserving Ohm unit for Mega disambiguation),
+/// `−` (U+2212) → `-`, thin/NBSP spaces → space.
+#[must_use]
+pub fn normalize_engineering_input(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 4);
+    for ch in raw.trim().chars() {
+        match ch {
+            '\u{00B5}' | '\u{03BC}' => out.push('u'),       // µ, μ
+            '\u{2126}' | '\u{03A9}' => out.push_str("ohm"), // Ω, Ω
+            '\u{2212}' => out.push('-'),                    // true minus −
+            '\u{00A0}' | '\u{2009}' | '\u{202F}' => out.push(' '),
+            _ => out.push(ch),
+        }
+    }
+    out.trim().to_string()
+}
+
+/// Returns true if the trimmed string is an unpopulated schematic placeholder (`~`, `?`, `R`, `TBD`, etc.).
+#[must_use]
+pub fn is_placeholder(raw: &str) -> bool {
+    let t = raw.trim();
+    if t.is_empty() {
+        return true;
+    }
+    matches!(
+        t.to_ascii_uppercase().as_str(),
+        "~" | "?"
+            | "??"
+            | "TBD"
+            | "TBA"
+            | "VAL"
+            | "VALUE"
+            | "R"
+            | "C"
+            | "L"
+            | "D"
+            | "Q"
+            | "M"
+            | "U"
+    )
+}
+
+/// Parse an engineering literal (`10k`, `4k7`, `4.7 µF`, `1e-6`, `10M`) or inline arithmetic
+/// expression (`5V / 20mA`, `1 / (2 * pi * 10k * 10n)`).
+pub fn parse_engineering_value(raw: &str) -> Result<ParsedValue, ValueError> {
+    let norm = normalize_engineering_input(raw);
+    if norm.is_empty() {
+        return Err(ValueError::Empty);
+    }
+    if is_placeholder(&norm) {
+        return Err(ValueError::Placeholder(norm));
+    }
+
+    // Try fast single-literal parse first; if operators are present, invoke expression evaluator.
+    if !contains_binary_operator(&norm) {
+        return parse_single_literal(&norm);
+    }
+
+    let mut parser = MathParser::new(&norm);
+    let (val, hazard, fix) = parser.parse_expr()?;
+    parser.skip_ws();
+    if parser.pos < parser.src.len() {
+        return Err(ValueError::InvalidSyntax(norm));
+    }
+    if !val.is_finite() {
+        return Err(ValueError::NonFinite(norm));
+    }
+    Ok(ParsedValue {
+        value: val,
+        unit: None,
+        spice_milli_mega_hazard: hazard,
+        suggested_fix: fix,
+        source_formula: Some(norm),
+    })
+}
+
+fn contains_binary_operator(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if matches!(b, b'*' | b'/' | b'(' | b')' | b'^') {
+            return true;
+        }
+        if (b == b'+' || b == b'-') && i > 0 {
+            let prev = bytes[i - 1];
+            if prev != b'e' && prev != b'E' {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn parse_single_literal(s: &str) -> Result<ParsedValue, ValueError> {
+    let compact: String = s.chars().filter(|c| !c.is_whitespace()).collect();
+    if compact.is_empty() {
+        return Err(ValueError::Empty);
+    }
+
+    // Check RKM notation like 4k7, 10R5, 2u2, 1M5, 100n
+    if let Some(parsed) = try_parse_rkm(&compact) {
+        return Ok(parsed);
+    }
+
+    // Split numeric prefix (including optional sign and scientific exponent) from suffix
+    let bytes = compact.as_bytes();
+    let mut i = 0;
+    if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
+        i += 1;
+    }
+    let mut has_digit = false;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        has_digit = true;
+        i += 1;
+    }
+    if i < bytes.len() && bytes[i] == b'.' {
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            has_digit = true;
+            i += 1;
+        }
+    }
+    if !has_digit {
+        return Err(ValueError::InvalidSyntax(s.to_string()));
+    }
+    // Scientific exponent e.g. 1e-6 or 2.2E+3
+    let exp_start = i;
+    if i < bytes.len() && (bytes[i] == b'e' || bytes[i] == b'E') {
+        let mut j = i + 1;
+        if j < bytes.len() && (bytes[j] == b'+' || bytes[j] == b'-') {
+            j += 1;
+        }
+        let mut exp_digits = false;
+        while j < bytes.len() && bytes[j].is_ascii_digit() {
+            exp_digits = true;
+            j += 1;
+        }
+        if exp_digits {
+            i = j;
+        } else {
+            i = exp_start;
+        }
+    }
+
+    let num_str = &compact[..i];
+    let suffix = &compact[i..];
+    let base: f64 = num_str
+        .parse()
+        .map_err(|_| ValueError::InvalidSyntax(s.to_string()))?;
+
+    let (scale, unit, hazard, fix) = parse_suffix(num_str, suffix)?;
+    let val = base * scale;
+    if !val.is_finite() {
+        return Err(ValueError::NonFinite(s.to_string()));
+    }
+    Ok(ParsedValue {
+        value: val,
+        unit,
+        spice_milli_mega_hazard: hazard,
+        suggested_fix: fix,
+        source_formula: None,
+    })
+}
+
+fn try_parse_rkm(compact: &str) -> Option<ParsedValue> {
+    // Matches patterns like 4k7, 2u2, 10R5, 3M3, 1n5 (digits + single letter + digits)
+    let bytes = compact.as_bytes();
+    let mut i = 0;
+    if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
+        i += 1;
+    }
+    let start_digits = i;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i == start_digits || i >= bytes.len() {
+        return None;
+    }
+    let letter = bytes[i] as char;
+    let rest = &compact[i + 1..];
+    if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let (scale, unit, hazard, fix) = match letter {
+        'R' | 'r' => (1.0, Some(Unit::Ohm), false, None),
+        'k' | 'K' => (1e3, None, false, None),
+        'm' => (1e-3, None, false, None),
+        'M' => (
+            1e-3,
+            None,
+            true,
+            Some(format!("{}.{}Meg", &compact[..i], rest)),
+        ),
+        'u' | 'U' => (1e-6, None, false, None),
+        'n' | 'N' => (1e-9, None, false, None),
+        'p' | 'P' => (1e-12, None, false, None),
+        'f' | 'F' => (1e-15, None, false, None),
+        'g' | 'G' => (1e9, None, false, None),
+        _ => return None,
+    };
+    let num_str = format!("{}.{}", &compact[..i], rest);
+    let base: f64 = num_str.parse().ok()?;
+    Some(ParsedValue {
+        value: base * scale,
+        unit,
+        spice_milli_mega_hazard: hazard,
+        suggested_fix: fix,
+        source_formula: None,
+    })
+}
+
+fn parse_suffix(
+    num_str: &str,
+    suffix: &str,
+) -> Result<(f64, Option<Unit>, bool, Option<String>), ValueError> {
+    if suffix.is_empty() {
+        return Ok((1.0, None, false, None));
+    }
+
+    let lower = suffix.to_ascii_lowercase();
+    // Handle `meg` explicitly before single-char `m`
+    if let Some(rem) = lower.strip_prefix("meg") {
+        let unit = parse_unit_tail(rem)?;
+        return Ok((1e6, unit, false, None));
+    }
+    // Check bare unit with no SI prefix first (e.g., `10V`, `5A`, `100Hz`, `47F`, `100ohm`, `25C`, `50%`)
+    if let Ok(Some(u)) = parse_unit_tail(&lower) {
+        if !matches!(lower.as_str(), "f" | "m") {
+            return Ok((1.0, Some(u), false, None));
+        }
+    }
+
+    let first = suffix.chars().next().unwrap_or('\0');
+    let rest_lower = suffix[first.len_utf8()..].to_ascii_lowercase();
+
+    // Special case: standalone `F` (Farad) vs `f` (femto) when no unit tail follows
+    if suffix == "F" {
+        return Ok((1.0, Some(Unit::Farad), false, None));
+    }
+
+    let (scale, hazard, fix) = match first {
+        'f' | 'F' => (1e-15, false, None),
+        'p' | 'P' => (1e-12, false, None),
+        'n' | 'N' => (1e-9, false, None),
+        'u' | 'U' => (1e-6, false, None),
+        'm' => (1e-3, false, None),
+        'M' => {
+            // Explicit SI unit after uppercase M (e.g., `1 MΩ`, `10 MHz`, `2 MV`) unambiguously
+            // means Mega in human engineering notation; bare `10M` triggers the SPICE milli hazard.
+            if matches!(rest_lower.as_str(), "ohm" | "ohms" | "hz" | "v" | "w" | "a") {
+                (1e6, false, None)
+            } else {
+                (1e-3, true, Some(format!("{num_str}Meg{}", &suffix[1..])))
+            }
+        }
+        'k' | 'K' => (1e3, false, None),
+        'g' | 'G' => (1e9, false, None),
+        't' | 'T' => (1e12, false, None),
+        _ => {
+            if let Ok(Some(u)) = parse_unit_tail(&lower) {
+                return Ok((1.0, Some(u), false, None));
+            }
+            return Err(ValueError::InvalidSyntax(format!("{num_str}{suffix}")));
+        }
+    };
+
+    let unit = parse_unit_tail(&rest_lower)?;
+    Ok((scale, unit, hazard, fix))
+}
+
+fn parse_unit_tail(tail: &str) -> Result<Option<Unit>, ValueError> {
+    match tail {
+        "" => Ok(None),
+        "v" | "volt" | "volts" => Ok(Some(Unit::Volt)),
+        "a" | "amp" | "amps" => Ok(Some(Unit::Ampere)),
+        "w" | "watt" | "watts" => Ok(Some(Unit::Watt)),
+        "r" | "ohm" | "ohms" => Ok(Some(Unit::Ohm)),
+        "f" | "farad" => Ok(Some(Unit::Farad)),
+        "h" | "henry" => Ok(Some(Unit::Henry)),
+        "s" | "sec" => Ok(Some(Unit::Second)),
+        "hz" => Ok(Some(Unit::Hertz)),
+        "db" => Ok(Some(Unit::Decibel)),
+        "deg" | "\u{00b0}" => Ok(Some(Unit::Degree)),
+        "c" | "\u{00b0}c" => Ok(Some(Unit::Celsius)),
+        "j" => Ok(Some(Unit::Joule)),
+        "%" => Ok(Some(Unit::Percent)),
+        _ => Err(ValueError::InvalidSyntax(tail.to_string())),
+    }
+}
+
+/// Recursive-descent arithmetic evaluator supporting `+`, `-`, `*`, `/`, `^`, `(...)`, `pi`, and SI literals.
+struct MathParser<'a> {
+    src: &'a str,
+    pos: usize,
+    hazard: bool,
+    fix: Option<String>,
+}
+
+impl<'a> MathParser<'a> {
+    const fn new(src: &'a str) -> Self {
+        Self {
+            src,
+            pos: 0,
+            hazard: false,
+            fix: None,
+        }
+    }
+
+    fn skip_ws(&mut self) {
+        while let Some(b) = self.src.as_bytes().get(self.pos) {
+            if b.is_ascii_whitespace() {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn peek(&mut self) -> Option<u8> {
+        self.skip_ws();
+        self.src.as_bytes().get(self.pos).copied()
+    }
+
+    fn parse_expr(&mut self) -> Result<(f64, bool, Option<String>), ValueError> {
+        let mut lhs = self.parse_term()?;
+        while let Some(op) = self.peek() {
+            if op == b'+' || op == b'-' {
+                self.pos += 1;
+                let rhs = self.parse_term()?;
+                lhs = if op == b'+' { lhs + rhs } else { lhs - rhs };
+            } else {
+                break;
+            }
+        }
+        Ok((lhs, self.hazard, self.fix.clone()))
+    }
+
+    fn parse_term(&mut self) -> Result<f64, ValueError> {
+        let mut lhs = self.parse_power()?;
+        while let Some(op) = self.peek() {
+            if op == b'*' || op == b'/' {
+                self.pos += 1;
+                let rhs = self.parse_power()?;
+                if op == b'*' {
+                    lhs *= rhs;
+                } else {
+                    if rhs == 0.0 {
+                        return Err(ValueError::DivisionByZero(self.src.to_string()));
+                    }
+                    lhs /= rhs;
+                }
+            } else {
+                break;
+            }
+        }
+        Ok(lhs)
+    }
+
+    fn parse_power(&mut self) -> Result<f64, ValueError> {
+        let base = self.parse_unary()?;
+        if self.peek() == Some(b'^') {
+            self.pos += 1;
+            let exp = self.parse_power()?;
+            Ok(base.powf(exp))
+        } else {
+            Ok(base)
+        }
+    }
+
+    fn parse_unary(&mut self) -> Result<f64, ValueError> {
+        match self.peek() {
+            Some(b'+') => {
+                self.pos += 1;
+                self.parse_unary()
+            }
+            Some(b'-') => {
+                self.pos += 1;
+                Ok(-self.parse_unary()?)
+            }
+            _ => self.parse_primary(),
+        }
+    }
+
+    fn parse_primary(&mut self) -> Result<f64, ValueError> {
+        if self.peek() == Some(b'(') {
+            self.pos += 1;
+            let (val, _, _) = self.parse_expr()?;
+            if self.peek() != Some(b')') {
+                return Err(ValueError::InvalidSyntax(self.src.to_string()));
+            }
+            self.pos += 1;
+            return Ok(val);
+        }
+
+        self.skip_ws();
+        let start = self.pos;
+        let bytes = self.src.as_bytes();
+        // Check `pi` constant
+        if self.src[start..].len() >= 2
+            && self.src[start..start + 2].eq_ignore_ascii_case("pi")
+            && !bytes.get(start + 2).is_some_and(u8::is_ascii_alphanumeric)
+        {
+            self.pos = start + 2;
+            return Ok(PI);
+        }
+
+        // Consume token up to delimiter / binary operator (keeping scientific sign e-6 intact)
+        while self.pos < bytes.len() {
+            let b = bytes[self.pos];
+            if b.is_ascii_whitespace() || matches!(b, b'*' | b'/' | b'(' | b')' | b'^') {
+                break;
+            }
+            if (b == b'+' || b == b'-') && self.pos > start {
+                let prev = bytes[self.pos - 1];
+                if prev != b'e' && prev != b'E' {
+                    break;
+                }
+            }
+            self.pos += 1;
+        }
+        if self.pos == start {
+            return Err(ValueError::InvalidSyntax(self.src.to_string()));
+        }
+        let tok = &self.src[start..self.pos];
+        let parsed = parse_single_literal(tok)?;
+        if parsed.spice_milli_mega_hazard {
+            self.hazard = true;
+            if self.fix.is_none() {
+                self.fix = parsed.suggested_fix;
+            }
+        }
+        Ok(parsed.value)
+    }
+}
+
+/// Format an `f64` quantity using Probium's authentic Unicode engineering typography
+/// (`−3.24 V`, `4.70 kΩ`, `100 nF`, `12.4 µs`).
+#[must_use]
+pub fn format_engineering(value: f64, unit: Unit) -> String {
+    if value.is_nan() {
+        return "NaN".to_string();
+    }
+    if value.is_infinite() {
+        return if value.is_sign_negative() {
+            "\u{2212}\u{221E}".to_string()
+        } else {
+            "\u{221E}".to_string()
+        };
+    }
+
+    let unit_sym = unit.symbol();
+    if matches!(
+        unit,
+        Unit::Decibel | Unit::Degree | Unit::Celsius | Unit::Percent
+    ) {
+        let sign = if value < 0.0 { "\u{2212}" } else { "" };
+        let abs = value.abs();
+        return if matches!(unit, Unit::Degree | Unit::Percent) {
+            format!("{sign}{abs:.2}{unit_sym}")
+        } else {
+            format!("{sign}{abs:.2} {unit_sym}")
+        };
+    }
+
+    if value == 0.0 {
+        return if unit_sym.is_empty() {
+            "0".to_string()
+        } else {
+            format!("0 {unit_sym}")
+        };
+    }
+
+    let sign = if value < 0.0 { "\u{2212}" } else { "" };
+    let abs = value.abs();
+
+    let prefixes: [(f64, &str); 9] = [
+        (1e12, "T"),
+        (1e9, "G"),
+        (1e6, "M"),
+        (1e3, "k"),
+        (1.0, ""),
+        (1e-3, "m"),
+        (1e-6, "\u{00B5}"), // µ
+        (1e-9, "n"),
+        (1e-12, "p"),
+    ];
+
+    let mut chosen_scale = 1e-15;
+    let mut chosen_prefix = "f";
+    for (scale, pref) in prefixes {
+        if abs >= scale * 0.999_999_5 {
+            chosen_scale = scale;
+            chosen_prefix = pref;
+            break;
+        }
+    }
+
+    let scaled = abs / chosen_scale;
+    let formatted_num = if scaled >= 100.0 {
+        format!("{scaled:.1}")
+    } else if scaled >= 10.0 {
+        format!("{scaled:.2}")
+    } else {
+        format!("{scaled:.3}")
+    };
+    let trimmed = trim_trailing_zeros(&formatted_num);
+
+    if chosen_prefix.is_empty() && unit_sym.is_empty() {
+        format!("{sign}{trimmed}")
+    } else {
+        format!("{sign}{trimmed} {chosen_prefix}{unit_sym}")
+    }
+}
+
+fn trim_trailing_zeros(s: &str) -> &str {
+    if !s.contains('.') {
+        return s;
+    }
+    let trimmed = s.trim_end_matches('0');
+    trimmed.strip_suffix('.').unwrap_or(trimmed)
+}
+
+/// Standard IEC 60063 preferred component value series.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ESeries {
+    E12,
+    E24,
+    E96,
+    E192,
+}
+
+const E12_MANTISSAS: &[f64] = &[1.0, 1.2, 1.5, 1.8, 2.2, 2.7, 3.3, 3.9, 4.7, 5.6, 6.8, 8.2];
+
+const E24_MANTISSAS: &[f64] = &[
+    1.0, 1.1, 1.2, 1.3, 1.5, 1.6, 1.8, 2.0, 2.2, 2.4, 2.7, 3.0, 3.3, 3.6, 3.9, 4.3, 4.7, 5.1, 5.6,
+    6.2, 6.8, 7.5, 8.2, 9.1,
+];
+
+impl ESeries {
+    fn mantissas(self) -> Vec<f64> {
+        match self {
+            Self::E12 => E12_MANTISSAS.to_vec(),
+            Self::E24 => E24_MANTISSAS.to_vec(),
+            Self::E96 => (0_u32..96)
+                .map(|i| (10_f64.powf(f64::from(i) / 96.0) * 100.0).round() / 100.0)
+                .collect(),
+            Self::E192 => (0_u32..192)
+                .map(|i| (10_f64.powf(f64::from(i) / 192.0) * 100.0).round() / 100.0)
+                .collect(),
+        }
+    }
+
+    /// Snap a positive value to the nearest IEC standard value (logarithmic distance).
+    #[must_use]
+    pub fn snap(self, value: f64) -> f64 {
+        if !value.is_finite() || value <= 0.0 {
+            return value;
+        }
+        let table = self.mantissas();
+        let exp = value.log10().floor();
+        let mut best_val = value;
+        let mut best_err = f64::INFINITY;
+        for d in [-1.0, 0.0, 1.0] {
+            let decade = 10_f64.powf(exp + d);
+            for &m in &table {
+                let cand = m * decade;
+                let err = (cand.ln() - value.ln()).abs();
+                if err < best_err {
+                    best_err = err;
+                    best_val = cand;
+                }
+            }
+        }
+        best_val
+    }
+
+    /// Step a positive value by `delta_steps` standard values (for `⌥+Scroll` E24 tuning).
+    #[must_use]
+    pub fn step(self, value: f64, delta_steps: i32) -> f64 {
+        if !value.is_finite() || value <= 0.0 || delta_steps == 0 {
+            return value;
+        }
+        let table = self.mantissas();
+        let len = i32::try_from(table.len()).unwrap_or(24);
+        let exp = value.log10().floor();
+        // Find nearest index in [0..len)
+        let mut best_idx = 0_i32;
+        let mut best_dec_off = 0_i32;
+        let mut best_err = f64::INFINITY;
+        for d in -1..=1 {
+            let decade = 10_f64.powf(exp + f64::from(d));
+            for (idx, &m) in table.iter().enumerate() {
+                let cand = m * decade;
+                let err = (cand.ln() - value.ln()).abs();
+                if err < best_err {
+                    best_err = err;
+                    best_idx = i32::try_from(idx).unwrap_or(0);
+                    best_dec_off = d;
+                }
+            }
+        }
+        let total = best_idx + delta_steps;
+        let new_dec_shift = total.div_euclid(len);
+        let new_idx = usize::try_from(total.rem_euclid(len)).unwrap_or(0);
+        let final_exp = exp + f64::from(best_dec_off + new_dec_shift);
+        table[new_idx] * 10_f64.powf(final_exp)
+    }
+
+    /// Jump full decades (for `⌥⇧+Scroll`).
+    #[must_use]
+    pub fn step_decade(value: f64, delta_decades: i32) -> f64 {
+        if !value.is_finite() || value <= 0.0 {
+            return value;
+        }
+        value * 10_f64.powi(delta_decades)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_si_rkm_unicode_and_inline_math() {
+        let p = parse_engineering_value("4.7 \u{00B5}F").unwrap();
+        assert!((p.value - 4.7e-6).abs() < 1e-18);
+        assert_eq!(p.unit, Some(Unit::Farad));
+        assert!(!p.spice_milli_mega_hazard);
+
+        let rkm = parse_engineering_value("4k7").unwrap();
+        assert!((rkm.value - 4700.0).abs() < 1e-9);
+
+        let ohm = parse_engineering_value("10R5").unwrap();
+        assert!((ohm.value - 10.5).abs() < 1e-9);
+        assert_eq!(ohm.unit, Some(Unit::Ohm));
+
+        let neg = parse_engineering_value("\u{2212}3.24 V").unwrap();
+        assert!((neg.value + 3.24).abs() < 1e-12);
+
+        let math = parse_engineering_value("5V / 20mA").unwrap();
+        assert!((math.value - 250.0).abs() < 1e-9);
+        assert!(math.source_formula.is_some());
+
+        let fc = parse_engineering_value("1 / (2 * pi * 10k * 10n)").unwrap();
+        assert!((fc.value - 1_591.549_430_918_953_5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn flags_spice_10m_hazard_and_rejects_placeholders() {
+        let m = parse_engineering_value("10M").unwrap();
+        assert!((m.value - 10e-3).abs() < 1e-12);
+        assert!(m.spice_milli_mega_hazard);
+        assert_eq!(m.suggested_fix.as_deref(), Some("10Meg"));
+
+        let meg = parse_engineering_value("10Meg").unwrap();
+        assert!((meg.value - 10e6).abs() < 1e-6);
+        assert!(!meg.spice_milli_mega_hazard);
+
+        assert!(matches!(
+            parse_engineering_value("~"),
+            Err(ValueError::Placeholder(_))
+        ));
+        assert!(matches!(
+            parse_engineering_value("5 / 0"),
+            Err(ValueError::DivisionByZero(_))
+        ));
+    }
+
+    #[test]
+    fn formats_probium_unicode_and_roundtrips_decades() {
+        assert_eq!(format_engineering(-3.24, Unit::Volt), "\u{2212}3.24 V");
+        assert_eq!(format_engineering(4700.0, Unit::Ohm), "4.7 k\u{2126}");
+        assert_eq!(format_engineering(100e-9, Unit::Farad), "100 nF");
+        assert_eq!(format_engineering(12.4e-6, Unit::Second), "12.4 \u{00B5}s");
+        assert_eq!(format_engineering(f64::NAN, Unit::Volt), "NaN");
+
+        for exp in -12..=9 {
+            for &mant in &[1.0, 2.2, 4.7, 8.2] {
+                let v = mant * 10_f64.powi(exp);
+                let s = format_engineering(v, Unit::Ohm);
+                let back = parse_engineering_value(&s).unwrap().value;
+                let rel = (back - v).abs() / v;
+                assert!(rel < 1e-3, "roundtrip failed for {v} -> `{s}` -> {back}");
+            }
+        }
+    }
+
+    #[test]
+    fn e_series_snap_and_step_across_decade_boundaries() {
+        assert!((ESeries::E24.snap(4820.0) - 4700.0).abs() < 1e-6);
+        assert!((ESeries::E24.step(10_000.0, 1) - 11_000.0).abs() < 1e-6);
+        assert!((ESeries::E24.step(9100.0, 1) - 10_000.0).abs() < 1e-6);
+        assert!((ESeries::E24.step(10_000.0, -1) - 9100.0).abs() < 1e-6);
+        assert!((ESeries::step_decade(4700.0, 1) - 47_000.0).abs() < 1e-6);
+        let snapped96 = ESeries::E96.snap(10_150.0);
+        assert!((snapped96 - 10_200.0).abs() < 1e-6);
+    }
+}

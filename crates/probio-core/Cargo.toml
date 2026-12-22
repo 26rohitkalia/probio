@@ -8,5 +8,9 @@ authors.workspace = true
 repository.workspace = true
 description = "Pure f64 electrical quantities, typed DOD IDs, streaming waveforms, and DSP analytics for Probio."
 
+[dependencies]
+serde = { workspace = true }
+thiserror = { workspace = true }
+
 [lints]
 workspace = true
