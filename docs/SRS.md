@@ -1,7 +1,7 @@
 # Probio — Software Requirements Specification (SRS)
 
-- **Document Version:** 1.2.0-baseline
-- **Status:** Baseline Architecture, Complete Probium UI, Interaction Matrices & KiCad Boundary Spec
+- **Document Version:** 1.3.0-baseline
+- **Status:** Baseline Architecture, Unified Probium Cohesion Architecture & KiCad Boundary Spec
 - **License:** GNU General Public License v3.0 or later (`GPL-3.0-or-later`)
 - **Maintainer:** Rohit Kalia (`26rohitkalia@gmail.com`)
 
@@ -249,6 +249,14 @@ Every interactive surface obeys one deterministic choreography contract:
 - **Zero-Travel Selection Micro-Bar (`Plane 2`):** Selecting a component on the schematic floats a `20px` action pill `8px` above its bounding box (`[V] [I] [W] [Knob] [Fault]`) right next to the cursor.
 - **Multi-Marker X-Ruler Pins (`M1`, `M2`, `M3`):** Clicking the X-ruler drops named event pins (`Turn-On`, `Peak`, `Settled`) with live `Δt` bridges drawn cleanly between adjacent markers along the ruler.
 - **Reactive Trace Change Cue & Git Branch Pill:** Scrubbing a Bench Knob applies a crisp 1-frame highlight cue to traces shifting `> 0.5%` (omitted in Reduced Motion); when the KiCad folder is a Git repo, a quiet `18px` branch badge (`⎇ main`) sits beside the top project breadcrumb.
+
+### 3.11 Probium Cohesion Architecture (The 5 Unifying Laws)
+Every interaction across §§3.1–3.10 is governed by five shared primitives and laws so the entire workbench feels milled from one design system:
+1. **Universal `SignalChip` Primitive:** Probe badges, Scope legend items, Dashboard rows, Watch Strip tiles, SOA BOM rows, Spec rows, Run Diff entries, and Lab Notebook `{{metric}}` pills are all instances of one `SignalChip` primitive with identical physics everywhere: left `6px` color dot (click recolors across all planes), middle identity (hover isolates/highlights across all planes, click selects in Inspector), right `tabular-nums` value (click copies with inline `✓ Copied`, `⌥+Scroll` steps E24 on component chips), and whole-chip dragging onto any valid target.
+2. **Unified `CoordinateSpine` (`Subplane 0A`):** Playhead, `A`/`B` cursors, `M1..M3` event markers, auto-bookmarks (`[Startup]`, `[SOA Peak]`), the `14px` DAW Overview Navigator, SOA red ticks, and Before/After **Wipe Curtain (`W`)** share one coordinate spine and one MVU focus command (`FocusTimestamp + SnapCursorA + SpotlightComponent`). The Wipe Curtain (`W`) operates uniformly across Transient Waveforms, Bode, FFT, and the Schematic Thermal/Bias Map (baseline on left, new run on right).
+3. **"Rule of One" Morphing Focus Card (`Plane 2`):** At most **one** floating `Plane 2` card exists on the canvas at any instant. Hover (`120 ms`) opens the compact read-only Focus Card; clicking the component locks that *exact* card and unfurls its `22px` bottom action strip (`[V] [I] [W] [Knob] [Fault]`) in place; clicking `[Knob]` expands the inline logarithmic slider inside that same card; `Esc` peels back one stage at a time (`Knob → Locked Card → Dismissed`).
+4. **Strict 4-Color Semantic Grammar:** Across all 5 planes with zero exceptions: **Surgical Emerald (`#00E676`)** = Live / Active Focus / PASS / Synced; **Warm Amber (`#F59E0B`)** = Diverged from KiCad / Experimental / Assumed / Caution (`SOA 80–99%`); **Crisp Crimson (`#EF4444`)** = Hard Fault / Blocking / FAIL / `SOA ≥ 100%`; **Dashed Ghost Slate (`45%`)** = Pinned Reference Baseline / KiCad Nominal.
+5. **Left → Center → Right → Bottom Gravity Flow:** Left (`Dashboard`) controls intent & setup and focuses Center + Right; Center (`Canvas`) drives visual exploration and updates Right + Bottom; Right (`Inspector`) tunes values/models and updates Center immediately (non-blanking `55%` dim) plus PASS/FAIL in Left & Bottom; Bottom (`Drawer`) holds verification tables/console and jumps Center + Right directly to any failing spec, peak SOA timestamp, or convergence node.
 
 ---
 
