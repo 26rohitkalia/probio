@@ -6,13 +6,20 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Headless CLI and hardware CI verification gate for Probio."
+description = "Headless CLI and Hardware CI gate (`probio doctor`, `check`, `run`, `verify`, `export-html`)."
+
+[[bin]]
+name = "probio"
+path = "src/main.rs"
 
 [dependencies]
+clap = { workspace = true }
+probio-app-core = { path = "../../crates/probio-app-core" }
 probio-core = { path = "../../crates/probio-core" }
 probio-kicad = { path = "../../crates/probio-kicad" }
 probio-sim = { path = "../../crates/probio-sim" }
-probio-app-core = { path = "../../crates/probio-app-core" }
+serde = { workspace = true }
+serde_json = { workspace = true }
 
 [lints]
 workspace = true

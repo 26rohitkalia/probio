@@ -1,0 +1,233 @@
+//! End-to-end CLI tests (`doctor`, `check`, `run`, `verify`, `export-html`, read-only `0555`
+//! workspace resilience) AND automated **Layer 4 Architecture & Policy Gate Tests**!
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+fn workspace_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf()
+}
+
+fn probio_bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_probio"))
+}
+
+fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            collect_rs_files(&p, out);
+        } else if p.extension().and_then(|e| e.to_str()) == Some("rs") {
+            out.push(p);
+        }
+    }
+}
+
+#[test]
+fn cli_doctor_runs_under_150ms_and_reports_environment() {
+    // Warmup run (eliminates macOS first-exec Gatekeeper scan skew)
+    let _ = Command::new(probio_bin())
+        .args(["doctor", "--json"])
+        .output();
+
+    let t0 = Instant::now();
+    let out = Command::new(probio_bin())
+        .args(["doctor", "--json"])
+        .output()
+        .expect("run probio doctor");
+    let elapsed_ms = t0.elapsed().as_millis();
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("libngspice_path"));
+    // Strict SRS `NFR-PERF-02` budget: `probio doctor` < 150 ms (typically ~10 ms!)
+    assert!(
+        elapsed_ms < 150,
+        "probio doctor took {elapsed_ms} ms (> 150 ms NFR-PERF-02 budget)"
+    );
+}
+
+#[test]
+fn cli_end_to_end_on_real_kicad_project_and_readonly_0555_directory() {
+    let real_sch =
+        Path::new("/Users/harshaaditya/projects/NGSpicePro-TestProject/rc-mosfet-test.kicad_sch");
+    if !real_sch.exists() {
+        return;
+    }
+
+    // 1. Copy schematic + fresh probio.toml into a fresh temp dir (simulating `git clone` with NO `.probio/`)
+    let dir = std::env::temp_dir().join(format!(
+        "probio_cli_e2e_{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let sch_copy = dir.join("rc-mosfet-test.kicad_sch");
+    fs::copy(real_sch, &sch_copy).unwrap();
+    let toml_path = dir.join("probio.toml");
+    fs::write(
+        &toml_path,
+        r#"
+schema_version = 1
+notes_file = "probio-notes.md"
+
+[[specs]]
+name = "Output swings cleanly"
+expression = "Vmax(vout)"
+min = 0.5
+max = 15.0
+"#,
+    )
+    .unwrap();
+
+    // Lock directory read-only (`0555`) to verify Probio NEVER fails on read-only workspaces (`SRS §3.9`)!
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o555));
+    }
+
+    // `probio run --json` against read-only dir
+    let run_out = Command::new(probio_bin())
+        .args(["run", sch_copy.to_str().unwrap(), "--stop", "1m", "--json"])
+        .output()
+        .expect("run probio run");
+    assert!(
+        run_out.status.success(),
+        "probio run failed: {}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&run_out.stdout).contains("traces"));
+
+    // `probio verify --markdown` writes report to writable temp file while reading read-only project
+    let md_out = std::env::temp_dir().join("probio_verify_report.md");
+    let verify_out = Command::new(probio_bin())
+        .args([
+            "verify",
+            sch_copy.to_str().unwrap(),
+            "--markdown",
+            md_out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run probio verify");
+    assert!(
+        verify_out.status.success(),
+        "probio verify failed: {}\n{}",
+        String::from_utf8_lossy(&verify_out.stdout),
+        String::from_utf8_lossy(&verify_out.stderr)
+    );
+    let md_text = fs::read_to_string(&md_out).unwrap();
+    assert!(md_text.contains("PASS"));
+
+    // `probio export-html` with XSS safety
+    let html_out = std::env::temp_dir().join("probio_review.html");
+    let exp = Command::new(probio_bin())
+        .args([
+            "export-html",
+            sch_copy.to_str().unwrap(),
+            "--out",
+            html_out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run export-html");
+    assert!(exp.status.success());
+    assert!(fs::read_to_string(&html_out).unwrap().contains("#070908"));
+
+    // Cleanup
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o755));
+    }
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_file(&md_out);
+    let _ = fs::remove_file(&html_out);
+}
+
+#[test]
+fn layer4_architecture_crate_isolation_double_precision_and_trademark_gates() {
+    let root = workspace_root();
+
+    // 1. Crate boundary isolation (`ADR-0001`):
+    //    `probio-core` MUST NOT depend on `probio-kicad`, `probio-sim`, `probio-app-core`, or `tauri`.
+    let core_toml = fs::read_to_string(root.join("crates/probio-core/Cargo.toml")).unwrap();
+    for forbidden in ["probio-kicad", "probio-sim", "probio-app-core", "tauri"] {
+        assert!(
+            !core_toml.contains(forbidden),
+            "ARCH GATE VIOLATION: probio-core must not depend on `{forbidden}`"
+        );
+    }
+
+    // 2. Double-Precision Invariant (`NFR-ACC-01`):
+    //    Zero `f32` usage inside electrical math / KiCad / SPICE simulation crates!
+    for crate_dir in [
+        "crates/probio-core/src",
+        "crates/probio-kicad/src",
+        "crates/probio-sim/src",
+    ] {
+        let mut files = Vec::new();
+        collect_rs_files(&root.join(crate_dir), &mut files);
+        assert!(!files.is_empty());
+        for f in files {
+            let src = fs::read_to_string(&f).unwrap();
+            let has_f32_type = src
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .any(|tok| tok == "f32");
+            assert!(
+                !has_f32_type,
+                "PRECISION GATE VIOLATION: `f32` found in electrical crate `{}`",
+                f.display()
+            );
+        }
+    }
+
+    // 3. Brand & Legal Hygiene Gate: zero commercial competitor trademarks in tracked docs/crates!
+    let forbidden_terms = [
+        "altium", "ltspice", "pspice", "multisim", "cadence", "orcad", "keysight",
+    ];
+    for scan_dir in ["docs", "crates", "apps"] {
+        let mut stack = vec![root.join(scan_dir)];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    if p.file_name().and_then(|n| n.to_str()) != Some("target") {
+                        stack.push(p);
+                    }
+                } else if matches!(
+                    p.extension().and_then(|e| e.to_str()),
+                    Some("rs" | "md" | "toml" | "html" | "css" | "js")
+                ) {
+                    // Skip this test file itself since it lists the forbidden words to check against
+                    if p.file_name().and_then(|n| n.to_str()) == Some("cli_and_policy_gates.rs") {
+                        continue;
+                    }
+                    let txt = fs::read_to_string(&p)
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
+                    for term in forbidden_terms {
+                        assert!(
+                            !txt.contains(term),
+                            "TRADEMARK GATE VIOLATION: found `{term}` in `{}`",
+                            p.display()
+                        );
+                    }
+                }
+            }
+        }
+    }
+}

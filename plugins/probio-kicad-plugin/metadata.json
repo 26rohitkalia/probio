@@ -1,0 +1,25 @@
+{
+  "$schema": "https://go.kicad.org/pcm/schemas/v1",
+  "name": "Probio Companion",
+  "description": "1-click Simulate in Probio launcher and Pcbnew SOA/Thermal stress footprint highlighting.",
+  "description_full": "Ultra-thin KiCad Plugin and Content Manager (PCM) companion extension for Probio. Launches or focuses Probio on the active KiCad project and bridges per-component SOA/thermal stress highlights onto Pcbnew footprints over an authenticated local IPC socket.",
+  "identifier": "io.github.26rohitkalia.probio",
+  "type": "plugin",
+  "author": {
+    "name": "Rohit Kalia",
+    "contact": {
+      "web": "https://github.com/26rohitkalia/probio"
+    }
+  },
+  "license": "GPL-3.0-or-later",
+  "resources": {
+    "homepage": "https://github.com/26rohitkalia/probio"
+  },
+  "versions": [
+    {
+      "version": "0.1.0",
+      "status": "testing",
+      "kicad_version": "8.0"
+    }
+  ]
+}
