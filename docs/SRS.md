@@ -1,7 +1,7 @@
 # Probio — Software Requirements Specification (SRS)
 
-- **Document Version:** 1.6.0-baseline
-- **Status:** Baseline Architecture, Complete Probium 10-Law UI & Flagship Instrument Choreography Spec
+- **Document Version:** 1.7.0-baseline
+- **Status:** Baseline Architecture, Complete Probium 10-Law UI & Full-Layer Interaction Spec
 - **License:** GNU General Public License v3.0 or later (`GPL-3.0-or-later`)
 - **Maintainer:** Rohit Kalia (`26rohitkalia@gmail.com`)
 
@@ -276,6 +276,24 @@ Every interaction across §§3.1–3.10 is governed by ten shared primitives and
 - **IBIS `.ibs` & Compliance Eye/Jitter (`FR-SIM-13`):** Drop `.ibs` onto IC/pin → `Plane 3` selector (`Component → Pin → Model`, `Typ | Slow | Fast`) with live `I–V` and `V–t` previews; cached emerald heat-density Eye canvas with compliance mask library (`USB 2.0`, `CAN-FD`, `100BASE-TX`, draggable `Custom` polygon), crimson violation markers + hit count, expandable Jitter strip (`Eye H/W`, `Tj @ 1e-12`, `Rj`/`Dj`), and trajectory hover highlighting offending bit patterns on the transient Scope.
 - **`.meas` & Domain Measurement Templates (`FR-DSP-02`):** Template pack picker (*Buck*, *Op-Amp*, *MOSFET Switching*, *Audio*, *Digital*) with hover metric preview and auto net binding; typing `.meas` rules immediately draws translucent emerald `TRIG` and `TARG` pins directly on the live Oscilloscope trace; failed rules highlight the failing clause crimson with actual signal `[min .. max]` inline.
 - **Live Interactive Bench Mode (`FR-SIM-14`):** Clean `Batch Sim | ⚡ Live Bench` mode pill; single-click hinged `SW` toggle (optional `[1]..[9]` hotkeys), hold-to-close `PB` pushbuttons, direct on-schematic potentiometer wiper drag (`0% → 100%` with live `R_top / R_bot`), true-color LED glow (crimson `OVERCURRENT` halo if `I_f > I_max`), crisp `H`/`L`/`Z` logic-probe badges, and rolling/triggered Scope with `Space` freeze (`0%` CPU when paused or exited).
+
+### 3.13 Full-Layer Interaction Completeness (Resizers, Context Menus, Pop-Outs & Multi-Select)
+- **Complete Internal Resizers:**
+  - *Stacked Scope Sub-Panes:* Drag `1px` inter-pane horizontal seam (`4px` hit zone); double-click equalizes heights; drag `< 56px` snap-minimizes pane into a `24px` live sparkline strip (click to restore).
+  - *Bottom Drawer:* Drag top seam (`22px` → `75%`); double-click rail or chevron cycles `Collapsed (22px) ↔ Comfort (240px) ↔ Full Table Review (75%)`.
+  - *Scope Legend Column:* Drag seam (`120px–320px`; `< 90px` snap-collapses to `28px` color-swatch pills).
+  - *Split-View Center Sash:* Drag `25/75..75/25`; double-click resets `50/50`; `120 ms` center hover reveals `⇄` swap-sides micro-button.
+- **Complete Right-Click Context Menus (7 Additional Surfaces):**
+  - *Document Tab:* `Split Right (◫)`, `Pop Out to New Window`, `Close`, `Close Others`, `Copy Path`, `Reveal in File Manager`.
+  - *Scope Plot Area:* `Auto-Fit All (F)`, `Pop Zoom History`, `Add Pane Above/Below`, `Align Edges to t = 0`, `Trigger Lock`, `Drop Annotation Pin`, `Copy Plot PNG (Dark/Paper)`, `Save View Preset…`.
+  - *Y-Axis Gutter:* `Auto-Fit Axis`, `Linear / Log`, `Lock Scale Decade`, `Set Min/Max…`, `Add Spec Band…`, `Move Traces to Primary Axis`.
+  - *X-Ruler:* `Drop Event Marker`, `Zoom A ↔ B`, `Reset Full Timebase`, `Change X-Axis (Time/Freq/XY…)`.
+  - *Any `SignalChip`:* `Solo (S)`, `Mute (M)`, `Recolor ▸`, `Move to New Pane`, `Attach Right Y-Axis`, `Math (d/dt · ∫ · FFT)`, `Copy Value`, `Pin to Watch Strip`, `Remove`.
+  - *Table Column Header:* `Sort Asc/Desc`, `Choose Columns`, `Auto-Fit Column`, `Reset Widths`, `Copy Table As (Markdown/LaTeX/CSV)`.
+  - *Past Run Row (Step 4):* `Pin as Baseline`, `Compare Wipe Curtain (W)`, `Rename`, `Inspect Diff vs. Active`, `Export HTML Review Bundle`, `Duplicate Snapshot`, `Delete`.
+- **Expand/Collapse & Multi-Monitor Pop-Outs:** Drag any tab outside the window (or right-click `Pop Out`) to open a synced secondary Tauri window sharing `probio-app-core` (`0 ms` cross-monitor hover highlight); `⌥+Click` any dock section header or tree node expands/collapses all siblings/sub-trees; double-clicking a Scope pane header (or `⇧+Z`) maximizes that single pane to `100%` height (`⇧+Z`/`Esc` restores).
+- **Direct Plot & HUD Dragging:** Drag horizontal Spec Pass/Fail ceiling/floor lines directly on plots (live `probio.toml` & margin update); drag existing circular Probe badges onto neighboring wires to retarget without losing color/pane/math; drag Annotation Pin callout tails; grab the `6px` grip on floating `Plane 2` HUDs (PiP Scope, Pinned Bench Knob strip) to dock cleanly in any of the 4 canvas corners (`12px` magnetic inset); drag Watch Strip tiles & table columns to reorder (double-click column edge auto-fits width).
+- **Scroll, Multi-Select & Keyboard Polish:** `⇧+Scroll` horizontal glide across overflowed Tab Bars, Watch Strips, PVT Matrices, and wide tables; `⌘+Click`/`⇧+Click`/`⌘A` multi-select in Scope Legend & Probes lists for batch mute/move/delete; `F6`/`⇧F6` cycles active keyboard focus across all 4 zones; `⌃Tab` MRU tab flipper; Undo/Redo hover & `⌘K` entries display exact reversible command names (`Undo: R1 10 kΩ → 4.7 kΩ [⌘Z]`).
 
 ---
 
