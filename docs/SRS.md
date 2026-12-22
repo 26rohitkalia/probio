@@ -1,6 +1,6 @@
 # Probio — Software Requirements Specification (SRS)
 
-- **Document Version:** 0.4.0
+- **Document Version:** 0.5.0
 - **Status:** Baseline Architecture, Probium 5-Plane UI System, KiCad Boundary & Roadmap
 - **License:** GNU General Public License v3.0 or later (`GPL-3.0-or-later`)
 - **Maintainer:** Rohit Kalia (`26rohitkalia@gmail.com`)
@@ -126,6 +126,9 @@ Every detail below runs at 60 FPS with `0%` idle CPU using pure CSS precision, c
 - **Multi-Pane Scope Choreography & DAW Controls:** Auto-split `V`, `I`, and `W` onto synchronized stacked sub-panes; drag any trace chip to a pane's right edge to attach a color-coded **Secondary Right Y-Axis**; per-trace/probe **Solo (`S`) & Mute (`M`)** buttons; axis-gutter zoom/pan; magnetic `A`/`B` cursors + translucent on-trace Measurement Ruler; non-blanking `55%` dim refresh with `2px` emerald progress hairline.
 - **Quiet Unsynced-to-KiCad Discipline & Design Snapshots:** Locally tuned values display a subtle amber dot (`4.7 kΩ ●`) with a calm `[Review Diff & Sync]` footer pill showing exact `.kicad_sch` line diffs before writing. **`⌘⇧S` Design Snapshots** save lightweight experimental checkpoints in `.probio/` with hover ghost-trace previews in Step 4 (`Results`).
 - **Interactive Breadcrumbs, Drag-and-Drop, Inline Feedback & Status Rail:** Clickable top-bar hierarchical sheet breadcrumbs with per-sheet health dots; actionable empty-state callouts (`No AC data yet · [Enable & Run AC ↵]`); drag-and-drop `.kicad_pro`/`.kicad_sch`, vendor `.lib`/`.mod` (auto-opens Pin-Mapper), and bench `.csv`/`.wav`; click-to-copy inline `✓ Copied` micro-pills + **`Copy Telemetry Card`** dark PNG clipboard export; `22px` bottom context status rail (live worker pool status, live cursor gesture hint, pre-run size estimate, Companion/Standalone & Reduced Motion toggles); 5-second welcome state with 3 built-in real-world demos.
+- **Oscilloscope Trigger Lock, Timeline Bookmarks & Drag-to-Compose Math:** Hardware-style **Trigger Lock** with subtle emerald phosphor persistence (`100%` newest → `15%` older cycles) for spotting switching jitter and sub-harmonic drift; auto-detected clickable **X-Ruler Region Bookmarks** (`[Startup]`, `[Peak Overshoot]`, `[Steady-State]`, `[SOA Peak]`); drag-to-compose math chips (drop trace `V(/vout)` onto `I(M1)` with `×`/`−`/`/` for automatic unit propagation and window energy integration); automatic `f₀..5f₀` FFT harmonic `-dBc` pins and toggleable CISPR/FCC EMC conducted-emissions limit masks.
+- **DC Bias Map, Probe Magnet & Signal-Flow Spotlight:** Press `B` to toggle compact `9px` transistor/diode operating-region pills (`SAT`/`LIN`/`CUT`/`FWD`/`REV` color-coded emerald/amber/red); `12px` **Probe Magnet** snapping with live pre-click node preview (`V(/vout) = 3.31 V`); press `F` to spotlight forward signal paths or high-`di/dt` switching return loops while dimming unrelated subcircuits to `20%`.
+- **1-Key Workspace Presets, Run Diffs, Live SOA Derating & Publication Export:** Single-key workspace presets (`1` Schematic Focus, `2` Split Lab `50/50`, `3` Scope Focus, `4` Verification Matrix, `⌘\` full-bleed **Zen Scope Mode**); automatic 1-line "What Changed?" parameter/spec diff captions under every run in Step 4 (`Results`); instant **SOA Derating Preset Switcher** (`Commercial 100% | Industrial 80% | Hi-Rel 50%`) recalculating margins without re-running SPICE; 1-click **`Obsidian Dark` vs. `Crisp Paper White`** vector export (`SVG`, `PNG`, `CSV`, Touchstone `.s2p`); atomic crash-safe workspace restore (`.probio/ui-state.json`).
 
 ---
 
