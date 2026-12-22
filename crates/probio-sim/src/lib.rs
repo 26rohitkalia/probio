@@ -1,10 +1,37 @@
-//! Simulation ports, sanitized SPICE deck generation, fault injection, and statistical /
-//! reliability analysis orchestration.
+//! Simulation ports, strict SPICE deck security sanitizer (`NFR-SEC-01`), KiCad-to-SPICE
+//! deck builder, statistical/reliability/device analyses, and crash-isolated `probio-sim-worker`
+//! warm-worker supervisor (`ADR-0003`).
 
+pub mod analyses;
+pub mod deck;
+pub mod sanitizer;
+pub mod worker_client;
+
+use probio_core::signal::SignalDatabase;
 use probio_core::ComponentId;
+use serde::{Deserialize, Serialize};
+
+pub use analyses::{
+    audit_soa_stress, compute_bh_hysteresis_loop, discover_environment, harvest_toleranced_parts,
+    lint_circuit_operating_point, parse_ibis_file, pinpoint_convergence_root_cause,
+    run_goal_seek_optimizer, run_monte_carlo, run_pvt_corner_matrix, run_tornado_sensitivity,
+    simulate_electro_thermal_tj, BhLoopResult, CircuitLintFinding, ConvergenceDiagnosis,
+    DeterministicRng, EnvironmentReport, IbisModel, MonteCarloReport, OptimizationResult,
+    PvtCornerResult, SoaComponentReport, ThermalPackageModel, ThermalTrajectory, TolerancedPart,
+    TornadoBar,
+};
+pub use deck::{
+    build_spice_deck, sanitize_node_name, suggest_tran_step, AcSweepKind, AnalysisConfig,
+    DeckError, DeckOptions, GeneratedDeck, VirtualBenchElement,
+};
+pub use sanitizer::{sanitize_spice_deck, sanitize_spice_token, SanitizeError, SanitizePolicy};
+pub use worker_client::{
+    read_heartbeat_slot, write_heartbeat_slot, HeartbeatSnapshot, WarmWorkerClient, WorkerCommand,
+    WorkerCrashReport, WorkerError, WorkerResponse,
+};
 
 /// Supported SPICE simulation analysis kinds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AnalysisKind {
     OperatingPoint,
     DcSweep,
@@ -17,7 +44,7 @@ pub enum AnalysisKind {
 }
 
 /// Non-destructive per-component fault override for interactive debugging and FMEA.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum FaultMode {
     #[default]
     Normal,
@@ -25,7 +52,7 @@ pub enum FaultMode {
     Short,
 }
 
-/// Request dispatched to a `SimEngine` adapter (e.g. isolated `probio-sim-worker`).
+/// Request dispatched to a `SimEngine` adapter (e.g., isolated `probio-sim-worker`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SimulationRequest {
     pub analysis: AnalysisKind,
@@ -37,5 +64,5 @@ pub struct SimulationRequest {
 /// Hexagonal simulation engine port implemented by isolated `libngspice` workers or mock engines.
 pub trait SimEngine {
     fn engine_name(&self) -> &'static str;
-    fn run(&self, request: &SimulationRequest) -> Result<String, String>;
+    fn run(&mut self, request: &SimulationRequest) -> Result<SignalDatabase, String>;
 }

@@ -445,7 +445,7 @@ pub const CURATED_MODELS: &[CuratedModel] = &[
         v_max_v: 60.0,
         i_max_a: 0.3,
         p_max_w: 0.3,
-        spice_card: ".model 2N7002 NMOS(Level=1 Vto=2.1 Kp=0.22 Lambda=0.02 Rd=0.8 Rs=0.4 Cgdmax=20p Cgs=25p)",
+        spice_card: ".model 2N7002 NMOS(Level=1 Vto=2.1 Kp=0.22 Lambda=0.02 Rd=0.8 Rs=0.4 Cgdo=20p Cgso=25p)",
     },
     CuratedModel {
         name: "BSS138",
@@ -456,7 +456,7 @@ pub const CURATED_MODELS: &[CuratedModel] = &[
         v_max_v: 50.0,
         i_max_a: 0.22,
         p_max_w: 0.36,
-        spice_card: ".model BSS138 NMOS(Level=1 Vto=1.3 Kp=0.18 Lambda=0.02 Rd=1.2 Rs=0.5 Cgs=22p)",
+        spice_card: ".model BSS138 NMOS(Level=1 Vto=1.3 Kp=0.18 Lambda=0.02 Rd=1.2 Rs=0.5 Cgso=22p)",
     },
     CuratedModel {
         name: "IRF540N",
@@ -467,7 +467,7 @@ pub const CURATED_MODELS: &[CuratedModel] = &[
         v_max_v: 100.0,
         i_max_a: 33.0,
         p_max_w: 130.0,
-        spice_card: ".model IRF540N NMOS(Level=1 Vto=3.2 Kp=12.0 Lambda=0.01 Rd=0.022 Rs=0.015 Cgs=1.4n)",
+        spice_card: ".model IRF540N NMOS(Level=1 Vto=3.2 Kp=12.0 Lambda=0.01 Rd=0.022 Rs=0.015 Cgso=1.4n)",
     },
     CuratedModel {
         name: "IRLML2502",
@@ -478,7 +478,7 @@ pub const CURATED_MODELS: &[CuratedModel] = &[
         v_max_v: 20.0,
         i_max_a: 4.2,
         p_max_w: 1.25,
-        spice_card: ".model IRLML2502 NMOS(Level=1 Vto=0.9 Kp=18.0 Lambda=0.015 Rd=0.025 Rs=0.015 Cgs=650p)",
+        spice_card: ".model IRLML2502 NMOS(Level=1 Vto=0.9 Kp=18.0 Lambda=0.015 Rd=0.025 Rs=0.015 Cgso=650p)",
     },
     CuratedModel {
         name: "2N5457",

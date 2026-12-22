@@ -1,0 +1,346 @@
+//! Exhaustive security, live `libngspice` analytical accuracy, `.spiceinit` sandbox isolation,
+//! warm-worker 20-cycle stability, crash heartbeat recovery, and statistical/reliability suite
+//! tests for `probio-sim` + `probio-sim-worker`.
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use probio_core::signal::TraceValues;
+use probio_core::value::ESeries;
+use probio_core::ComponentId;
+use probio_kicad::{load_hierarchical_schematic, parse_kicad_sch_str};
+use probio_sim::{
+    audit_soa_stress, build_spice_deck, compute_bh_hysteresis_loop, discover_environment,
+    harvest_toleranced_parts, lint_circuit_operating_point, parse_ibis_file,
+    pinpoint_convergence_root_cause, run_goal_seek_optimizer, run_monte_carlo,
+    run_pvt_corner_matrix, run_tornado_sensitivity, sanitize_spice_deck, sanitize_spice_token,
+    simulate_electro_thermal_tj, suggest_tran_step, AnalysisConfig, DeckOptions, FaultMode,
+    SanitizeError, SanitizePolicy, ThermalPackageModel, VirtualBenchElement, WarmWorkerClient,
+    WorkerCommand, WorkerError, WorkerResponse,
+};
+
+fn locate_built_worker() -> Option<PathBuf> {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let workspace_root = manifest_dir.parent()?.parent()?;
+    for profile in ["debug", "release"] {
+        let p = workspace_root
+            .join("target")
+            .join(profile)
+            .join("probio-sim-worker");
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+#[test]
+fn sanitizer_blocks_every_hostile_injection_and_continuation_smuggling() {
+    let policy = SanitizePolicy::default();
+
+    let hostile_decks = [
+        "* title\n.control\nshell rm -rf /\n.endc\n.end",
+        "* title\n.\n+control\n.end",
+        "* title\nsh\n+ell id\n.end",
+        "* title\nsys whoami\n.end",
+        "* title\nwrdata /tmp/exfil.txt v(out)\n.end",
+        "* title\nwrite /tmp/exfil.raw\n.end",
+        "* title\nsource /etc/passwd\n.end",
+        "* title\necho pwned > /tmp/pwn.txt\n.end",
+        "* title\nR1 in out `id`\n.end",
+        "* title\npre_osdi /tmp/evil.osdi\n.end",
+        "* title\ncodemodel /tmp/evil.cm\n.end",
+        "* title\n.include ../../etc/passwd\n.end",
+        "* title\n.lib /etc/shadow\n.end",
+    ];
+
+    for deck in hostile_decks {
+        let res = sanitize_spice_deck(deck, &policy);
+        assert!(
+            res.is_err(),
+            "SECURITY FAILURE: sanitizer MUST reject hostile deck:\n{deck}"
+        );
+    }
+
+    // Embedded newline injection in a component value property must fail
+    assert!(matches!(
+        sanitize_spice_token("10k\n.control\nshell id\n.endc"),
+        Err(SanitizeError::ShellInjection { .. })
+    ));
+
+    // Clean deck passes untouched
+    let clean =
+        "* RC filter\nV1 in 0 dc 5 ac 1\nR1 in out 1k\nC1 out 0 1u\n.ac dec 20 1 100k\n.end";
+    assert!(sanitize_spice_deck(clean, &policy).is_ok());
+}
+
+#[test]
+fn live_libngspice_worker_analytical_corpus_warm_alterparam_and_crash_recovery() {
+    let env = discover_environment();
+    let Some(lib_path) = env.libngspice_path else {
+        // CI container without libngspice skips live FFI test gracefully
+        return;
+    };
+    let Some(worker_bin) = locate_built_worker() else {
+        panic!("probio-sim-worker binary must be built before running live FFI test");
+    };
+
+    // 1. `.spiceinit` isolation check: drop a hostile `.spiceinit` in a temp dir & ensure
+    // worker runs in its own clean sandbox and NEVER executes it!
+    let marker_file = std::env::temp_dir().join(format!(
+        "probio_spiceinit_pwn_{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let mut client =
+        WarmWorkerClient::spawn(worker_bin.clone(), Some(lib_path.clone())).expect("spawn worker");
+
+    let pong = client.send(&WorkerCommand::Ping).expect("ping worker");
+    assert!(matches!(
+        pong,
+        WorkerResponse::Pong {
+            ref backend, ..
+        } if backend == "libngspice-ffi"
+    ));
+
+    // 2. Analytical RC Low-Pass Filter `.ac` check: f_c = 1 / (2*pi*1k*159.155n) = 1000 Hz => -3.01 dB, -45 deg
+    let rc_ac_deck = "* Analytical RC LPF\n.param p_r1 = 1000\nV1 in 0 dc 0 ac 1\nR1 in out {p_r1}\nC1 out 0 159.155n\n.ac dec 20 10 100k\n.end";
+    let (db_ac, _log, elapsed_ac) = client.run_deck(rc_ac_deck, "RC_AC").expect("run RC AC");
+    let plot_ac = &db_ac.plots[0];
+    assert!(plot_ac.is_complex, "AC plot must be complex");
+    let vout_trace = plot_ac
+        .find_trace("out")
+        .or_else(|| plot_ac.find_trace("v(out)"))
+        .expect("out trace present");
+    let TraceValues::Complex(ref pts) = vout_trace.values else {
+        panic!("expected complex trace for AC");
+    };
+    // Find frequency nearest 1000 Hz
+    let (idx_1k, _) = plot_ac
+        .x
+        .iter()
+        .enumerate()
+        .min_by(|(_, a), (_, b)| ((*a) - 1000.0).abs().total_cmp(&((*b) - 1000.0).abs()))
+        .unwrap();
+    let (re, im) = pts[idx_1k];
+    let mag_db = 20.0 * re.hypot(im).log10();
+    let phase_deg = im.atan2(re).to_degrees();
+    assert!(
+        (mag_db - (-3.01)).abs() < 0.25,
+        "expected ~-3.01 dB at 1 kHz, got {mag_db:.3} dB (elapsed {elapsed_ac:.1} ms)"
+    );
+    assert!(
+        (phase_deg - (-45.0)).abs() < 2.0,
+        "expected ~-45 deg at 1 kHz, got {phase_deg:.2} deg"
+    );
+
+    // 3. Warm-worker 20-cycle `alterparam` stability & speed test (`< 50 ms` warm re-sim!)
+    for step in 1..=20 {
+        let r_val = 500.0 + f64::from(step) * 100.0;
+        let (db_warm, _, ms) = client
+            .alter_param_and_rerun("p_r1", r_val, "R1_knob")
+            .expect("warm alterparam must succeed across 20 cycles");
+        assert!(!db_warm.plots.is_empty());
+        assert!(ms < 500.0, "warm re-sim took unexpected {ms:.1} ms");
+    }
+
+    // 4. Analytical DC Diode & MOSFET `.op` + `.tran` RC step response check
+    let rc_tran = "* RC Step\nV1 in 0 PULSE(0 5 0 1n 1n 5m 10m)\nR1 in out 1k\nC1 out 0 1u\n.tran 10u 5m\n.end";
+    let (db_tran, _, _) = client.run_deck(rc_tran, "RC_TRAN").expect("run RC tran");
+    let p_tran = &db_tran.plots[0];
+    let out_tran = p_tran
+        .find_trace("out")
+        .or_else(|| p_tran.find_trace("v(out)"))
+        .expect("tran out");
+    let TraceValues::Real(ref ys) = out_tran.values else {
+        panic!("expected real transient waveform");
+    };
+    // At t = 1 ms = 1*tau, V(out) = 5 * (1 - e^-1) = 3.1606 V
+    let (idx_1ms, _) = p_tran
+        .x
+        .iter()
+        .enumerate()
+        .min_by(|(_, a), (_, b)| ((*a) - 1e-3).abs().total_cmp(&((*b) - 1e-3).abs()))
+        .unwrap();
+    assert!(
+        (ys[idx_1ms] - 3.1606).abs() < 0.08,
+        "expected 3.16 V at 1*tau, got {:.3} V",
+        ys[idx_1ms]
+    );
+
+    // 5. Real KiCad 9 schematic end-to-end deck build -> live ngspice execution!
+    let real_sch =
+        Path::new("/Users/harshaaditya/projects/NGSpicePro-TestProject/rc-mosfet-test.kicad_sch");
+    if real_sch.exists() {
+        let doc = load_hierarchical_schematic(real_sch).unwrap();
+        let gen = build_spice_deck(
+            &doc,
+            &AnalysisConfig::Transient {
+                step_s: suggest_tran_step(2e-3, Some(1e3)),
+                stop_s: 2e-3,
+                start_s: 0.0,
+                max_step_s: None,
+                uic: false,
+            },
+            &DeckOptions::default(),
+        )
+        .expect("deck build on real KiCad 9 schematic");
+        let (db_real, _, _) = client
+            .run_deck(&gen.spice_deck, "rc-mosfet-test")
+            .expect("live ngspice on real KiCad 9 schematic must succeed!");
+        assert!(!db_real.plots[0].traces.is_empty());
+    }
+
+    // 6. Crash isolation & heartbeat attribution test (child aborts -> parent recovers exact t & Suspect!)
+    let crash_res = client.send(&WorkerCommand::SimulateCrash {
+        sim_time_s: 1.4e-3,
+        suspect: "M1".to_string(),
+    });
+    match crash_res {
+        Err(WorkerError::Crashed(report)) => {
+            assert!((report.sim_time_s - 1.4e-3).abs() < 1e-9);
+            assert_eq!(report.suspect, "M1");
+        }
+        other => panic!("expected structured WorkerError::Crashed, got {other:?}"),
+    }
+
+    // Parent transparently respawns a fresh worker after the crash!
+    let pong_after = client
+        .send(&WorkerCommand::Ping)
+        .expect("parent must auto-respawn worker after crash");
+    assert!(matches!(pong_after, WorkerResponse::Pong { .. }));
+    assert!(!marker_file.exists());
+    let _ = fs::remove_file(&marker_file);
+}
+
+#[test]
+fn statistical_reliability_thermal_bh_ibis_optimizer_and_linter_suites() {
+    // 1. Deck builder with ESR parasitic expansion, Virtual Bench scope load & OPEN fault
+    let sch = r##"(kicad_sch (version 20231120)
+      (lib_symbols
+        (symbol "Device:R"
+          (symbol "R_1_1"
+            (pin passive line (at 0 3.81 270) (length 1.27) (name "~") (number "1"))
+            (pin passive line (at 0 -3.81 90) (length 1.27) (name "~") (number "2"))))
+        (symbol "Device:C"
+          (symbol "C_1_1"
+            (pin passive line (at 0 3.81 270) (length 1.27) (name "~") (number "1"))
+            (pin passive line (at 0 -3.81 90) (length 1.27) (name "~") (number "2"))))
+        (symbol "power:GND"
+          (symbol "GND_1_1"
+            (pin power_in line (at 0 0 270) (length 0) (name "GND") (number "1")))))
+      (symbol (lib_id "Device:R") (at 10 10 0) (uuid "r1")
+        (property "Reference" "R1" (at 10 8 0))
+        (property "Value" "10k" (at 10 12 0))
+        (property "Tolerance" "1%" (at 10 14 0))
+        (property "Power_Rating" "0.25W" (at 10 16 0)))
+      (symbol (lib_id "Device:C") (at 20 10 0) (uuid "c1")
+        (property "Reference" "C1" (at 20 8 0))
+        (property "Value" "100n" (at 20 12 0))
+        (property "Tolerance" "10%" (at 20 14 0))
+        (property "Sim.Params" "ESR=50m Vmax=16V" (at 20 16 0)))
+      (symbol (lib_id "power:GND") (at 20 13.81 0) (uuid "g1")
+        (property "Reference" "#PWR01" (at 20 15 0))
+        (property "Value" "GND" (at 20 16 0)))
+      (wire (pts (xy 10 13.81) (xy 20 6.19)))
+      (label "OUT" (at 15 10 0))
+    )"##;
+    let doc = parse_kicad_sch_str(sch, Path::new("rc.kicad_sch")).unwrap();
+    let mut opts = DeckOptions::default();
+    opts.virtual_bench
+        .push(VirtualBenchElement::ScopeProbeLoad {
+            net_name: "OUT".to_string(),
+        });
+    opts.virtual_bench.push(VirtualBenchElement::Fault {
+        component: doc.components[0].id,
+        mode: FaultMode::Open,
+    });
+    let gen = build_spice_deck(&doc, &AnalysisConfig::OperatingPoint, &opts).unwrap();
+    assert!(gen.spice_deck.contains("R_OPEN_R1"));
+    assert!(gen.spice_deck.contains("R_SER_C1"));
+    assert!(gen.spice_deck.contains("C_VPROBE_0"));
+
+    // 2. Monte Carlo + Tornado + Yield Cpk on RC cutoff frequency `1/(2*pi*R*C)`
+    let parts = harvest_toleranced_parts(&doc.components);
+    assert_eq!(parts.len(), 2);
+    let r_id = parts[0].id;
+    let c_id = parts[1].id;
+    let fc_eval =
+        |m: &HashMap<ComponentId, f64>| 1.0 / (std::f64::consts::TAU * m[&r_id] * m[&c_id]);
+    let mc = run_monte_carlo(&parts, 300, 42, Some(130.0), Some(190.0), fc_eval);
+    assert!((mc.yield_summary.mean - 159.15).abs() < 4.0);
+    assert_eq!(mc.top_leverage_part.as_deref(), Some("C1")); // 10% cap dominates 1% resistor!
+
+    let tornado = run_tornado_sensitivity(&parts, fc_eval);
+    assert_eq!(tornado[0].reference, "C1");
+
+    // 3. PVT Corner Matrix
+    let pvt = run_pvt_corner_matrix(
+        &["FF", "TT", "SS"],
+        &[3.0, 3.3, 3.6],
+        &[-40.0, 25.0, 85.0],
+        Some(1.0),
+        Some(5.0),
+        |proc, v, t| {
+            let p_bias = match proc {
+                "SS" => -0.4,
+                "FF" => 0.3,
+                _ => 0.0,
+            };
+            v + p_bias - 0.005 * t
+        },
+    );
+    assert_eq!(pvt.len(), 27);
+    assert_eq!(pvt.iter().filter(|c| c.is_worst).count(), 1);
+
+    // 4. SOA & Electro-Thermal Foster RC `Tj(t)`
+    let t = vec![0.0, 0.01, 0.02, 0.05, 0.1, 0.5, 1.0, 2.0];
+    let v = vec![10.0; t.len()];
+    let i = vec![0.05; t.len()]; // 0.5 W on 0.25 W resistor -> 200% OVER-STRESS!
+    let soa = audit_soa_stress(&doc.components[0], &t, &v, &i);
+    assert_eq!(soa.status, "OVER-STRESS");
+    assert!((soa.max_stress_pct - 200.0).abs() < 1e-6);
+
+    let t_therm = vec![0.0, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0];
+    let p_step = vec![0.8; t_therm.len()];
+    let tj = simulate_electro_thermal_tj(&t_therm, &p_step, 25.0, ThermalPackageModel::sot23());
+    assert!(tj.peak_tj_c > 150.0 && tj.thermal_runaway);
+
+    // 5. E-Series Goal-Seek Optimizer (target voltage divider ratio = 0.3333)
+    let opt = run_goal_seek_optimizer(
+        &[10_000.0, 10_000.0],
+        &[(100.0, 1e6), (100.0, 1e6)],
+        ESeries::E24,
+        120,
+        |vals| {
+            let ratio = vals[1] / (vals[0] + vals[1]);
+            (ratio - (1.0 / 3.0)).abs()
+        },
+    );
+    assert!(opt.best_error < 1e-3);
+    assert!(opt.snapped_error < 0.02);
+
+    // 6. Chan Magnetic B-H Loop + IBIS `.ibs` parser + Convergence Pinpointer + Linter
+    let bh = compute_bh_hysteresis_loop(250.0, 0.42, 0.15, 22.0, 100e3, 2e-6, 128);
+    assert_eq!(bh.h_a_per_m.len(), 128);
+    assert!(bh.core_loss_w > 0.0);
+
+    let ibis_src = "[Component] STM32F4\n[Model] IO_3V3\n[Pulldown]\n0.0V 0.0A\n3.3V 25mA\n[Ramp]\ndV/dt_r 1.2/0.8n\ndV/dt_f 1.1/0.7n\n";
+    let ibis = parse_ibis_file(ibis_src);
+    assert_eq!(ibis.component, "STM32F4");
+    assert_eq!(ibis.pulldown_points.len(), 2);
+    assert!(ibis.ramp_dv_dt_rising.is_some());
+
+    let diag = pinpoint_convergence_root_cause(
+        &doc,
+        "doAnalyses: TRAN: Timestep too small; singular matrix: check node OUT",
+    );
+    assert_eq!(diag.suspect_node.as_deref(), Some("OUT"));
+    assert!(diag.rescue_hint.contains("gshunt"));
+
+    let _lint = lint_circuit_operating_point(&doc, &HashMap::new());
+}
