@@ -1,6 +1,6 @@
 # Probio — Software Requirements Specification (SRS)
 
-- **Document Version:** 1.1.0-baseline
+- **Document Version:** 1.2.0-baseline
 - **Status:** Baseline Architecture, Complete Probium UI, Interaction Matrices & KiCad Boundary Spec
 - **License:** GNU General Public License v3.0 or later (`GPL-3.0-or-later`)
 - **Maintainer:** Rohit Kalia (`26rohitkalia@gmail.com`)
@@ -235,6 +235,20 @@ Every interactive surface obeys one deterministic choreography contract:
 | Lab Notebook `{{metric}}` Pill | `0 ms` | Spotlights source component/net on Schematic & peak timestamp on Scope |
 | Toolbar Icon Buttons | `450 ms` cold · `0 ms` warm | `Title · hint · [Kbd]` tooltip with instant warm-cascade across neighbors |
 | Empty Space / Idle | — | Strictly `0%` CPU, zero timers, zero repaints |
+
+### 3.10 Edge-Case Ergonomics & Deep Bench-Instrument Craft
+- **Multi-Select Bulk Editing (`⇧+Click` / Marquee Box):** Selecting multiple components switches the Inspector cleanly to `N <Class> selected` (shared values displayed, differing fields shown as subtle italic `Mixed`); editing Tolerance, Rating, or ESR updates all selected parts in one atomic `⌘Z` Undo step and one grouped KiCad Diff hunk.
+- **External KiCad Conflict Resolution Banner:** If a locally unsynced Probio edit (`R1 = 4.7 kΩ ●`) collides with an external KiCad save (`R1 = 6.8 kΩ`), Probio never silently overwrites either side — a non-blocking `28px` top banner offers `[Use KiCad] [Keep Probio] [Diff]`.
+- **Active Plane Keyboard Focus Indicator:** A subtle `1px` emerald top hairline marks whichever plane currently owns keyboard focus (`Schematic` vs. `Scope` vs. `Inspector`); typing inside text inputs never triggers single-key canvas shortcuts, and `Esc` returns focus cleanly to the canvas.
+- **Context-Scoped Floating Find (`⌘F`):** Drops a sleek `28px` find bar anchored to the top-right of the active plane (`Plane 2`) — finds and pans to components/nets in Schematic (`3 / 7`, `↵`/`⇧↵`), filters traces live in Scope, and searches Netlist/Console lines.
+- **Minimal 4-Section Settings (`⌘,`) + Visual Keybinding Remapper:** Four focused tabs (`Engine & KiCad`, `Defaults & E-Series`, `Density & Motion [Compact | Cozy | Reduced Motion]`, `Keybindings`) with click-to-record shortcut binding and instant conflict detection.
+- **DAW-Style Waveform Overview Navigator (`14px` Subplane 0A Strip):** Full-timebase silhouette of the primary trace directly above the X-ruler with a draggable emerald viewport window (drag body = pan, drag edges = stretch zoom) plus `2px` red tick marks pinpointing SOA spikes and spec failures across the entire run.
+- **Fullscreen Scope "Schematic Peek" (`350 ms` Legend Hover):** In fullscreen Scope (`3` / Zen mode), hovering a legend trace chip for `350 ms` opens a `180×120px` cropped schematic cutout beside the chip with that exact net glowing emerald — zero tab switching required.
+- **1–2–5 Engineering Grid Choreography:** Waveform axes strictly snap to clean `1 · 2 · 5` steps (`100 mV`, `200 mV`, `500 mV`) with `#1C2621` major hairlines and `#111714` minor subdivisions fading in cleanly as zoom deepens.
+- **Before/After Wipe Curtain (`W` Key):** With a baseline run pinned, `W` activates a draggable vertical emerald wipe bar across Waveforms or Bode (`Left = Baseline`, `Right = New Run`).
+- **Zero-Travel Selection Micro-Bar (`Plane 2`):** Selecting a component on the schematic floats a `20px` action pill `8px` above its bounding box (`[V] [I] [W] [Knob] [Fault]`) right next to the cursor.
+- **Multi-Marker X-Ruler Pins (`M1`, `M2`, `M3`):** Clicking the X-ruler drops named event pins (`Turn-On`, `Peak`, `Settled`) with live `Δt` bridges drawn cleanly between adjacent markers along the ruler.
+- **Reactive Trace Change Cue & Git Branch Pill:** Scrubbing a Bench Knob applies a crisp 1-frame highlight cue to traces shifting `> 0.5%` (omitted in Reduced Motion); when the KiCad folder is a Git repo, a quiet `18px` branch badge (`⎇ main`) sits beside the top project breadcrumb.
 
 ---
 
