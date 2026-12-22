@@ -1,7 +1,7 @@
 # Probio — Software Requirements Specification (SRS)
 
-- **Document Version:** 1.5.0-baseline
-- **Status:** Baseline Architecture, Complete Probium 10-Law UI & Flagship Verification Spec
+- **Document Version:** 1.6.0-baseline
+- **Status:** Baseline Architecture, Complete Probium 10-Law UI & Flagship Instrument Choreography Spec
 - **License:** GNU General Public License v3.0 or later (`GPL-3.0-or-later`)
 - **Maintainer:** Rohit Kalia (`26rohitkalia@gmail.com`)
 
@@ -266,6 +266,16 @@ Every interaction across §§3.1–3.10 is governed by ten shared primitives and
 8. **Architectural Seam Alignment (`4px` Optical Grid):** Top unified titlebar = `38px`; Left Dock header, Center Document Tab strip, and Right Inspector sticky header share an identical `32px` height so a single unbroken `1px` hairline seam spans the entire window without stair-steps; Top Watch Strip and Bottom Status Rail match at `22px`; all list/table rows share a uniform `26px` (`Compact`) or `30px` (`Cozy`) cadence.
 9. **Seamless Mode Continuity:** Switching Companion ↔ Standalone, Workspace Presets `1`–`4`, or `⌘\` Zen Mode preserves selection, probes, cursors, Bench Knobs, and center viewport anchor (resizing or splitting keeps canvas center points pinned).
 10. **Universal `⌥`-Hover Formula X-Ray:** Holding `⌥` while hovering any derived or assumed metric (`[Assumed]`, `SOA 94%`, `PM 62.4°`, `Spec Margin 68%`, `THD 0.04%`, `{{Vpp(/vout)}}`) peeks a crisp 1-line monospace X-Ray pill showing the exact formula, inputs, and timestamp behind the number.
+
+### 3.12 Flagship Instrument & Verification Micro-Interaction Choreography
+- **Switching-Circuit Time-Domain FRA (`FR-SIM-09`):** Drop inline `⟳ FRA Probe` on feedback loop wire without mutating `.kicad_sch`; parallel worker points plot live left-to-right on Bode (`14 / 24 pts`); clicking any Bode dot opens a `Plane 3` sine-correlation mini-scope (`V_a(t)` vs. `V_b(t)`) to verify linearity; points with `> 10%` THD or `< 15 dB` SNR flag amber with 1-click single-point retry (`[Retry @ 5 mV ↵]`); supports stepped `Vinj(f)` tables via `EngineeringInput`.
+- **Electro-Thermal `Tj(t)` (`FR-SIM-10`):** Inspector Thermal card (`Off | RθJA | Foster/Cauer Z_th(t)`) with package presets (`SOT-23`, `SO-8`, `DPAK`, `TO-220 + Heatsink`) and scrubbable `T_ambient`; probing `T(M1)` opens a coupled `°C` Scope sub-pane with dashed crimson `Tj_max` ceiling and live `P / Tj / Rds(on)` crosshair readout; `dTj/dt > 0` runaway flags crimson and pushes `Tj_peak` to KiCad PCB via `probio-kicad-plugin`; `⌥`-hover X-Ray breaks down `Tamb + ΔTj-c + ΔTc-s + ΔTs-a`.
+- **PVT Corner Matrix (`FR-SIM-11`):** Tag-chip corner builder (`Process × Supply × Temp`) with live corner count & runtime estimate and per-cell mute toggle; interactive Pass/Fail Grid (`Specs × Corners`) with `★ Worst` badges; hover cell (`0 ms`) isolates that corner's Scope curve; click cell pins corner waveforms & Inspector operating point; click spec row header opens sorted best→worst bar ranking.
+- **Measurement-vs-Parameter Plotting (`FR-DSP-02`):** Create via `+ Plot Metric vs. Param` or drag any Measurement row onto a Sweep tab; hover point shows readout + `100 ms` ghost-preview of underlying transient waveform; click point jumps Scope straight to that exact sweep step; auto-pins peak sweet-spot diamond, shades spec bands, overlays baseline ghost curves, and supports `W` Wipe Curtain.
+- **Magnetic `B–H` Core Hysteresis (`FR-SIM-12`):** Inspector Core card (`Ideal | Nonlinear Chan/J-A`) with ferrite/powdered-iron presets and live air-gap (`lg`) Bench Knob; `B–H` canvas renders directional arrowheads, cycle-age shading (amber startup excursion → emerald steady-state minor loop), crimson `±B_sat` ceilings, synchronized Scope playhead dot orbiting the loop, and loop-area `P_core` readout (`⌥`-hover X-Ray: `f_sw × V_core × ∮ H dB`).
+- **IBIS `.ibs` & Compliance Eye/Jitter (`FR-SIM-13`):** Drop `.ibs` onto IC/pin → `Plane 3` selector (`Component → Pin → Model`, `Typ | Slow | Fast`) with live `I–V` and `V–t` previews; cached emerald heat-density Eye canvas with compliance mask library (`USB 2.0`, `CAN-FD`, `100BASE-TX`, draggable `Custom` polygon), crimson violation markers + hit count, expandable Jitter strip (`Eye H/W`, `Tj @ 1e-12`, `Rj`/`Dj`), and trajectory hover highlighting offending bit patterns on the transient Scope.
+- **`.meas` & Domain Measurement Templates (`FR-DSP-02`):** Template pack picker (*Buck*, *Op-Amp*, *MOSFET Switching*, *Audio*, *Digital*) with hover metric preview and auto net binding; typing `.meas` rules immediately draws translucent emerald `TRIG` and `TARG` pins directly on the live Oscilloscope trace; failed rules highlight the failing clause crimson with actual signal `[min .. max]` inline.
+- **Live Interactive Bench Mode (`FR-SIM-14`):** Clean `Batch Sim | ⚡ Live Bench` mode pill; single-click hinged `SW` toggle (optional `[1]..[9]` hotkeys), hold-to-close `PB` pushbuttons, direct on-schematic potentiometer wiper drag (`0% → 100%` with live `R_top / R_bot`), true-color LED glow (crimson `OVERCURRENT` halo if `I_f > I_max`), crisp `H`/`L`/`Z` logic-probe badges, and rolling/triggered Scope with `Space` freeze (`0%` CPU when paused or exited).
 
 ---
 
