@@ -96,9 +96,9 @@ mod tests {
 
     #[test]
     fn envelope_decimation_preserves_single_sample_glitch() {
-        let n = 100_000;
-        let x: Vec<f64> = (0..n).map(|i| i as f64 * 1e-9).collect();
-        let mut y: Vec<f64> = (0..n).map(|i| (i as f64 * 0.01).sin()).collect();
+        let n = 100_000_u32;
+        let x: Vec<f64> = (0..n).map(|i| f64::from(i) * 1e-9).collect();
+        let mut y: Vec<f64> = (0..n).map(|i| (f64::from(i) * 0.01).sin()).collect();
         y[54_321] = 42.0;
 
         let buckets = decimate_envelope(&x, &y, 800);
