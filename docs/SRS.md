@@ -1,7 +1,7 @@
 # Probio — Software Requirements Specification (SRS)
 
-- **Document Version:** 1.4.0-baseline
-- **Status:** Baseline Architecture, Unified Probium 10-Law Cohesion System & KiCad Boundary Spec
+- **Document Version:** 1.5.0-baseline
+- **Status:** Baseline Architecture, Complete Probium 10-Law UI & Flagship Verification Spec
 - **License:** GNU General Public License v3.0 or later (`GPL-3.0-or-later`)
 - **Maintainer:** Rohit Kalia (`26rohitkalia@gmail.com`)
 
@@ -249,6 +249,10 @@ Every interactive surface obeys one deterministic choreography contract:
 - **Zero-Travel Selection Micro-Bar (`Plane 2`):** Selecting a component on the schematic floats a `20px` action pill `8px` above its bounding box (`[V] [I] [W] [Knob] [Fault]`) right next to the cursor.
 - **Multi-Marker X-Ruler Pins (`M1`, `M2`, `M3`):** Clicking the X-ruler drops named event pins (`Turn-On`, `Peak`, `Settled`) with live `Δt` bridges drawn cleanly between adjacent markers along the ruler.
 - **Reactive Trace Change Cue & Git Branch Pill:** Scrubbing a Bench Knob applies a crisp 1-frame highlight cue to traces shifting `> 0.5%` (omitted in Reduced Motion); when the KiCad folder is a Git repo, a quiet `18px` branch badge (`⎇ main`) sits beside the top project breadcrumb.
+- **Physical Red/Black Lead Drag-to-Differential-Probe:** In Voltage Probe mode, pressing and holding on Net A (red `+` lead), dragging directly to Net B (black `−` lead), and releasing drops a paired `V(A) − V(B)` differential trace in one gesture without switching modes.
+- **Sweep / Monte Carlo Step Spotlight Scrubber:** Pressing `↑`/`↓` or dragging the compact `Step k / N · R1 = 4.7 kΩ` pill on the Scope spotlights one single curve at a time while dimming the remaining family curves to `15%`, locking cursors and measurements to that exact step.
+- **One-Click Align Edges to `t = 0` & `Zoom A↔B`:** Aligns multi-run or bench-scope traces to their `50%` rising/falling edge at `t = 0` for nanosecond rise/overshoot comparison; a micro-button on the `Δt` cursor bridge (`[Zoom A↔B]`) snaps the viewport tightly to `[t_A .. t_B]`.
+- **Saved Scope View Presets (`probio.toml`) & 2D Shmoo Cross-Section Slicer:** Persist named multi-pane layouts, axis scales, math expressions, and cursor sets (*"Startup Inrush"*, *"Switching Ringing"*, *"Loop Bode"*) cleanly in `probio.toml`; hovering or clicking any cell on a 2D `Temp × Vdd` heatmap draws live horizontal and vertical 1D slice curves along its edges.
 
 ### 3.11 Probium Cohesion Architecture (The 10 Unifying Laws)
 Every interaction across §§3.1–3.10 is governed by ten shared primitives and laws so the entire workbench feels milled from one design system:
@@ -304,10 +308,16 @@ Every interaction across §§3.1–3.10 is governed by ten shared primitives and
   - **Root-Cause SPICE Convergence Pinpointer & Rescue:** Map cryptic solver convergence failures (`Timestep too small; node ...`) directly back to the offending KiCad symbol & pin, spotlight it on the schematic with a plain-English cause diagnosis, and offer 1-click non-destructive fixes (`gmin`, `reltol`, source stepping, transition rise time, snubber, `uic`).
 - **FR-SIM-07 (Automated Goal-Seek & E-Series Optimizer):** Parallel derivative-free optimizer (Nelder-Mead / Differential Evolution across workers) solving for component values (optionally snapped to E12/E24/E96) meeting multi-objective design targets (cutoff frequency, phase margin, quiescent current, ripple).
 - **FR-SIM-08 (Mixed-Signal Digital Co-Simulation):** Tightly coupled digital/analog co-simulation supporting Verilog (via Verilator) and native Rust behavioral blocks (PWM controllers, SPI/I2C masters, digital state machines) alongside SPICE analog subcircuits.
+- **FR-SIM-09 (Switching-Circuit Time-Domain FRA):** Inject small-signal sinusoidal perturbations across 20–40 frequencies in parallel worker runs via the Tian/Middlebrook virtual probe directly on real switching `.tran` circuits to extract true closed-loop Gain/Phase Margin Bode plots without averaged models.
+- **FR-SIM-10 (Electro-Thermal Co-Simulation — Dynamic `Tj(t)`):** Couple instantaneous component power `P(t)` into Foster/Cauer `Z_th(t)` RC thermal networks (+ heatsink `RθSA`) to simulate dynamic junction temperature `Tj(t)` with temperature feedback into `Rds(on)(Tj)` and `Vbe(Tj)` to catch pulsed SOA violations and thermal runaway.
+- **FR-SIM-11 (PVT Corner Matrix):** Define structured `Process × Voltage × Temperature` corner tables (`TT/FF/SS/FS/SF × Vdd × Temp`) executed across parallel workers and presented as a single Corner Pass/Fail Matrix pinpointing the worst-case corner per spec.
+- **FR-SIM-12 (Nonlinear Magnetic Core Hysteresis & `B–H` Loop Viewer):** Support Chan / Jiles-Atherton nonlinear magnetic core models for inductors and transformers with a dedicated `B` vs. `H` hysteresis loop canvas to detect startup or load-step core saturation.
+- **FR-SIM-13 (IBIS `.ibs` Buffer Import & Compliance Eye/Jitter):** Parse IBIS driver/receiver buffer models for high-speed digital I/O simulation alongside compliance eye-mask polygons and Random/Deterministic Jitter (`Rj`/`Dj`) decomposition.
+- **FR-SIM-14 (Live Interactive Bench Mode):** Support interactive toggleable switches (`SPST`/`SPDT`), momentary pushbuttons, live potentiometers, and visual indicators (LED brightness / logic state) during stepped/streaming transient runs for rapid prototyping.
 
 ### 4.4 DSP, Measurements, Bench Correlation & Hardware CI (`FR-DSP`)
 - **FR-DSP-01 (Streaming Rawfile Reader):** Stream binary and ASCII SPICE `.raw` files from disk with O(screen_buckets) memory regardless of file size.
-- **FR-DSP-02 (Expression Calculator & Measurements):** Unit-aware expression engine (`V(a)-V(b)`, `V(x)*I(x)`, `d/dt`, `integ`, `fft`, `db20`, `phase`), live `Vpp`/`Vrms`/`Mean`/`Max`/`Min`/`Freq`/`Duty`/`Rise`/`Fall`/`Overshoot`, `A`/`B` cursors with `ΔX`/`ΔY`/`1/ΔX`, peak/trough snapping, and `▲/▼` baseline deltas.
+- **FR-DSP-02 (Expression Calculator, Measurements & `.meas` Compatibility):** Unit-aware expression engine (`V(a)-V(b)`, `V(x)*I(x)`, `d/dt`, `integ`, `fft`, `db20`, `phase`), full SPICE `.meas` (`TRIG`/`TARG`/`FIND`/`WHEN`) compatibility, reusable 1-click **Domain Measurement Templates** (*Buck Converter*, *Op-Amp Stability*, *Audio Stage*), automatic **Derived Scalar Measurement-vs-Parameter Plotting** (e.g., `Efficiency (%) vs. Load Current`, `Ripple vs. Inductance`, `THD vs. Amplitude`), live `Vpp`/`Vrms`/`Mean`/`Max`/`Min`/`Freq`/`Duty`/`Rise`/`Fall`/`Overshoot`, `A`/`B` cursors with `ΔX`/`ΔY`/`1/ΔX`, peak/trough snapping, and `▲/▼` baseline deltas.
 - **FR-DSP-03 (Domain Analyzers):**
   - FFT Spectrum (`Hann`/`Blackman-Harris`/`Flat-Top`), THD, THD+N, SFDR, SNR, ENOB.
   - SMPS / Power Electronics: efficiency, ripple, switching vs. conduction loss, inductor saturation margin, and **Interactive Power Tree & Thermal Sankey Waterfall** aggregating supply-to-load power budgets with click-to-highlight on schematic & KiCad PCB.
@@ -352,8 +362,8 @@ Every interaction across §§3.1–3.10 is governed by ten shared primitives and
 ## 6. Phased Delivery Roadmap
 
 - **Phase 1 — Foundation (`v0.1–v0.3`):** `probio-core` (`f64` SI parser, streaming `.raw`, `< 2 ms` envelope decimation, FFT/measurements), `probio-kicad` (S-expr CST parser/writer, `(lib_symbols)` geometry, 16-class parameter schema, curated model library, `notify` watcher), `probio-sim` + crash-isolated `probio-sim-worker` (`libngspice` C FFI), `probio-cli` (`doctor`, `check`, `run`, `verify` + `probio.toml`).
-- **Phase 2 — Probium UI & Core Verification (`v0.4–v0.6`):** Tauri v2 **Probium UI** (4-zone layout, 4-step Simulation Dashboard, full-bleed KiCad schematic & Multi-Pane GPU Scope tabs + 1-click Split View, Context Properties Inspector + Pin-Mapper + KiCad write-back), warm-worker Bench Knobs, Virtual Bench probes (cut/jumper/Tian-Middlebrook loop gain), Circuit Linter, parallel Monte Carlo / Tornado / WCA, SOA Stress BOM, and FMEA.
-- **Phase 3 — Flagship Capabilities (`v0.7–v1.0+`):** Post-layout `.kicad_pcb` trace parasitics, MLCC DC-bias & inductor `Isat` physics, E-series Goal-Seek Optimizer, Self-Contained Interactive HTML Review Bundles, Git PR Markdown regression reports, KiCad 9+ live IPC adapter, OpenVAF/OSDI & optional `Xyce` backend, SCPI live bench oscilloscope capture, and Verilator/Rust mixed-signal co-simulation.
+- **Phase 2 — Probium UI & Core Verification (`v0.4–v0.6`):** Tauri v2 **Probium UI** (4-zone layout, 4-step Simulation Dashboard, full-bleed KiCad schematic & Multi-Pane GPU Scope tabs + 1-click Split View, Context Properties Inspector + Pin-Mapper + KiCad write-back), warm-worker Bench Knobs, Virtual Bench probes (cut/jumper/Tian-Middlebrook loop gain), Circuit Linter, `.meas` & Domain Measurement Templates, Measurement-vs-Parameter plots, PVT Corner Matrix, parallel Monte Carlo / Tornado / WCA, SOA Stress BOM, and FMEA.
+- **Phase 3 — Flagship Capabilities (`v0.7–v1.0+`):** Switching-Circuit Time-Domain FRA, Electro-Thermal `Tj(t)` co-simulation, Magnetic `B–H` Core Hysteresis viewer, IBIS `.ibs` + compliance eye/jitter, Live Interactive Bench Controls, post-layout `.kicad_pcb` trace parasitics, MLCC DC-bias & inductor `Isat` physics, E-series Goal-Seek Optimizer, Self-Contained Interactive HTML Review Bundles, Git PR Markdown regression reports, KiCad 9+ live IPC adapter, OpenVAF/OSDI & optional `Xyce` backend, SCPI live bench oscilloscope capture, and Verilator/Rust mixed-signal co-simulation.
 
 ---
 
