@@ -1,0 +1,12 @@
+[package]
+name = "probio-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Pure f64 electrical quantities, typed DOD IDs, streaming waveforms, and DSP analytics for Probio."
+
+[lints]
+workspace = true

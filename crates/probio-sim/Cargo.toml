@@ -1,0 +1,16 @@
+[package]
+name = "probio-sim"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Simulation engine ports, sanitized SPICE deck builder, and parallel analysis runners for Probio."
+
+[dependencies]
+probio-core = { path = "../probio-core" }
+probio-kicad = { path = "../probio-kicad" }
+
+[lints]
+workspace = true

@@ -1,0 +1,16 @@
+[package]
+name = "probio-sim-worker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Crash-isolated out-of-process libngspice C-FFI worker for Probio."
+
+[dependencies]
+probio-core = { path = "../../crates/probio-core" }
+probio-sim = { path = "../../crates/probio-sim" }
+
+[lints]
+workspace = true

@@ -1,0 +1,15 @@
+[package]
+name = "probio-kicad"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Lossless KiCad CST S-expression parser/writer, (lib_symbols) geometry, parameter schemas, and IPC ports."
+
+[dependencies]
+probio-core = { path = "../probio-core" }
+
+[lints]
+workspace = true

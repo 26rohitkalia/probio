@@ -1,0 +1,17 @@
+[package]
+name = "probio-app-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Headless MVU application state, typed Command/Effect bus, Undo stack, and memoized Selectors."
+
+[dependencies]
+probio-core = { path = "../probio-core" }
+probio-kicad = { path = "../probio-kicad" }
+probio-sim = { path = "../probio-sim" }
+
+[lints]
+workspace = true

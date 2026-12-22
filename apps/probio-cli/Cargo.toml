@@ -1,0 +1,18 @@
+[package]
+name = "probio-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Headless CLI and hardware CI verification gate for Probio."
+
+[dependencies]
+probio-core = { path = "../../crates/probio-core" }
+probio-kicad = { path = "../../crates/probio-kicad" }
+probio-sim = { path = "../../crates/probio-sim" }
+probio-app-core = { path = "../../crates/probio-app-core" }
+
+[lints]
+workspace = true

@@ -1,0 +1,21 @@
+Probio
+Copyright (C) 2026 Rohit Kalia <26rohitkalia@gmail.com>
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+Third-Party & Ecosystem Acknowledgments:
+- KiCad (GPL-3.0-or-later): Probio reads and surgically updates KiCad schematic
+  metadata and invokes kicad-cli / KiCad IPC where installed by the user.
+  "KiCad" is a trademark of the KiCad Services Corporation; Probio is an
+  independent project and is not endorsed by or affiliated with the KiCad project.
+- ngspice (Modified BSD / GPL-compatible components): Probio interfaces with
+  user-installed or KiCad-bundled libngspice / ngspice binaries.
+- Tauri (MIT / Apache-2.0): Desktop native WebView shell.

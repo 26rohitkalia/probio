@@ -1,0 +1,51 @@
+# Rust & Cargo
+/target/
+**/target/
+**/*.rs.bk
+*.pdb
+
+# Frontend / Tauri
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+build/
+.vite/
+.svelte-kit/
+apps/probio-desktop/src-tauri/gen/
+apps/probio-desktop/src-tauri/target/
+
+# Packaging & installers
+*.dmg
+*.pkg
+*.msi
+*.exe
+*.AppImage
+*.deb
+*.rpm
+
+# KiCad backups & local state
+*.kicad_bak
+*-backups/
+*.kicad_prl
+*.probio.bak
+.probio/
+
+# Simulation scratch outputs (test fixtures live under tests/fixtures/)
+*.raw
+*.cir
+*.net
+*.log
+recordings/
+
+# IDE & Editors
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS noise
+.DS_Store
+Thumbs.db
+Desktop.ini
