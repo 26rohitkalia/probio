@@ -26,7 +26,7 @@ pub struct AppState {
 }
 
 /// Unified typed commands dispatched from toolbar, shortcuts, `⌘K`, context menus, or KiCad IPC.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
     SelectComponent(Option<ComponentId>),
     HoverComponent(Option<ComponentId>),
