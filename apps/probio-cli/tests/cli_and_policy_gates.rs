@@ -58,11 +58,8 @@ fn cli_doctor_runs_under_150ms_and_reports_environment() {
 
 #[test]
 fn cli_end_to_end_on_real_kicad_project_and_readonly_0555_directory() {
-    let real_sch =
-        Path::new("/Users/harshaaditya/projects/NGSpicePro-TestProject/rc-mosfet-test.kicad_sch");
-    if !real_sch.exists() {
-        return;
-    }
+    let real_sch = workspace_root().join("examples/rc-mosfet-test/rc-mosfet-test.kicad_sch");
+    assert!(real_sch.exists(), "bundled KiCad 9 example must exist");
 
     // 1. Copy schematic + fresh probio.toml into a fresh temp dir (simulating `git clone` with NO `.probio/`)
     let dir = std::env::temp_dir().join(format!(

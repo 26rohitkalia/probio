@@ -173,10 +173,10 @@ fn live_libngspice_worker_analytical_corpus_warm_alterparam_and_crash_recovery()
     );
 
     // 5. Real KiCad 9 schematic end-to-end deck build -> live ngspice execution!
-    let real_sch =
-        Path::new("/Users/harshaaditya/projects/NGSpicePro-TestProject/rc-mosfet-test.kicad_sch");
+    let real_sch = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/rc-mosfet-test/rc-mosfet-test.kicad_sch");
     if real_sch.exists() {
-        let doc = load_hierarchical_schematic(real_sch).unwrap();
+        let doc = load_hierarchical_schematic(&real_sch).unwrap();
         let gen = build_spice_deck(
             &doc,
             &AnalysisConfig::Transient {

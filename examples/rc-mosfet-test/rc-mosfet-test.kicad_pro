@@ -1,0 +1,23 @@
+{
+  "board": {
+    "design_settings": {
+      "defaults": {
+        "board_outline_line_width": 0.1
+      }
+    }
+  },
+  "meta": {
+    "filename": "rc-mosfet-test.kicad_pro",
+    "version": 1
+  },
+  "schematic": {
+    "legacy_lib_dir": "",
+    "legacy_lib_list": [],
+    "sheets": [
+      [
+        "10000000-0000-0000-0000-000000000001",
+        "rc-mosfet-test.kicad_sch"
+      ]
+    ]
+  }
+}

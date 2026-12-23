@@ -28,13 +28,10 @@ fn unique_temp_dir(tag: &str) -> std::path::PathBuf {
 
 #[test]
 fn parses_real_kicad_9_schematic_with_embedded_lib_symbols_and_nets() {
-    let real_sch =
-        Path::new("/Users/harshaaditya/projects/NGSpicePro-TestProject/rc-mosfet-test.kicad_sch");
-    if !real_sch.exists() {
-        // Portable CI fallback if external local test project isn't mounted
-        return;
-    }
-    let doc = load_hierarchical_schematic(real_sch).expect("must parse real KiCad 9 schematic");
+    let real_sch = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/rc-mosfet-test/rc-mosfet-test.kicad_sch");
+    assert!(real_sch.exists(), "bundled KiCad 9 example must exist");
+    let doc = load_hierarchical_schematic(&real_sch).expect("must parse real KiCad 9 schematic");
     assert!(doc.version >= 20_231_120);
     assert!(
         doc.lib_symbols.contains_key("Device:R")

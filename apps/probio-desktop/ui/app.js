@@ -697,7 +697,7 @@ function openCommandPalette() {
     { label: 'Instrument: SPICE Netlist Deck', hint: '.cir', run: () => openInstrument('deck', 'SPICE Deck') },
     { label: 'Load Demo: Buck Converter (12 V → 5 V)', hint: 'Demo', run: () => { elDemoSelect.value = 'buck-12v-5v'; loadDemoById('buck-12v-5v'); } },
     { label: 'Load Demo: 2nd-Order RLC Active Filter', hint: 'Demo', run: () => { elDemoSelect.value = 'rlc-bode'; loadDemoById('rlc-bode'); } },
-    { label: 'Open Real Local KiCad 9 Project (rc-mosfet-test)', hint: 'KiCad', run: () => loadLocalProject('/Users/harshaaditya/projects/NGSpicePro-TestProject/rc-mosfet-test.kicad_sch') },
+    { label: 'Open Real Local KiCad 9 Project (rc-mosfet-test)', hint: 'KiCad', run: () => loadLocalProject('/Users/harshaaditya/projects/Probio/examples/rc-mosfet-test/rc-mosfet-test.kicad_sch') },
   ];
 
   openModal('cmdk', 'Command Palette (⌘K)', `
@@ -788,7 +788,7 @@ document.getElementById('btn-modal-close').addEventListener('click', closeModal)
 elModalScrim.addEventListener('click', (e) => { if (e.target === elModalScrim) closeModal(); });
 
 document.getElementById('btn-open-local').addEventListener('click', () => {
-  loadLocalProject('/Users/harshaaditya/projects/NGSpicePro-TestProject/rc-mosfet-test.kicad_sch');
+  loadLocalProject('/Users/harshaaditya/projects/Probio/examples/rc-mosfet-test/rc-mosfet-test.kicad_sch');
 });
 
 document.querySelectorAll('#analysis-seg .seg-btn').forEach((btn) => {
