@@ -475,3 +475,83 @@ Rload out 0 1k
         "NE555 astable must oscillate > 5 Vpp, got min={v_min:.2} V max={v_max:.2} V"
     );
 }
+
+#[test]
+fn tier2_xspice_digital_logic_74hc_gates_and_dff_verified_in_libngspice() {
+    use probio_kicad::find_curated_model;
+
+    let Some(mut worker) = spawn_live_worker() else {
+        return;
+    };
+
+    // 1. Verify KiCad family alias resolution (`74LS00` / `CD4011` -> `74HC00`, `CD4013` -> `74HC74`)
+    let nand = find_curated_model("74LS00").expect("74LS00 alias resolves to 74HC00");
+    let inv = find_curated_model("74HC04").expect("74HC04");
+    let xor = find_curated_model("74HC86").expect("74HC86");
+    let dff = find_curated_model("CD4013").expect("CD4013 alias resolves to 74HC74");
+
+    // 2. Real mixed-signal XSPICE `digital.cm` circuit:
+    //    - Va = 0->5V step at 100u, Vb = 5V DC -> NAND(A,B) drops 5V->0V; XOR(A,B) drops 5V->0V
+    //    - 74HC74 wired as divide-by-2 toggle flip-flop (`D = QN`, clocked by 10 kHz `Vclk`) -> `Q` toggles at 5 kHz!
+    let deck = format!(
+        "\
+* Tier 2 XSPICE digital.cm Mixed-Signal Verification
+Va a 0 PULSE(0 5 100u 5n 5n 400u 1m)
+Vb b 0 dc 5
+Vclk clk 0 PULSE(0 5 20u 5n 5n 50u 100u)
+Vhi vhi 0 dc 5
+X1 a b y_nand 74HC00
+X2 y_nand y_and 74HC04
+X3 a b y_xor 74HC86
+Xff qn clk vhi vhi q qn 74HC74
+Rload1 y_nand 0 10k
+Rload2 y_and 0 10k
+Rload3 y_xor 0 10k
+Rloadq q 0 10k
+{}
+{}
+{}
+{}
+.tran 1u 300u uic
+.end
+",
+        nand.spice_card, inv.spice_card, xor.spice_card, dff.spice_card
+    );
+    let (db, log, _) = worker
+        .run_deck(&deck, "tier2_digital")
+        .expect("XSPICE digital.cm deck must solve");
+    let pl = &db.plots[0];
+    let x = &pl.x;
+    let at_t = |name: &str, t_target: f64| -> f64 {
+        let idx = x.partition_point(|&t| t < t_target).min(x.len() - 1);
+        pl.find_trace(name)
+            .expect(name)
+            .values
+            .magnitude()
+            .get(idx)
+            .copied()
+            .unwrap_or(f64::NAN)
+    };
+
+    // Before t=100u: A=0, B=1 -> NAND=HIGH (~4.95V), AND=LOW (~0.05V), XOR=HIGH (~4.95V)
+    assert!(
+        at_t("y_nand", 50e-6) > 4.5,
+        "NAND(0,1) must be HIGH; log:\n{log}"
+    );
+    assert!(at_t("y_and", 50e-6) < 0.5, "AND(0,1) must be LOW");
+    assert!(at_t("y_xor", 50e-6) > 4.5, "XOR(0,1) must be HIGH");
+
+    // After t=100u: A=1, B=1 -> NAND=LOW (~0.05V), AND=HIGH (~4.95V), XOR=LOW (~0.05V)
+    assert!(at_t("y_nand", 200e-6) < 0.5, "NAND(1,1) must be LOW");
+    assert!(at_t("y_and", 200e-6) > 4.5, "AND(1,1) must be HIGH");
+    assert!(at_t("y_xor", 200e-6) < 0.5, "XOR(1,1) must be LOW");
+
+    // 74HC74 divide-by-2 toggle: clk rises at 20u (Q: 0->1), 120u (Q: 1->0), 220u (Q: 0->1)!
+    let q_50 = at_t("q", 50e-6);
+    let q_150 = at_t("q", 150e-6);
+    let q_250 = at_t("q", 250e-6);
+    assert!(
+        q_50 > 4.5 && q_150 < 0.5 && q_250 > 4.5,
+        "74HC74 toggle flip-flop must divide clock by 2 (q@50u={q_50:.2}V, q@150u={q_150:.2}V, q@250u={q_250:.2}V)"
+    );
+}

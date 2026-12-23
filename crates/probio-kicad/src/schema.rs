@@ -791,15 +791,128 @@ pub const CURATED_MODELS: &[CuratedModel] = &[
         p_max_w: 0.625,
         spice_card: ".subckt IR2104 vcc in sd com lo vs ho vb\nRin in com 100k\nRsd sd com 100k\nBen n_en 0 V=(v(sd,com)>1.8 ? 1 : 0)\nBhi_raw n_hr 0 V=(v(in,com)>2.0 ? v(n_en) : 0)\nBlo_raw n_lr 0 V=(v(in,com)<1.2 ? v(n_en) : 0)\nRdt_h n_hr n_hd 1k\nCdt_h n_hd 0 150p\nRdt_l n_lr n_ld 1k\nCdt_l n_ld 0 150p\nBho n_ho vs V=(v(n_hd)>0.65 ? max(0, v(vb,vs)) : 0)\nRho n_ho ho 18\nBlo n_lo com V=(v(n_ld)>0.65 ? max(0, v(vcc,com)) : 0)\nRlo n_lo lo 18\n.ends IR2104",
     },
+    // =========================================================================
+    // Tier 2: Real XSPICE `digital.cm` Event-Driven Mixed-Signal Logic ICs
+    // =========================================================================
+    CuratedModel {
+        name: "74HC00",
+        class: ComponentClass::Subcircuit,
+        summary: "CMOS 2-input NAND gate (XSPICE digital.cm, tpd 7 ns, Rout 45 Ω)",
+        keywords: "digital logic gate nand 74hc00 74ls00 74hct00 74lvc1g00 cd4011 cmos",
+        pins: &["A", "B", "Y"],
+        v_max_v: 6.0,
+        i_max_a: 0.025,
+        p_max_w: 0.5,
+        spice_card: ".subckt 74HC00 a b y\na_adc [a b] [da db] adc_hc00\na_gate [da db] dy d_nand_hc00\na_dac [dy] [y_int] dac_hc00\nRout y_int y 45\n.model adc_hc00 adc_bridge(in_low=1.5 in_high=3.5)\n.model d_nand_hc00 d_nand(rise_delay=7n fall_delay=7n)\n.model dac_hc00 dac_bridge(out_low=0.05 out_high=4.95 out_undef=2.5 t_rise=5n t_fall=5n)\n.ends 74HC00",
+    },
+    CuratedModel {
+        name: "74HC02",
+        class: ComponentClass::Subcircuit,
+        summary: "CMOS 2-input NOR gate (XSPICE digital.cm, tpd 7 ns, Rout 45 Ω)",
+        keywords: "digital logic gate nor 74hc02 74ls02 cd4001 cmos",
+        pins: &["A", "B", "Y"],
+        v_max_v: 6.0,
+        i_max_a: 0.025,
+        p_max_w: 0.5,
+        spice_card: ".subckt 74HC02 a b y\na_adc [a b] [da db] adc_hc02\na_gate [da db] dy d_nor_hc02\na_dac [dy] [y_int] dac_hc02\nRout y_int y 45\n.model adc_hc02 adc_bridge(in_low=1.5 in_high=3.5)\n.model d_nor_hc02 d_nor(rise_delay=7n fall_delay=7n)\n.model dac_hc02 dac_bridge(out_low=0.05 out_high=4.95 out_undef=2.5 t_rise=5n t_fall=5n)\n.ends 74HC02",
+    },
+    CuratedModel {
+        name: "74HC04",
+        class: ComponentClass::Subcircuit,
+        summary: "CMOS Hex Inverter (XSPICE digital.cm, tpd 6 ns, Rout 45 Ω)",
+        keywords: "digital logic inverter not 74hc04 74ls04 cd4069 cmos",
+        pins: &["A", "Y"],
+        v_max_v: 6.0,
+        i_max_a: 0.025,
+        p_max_w: 0.5,
+        spice_card: ".subckt 74HC04 a y\na_adc [a] [da] adc_hc04\na_gate da dy d_inv_hc04\na_dac [dy] [y_int] dac_hc04\nRout y_int y 45\n.model adc_hc04 adc_bridge(in_low=1.5 in_high=3.5)\n.model d_inv_hc04 d_inverter(rise_delay=6n fall_delay=6n)\n.model dac_hc04 dac_bridge(out_low=0.05 out_high=4.95 out_undef=2.5 t_rise=5n t_fall=5n)\n.ends 74HC04",
+    },
+    CuratedModel {
+        name: "74HC14",
+        class: ComponentClass::Subcircuit,
+        summary: "CMOS Schmitt-Trigger Inverter (XSPICE digital.cm, Vt- 1.6 V / Vt+ 2.9 V)",
+        keywords: "digital logic schmitt trigger inverter hysteresis 74hc14 cd40106 cmos",
+        pins: &["A", "Y"],
+        v_max_v: 6.0,
+        i_max_a: 0.025,
+        p_max_w: 0.5,
+        spice_card: ".subckt 74HC14 a y\na_adc [a] [da] adc_hc14\na_gate da dy d_inv_hc14\na_dac [dy] [y_int] dac_hc14\nRout y_int y 45\n.model adc_hc14 adc_bridge(in_low=1.6 in_high=2.9)\n.model d_inv_hc14 d_inverter(rise_delay=9n fall_delay=9n)\n.model dac_hc14 dac_bridge(out_low=0.05 out_high=4.95 out_undef=2.5 t_rise=6n t_fall=6n)\n.ends 74HC14",
+    },
+    CuratedModel {
+        name: "74HC08",
+        class: ComponentClass::Subcircuit,
+        summary: "CMOS 2-input AND gate (XSPICE digital.cm, tpd 7 ns, Rout 45 Ω)",
+        keywords: "digital logic gate and 74hc08 74ls08 cd4081 cmos",
+        pins: &["A", "B", "Y"],
+        v_max_v: 6.0,
+        i_max_a: 0.025,
+        p_max_w: 0.5,
+        spice_card: ".subckt 74HC08 a b y\na_adc [a b] [da db] adc_hc08\na_gate [da db] dy d_and_hc08\na_dac [dy] [y_int] dac_hc08\nRout y_int y 45\n.model adc_hc08 adc_bridge(in_low=1.5 in_high=3.5)\n.model d_and_hc08 d_and(rise_delay=7n fall_delay=7n)\n.model dac_hc08 dac_bridge(out_low=0.05 out_high=4.95 out_undef=2.5 t_rise=5n t_fall=5n)\n.ends 74HC08",
+    },
+    CuratedModel {
+        name: "74HC32",
+        class: ComponentClass::Subcircuit,
+        summary: "CMOS 2-input OR gate (XSPICE digital.cm, tpd 7 ns, Rout 45 Ω)",
+        keywords: "digital logic gate or 74hc32 74ls32 cd4071 cmos",
+        pins: &["A", "B", "Y"],
+        v_max_v: 6.0,
+        i_max_a: 0.025,
+        p_max_w: 0.5,
+        spice_card: ".subckt 74HC32 a b y\na_adc [a b] [da db] adc_hc32\na_gate [da db] dy d_or_hc32\na_dac [dy] [y_int] dac_hc32\nRout y_int y 45\n.model adc_hc32 adc_bridge(in_low=1.5 in_high=3.5)\n.model d_or_hc32 d_or(rise_delay=7n fall_delay=7n)\n.model dac_hc32 dac_bridge(out_low=0.05 out_high=4.95 out_undef=2.5 t_rise=5n t_fall=5n)\n.ends 74HC32",
+    },
+    CuratedModel {
+        name: "74HC86",
+        class: ComponentClass::Subcircuit,
+        summary: "CMOS 2-input XOR gate (XSPICE digital.cm, tpd 9 ns, Rout 45 Ω)",
+        keywords: "digital logic gate xor 74hc86 74ls86 cd4070 cmos",
+        pins: &["A", "B", "Y"],
+        v_max_v: 6.0,
+        i_max_a: 0.025,
+        p_max_w: 0.5,
+        spice_card: ".subckt 74HC86 a b y\na_adc [a b] [da db] adc_hc86\na_gate [da db] dy d_xor_hc86\na_dac [dy] [y_int] dac_hc86\nRout y_int y 45\n.model adc_hc86 adc_bridge(in_low=1.5 in_high=3.5)\n.model d_xor_hc86 d_xor(rise_delay=9n fall_delay=9n)\n.model dac_hc86 dac_bridge(out_low=0.05 out_high=4.95 out_undef=2.5 t_rise=5n t_fall=5n)\n.ends 74HC86",
+    },
+    CuratedModel {
+        name: "74HC74",
+        class: ComponentClass::Subcircuit,
+        summary: "CMOS Positive-Edge D Flip-Flop w/ Set & Reset (XSPICE digital.cm)",
+        keywords: "digital logic flipflop dff latch register 74hc74 74ls74 cd4013 cmos",
+        pins: &["D", "CLK", "SET", "RST", "Q", "QN"],
+        v_max_v: 6.0,
+        i_max_a: 0.025,
+        p_max_w: 0.5,
+        spice_card: ".subckt 74HC74 d clk set_n rst_n q qn\nBset_inv n_set 0 V=max(0, 5.0-v(set_n))\nBrst_inv n_rst 0 V=max(0, 5.0-v(rst_n))\na_adc [d clk n_set n_rst] [dd dclk dset drst] adc_hc74\na_ff dd dclk dset drst dq dqn d_dff_hc74\na_dac [dq dqn] [q_int qn_int] dac_hc74\nRq q_int q 45\nRqn qn_int qn 45\n.model adc_hc74 adc_bridge(in_low=1.5 in_high=3.5)\n.model d_dff_hc74 d_dff(clk_delay=12n set_delay=10n reset_delay=10n ic=0)\n.model dac_hc74 dac_bridge(out_low=0.05 out_high=4.95 out_undef=2.5 t_rise=5n t_fall=5n)\n.ends 74HC74",
+    },
 ];
 
-/// Exact or case-insensitive lookup in the curated SPICE model catalog.
+/// Exact, case-insensitive, or standard KiCad logic-family alias lookup (`74LS00` / `CD4011` → `74HC00`).
 #[must_use]
 pub fn find_curated_model(name: &str) -> Option<&'static CuratedModel> {
     let key = name.trim();
-    CURATED_MODELS
+    if let Some(exact) = CURATED_MODELS
         .iter()
         .find(|m| m.name.eq_ignore_ascii_case(key))
+    {
+        return Some(exact);
+    }
+    let up = key.to_ascii_uppercase();
+    let alias = match up.as_str() {
+        "74LS00" | "74HCT00" | "74AHC00" | "74LVC1G00" | "CD4011" => Some("74HC00"),
+        "74LS02" | "74HCT02" | "74LVC1G02" | "CD4001" => Some("74HC02"),
+        "74LS04" | "74HCT04" | "74LVC1G04" | "CD4069" => Some("74HC04"),
+        "74LS14" | "74HCT14" | "74LVC1G14" | "CD40106" => Some("74HC14"),
+        "74LS08" | "74HCT08" | "74LVC1G08" | "CD4081" => Some("74HC08"),
+        "74LS32" | "74HCT32" | "74LVC1G32" | "CD4071" => Some("74HC32"),
+        "74LS86" | "74HCT86" | "74LVC1G86" | "CD4070" => Some("74HC86"),
+        "74LS74" | "74HCT74" | "74LVC1G74" | "CD4013" => Some("74HC74"),
+        "LM555" | "SA555" | "TLC555" | "ICM7555" => Some("NE555"),
+        "LM293" | "LM339" => Some("LM393"),
+        "LM258" | "LM324" => Some("LM358"),
+        "TL071" | "TL074" | "TL082" => Some("TL072"),
+        _ => None,
+    }?;
+    CURATED_MODELS
+        .iter()
+        .find(|m| m.name.eq_ignore_ascii_case(alias))
 }
 
 /// Fuzzy spec & MPN search (`"nmos 60v"`, `"schottky 40v"`, `"lm358"`) for the Model Picker (`SRS §3.8`).
