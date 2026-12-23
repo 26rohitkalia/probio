@@ -560,6 +560,67 @@ input, textarea, select {
   background: var(--p0-canvas);
 }
 
+/* Live SPICE Progress Bar (0px hidden when idle; 24px live emerald rail when solving) */
+.progress-rail {
+  display: none;
+  align-items: center;
+  gap: 10px;
+  height: 26px;
+  padding: 0 12px;
+  background: var(--p1a-card);
+  border-bottom: 1px solid var(--seam-emerald);
+  font-size: 11px;
+}
+
+.progress-rail.active { display: flex; }
+
+.progress-track {
+  flex: 1;
+  max-width: 260px;
+  height: 6px;
+  background: var(--p0-canvas);
+  border: 1px solid var(--seam-strong);
+  border-radius: 99px;
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, var(--emerald-muted), var(--emerald-bright));
+  transition: width var(--dur-glide);
+}
+
+/* Interactive Time-Playback Scrubber Bar (syncs Schematic State + Scope Playhead!) */
+.playback-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 30px;
+  padding: 0 10px;
+  background: var(--p1-dock);
+  border-top: 1px solid var(--seam);
+}
+
+.playback-slider {
+  flex: 1;
+  accent-color: var(--emerald);
+  height: 4px;
+  cursor: pointer;
+}
+
+.state-pill {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 99px;
+  background: var(--p1b-well);
+  color: var(--emerald-bright);
+  border: 1px solid var(--seam-strong);
+  white-space: nowrap;
+}
+
 /* Watch Strip (0px when empty, 22px when populated) */
 .watch-strip {
   display: none;

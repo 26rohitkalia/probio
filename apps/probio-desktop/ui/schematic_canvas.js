@@ -30,7 +30,8 @@ export class SchematicCanvas {
     this.valueOverrides = new Map();
     this.faults = new Map();
     this.nodeVoltages = new Map();
-    this.biasMap = false;
+    this.componentStates = new Map(); // ref -> { v_across, i_amps, power_w, state_tag }
+    this.biasMap = true; // Show live SPICE net voltages & active conduction states by default!
     this.signalFlow = false;
     this.mode = 'select'; // 'select' | 'probe'
 
@@ -386,25 +387,77 @@ export class SchematicCanvas {
       ctx.restore();
     }
 
-    // 4. DC Bias Map Pills (`B` key)
+    // 4. Live SPICE Voltage Glow + Bias Pills (`B` key, ON by default so state changes are unmistakable!)
     if (this.biasMap && this.nodeVoltages.size > 0) {
+      // Dynamic voltage heat glow on wires proportional to live |V(net)|
+      for (const w of this.doc.wires) {
+        const net = w.net != null ? this.doc.nets[w.net] : null;
+        if (!net || net.is_ground) continue;
+        const v = this.nodeVoltages.get(net.name);
+        if (v == null) continue;
+        const intensity = Math.min(1, Math.abs(v) / 5.5);
+        if (intensity > 0.08) {
+          const [x1, y1] = this.worldToScreen(w.x1, w.y1);
+          const [x2, y2] = this.worldToScreen(w.x2, w.y2);
+          ctx.save();
+          ctx.strokeStyle = this.traceColors.get(net.name) || t.emerald;
+          ctx.lineWidth = 2.5 + intensity * 4.5;
+          ctx.globalAlpha = 0.10 + intensity * 0.28;
+          ctx.beginPath();
+          ctx.moveTo(x1, y1);
+          ctx.lineTo(x2, y2);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
       for (const lbl of this.doc.labels || []) {
         const v = this.nodeVoltages.get(lbl.name) ?? this.nodeVoltages.get(`v(${lbl.name})`);
         if (v == null) continue;
         const [sx, sy] = this.worldToScreen(lbl.x, lbl.y);
         const text = `${v.toFixed(2)} V`;
+        const activeHigh = Math.abs(v) > 2.2;
         ctx.save();
         ctx.font = '700 10px "SF Mono", Menlo, monospace';
         const tw = ctx.measureText(text).width;
         ctx.fillStyle = t.p2;
-        ctx.strokeStyle = t.emerald;
+        ctx.strokeStyle = activeHigh ? t.emerald : '#3B4B43';
         ctx.lineWidth = 1;
         drawRoundRect(ctx, sx - 4, sy + 7, tw + 10, 16, 4);
         ctx.fill();
         ctx.stroke();
-        ctx.fillStyle = t.val;
+        ctx.fillStyle = activeHigh ? t.val : '#94A3B8';
         ctx.textAlign = 'left';
         ctx.fillText(text, sx + 1, sy + 18);
+        ctx.restore();
+      }
+
+      // Live Component Conduction State & Power Badges (`ON·SAT`, `CUTOFF`, `CHRG`, `DISCH`, `mW`)
+      for (const comp of this.doc.components) {
+        const st = this.componentStates.get(comp.reference);
+        if (!st) continue;
+        const isInteresting = st.state_tag.startsWith('ON') || st.state_tag === 'CUTOFF' || st.state_tag === 'FWD·ON' || st.state_tag === 'REV·OFF' || st.power_w >= 0.005;
+        if (!isInteresting) continue;
+        const [cx, cy] = this.worldToScreen(comp.x, comp.y);
+        const isOn = st.state_tag.startsWith('ON') || st.state_tag === 'FWD·ON';
+        const isOff = st.state_tag === 'CUTOFF' || st.state_tag === 'REV·OFF';
+        const badgeText = isOn || isOff
+          ? `${st.state_tag} · ${(st.power_w * 1000).toFixed(0)}mW`
+          : `${(st.power_w * 1000).toFixed(1)} mW`;
+        ctx.save();
+        ctx.font = '700 9.5px "SF Mono", Menlo, monospace';
+        const tw = ctx.measureText(badgeText).width;
+        const bx = cx - tw * 0.5 - 5;
+        const by = cy - Math.max(30, 6.2 * this.cam.scale);
+        ctx.fillStyle = isOn ? 'rgba(0, 230, 118, 0.18)' : isOff ? 'rgba(21, 28, 25, 0.92)' : 'rgba(245, 158, 11, 0.16)';
+        ctx.strokeStyle = isOn ? t.emerald : isOff ? '#3B4B43' : t.amber;
+        ctx.lineWidth = 1;
+        drawRoundRect(ctx, bx, by, tw + 10, 15, 4);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = isOn ? t.val : isOff ? '#94A3B8' : t.amber;
+        ctx.textAlign = 'center';
+        ctx.fillText(badgeText, cx, by + 10.5);
         ctx.restore();
       }
     }

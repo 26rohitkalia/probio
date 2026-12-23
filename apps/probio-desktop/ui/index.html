@@ -146,17 +146,28 @@
 
         <!-- Grouped Instruments Launcher Popover (`Plane 3`) -->
         <div class="dropdown-menu" id="instruments-dropdown">
-          <div class="dd-section">Frequency &amp; Stability</div>
-          <button class="dd-item" data-inst="bode"><span>Bode / Phase Margin</span><span class="kbd">AC</span></button>
-          <button class="dd-item" data-inst="fft"><span>FFT Spectrum &amp; THD</span><span class="kbd">dB</span></button>
-          <div class="dd-section">Statistical &amp; Reliability</div>
-          <button class="dd-item" data-inst="mc"><span>Monte Carlo &amp; Tornado</span><span class="kbd">Cpk</span></button>
-          <button class="dd-item" data-inst="pvt"><span>27-Corner PVT Matrix</span><span class="kbd">PVT</span></button>
+          <div class="dd-section">Frequency &amp; Stability (libngspice)</div>
+          <button class="dd-item" data-inst="bode"><span>Bode / AC Analyzer</span><span class="kbd">.ac</span></button>
+          <button class="dd-item" data-inst="fft"><span>FFT Spectrum &amp; THD</span><span class="kbd">FFT</span></button>
+          <div class="dd-section">Statistical &amp; Reliability (libngspice)</div>
+          <button class="dd-item" data-inst="mc"><span>Monte Carlo &amp; Tornado</span><span class="kbd">SPICE</span></button>
+          <button class="dd-item" data-inst="pvt"><span>27-Corner PVT Matrix</span><span class="kbd">SPICE</span></button>
+          <button class="dd-item" data-inst="fmea"><span>Automated FMEA Sweep</span><span class="kbd">FAULT</span></button>
           <button class="dd-item" data-inst="soa"><span>SOA Stress &amp; Thermal Tj(t)</span><span class="kbd">°C</span></button>
-          <div class="dd-section">Physics &amp; Engineering</div>
+          <div class="dd-section">Device &amp; Optimization (libngspice)</div>
+          <button class="dd-item" data-inst="curve"><span>MOSFET Curve Tracer</span><span class="kbd">.dc</span></button>
+          <button class="dd-item" data-inst="opt"><span>E24 Goal-Seek Optimizer</span><span class="kbd">OPT</span></button>
           <button class="dd-item" data-inst="bh"><span>Magnetic B–H Loop</span><span class="kbd">T/A</span></button>
           <button class="dd-item" data-inst="deck"><span>SPICE Netlist Deck</span><span class="kbd">.cir</span></button>
           <button class="dd-item" data-inst="notes"><span>Lab Notebook</span><span class="kbd">.md</span></button>
+        </div>
+
+        <!-- Live SPICE Progress Rail (visible whenever libngspice is solving) -->
+        <div class="progress-rail" id="progress-rail">
+          <span class="dot-live"></span>
+          <strong id="progress-task" style="color:var(--emerald-bright)">SPICE</strong>
+          <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
+          <span id="progress-detail" class="mono" style="color:var(--ink-2)">Running…</span>
         </div>
 
         <!-- Watch Strip (0px when empty) -->
@@ -215,6 +226,14 @@
           <div class="pane-surface hidden" id="pane-instrument">
             <div class="instrument-view" id="instrument-root"></div>
           </div>
+        </div>
+
+        <!-- Synchronized Time-Playback & Circuit State Scrubber (`Space` to Play/Pause) -->
+        <div class="playback-bar" id="playback-bar">
+          <button id="btn-play-time" class="btn-ghost" style="height:22px;padding:0 9px" title="Animate real SPICE circuit states across time (Space)">▶ Play States</button>
+          <span id="playback-time" class="mono" style="min-width:68px;color:var(--emerald-bright);font-weight:700">t = 0 s</span>
+          <input id="playback-slider" class="playback-slider" type="range" min="0" max="1000" value="500" title="Scrub time to inspect live node voltages, currents, and MOSFET ON/OFF states" />
+          <span id="playback-state-pills" style="display:flex;gap:5px;overflow:hidden"></span>
         </div>
       </section>
 

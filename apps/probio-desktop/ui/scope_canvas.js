@@ -38,6 +38,7 @@ export class ScopeCanvas {
     this.preSoloMask = null;
 
     this.hoverX = null;
+    this.playheadFrac = null;
     this.cursorsEnabled = true;
     this.cursorAFrac = 0.25;
     this.cursorBFrac = 0.72;
@@ -315,6 +316,26 @@ export class ScopeCanvas {
       ctx.fillStyle = '#F7F4EC';
       ctx.textAlign = 'center';
       ctx.fillText(label, midX, pr.y + 17);
+      ctx.restore();
+    }
+
+    // Track 1: Live Synchronized Time-Playback Playhead Spine (emerald vertical beam)
+    if (this.playheadFrac != null && this.summary) {
+      const px = Math.round(pr.x + this.playheadFrac * pr.w) + 0.5;
+      ctx.save();
+      ctx.strokeStyle = '#2CF296';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(px, pr.y);
+      ctx.lineTo(px, pr.y + pr.h);
+      ctx.stroke();
+      ctx.fillStyle = '#2CF296';
+      ctx.beginPath();
+      ctx.moveTo(px - 5, pr.y);
+      ctx.lineTo(px + 5, pr.y);
+      ctx.lineTo(px, pr.y + 7);
+      ctx.closePath();
+      ctx.fill();
       ctx.restore();
     }
 
