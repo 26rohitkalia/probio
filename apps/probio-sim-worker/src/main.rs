@@ -31,7 +31,7 @@ mod ngspice_ffi {
     use libloading::{Library, Symbol};
     use probio_core::signal::{PlotData, SignalDatabase, Trace, TraceValues};
     use probio_core::{TraceId, Unit};
-    use probio_mcu::{AvrMcu, McuRunSpec, McuTelemetry};
+    use probio_mcu::{resolve_symbol_for_pc, AvrMcu, ElfSymbol, McuRunSpec, McuTelemetry};
 
     #[repr(C)]
     #[derive(Debug, Clone, Copy)]
@@ -111,6 +111,7 @@ mod ngspice_ffi {
         /// Lowercased SPICE node name -> list of canonical AVR pin names (`"VCC"`, `"PC0"`, ...)
         node_to_pins: HashMap<String, Vec<String>>,
         watched_pins: Vec<String>,
+        symbols: Vec<ElfSymbol>,
     }
 
     struct CallbackState {
@@ -600,8 +601,11 @@ mod ngspice_ffi {
             let mut mcus = Vec::with_capacity(specs.len());
             let mut vsrc_map = HashMap::new();
             for (idx, spec) in specs.iter().enumerate() {
-                let mcu = AvrMcu::from_ihex(spec.variant, spec.f_cpu_hz, &spec.firmware_hex)
+                let mut mcu = AvrMcu::from_ihex(spec.variant, spec.f_cpu_hz, &spec.firmware_hex)
                     .map_err(|e| format!("MCU `{}` Intel HEX load error: {e}", spec.reference))?;
+                if !spec.uart_rx_input.is_empty() {
+                    mcu.queue_uart_rx(spec.uart_rx_input.as_bytes());
+                }
                 let mut node_to_pins: HashMap<String, Vec<String>> = HashMap::new();
                 let mut watched_pins = Vec::new();
                 let safe_ref = probio_sim::sanitize_node_name(&spec.reference).to_ascii_lowercase();
@@ -626,6 +630,7 @@ mod ngspice_ffi {
                     mcu,
                     node_to_pins,
                     watched_pins,
+                    symbols: spec.symbols.clone(),
                 });
             }
             if let Ok(mut g) = self.cb_state.lock() {
@@ -647,7 +652,13 @@ mod ngspice_ffi {
             if let Ok(g) = self.cb_state.lock() {
                 g.mcus
                     .iter()
-                    .map(|i| i.mcu.telemetry(&i.reference, &i.watched_pins))
+                    .map(|i| {
+                        let mut t = i.mcu.telemetry(&i.reference, &i.watched_pins);
+                        if !i.symbols.is_empty() {
+                            t.pc_symbol = resolve_symbol_for_pc(&i.symbols, t.pc_word);
+                        }
+                        t
+                    })
                     .collect()
             } else {
                 Vec::new()

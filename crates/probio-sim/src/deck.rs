@@ -11,7 +11,7 @@ use probio_kicad::{
     find_curated_model, harvest_ratings, ComponentClass, NetPcbParasitics, SchematicComponent,
     SchematicDocument,
 };
-use probio_mcu::{builtin_avr_adc_pwm_hex, canonical_avr_pin, McuRunSpec, McuVariant};
+use probio_mcu::{builtin_avr_adc_pwm_hex, canonical_avr_pin, ElfSymbol, McuRunSpec, McuVariant};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -240,8 +240,12 @@ pub struct DeckOptions {
     /// When `> 0`, periodic/time-varying sources (`SIN`, `PULSE`, `PWL`) are phase-shifted so the
     /// waveform continues seamlessly across consecutive `libngspice` runs without resetting to `t=0`.
     pub sim_time_offset_s: f64,
-    /// Optional per-MCU Intel HEX firmware overrides (from Desktop "Load .hex Firmware…" picker).
+    /// Optional per-MCU Intel HEX firmware overrides (from Desktop "Load .hex/.elf Firmware…" picker).
     pub mcu_firmware_overrides: HashMap<ComponentId, String>,
+    /// Optional per-MCU interactive UART0 RX input bytes queued from Probio's Serial Monitor.
+    pub mcu_uart_rx: HashMap<ComponentId, String>,
+    /// Optional per-MCU `.elf` symbols for live PC function resolution.
+    pub mcu_symbols: HashMap<ComponentId, Vec<ElfSymbol>>,
 }
 
 /// Generated SPICE netlist deck along with warm-worker parameter bindings, ammeter branch map, & net map.
@@ -690,6 +694,8 @@ pub fn build_spice_deck(
                     } else if matches!(canon.as_str(), "GND" | "AGND" | "VSS") {
                         gnd_node.clone_from(&sp_node);
                         pin_nodes.insert("GND".to_string(), sp_node);
+                    } else if matches!(canon.as_str(), "AREF" | "RESET") {
+                        pin_nodes.insert(canon, sp_node);
                     } else if canon.starts_with('P') && canon.len() == 3 {
                         let pin_l = canon.to_ascii_lowercase();
                         let ref_l = safe_ref.to_ascii_lowercase();
@@ -733,6 +739,8 @@ pub fn build_spice_deck(
                     f_cpu_hz,
                     firmware_hex,
                     pin_nodes,
+                    uart_rx_input: opts.mcu_uart_rx.get(&comp.id).cloned().unwrap_or_default(),
+                    symbols: opts.mcu_symbols.get(&comp.id).cloned().unwrap_or_default(),
                 });
             }
             ComponentClass::DnpMechanical => {}

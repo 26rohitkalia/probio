@@ -21,7 +21,7 @@
 )]
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use crate::ihex::{parse_ihex_to_avr_flash, IHexError};
 
@@ -38,6 +38,13 @@ const PORTD: usize = 0x2B;
 
 const TIFR0: usize = 0x35;
 const TIFR1: usize = 0x36;
+const PCIFR: usize = 0x3B;
+const EIFR: usize = 0x3C;
+const EIMSK: usize = 0x3D;
+const EECR: usize = 0x3F;
+const EEDR: usize = 0x40;
+const EEARL: usize = 0x41;
+const EEARH: usize = 0x42;
 
 // Timer0 (ATmega328P data addresses)
 const TCCR0A: usize = 0x44;
@@ -46,10 +53,20 @@ const TCNT0: usize = 0x46;
 const OCR0A: usize = 0x47;
 const OCR0B: usize = 0x48;
 
+// SPI
+const SPCR: usize = 0x4C;
+const SPSR: usize = 0x4D;
+const SPDR: usize = 0x4E;
+
 const SPL: usize = 0x5D;
 const SPH: usize = 0x5E;
 const SREG: usize = 0x5F;
 
+const PCICR: usize = 0x68;
+const EICRA: usize = 0x69;
+const PCMSK0: usize = 0x6B;
+const PCMSK1: usize = 0x6C;
+const PCMSK2: usize = 0x6D;
 const TIMSK0: usize = 0x6E;
 
 // 10-bit ADC
@@ -70,8 +87,18 @@ const OCR1AH: usize = 0x89;
 const OCR1BL: usize = 0x8A;
 const OCR1BH: usize = 0x8B;
 
+// TWI (I2C)
+const TWBR: usize = 0xB8;
+const TWSR: usize = 0xB9;
+const TWDR: usize = 0xBB;
+const TWCR: usize = 0xBC;
+
 // USART0
 const UCSR0A: usize = 0xC0;
+const UCSR0B: usize = 0xC1;
+const UCSR0C: usize = 0xC2;
+const UBRR0L: usize = 0xC4;
+const UBRR0H: usize = 0xC5;
 const UDR0: usize = 0xC6;
 
 // ATtiny85 I/O remapping (for ATtiny85 binaries using 0x16..0x18 for PINB/DDRB/PORTB)
@@ -157,6 +184,8 @@ pub struct McuTelemetry {
     pub in_reset: bool,
     pub adc_last: u16,
     pub uart_tx: String,
+    #[serde(default)]
+    pub pc_symbol: Option<String>,
     pub pin_states: HashMap<String, String>,
 }
 
@@ -168,8 +197,10 @@ pub struct AvrMcu {
     flash: Vec<u16>,
     /// Unified data address space: `0x00..0x1F` GPRs, `0x20..0xFF` I/O & Ext I/O, `0x100..0x8FF` SRAM.
     data: Vec<u8>,
+    eeprom: Vec<u8>,
     pc: usize,
     cycles: u64,
+    sei_delay: bool,
     t0_prescale_acc: u32,
     t1_prescale_acc: u32,
     adc_cycles_left: u32,
@@ -180,9 +211,27 @@ pub struct AvrMcu {
     digital_in_latch: HashMap<String, bool>,
     /// Hardware PWM override states (`PD6`, `PD5`, `PB1`, `PB2`).
     pwm_override: HashMap<String, bool>,
+    /// Physical 8N1 UART0 TX shifter driving `PD1` onto the SPICE wire!
+    tx_fifo: VecDeque<u8>,
+    tx_shift_reg: u16,
+    tx_bits_left: u8,
+    tx_bit_cycles_left: u32,
+    tx_line_high: bool,
+    /// Interactive + serial-pin UART0 RX FIFO feeding `UDR0` + `RXC0` + `USART_RX_vect`!
+    rx_fifo: VecDeque<u8>,
+    rx_byte_latched: u8,
+    rx_delivery_cycles_left: u32,
+    /// Open-drain TWI/I2C overrides (`PC4/SDA`, `PC5/SCL`: `Some(false)` pulls low, `None` releases to pull-up)
+    twi_sda_low: bool,
+    twi_scl_low: bool,
+    twi_cycles_left: u32,
+    /// SPI active shift state (`PB5/SCK`, `PB3/MOSI`)
+    spi_cycles_left: u32,
     vcc_v: f64,
     gnd_v: f64,
+    aref_v: Option<f64>,
     in_brownout_reset: bool,
+    in_pin_reset: bool,
     uart_tx: String,
     /// Committed simulation timestamp (`s`) matching `self.cycles`.
     sim_time_s: f64,
@@ -196,13 +245,25 @@ impl AvrMcu {
         hex_text: &str,
     ) -> Result<Self, IHexError> {
         let flash = parse_ihex_to_avr_flash(hex_text, variant.flash_words())?;
+        Ok(Self::from_flash_words(variant, f_cpu_hz, flash))
+    }
+
+    /// Construct a new AVR core directly from decoded Flash words (used by both `.hex` and `.elf` loaders).
+    #[must_use]
+    pub fn from_flash_words(variant: McuVariant, f_cpu_hz: f64, mut flash: Vec<u16>) -> Self {
+        let min_words = variant.flash_words();
+        if flash.len() < min_words {
+            flash.resize(min_words, 0xFFFF);
+        }
         let mut mcu = Self {
             variant,
             f_cpu_hz: f_cpu_hz.clamp(1e3, 32e6),
             flash,
             data: vec![0_u8; 0x0900],
+            eeprom: vec![0xFF_u8; 1024],
             pc: 0,
             cycles: 0,
+            sei_delay: false,
             t0_prescale_acc: 0,
             t1_prescale_acc: 0,
             adc_cycles_left: 0,
@@ -210,14 +271,52 @@ impl AvrMcu {
             analog_inputs: HashMap::new(),
             digital_in_latch: HashMap::new(),
             pwm_override: HashMap::new(),
+            tx_fifo: VecDeque::new(),
+            tx_shift_reg: 0x3FF,
+            tx_bits_left: 0,
+            tx_bit_cycles_left: 0,
+            tx_line_high: true,
+            rx_fifo: VecDeque::new(),
+            rx_byte_latched: 0,
+            rx_delivery_cycles_left: 0,
+            twi_sda_low: false,
+            twi_scl_low: false,
+            twi_cycles_left: 0,
+            spi_cycles_left: 0,
             vcc_v: 5.0,
             gnd_v: 0.0,
+            aref_v: None,
             in_brownout_reset: false,
+            in_pin_reset: false,
             uart_tx: String::new(),
             sim_time_s: 0.0,
         };
         mcu.reset();
-        Ok(mcu)
+        mcu
+    }
+
+    /// Queue incoming serial bytes for the AVR's `USART0` receiver (`UDR0` + `RXC0` + `USART_RX_vect`).
+    pub fn queue_uart_rx(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            if self.rx_fifo.len() < 1024 {
+                self.rx_fifo.push_back(b);
+            }
+        }
+        if self.rx_delivery_cycles_left == 0 && !self.rx_fifo.is_empty() {
+            self.rx_delivery_cycles_left = self.uart_bit_cycles() * 10;
+        }
+    }
+
+    fn uart_bit_cycles(&self) -> u32 {
+        let ubrr = u32::from(self.data[UBRR0L]) | (u32::from(self.data[UBRR0H] & 0x0F) << 8);
+        let u2x = (self.data[UCSR0A] & (1 << 1)) != 0;
+        let div = if u2x { 8 } else { 16 };
+        if ubrr == 0 {
+            // Default to 115200 baud when firmware writes UDR0 without configuring UBRR0
+            ((self.f_cpu_hz / 115_200.0).round() as u32).max(16)
+        } else {
+            ((ubrr + 1) * div).max(16)
+        }
     }
 
     pub fn reset(&mut self) {
@@ -225,12 +324,24 @@ impl AvrMcu {
         let ram_end = self.variant.ram_end();
         self.data[SPL] = (ram_end & 0xFF) as u8;
         self.data[SPH] = ((ram_end >> 8) & 0xFF) as u8;
-        // USART0 UDRE0=1 (transmit data register empty / ready!)
+        // USART0 UDRE0=1 (transmit data register empty / ready!), UCSR0C=8N1
         self.data[UCSR0A] = 1 << 5;
+        self.data[UCSR0C] = 0x06;
+        self.data[TWSR] = 0xF8;
         self.pc = 0;
+        self.sei_delay = false;
         self.t0_prescale_acc = 0;
         self.t1_prescale_acc = 0;
         self.adc_cycles_left = 0;
+        self.tx_fifo.clear();
+        self.tx_shift_reg = 0x3FF;
+        self.tx_bits_left = 0;
+        self.tx_bit_cycles_left = 0;
+        self.tx_line_high = true;
+        self.twi_sda_low = false;
+        self.twi_scl_low = false;
+        self.twi_cycles_left = 0;
+        self.spi_cycles_left = 0;
         self.pwm_override.clear();
     }
 
@@ -243,7 +354,14 @@ impl AvrMcu {
         self.uart_tx.clear();
         self.analog_inputs.clear();
         self.digital_in_latch.clear();
+        self.aref_v = None;
         self.in_brownout_reset = false;
+        self.in_pin_reset = false;
+    }
+
+    #[must_use]
+    pub const fn in_reset(&self) -> bool {
+        self.in_brownout_reset || self.in_pin_reset
     }
 
     #[must_use]
@@ -261,7 +379,7 @@ impl AvrMcu {
         self.sim_time_s
     }
 
-    /// Update continuous analog pin voltages from `libngspice` (including `VCC` / `GND`).
+    /// Update continuous analog pin voltages from `libngspice` (including `VCC`, `GND`, `AREF`, `RESET`/`PC6`).
     pub fn set_analog_pin_voltage(&mut self, pin_name: &str, volts: f64) {
         if !volts.is_finite() {
             return;
@@ -271,10 +389,22 @@ impl AvrMcu {
             self.vcc_v = volts;
         } else if matches!(up.as_str(), "GND" | "AGND" | "VSS") {
             self.gnd_v = volts;
+        } else if up == "AREF" {
+            self.aref_v = Some(volts);
         } else {
             self.analog_inputs.insert(up.clone(), volts);
             let v_rail = (self.vcc_v - self.gnd_v).max(0.5);
             let rel = volts - self.gnd_v;
+            if up == "RESET" || (self.variant == McuVariant::ATmega328P && up == "PC6") {
+                if rel < 0.25 * v_rail {
+                    if !self.in_pin_reset {
+                        self.in_pin_reset = true;
+                        self.reset();
+                    }
+                } else if rel > 0.6 * v_rail {
+                    self.in_pin_reset = false;
+                }
+            }
             let prev = self.digital_in_latch.get(&up).copied().unwrap_or(false);
             let next = if rel > 0.6 * v_rail {
                 true
@@ -283,7 +413,12 @@ impl AvrMcu {
             } else {
                 prev
             };
-            self.digital_in_latch.insert(up, next);
+            if next == prev {
+                self.digital_in_latch.insert(up, next);
+            } else {
+                self.digital_in_latch.insert(up.clone(), next);
+                self.record_pin_edge_interrupt(&up, prev, next);
+            }
         }
         let supply = self.vcc_v - self.gnd_v;
         if supply < 2.2 {
@@ -297,13 +432,59 @@ impl AvrMcu {
         self.refresh_pin_registers();
     }
 
+    fn record_pin_edge_interrupt(&mut self, pin: &str, prev: bool, next: bool) {
+        if self.variant != McuVariant::ATmega328P || self.in_reset() {
+            return;
+        }
+        // External interrupts INT0 (PD2) and INT1 (PD3)
+        if pin == "PD2" {
+            let isc0 = self.data[EICRA] & 0x03;
+            let trig = match isc0 {
+                0 => !next,
+                1 => prev != next,
+                2 => prev && !next,
+                3 => !prev && next,
+                _ => false,
+            };
+            if trig {
+                self.data[EIFR] |= 1 << 0;
+            }
+        } else if pin == "PD3" {
+            let isc1 = (self.data[EICRA] >> 2) & 0x03;
+            let trig = match isc1 {
+                0 => !next,
+                1 => prev != next,
+                2 => prev && !next,
+                3 => !prev && next,
+                _ => false,
+            };
+            if trig {
+                self.data[EIFR] |= 1 << 1;
+            }
+        }
+        // Pin Change Interrupts PCINT0 (PB0..7), PCINT1 (PC0..6), PCINT2 (PD0..7)
+        let b = pin.as_bytes();
+        if b.len() == 3 && b[0] == b'P' && b[2].is_ascii_digit() {
+            let bit = b[2] - b'0';
+            if bit < 8 {
+                let mask = 1_u8 << bit;
+                match b[1] {
+                    b'B' if (self.data[PCMSK0] & mask) != 0 => self.data[PCIFR] |= 1 << 0,
+                    b'C' if (self.data[PCMSK1] & mask) != 0 => self.data[PCIFR] |= 1 << 1,
+                    b'D' if (self.data[PCMSK2] & mask) != 0 => self.data[PCIFR] |= 1 << 2,
+                    _ => {}
+                }
+            }
+        }
+    }
+
     /// Advance the AVR core cleanly up to absolute simulation time `target_time_s`.
     pub fn advance_to_time(&mut self, target_time_s: f64) {
         if target_time_s <= self.sim_time_s || !target_time_s.is_finite() {
             return;
         }
         self.sim_time_s = target_time_s;
-        if self.in_brownout_reset {
+        if self.in_reset() {
             return;
         }
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -319,7 +500,7 @@ impl AvrMcu {
     /// Query the real physical Thevenin drive `(voltage_v, conductance_s)` of an AVR GPIO pin.
     #[must_use]
     pub fn pin_drive(&self, pin_name: &str) -> McuPinDrive {
-        if self.in_brownout_reset {
+        if self.in_reset() {
             return McuPinDrive {
                 voltage_v: self.gnd_v,
                 conductance_s: 1e-7,
@@ -327,6 +508,54 @@ impl AvrMcu {
             };
         }
         let pin = canonical_avr_pin(pin_name);
+        // Hardware USART0 TXD override on PD1 (`TXEN0` bit 3 in `UCSR0B` or active TX shifter)
+        if self.variant == McuVariant::ATmega328P
+            && pin == "PD1"
+            && ((self.data[UCSR0B] & (1 << 3)) != 0 || self.tx_bits_left > 0)
+        {
+            return McuPinDrive {
+                voltage_v: if self.tx_line_high {
+                    self.vcc_v
+                } else {
+                    self.gnd_v
+                },
+                conductance_s: 1.0 / 30.0,
+                mode_tag: if self.tx_line_high { "TX·H" } else { "TX·L" },
+            };
+        }
+        // Hardware TWI/I2C open-drain override on PC4 (SDA) & PC5 (SCL)
+        if self.variant == McuVariant::ATmega328P && (self.data[TWCR] & (1 << 2)) != 0 {
+            if pin == "PC4" {
+                return if self.twi_sda_low {
+                    McuPinDrive {
+                        voltage_v: self.gnd_v,
+                        conductance_s: 1.0 / 35.0,
+                        mode_tag: "SDA·L",
+                    }
+                } else {
+                    McuPinDrive {
+                        voltage_v: self.vcc_v,
+                        conductance_s: 1e-7,
+                        mode_tag: "SDA·Z",
+                    }
+                };
+            }
+            if pin == "PC5" {
+                return if self.twi_scl_low {
+                    McuPinDrive {
+                        voltage_v: self.gnd_v,
+                        conductance_s: 1.0 / 35.0,
+                        mode_tag: "SCL·L",
+                    }
+                } else {
+                    McuPinDrive {
+                        voltage_v: self.vcc_v,
+                        conductance_s: 1e-7,
+                        mode_tag: "SCL·Z",
+                    }
+                };
+            }
+        }
         let Some((ddr_addr, port_addr, bit)) = self.pin_reg_coords(&pin) else {
             return McuPinDrive {
                 voltage_v: self.gnd_v,
@@ -385,9 +614,10 @@ impl AvrMcu {
             cycles_executed: self.cycles,
             pc_word: u32::try_from(self.pc).unwrap_or(0),
             vcc_v: self.vcc_v - self.gnd_v,
-            in_reset: self.in_brownout_reset,
+            in_reset: self.in_reset(),
             adc_last: self.adc_last,
             uart_tx: self.uart_tx.clone(),
+            pc_symbol: None,
             pin_states,
         }
     }
@@ -445,7 +675,15 @@ impl AvrMcu {
         }
     }
 
-    fn read_data(&self, addr: usize) -> u8 {
+    fn read_data(&mut self, addr: usize) -> u8 {
+        if addr == UDR0 {
+            let b = self.rx_byte_latched;
+            self.data[UCSR0A] &= !(1 << 7); // Clear RXC0 on read
+            if !self.rx_fifo.is_empty() && self.rx_delivery_cycles_left == 0 {
+                self.rx_delivery_cycles_left = self.uart_bit_cycles() * 10;
+            }
+            return b;
+        }
         self.data.get(addr).copied().unwrap_or(0)
     }
 
@@ -471,9 +709,80 @@ impl AvrMcu {
             self.refresh_pin_registers();
             return;
         }
-        // TIFR flags clear on writing 1
-        if addr == TIFR0 || addr == TIFR1 {
+        // TIFR / EIFR / PCIFR flags clear on writing 1
+        if matches!(addr, TIFR0 | TIFR1 | EIFR | PCIFR) {
             self.data[addr] &= !val;
+            return;
+        }
+        // EEPROM read/write control (`EECR`)
+        if addr == EECR {
+            self.data[EECR] = val;
+            let ee_addr = (usize::from(self.data[EEARL])
+                | (usize::from(self.data[EEARH] & 0x03) << 8))
+                % self.eeprom.len();
+            if (val & (1 << 0)) != 0 {
+                // EERE -> load byte into EEDR
+                self.data[EEDR] = self.eeprom[ee_addr];
+                self.data[EECR] &= !(1 << 0);
+            } else if (val & (1 << 1)) != 0 {
+                // EEPE -> program byte from EEDR
+                self.eeprom[ee_addr] = self.data[EEDR];
+                self.data[EECR] &= !((1 << 1) | (1 << 2));
+            }
+            return;
+        }
+        // SPI transfer start (`SPDR`)
+        if addr == SPDR {
+            self.data[SPDR] = val;
+            if (self.data[SPCR] & (1 << 6)) != 0 {
+                // SPE enabled: clock 8 bits at configured SPR1:0 prescaler
+                let div = match self.data[SPCR] & 0x03 {
+                    0 => 4_u32,
+                    1 => 16,
+                    2 => 64,
+                    _ => 128,
+                };
+                self.data[SPSR] &= !(1 << 7); // Clear SPIF while shifting
+                self.spi_cycles_left = 8 * div;
+            }
+            return;
+        }
+        // TWI (I2C) control register (`TWCR`)
+        if addr == TWCR {
+            self.data[TWCR] = val;
+            if (val & (1 << 7)) != 0 && (val & (1 << 2)) != 0 {
+                // Firmware wrote TWINT=1 with TWEN=1 to start a bus phase
+                self.data[TWCR] &= !(1 << 7);
+                if (val & (1 << 5)) != 0 {
+                    // TWSTA (START condition): SDA falls while SCL is high
+                    self.twi_sda_low = true;
+                    self.twi_scl_low = false;
+                    self.data[TWSR] = (self.data[TWSR] & 0x07) | 0x08;
+                } else if (val & (1 << 4)) != 0 {
+                    // TWSTO (STOP condition): release both lines
+                    self.twi_sda_low = false;
+                    self.twi_scl_low = false;
+                    self.data[TWCR] &= !(1 << 4);
+                    self.data[TWSR] = (self.data[TWSR] & 0x07) | 0xF8;
+                    return;
+                } else {
+                    // SLA+W or DATA byte transfer
+                    let prev_st = self.data[TWSR] & 0xF8;
+                    let next_st = if prev_st == 0x08 || prev_st == 0x10 {
+                        if (self.data[TWDR] & 1) == 0 {
+                            0x18
+                        } else {
+                            0x40
+                        }
+                    } else {
+                        0x28
+                    };
+                    self.twi_scl_low = true;
+                    self.data[TWSR] = (self.data[TWSR] & 0x07) | next_st;
+                }
+                let bit_cyc = (16 + 2 * u32::from(self.data[TWBR])).max(24);
+                self.twi_cycles_left = bit_cyc * 9;
+            }
             return;
         }
         if addr == UDR0 {
@@ -482,6 +791,16 @@ impl AvrMcu {
                 if ch.is_ascii_graphic() || matches!(ch, ' ' | '\n' | '\r' | '\t') {
                     self.uart_tx.push(ch);
                 }
+            }
+            // Push onto the real physical 8N1 shift register driving SPICE pin `PD1` (`TXD`)!
+            if self.tx_bits_left == 0 {
+                // Frame: bit0=START(0), bits1..8=data LSB-first, bit9=STOP(1)
+                self.tx_shift_reg = (u16::from(val) << 1) | (1 << 9);
+                self.tx_bits_left = 10;
+                self.tx_bit_cycles_left = self.uart_bit_cycles();
+                self.tx_line_high = false; // START bit immediately pulls PD1 LOW!
+            } else if self.tx_fifo.len() < 256 {
+                self.tx_fifo.push_back(val);
             }
             self.data[UCSR0A] |= (1 << 5) | (1 << 6); // UDRE0 + TXC0
             return;
@@ -613,24 +932,11 @@ impl AvrMcu {
     }
 
     fn step_instruction(&mut self) {
-        // Dispatch enabled hardware interrupts when global I-flag is set
-        if (self.data[SREG] & SREG_I) != 0 {
-            if (self.data[TIFR0] & (1 << 1)) != 0 && (self.data[TIMSK0] & (1 << 1)) != 0 {
-                self.data[TIFR0] &= !(1 << 1);
-                self.set_sreg_bit(SREG_I, false);
-                self.push_pc(self.pc);
-                self.pc = 0x1C; // TIMER0_COMPA vector on ATmega328P
-                self.tick_peripherals(4);
-                return;
-            }
-            if (self.data[TIFR0] & (1 << 0)) != 0 && (self.data[TIMSK0] & (1 << 0)) != 0 {
-                self.data[TIFR0] &= !(1 << 0);
-                self.set_sreg_bit(SREG_I, false);
-                self.push_pc(self.pc);
-                self.pc = 0x20; // TIMER0_OVF vector on ATmega328P
-                self.tick_peripherals(4);
-                return;
-            }
+        // Dispatch enabled hardware interrupts when global I-flag is set (honoring 1-instruction SEI delay!)
+        if self.sei_delay {
+            self.sei_delay = false;
+        } else if (self.data[SREG] & SREG_I) != 0 && self.dispatch_pending_interrupt() {
+            return;
         }
 
         let op = self.flash.get(self.pc).copied().unwrap_or(0);
@@ -652,6 +958,53 @@ impl AvrMcu {
                     let rr = usize::from((op & 0x0F) * 2);
                     self.data[rd] = self.data[rr];
                     self.data[rd + 1] = self.data[rr + 1];
+                } else if (op & 0xFF00) == 0x0200 {
+                    // MULS (signed 8x8 -> R1:R0, r16..r31)
+                    let rd = 16 + usize::from((op >> 4) & 0x0F);
+                    let rr = 16 + usize::from(op & 0x0F);
+                    let prod =
+                        (i16::from(self.data[rd] as i8) * i16::from(self.data[rr] as i8)) as u16;
+                    self.data[0] = (prod & 0xFF) as u8;
+                    self.data[1] = ((prod >> 8) & 0xFF) as u8;
+                    self.set_sreg_bit(SREG_C, (prod & 0x8000) != 0);
+                    self.set_sreg_bit(SREG_Z, prod == 0);
+                    cyc = 2;
+                } else if (op & 0xFF00) == 0x0300 {
+                    // MULSU / FMUL / FMULS / FMULSU (r16..r23)
+                    let rd = 16 + usize::from((op >> 4) & 0x07);
+                    let rr = 16 + usize::from(op & 0x07);
+                    let f_mode = ((op >> 4) & 0x08) | (op & 0x08);
+                    let (prod, carry) = match f_mode {
+                        0x00 => {
+                            // MULSU (signed * unsigned)
+                            let p =
+                                (i16::from(self.data[rd] as i8) * i16::from(self.data[rr])) as u16;
+                            (p, (p & 0x8000) != 0)
+                        }
+                        0x08 => {
+                            // FMUL (unsigned << 1)
+                            let p = u16::from(self.data[rd]) * u16::from(self.data[rr]);
+                            (p << 1, (p & 0x8000) != 0)
+                        }
+                        0x80 => {
+                            // FMULS (signed << 1)
+                            let p = (i16::from(self.data[rd] as i8)
+                                * i16::from(self.data[rr] as i8))
+                                as u16;
+                            (p << 1, (p & 0x8000) != 0)
+                        }
+                        _ => {
+                            // FMULSU (signed * unsigned << 1)
+                            let p =
+                                (i16::from(self.data[rd] as i8) * i16::from(self.data[rr])) as u16;
+                            (p << 1, (p & 0x8000) != 0)
+                        }
+                    };
+                    self.data[0] = (prod & 0xFF) as u8;
+                    self.data[1] = ((prod >> 8) & 0xFF) as u8;
+                    self.set_sreg_bit(SREG_C, carry);
+                    self.set_sreg_bit(SREG_Z, prod == 0);
+                    cyc = 2;
                 } else if (op & 0xFC00) == 0x0400 {
                     // CPC
                     let carry = u8::from((self.data[SREG] & SREG_C) != 0);
@@ -941,7 +1294,7 @@ impl AvrMcu {
             return 2;
         }
 
-        // RET / RETI / IJMP / ICALL / BSET / BCLR
+        // RET / RETI / IJMP / ICALL / LPM(implicit) / WDR / SLEEP / BSET / BCLR
         if op == 0x9508 {
             self.pc = self.pop_pc() % self.flash.len();
             return 4;
@@ -950,6 +1303,21 @@ impl AvrMcu {
             self.pc = self.pop_pc() % self.flash.len();
             self.set_sreg_bit(SREG_I, true);
             return 4;
+        }
+        if op == 0x95C8 {
+            // Implicit LPM (R0 <- flash[Z])
+            let z = self.reg16(30);
+            let w = self.flash.get(z / 2).copied().unwrap_or(0);
+            self.data[0] = if z % 2 == 0 {
+                (w & 0xFF) as u8
+            } else {
+                ((w >> 8) & 0xFF) as u8
+            };
+            return 3;
+        }
+        if op == 0x95A8 || op == 0x9588 || op == 0x9598 {
+            // WDR / SLEEP / BREAK
+            return 1;
         }
         if op == 0x9409 {
             self.pc = self.reg16(30) % self.flash.len();
@@ -962,6 +1330,9 @@ impl AvrMcu {
         }
         if (op & 0xFF8F) == 0x9408 {
             let s = ((op >> 4) & 0x07) as u8;
+            if s == 7 && (self.data[SREG] & SREG_I) == 0 {
+                self.sei_delay = true;
+            }
             self.set_sreg_bit(1 << s, true);
             return 1;
         }
@@ -1161,6 +1532,9 @@ impl AvrMcu {
                     if tcnt == u32::from(ocr0a) {
                         self.data[TIFR0] |= 1 << 1;
                     }
+                    if tcnt == u32::from(ocr0b) {
+                        self.data[TIFR0] |= 1 << 2;
+                    }
                     if tcnt > u32::from(top) {
                         tcnt = 0;
                         self.data[TIFR0] |= 1 << 0;
@@ -1263,10 +1637,12 @@ impl AvrMcu {
                 self.adc_cycles_left = 0;
                 let mux = self.data[ADMUX] & 0x0F;
                 let refs = (self.data[ADMUX] >> 6) & 0x03;
-                let vref = if refs == 3 {
-                    1.1
-                } else {
-                    (self.vcc_v - self.gnd_v).max(0.5)
+                let vref = match refs {
+                    0 => self.aref_v.map_or((self.vcc_v - self.gnd_v).max(0.5), |a| {
+                        (a - self.gnd_v).max(0.1)
+                    }),
+                    3 => 1.1,
+                    _ => (self.vcc_v - self.gnd_v).max(0.5),
                 };
                 let ch_pin = match (self.variant, mux) {
                     (McuVariant::ATmega328P, 0..=5) => Some(format!("PC{mux}")),
@@ -1296,6 +1672,125 @@ impl AvrMcu {
                 self.adc_cycles_left -= cycles;
             }
         }
+
+        // 4. Physical 8N1 USART0 TX shift register driving `PD1` (`TXD`) onto SPICE wire!
+        if self.tx_bits_left > 0 {
+            if cycles >= self.tx_bit_cycles_left {
+                let mut rem = cycles - self.tx_bit_cycles_left;
+                let bit_cyc = self.uart_bit_cycles();
+                loop {
+                    self.tx_shift_reg >>= 1;
+                    self.tx_bits_left = self.tx_bits_left.saturating_sub(1);
+                    if self.tx_bits_left == 0 {
+                        if let Some(next_byte) = self.tx_fifo.pop_front() {
+                            self.tx_shift_reg = (u16::from(next_byte) << 1) | (1 << 9);
+                            self.tx_bits_left = 10;
+                            self.tx_line_high = false;
+                        } else {
+                            self.tx_line_high = true;
+                            self.tx_bit_cycles_left = 0;
+                            break;
+                        }
+                    } else {
+                        self.tx_line_high = (self.tx_shift_reg & 1) != 0;
+                    }
+                    if rem < bit_cyc {
+                        self.tx_bit_cycles_left = bit_cyc - rem;
+                        break;
+                    }
+                    rem -= bit_cyc;
+                }
+            } else {
+                self.tx_bit_cycles_left -= cycles;
+            }
+        }
+
+        // 5. Interactive USART0 RX byte delivery (`RXC0` + `USART_RX_vect`)
+        if self.rx_delivery_cycles_left > 0 {
+            if cycles >= self.rx_delivery_cycles_left {
+                self.rx_delivery_cycles_left = 0;
+                if (self.data[UCSR0A] & (1 << 7)) == 0 {
+                    if let Some(b) = self.rx_fifo.pop_front() {
+                        self.rx_byte_latched = b;
+                        self.data[UCSR0A] |= 1 << 7; // Set RXC0
+                    }
+                }
+            } else {
+                self.rx_delivery_cycles_left -= cycles;
+            }
+        }
+
+        // 6. TWI (I2C) & SPI completion timers
+        if self.twi_cycles_left > 0 {
+            if cycles >= self.twi_cycles_left {
+                self.twi_cycles_left = 0;
+                self.twi_sda_low = false;
+                self.twi_scl_low = false;
+                self.data[TWCR] |= 1 << 7; // Set TWINT (transfer complete)
+            } else {
+                self.twi_cycles_left -= cycles;
+            }
+        }
+        if self.spi_cycles_left > 0 {
+            if cycles >= self.spi_cycles_left {
+                self.spi_cycles_left = 0;
+                self.data[SPSR] |= 1 << 7; // Set SPIF
+            } else {
+                self.spi_cycles_left -= cycles;
+            }
+        }
+    }
+
+    fn dispatch_pending_interrupt(&mut self) -> bool {
+        let fire = |this: &mut Self, vec_word: usize| -> bool {
+            this.set_sreg_bit(SREG_I, false);
+            this.push_pc(this.pc);
+            this.pc = vec_word % this.flash.len();
+            this.tick_peripherals(4);
+            true
+        };
+        if self.variant == McuVariant::ATmega328P {
+            if (self.data[EIFR] & (1 << 0)) != 0 && (self.data[EIMSK] & (1 << 0)) != 0 {
+                self.data[EIFR] &= !(1 << 0);
+                return fire(self, 0x02); // INT0
+            }
+            if (self.data[EIFR] & (1 << 1)) != 0 && (self.data[EIMSK] & (1 << 1)) != 0 {
+                self.data[EIFR] &= !(1 << 1);
+                return fire(self, 0x04); // INT1
+            }
+            for k in 0..3_u8 {
+                if (self.data[PCIFR] & (1 << k)) != 0 && (self.data[PCICR] & (1 << k)) != 0 {
+                    self.data[PCIFR] &= !(1 << k);
+                    return fire(self, 0x06 + usize::from(k) * 2); // PCINT0..2
+                }
+            }
+            if (self.data[TIFR0] & (1 << 1)) != 0 && (self.data[TIMSK0] & (1 << 1)) != 0 {
+                self.data[TIFR0] &= !(1 << 1);
+                return fire(self, 0x1C); // TIMER0_COMPA
+            }
+            if (self.data[TIFR0] & (1 << 2)) != 0 && (self.data[TIMSK0] & (1 << 2)) != 0 {
+                self.data[TIFR0] &= !(1 << 2);
+                return fire(self, 0x1E); // TIMER0_COMPB
+            }
+            if (self.data[TIFR0] & (1 << 0)) != 0 && (self.data[TIMSK0] & (1 << 0)) != 0 {
+                self.data[TIFR0] &= !(1 << 0);
+                return fire(self, 0x20); // TIMER0_OVF
+            }
+            if (self.data[UCSR0A] & (1 << 7)) != 0 && (self.data[UCSR0B] & (1 << 7)) != 0 {
+                return fire(self, 0x24); // USART_RX
+            }
+            if (self.data[UCSR0A] & (1 << 5)) != 0 && (self.data[UCSR0B] & (1 << 5)) != 0 {
+                return fire(self, 0x26); // USART_UDRE
+            }
+            if (self.data[ADCSRA] & (1 << 4)) != 0 && (self.data[ADCSRA] & (1 << 3)) != 0 {
+                self.data[ADCSRA] &= !(1 << 4);
+                return fire(self, 0x2A); // ADC
+            }
+        } else if (self.data[TIFR0] & (1 << 0)) != 0 && (self.data[TIMSK0] & (1 << 0)) != 0 {
+            self.data[TIFR0] &= !(1 << 0);
+            return fire(self, 0x05); // ATtiny85 TIM0_OVF
+        }
+        false
     }
 }
 
@@ -1313,7 +1808,10 @@ pub fn canonical_avr_pin(raw: &str) -> String {
         {
             return clean.to_string();
         }
-        if matches!(clean, "VCC" | "AVCC" | "VDD" | "GND" | "AGND" | "VSS") {
+        if matches!(
+            clean,
+            "VCC" | "AVCC" | "VDD" | "GND" | "AGND" | "VSS" | "AREF" | "RESET"
+        ) {
             return clean.to_string();
         }
     }

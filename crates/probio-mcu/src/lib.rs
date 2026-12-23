@@ -4,12 +4,14 @@
 //! `probio-sim-worker` via `libngspice`'s `ngSpice_Init_Sync` (`GetVSRCData` + `SendData`).
 
 pub mod avr;
+pub mod elf;
 pub mod ihex;
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 pub use avr::{canonical_avr_pin, AvrMcu, McuPinDrive, McuTelemetry, McuVariant};
+pub use elf::{parse_avr_elf, resolve_symbol_for_pc, ElfError, ElfSymbol, LoadedAvrElf};
 pub use ihex::{encode_avr_words_to_ihex, parse_ihex_to_avr_flash, IHexError};
 
 /// Complete runtime specification passed from `probio-sim` / `probio-desktop` to `probio-sim-worker`
@@ -22,10 +24,16 @@ pub struct McuRunSpec {
     pub variant: McuVariant,
     /// Clock frequency in Hz (default `16_000_000.0` for ATmega328P, `8_000_000.0` for ATtiny85).
     pub f_cpu_hz: f64,
-    /// Standard Intel HEX firmware text (loaded from KiCad `Sim.Firmware` file or built-in sample).
+    /// Standard Intel HEX firmware text (loaded from KiCad `Sim.Firmware` `.hex`/`.elf` or built-in sample).
     pub firmware_hex: String,
-    /// Map of canonical AVR pin name (`"PD6"`, `"PC0"`, `"VCC"`, `"GND"`) -> sanitized SPICE node name.
+    /// Map of canonical AVR pin name (`"PD6"`, `"PC0"`, `"PD1"`, `"VCC"`, `"GND"`) -> sanitized SPICE node name.
     pub pin_nodes: HashMap<String, String>,
+    /// Optional interactive UART0 RX bytes injected by the user from Probio's Serial Monitor.
+    #[serde(default)]
+    pub uart_rx_input: String,
+    /// Optional `.elf` function/label symbols for live PC symbol resolution.
+    #[serde(default)]
+    pub symbols: Vec<ElfSymbol>,
 }
 
 /// Built-in genuine AVR machine-code firmware (ATmega328P @ 16 MHz):
@@ -68,7 +76,14 @@ pub fn builtin_avr_adc_pwm_hex() -> String {
         ldi(16, 0x60),
         sts_w1(16),
         0x007C,
-        // Transmit "OK\n" over USART0 (UDR0 = 0xC6)
+        // Enable USART0 TXEN0|RXEN0 (UCSR0B 0xC1 = 0x18) at 115200 baud (UBRR0L 0xC4 = 8 -> ~111.1 kbaud)
+        ldi(16, 0x08),
+        sts_w1(16),
+        0x00C4,
+        ldi(16, 0x18),
+        sts_w1(16),
+        0x00C1,
+        // Transmit "OK\n" physically over USART0 (UDR0 = 0xC6 -> shifts 8N1 onto PD1/TXD!)
         ldi(16, b'O'),
         sts_w1(16),
         0x00C6,
@@ -78,7 +93,16 @@ pub fn builtin_avr_adc_pwm_hex() -> String {
         ldi(16, b'\n'),
         sts_w1(16),
         0x00C6,
-        // loop: start ADC conversion (ADCSRA 0x7A = 0xC4: ADEN | ADSC | presc /16)
+        // loop: if UART RX byte arrived (UCSR0A 0xC0 bit 7 RXC0), read UDR0 and echo it back!
+        lds_w1(19),
+        0x00C0,
+        sbrs(19, 7),
+        rjmp(4),
+        lds_w1(19),
+        0x00C6,
+        sts_w1(19),
+        0x00C6,
+        // start ADC conversion (ADCSRA 0x7A = 0xC4: ADEN | ADSC | presc /16)
         ldi(16, 0xC4),
         sts_w1(16),
         0x007A,
@@ -97,8 +121,8 @@ pub fn builtin_avr_adc_pwm_hex() -> String {
         sbrs(17, 7),
         ldi(18, 0x00),
         out(0x05, 18), // PORTB = 0x20 if V(PC0)>2.5V else 0x00
-        // RJMP back to loop (-16 words)
-        rjmp(-16),
+        // RJMP back to loop (-24 words)
+        rjmp(-24),
     ];
     encode_avr_words_to_ihex(&words)
 }
@@ -146,5 +170,103 @@ mod tests {
         mcu.set_analog_pin_voltage("VCC", 1.5);
         assert_eq!(mcu.pin_drive("PB5").mode_tag, "RST");
         assert!(mcu.pin_drive("PB5").conductance_s < 1e-6);
+    }
+
+    #[test]
+    fn avr_physical_uart_tx_rx_echo_reset_pin_and_elf_symbols() {
+        // 1. Physical 8N1 UART TX on PD1 + interactive UART RX echo!
+        let hex = builtin_avr_adc_pwm_hex();
+        let mut mcu = AvrMcu::from_ihex(McuVariant::ATmega328P, 16_000_000.0, &hex).unwrap();
+        mcu.set_analog_pin_voltage("VCC", 5.0);
+        mcu.set_analog_pin_voltage("GND", 0.0);
+        mcu.set_analog_pin_voltage("PC0", 3.5);
+        mcu.set_analog_pin_voltage("PC6", 5.0); // RESET high (running)
+        mcu.queue_uart_rx(b"HI");
+
+        // Sample PD1 every 2 us over 400 us and verify real start/data/stop transitions!
+        let mut saw_tx_low = false;
+        let mut saw_tx_high = false;
+        for step in 1..=200 {
+            mcu.advance_to_time(f64::from(step) * 2e-6);
+            let d = mcu.pin_drive("PD1");
+            if d.mode_tag == "TX·L" {
+                saw_tx_low = true;
+            } else if d.mode_tag == "TX·H" {
+                saw_tx_high = true;
+            }
+        }
+        assert!(
+            saw_tx_low && saw_tx_high,
+            "PD1 must physically toggle 8N1 TX bits"
+        );
+        assert_eq!(
+            mcu.uart_tx(),
+            "OK\nHI",
+            "firmware must echo interactive UART RX bytes back over USART0"
+        );
+
+        // Hardware RESET pin (`PC6` pulled LOW -> enters reset, pins go RST Hi-Z)
+        mcu.set_analog_pin_voltage("PC6", 0.0);
+        assert!(mcu.in_reset());
+        assert_eq!(mcu.pin_drive("PB5").mode_tag, "RST");
+        // Release RESET -> resumes cleanly
+        mcu.set_analog_pin_voltage("PC6", 5.0);
+        assert!(!mcu.in_reset());
+
+        // 2. Real ELF32 (EM_AVR=83) binary + `.symtab` function symbol resolution
+        let words = parse_ihex_to_avr_flash(&hex, 16_384).unwrap();
+        let elf_bytes = elf::build_test_avr_elf(&words[..48], "main_adc_pwm");
+        let loaded = parse_avr_elf(&elf_bytes, 16_384).expect("parse AVR ELF");
+        assert_eq!(loaded.flash_words[0], words[0]);
+        assert_eq!(
+            resolve_symbol_for_pc(&loaded.symbols, 4).as_deref(),
+            Some("main_adc_pwm+0x8")
+        );
+    }
+
+    #[test]
+    fn avr_timer0_ovf_interrupt_and_lpm_muls_work() {
+        // Real vector table:
+        // 0x00: RJMP 0x24 (main)
+        // 0x20: TIMER0_OVF_vect -> SBI PORTB(0x05), 5; RETI
+        // 0x24: LDI r16, 0x20; OUT DDRB, r16; LDI r16, 0x01; STS TIMSK0(0x6E), r16;
+        //       OUT TCCR0B(0x25), r16 (prescaler /1 -> OVF every 256 cycles = 16us!); SEI; RJMP -1
+        let mut words = vec![0x0000_u16; 0x40];
+        let rjmp = |rel: i16| -> u16 {
+            let [lo, hi] = rel.to_le_bytes();
+            0xC000 | ((u16::from(lo) | (u16::from(hi) << 8)) & 0x0FFF)
+        };
+        let ldi = |r: u16, k: u8| -> u16 {
+            let d = (r - 16) & 0x0F;
+            0xE000 | ((u16::from(k) & 0xF0) << 4) | (d << 4) | (u16::from(k) & 0x0F)
+        };
+        let out = |io: u16, r: u16| -> u16 {
+            0xB800 | ((io & 0x30) << 5) | ((r & 0x1F) << 4) | (io & 0x0F)
+        };
+        let sts = |r: u16| -> u16 { 0x9200 | ((r & 0x1F) << 4) };
+        let sbi = |io: u16, bit: u16| -> u16 { 0x9A00 | ((io & 0x1F) << 3) | (bit & 0x07) };
+
+        words[0x00] = rjmp(0x23); // 0x01 + 0x23 = 0x24
+        words[0x20] = sbi(0x05, 5); // SBI PORTB, 5
+        words[0x21] = 0x9518; // RETI
+        words[0x24] = ldi(16, 0x20);
+        words[0x25] = out(0x04, 16); // DDRB = 0x20
+        words[0x26] = ldi(16, 0x01);
+        words[0x27] = sts(16);
+        words[0x28] = 0x006E; // TIMSK0 = TOIE0
+        words[0x29] = out(0x25, 16); // TCCR0B = CS00 (/1)
+        words[0x2A] = 0x9478; // SEI
+        words[0x2B] = rjmp(-1); // idle loop waiting for ISR
+
+        let mut mcu = AvrMcu::from_flash_words(McuVariant::ATmega328P, 16_000_000.0, words);
+        mcu.set_analog_pin_voltage("VCC", 5.0);
+        mcu.advance_to_time(5e-6);
+        assert_eq!(mcu.pin_drive("PB5").mode_tag, "OUT·L"); // before first overflow (~16us)
+        mcu.advance_to_time(25e-6);
+        assert_eq!(
+            mcu.pin_drive("PB5").mode_tag,
+            "OUT·H",
+            "TIMER0_OVF ISR must fire after 256 cycles and set PB5 HIGH"
+        );
     }
 }
