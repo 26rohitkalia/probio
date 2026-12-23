@@ -33,6 +33,7 @@ pub enum ComponentClass {
     Switch,
     Transformer,
     Source,
+    Mcu,
     Subcircuit,
     DnpMechanical,
 }
@@ -84,6 +85,7 @@ impl ComponentClass {
                 }
                 "S" | "SW" | "SWITCH" => Self::Switch,
                 "K" | "XFMR" | "TRANSFORMER" => Self::Transformer,
+                "MCU" | "AVR" => Self::Mcu,
                 "SUBCKT" | "X" => {
                     if lib.contains("AMPLIFIER")
                         || val.contains("LM358")
@@ -135,6 +137,15 @@ impl ComponentClass {
         }
 
         // 3. Library-first active & passive disambiguation before generic single-letter RefDes
+        if lib.contains("MCU_")
+            || lib.contains("ATMEGA")
+            || lib.contains("ATTINY")
+            || val.contains("ATMEGA")
+            || val.contains("ATTINY")
+            || comp.prop("Sim.Firmware").is_some()
+        {
+            return Self::Mcu;
+        }
         if lib.contains("VSOURCE")
             || lib.contains("ISOURCE")
             || lib.contains("SIMULATION_SPICE:V")

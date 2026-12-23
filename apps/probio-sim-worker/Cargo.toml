@@ -11,6 +11,7 @@ description = "Crash-isolated out-of-process libngspice C-FFI worker for Probio.
 [dependencies]
 libloading = { workspace = true }
 probio-core = { path = "../../crates/probio-core" }
+probio-mcu = { path = "../../crates/probio-mcu" }
 probio-sim = { path = "../../crates/probio-sim" }
 serde = { workspace = true }
 serde_json = { workspace = true }

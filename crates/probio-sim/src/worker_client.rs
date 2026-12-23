@@ -9,6 +9,7 @@ use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use probio_core::signal::SignalDatabase;
+use probio_mcu::{McuRunSpec, McuTelemetry};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -81,6 +82,8 @@ pub enum WorkerCommand {
         allowed_roots: Vec<PathBuf>,
         #[serde(default)]
         project_dir: Option<PathBuf>,
+        #[serde(default)]
+        mcus: Vec<McuRunSpec>,
     },
     AlterParamAndRerun {
         param_name: String,
@@ -111,6 +114,8 @@ pub enum WorkerResponse {
         console_log: String,
         elapsed_ms: f64,
         runs_completed: u64,
+        #[serde(default)]
+        mcu_telemetry: Vec<McuTelemetry>,
     },
     Err {
         message: String,
@@ -339,18 +344,31 @@ impl WarmWorkerClient {
         deck: &str,
         suspect_hint: &str,
     ) -> Result<(SignalDatabase, String, f64), WorkerError> {
+        let (db, log, elapsed_ms, _) = self.run_deck_with_mcus(deck, &[], suspect_hint)?;
+        Ok((db, log, elapsed_ms))
+    }
+
+    /// Run a SPICE deck coupled synchronously to zero or more pure-Rust AVR MCUs (`ngSpice_Init_Sync`).
+    pub fn run_deck_with_mcus(
+        &mut self,
+        deck: &str,
+        mcus: &[McuRunSpec],
+        suspect_hint: &str,
+    ) -> Result<(SignalDatabase, String, f64, Vec<McuTelemetry>), WorkerError> {
         match self.send(&WorkerCommand::RunDeck {
             deck: deck.to_string(),
             suspect_hint: suspect_hint.to_string(),
             allowed_roots: self.allowed_roots.clone(),
             project_dir: self.project_dir.clone(),
+            mcus: mcus.to_vec(),
         })? {
             WorkerResponse::Ok {
                 database,
                 console_log,
                 elapsed_ms,
+                mcu_telemetry,
                 ..
-            } => Ok((database, console_log, elapsed_ms)),
+            } => Ok((database, console_log, elapsed_ms, mcu_telemetry)),
             WorkerResponse::Err {
                 message,
                 console_log,

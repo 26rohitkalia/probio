@@ -11,6 +11,7 @@ description = "Simulation engine ports, sanitized SPICE deck builder, and parall
 [dependencies]
 probio-core = { path = "../probio-core" }
 probio-kicad = { path = "../probio-kicad" }
+probio-mcu = { path = "../probio-mcu" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

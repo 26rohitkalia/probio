@@ -555,3 +555,174 @@ Rloadq q 0 10k
         "74HC74 toggle flip-flop must divide clock by 2 (q@50u={q_50:.2}V, q@150u={q_150:.2}V, q@250u={q_250:.2}V)"
     );
 }
+
+#[test]
+fn tier3_real_avr_atmega328p_adc_pwm_uart_cosim_verified_in_live_libngspice() {
+    use probio_kicad::parse_kicad_sch_str;
+
+    let Some(mut worker) = spawn_live_worker() else {
+        return;
+    };
+
+    // Real KiCad 9 schematic containing an ATmega328P MCU powered by 5V VCC, with an analog
+    // resistive voltage divider (R1=2.5k, R2=7.5k -> 3.75V) into PC0/ADC0, hardware Fast PWM
+    // out on PD6/OC0A through an RC low-pass filter (R3=10k, C1=100n), and status LED pin PB5!
+    let kicad_sch = r##"(kicad_sch
+  (version 20231120)
+  (generator "eeschema")
+  (lib_symbols
+    (symbol "MCU_Microchip_ATmega:ATmega328P-P"
+      (property "Reference" "U" (at 0 10 0))
+      (property "Value" "ATmega328P" (at 0 -10 0))
+      (symbol "ATmega328P-P_1_1"
+        (pin power_in line (at -10.16 5.08 0) (length 2.54) (name "VCC" (effects (font (size 1.27 1.27)))) (number "7" (effects (font (size 1.27 1.27)))))
+        (pin power_in line (at -10.16 -5.08 0) (length 2.54) (name "GND" (effects (font (size 1.27 1.27)))) (number "8" (effects (font (size 1.27 1.27)))))
+        (pin bidirectional line (at -10.16 0 0) (length 2.54) (name "PC0/ADC0" (effects (font (size 1.27 1.27)))) (number "23" (effects (font (size 1.27 1.27)))))
+        (pin bidirectional line (at 10.16 2.54 180) (length 2.54) (name "PD6/OC0A" (effects (font (size 1.27 1.27)))) (number "12" (effects (font (size 1.27 1.27)))))
+        (pin bidirectional line (at 10.16 -2.54 180) (length 2.54) (name "PB5/SCK" (effects (font (size 1.27 1.27)))) (number "19" (effects (font (size 1.27 1.27)))))
+      )
+    )
+    (symbol "Device:R"
+      (property "Reference" "R" (at 0 0 0))
+      (property "Value" "R" (at 0 0 0))
+      (symbol "R_1_1"
+        (pin passive line (at 0 3.81 270) (length 1.27) (name "~") (number "1"))
+        (pin passive line (at 0 -3.81 90) (length 1.27) (name "~") (number "2"))
+      )
+    )
+    (symbol "Device:C"
+      (property "Reference" "C" (at 0 0 0))
+      (property "Value" "C" (at 0 0 0))
+      (symbol "C_1_1"
+        (pin passive line (at 0 3.81 270) (length 1.27) (name "~") (number "1"))
+        (pin passive line (at 0 -3.81 90) (length 1.27) (name "~") (number "2"))
+      )
+    )
+    (symbol "Simulation_SPICE:VDC"
+      (property "Reference" "V" (at 0 0 0))
+      (property "Value" "5" (at 0 0 0))
+      (symbol "VDC_1_1"
+        (pin passive line (at 0 5.08 270) (length 1.27) (name "+") (number "1"))
+        (pin passive line (at 0 -5.08 90) (length 1.27) (name "-") (number "2"))
+      )
+    )
+    (symbol "power:GND"
+      (power)
+      (property "Reference" "#PWR" (at 0 0 0))
+      (property "Value" "GND" (at 0 0 0))
+      (symbol "GND_0_1"
+        (pin power_in line (at 0 0 90) (length 0) (name "GND") (number "1"))
+      )
+    )
+  )
+  (symbol (lib_id "Simulation_SPICE:VDC") (at 20.32 50.8 0) (unit 1) (uuid "a1")
+    (property "Reference" "V1" (at 0 0 0))
+    (property "Value" "5" (at 0 0 0))
+  )
+  (symbol (lib_id "Device:R") (at 40.64 45.72 0) (unit 1) (uuid "a2")
+    (property "Reference" "R1" (at 0 0 0))
+    (property "Value" "2.5k" (at 0 0 0))
+  )
+  (symbol (lib_id "Device:R") (at 40.64 55.88 0) (unit 1) (uuid "a3")
+    (property "Reference" "R2" (at 0 0 0))
+    (property "Value" "7.5k" (at 0 0 0))
+  )
+  (symbol (lib_id "MCU_Microchip_ATmega:ATmega328P-P") (at 66.04 50.8 0) (unit 1) (uuid "a4")
+    (property "Reference" "U1" (at 0 0 0))
+    (property "Value" "ATmega328P" (at 0 0 0))
+  )
+  (symbol (lib_id "Device:R") (at 86.36 48.26 90) (unit 1) (uuid "a5")
+    (property "Reference" "R3" (at 0 0 0))
+    (property "Value" "10k" (at 0 0 0))
+  )
+  (symbol (lib_id "Device:C") (at 93.98 52.07 0) (unit 1) (uuid "a6")
+    (property "Reference" "C1" (at 0 0 0))
+    (property "Value" "10n" (at 0 0 0))
+  )
+  (symbol (lib_id "Device:R") (at 86.36 58.42 0) (unit 1) (uuid "a7")
+    (property "Reference" "R4" (at 0 0 0))
+    (property "Value" "1k" (at 0 0 0))
+  )
+  (symbol (lib_id "power:GND") (at 20.32 55.88 0) (unit 1) (uuid "g1") (property "Reference" "#PWR01" (at 0 0 0)) (property "Value" "GND" (at 0 0 0)))
+  (symbol (lib_id "power:GND") (at 40.64 59.69 0) (unit 1) (uuid "g2") (property "Reference" "#PWR02" (at 0 0 0)) (property "Value" "GND" (at 0 0 0)))
+  (symbol (lib_id "power:GND") (at 55.88 55.88 0) (unit 1) (uuid "g3") (property "Reference" "#PWR03" (at 0 0 0)) (property "Value" "GND" (at 0 0 0)))
+  (symbol (lib_id "power:GND") (at 93.98 55.88 0) (unit 1) (uuid "g4") (property "Reference" "#PWR04" (at 0 0 0)) (property "Value" "GND" (at 0 0 0)))
+  (symbol (lib_id "power:GND") (at 86.36 62.23 0) (unit 1) (uuid "g5") (property "Reference" "#PWR05" (at 0 0 0)) (property "Value" "GND" (at 0 0 0)))
+  (wire (pts (xy 20.32 45.72) (xy 40.64 45.72)))
+  (wire (pts (xy 40.64 45.72) (xy 40.64 41.91)))
+  (wire (pts (xy 40.64 41.91) (xy 55.88 41.91)))
+  (wire (pts (xy 55.88 41.91) (xy 55.88 45.72)))
+  (wire (pts (xy 40.64 49.53) (xy 40.64 52.07)))
+  (wire (pts (xy 40.64 50.8) (xy 55.88 50.8)))
+  (wire (pts (xy 76.2 48.26) (xy 82.55 48.26)))
+  (wire (pts (xy 90.17 48.26) (xy 93.98 48.26)))
+  (wire (pts (xy 76.2 53.34) (xy 86.36 53.34)))
+  (wire (pts (xy 86.36 53.34) (xy 86.36 54.61)))
+  (label "vcc" (at 30.48 45.72 0))
+  (label "vadc" (at 48.26 50.8 0))
+  (label "vpwm" (at 78.74 48.26 0))
+  (label "vfilt" (at 93.98 48.26 0))
+  (label "vled" (at 81.28 53.34 0))
+)"##;
+
+    let doc = parse_kicad_sch_str(kicad_sch, std::path::Path::new("avr_test.kicad_sch"))
+        .expect("parse AVR KiCad schematic");
+    let gen = build_spice_deck(
+        &doc,
+        &AnalysisConfig::Transient {
+            step_s: 2e-6,
+            stop_s: 450e-6,
+            start_s: 0.0,
+            max_step_s: Some(2.5e-6),
+            uic: false,
+        },
+        &DeckOptions {
+            inject_ammeters: true,
+            ..DeckOptions::default()
+        },
+    )
+    .expect("build AVR SPICE deck");
+
+    assert_eq!(gen.mcu_specs.len(), 1, "must emit 1 ATmega328P McuRunSpec");
+    let (db, log, _, telemetry) = worker
+        .run_deck_with_mcus(&gen.spice_deck, &gen.mcu_specs, "tier3_avr")
+        .expect("AVR + libngspice sync co-sim must solve");
+
+    assert_eq!(telemetry.len(), 1, "must return telemetry for U1");
+    let t = &telemetry[0];
+    assert_eq!(
+        t.uart_tx, "OK\n",
+        "real AVR USART0 TX must capture OK\\n; telemetry={t:?}\nlog:\n{log}"
+    );
+    let pl = &db.plots[0];
+    let vadc_last = pl
+        .find_trace("vadc")
+        .map(|tr| *tr.values.magnitude().last().unwrap_or(&-1.0));
+    assert!(
+        (i32::from(t.adc_last) - 767).abs() <= 15,
+        "AVR 10-bit ADC must read real SPICE divider voltage 3.75V (~767/1023), got {} (vadc_last={vadc_last:?}, telemetry={t:?})\ndeck:\n{}",
+        t.adc_last,
+        gen.spice_deck
+    );
+    let vled = pl
+        .find_trace("vled")
+        .expect("vled trace")
+        .values
+        .magnitude();
+    let vpwm = pl
+        .find_trace("vpwm")
+        .expect("vpwm trace")
+        .values
+        .magnitude();
+    let vled_last = *vled.last().unwrap_or(&0.0);
+    assert!(
+        vled_last > 4.2,
+        "AVR PB5 must drive real SPICE node vled HIGH (~4.85V) since V(PC0)=3.75V > 2.5V, got {vled_last:.2} V"
+    );
+    let pwm_min = vpwm.iter().copied().fold(f64::INFINITY, f64::min);
+    let pwm_max = vpwm.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    assert!(
+        pwm_max - pwm_min > 4.0,
+        "AVR Timer0 OC0A on PD6 must toggle real SPICE node vpwm (~0V..5V), got min={pwm_min:.2}V max={pwm_max:.2}V"
+    );
+}

@@ -234,6 +234,18 @@ impl AvrMcu {
         self.pwm_override.clear();
     }
 
+    /// Full simulation-epoch reset (used before warm `alterparam` reruns at `t = 0`).
+    pub fn reset_epoch(&mut self) {
+        self.reset();
+        self.cycles = 0;
+        self.sim_time_s = 0.0;
+        self.adc_last = 0;
+        self.uart_tx.clear();
+        self.analog_inputs.clear();
+        self.digital_in_latch.clear();
+        self.in_brownout_reset = false;
+    }
+
     #[must_use]
     pub const fn cycles(&self) -> u64 {
         self.cycles

@@ -2292,6 +2292,7 @@ version = "0.1.0"
 dependencies = [
  "probio-core",
  "probio-kicad",
+ "probio-mcu",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -2303,6 +2304,7 @@ version = "0.1.0"
 dependencies = [
  "libloading 0.8.9",
  "probio-core",
+ "probio-mcu",
  "probio-sim",
  "serde",
  "serde_json",

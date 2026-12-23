@@ -11,6 +11,7 @@ use probio_kicad::{
     find_curated_model, harvest_ratings, ComponentClass, NetPcbParasitics, SchematicComponent,
     SchematicDocument,
 };
+use probio_mcu::{builtin_avr_adc_pwm_hex, canonical_avr_pin, McuRunSpec, McuVariant};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -239,6 +240,8 @@ pub struct DeckOptions {
     /// When `> 0`, periodic/time-varying sources (`SIN`, `PULSE`, `PWL`) are phase-shifted so the
     /// waveform continues seamlessly across consecutive `libngspice` runs without resetting to `t=0`.
     pub sim_time_offset_s: f64,
+    /// Optional per-MCU Intel HEX firmware overrides (from Desktop "Load .hex Firmware…" picker).
+    pub mcu_firmware_overrides: HashMap<ComponentId, String>,
 }
 
 /// Generated SPICE netlist deck along with warm-worker parameter bindings, ammeter branch map, & net map.
@@ -251,6 +254,8 @@ pub struct GeneratedDeck {
     pub ammeter_branches: HashMap<String, String>,
     /// Map of KiCad net name -> normalized SPICE node name.
     pub net_map: HashMap<String, String>,
+    /// Real pure-Rust AVR microcontroller specs coupled to `V_MCU_* external` sources in `spice_deck`.
+    pub mcu_specs: Vec<McuRunSpec>,
 }
 
 /// Generate a sanitized, ready-to-run SPICE deck from a parsed KiCad `SchematicDocument`.
@@ -298,6 +303,7 @@ pub fn build_spice_deck(
 
     let mut param_bindings: HashMap<String, String> = HashMap::new();
     let mut ammeter_branches: HashMap<String, String> = HashMap::new();
+    let mut mcu_specs: Vec<McuRunSpec> = Vec::new();
     let mut models_needed: BTreeSet<String> = BTreeSet::new();
     let mut includes_needed: BTreeSet<String> = BTreeSet::new();
     let mut param_lines = String::new();
@@ -384,7 +390,10 @@ pub fn build_spice_deck(
         // Inject exact 0V Kirchhoff SPICE ammeter in series with resolved primary terminal (`nodes[0]`,
         // which is guaranteed to be Drain for MOSFET, Collector for BJT, Anode for Diode, Pin 1 for Passives!)
         if opts.inject_ammeters
-            && !matches!(class, ComponentClass::Source | ComponentClass::Transformer)
+            && !matches!(
+                class,
+                ComponentClass::Source | ComponentClass::Transformer | ComponentClass::Mcu
+            )
         {
             let am_name = format!("V_AM_{safe_ref}");
             let am_node = format!("am_{safe_ref}");
@@ -630,6 +639,102 @@ pub fn build_spice_deck(
                     );
                 }
             }
+            ComponentClass::Mcu => {
+                let variant = McuVariant::from_name(&safe_val)
+                    .or_else(|| McuVariant::from_name(&comp.lib_id))
+                    .unwrap_or(McuVariant::ATmega328P);
+                let default_clk = match variant {
+                    McuVariant::ATmega328P => 16_000_000.0,
+                    McuVariant::ATtiny85 => 8_000_000.0,
+                };
+                let f_cpu_hz = comp
+                    .prop("Sim.Clock")
+                    .and_then(|s| parse_engineering_value(s).ok().map(|p| p.value))
+                    .filter(|&f| f > 1e3 && f <= 32e6)
+                    .unwrap_or(default_clk);
+
+                let firmware_hex = if let Some(ov) = opts.mcu_firmware_overrides.get(&comp.id) {
+                    ov.clone()
+                } else if let Some(fw_path) = comp
+                    .prop("Sim.Firmware")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    load_sandboxed_firmware_hex(fw_path, &opts.sanitize_policy)
+                        .unwrap_or_else(builtin_avr_adc_pwm_hex)
+                } else {
+                    builtin_avr_adc_pwm_hex()
+                };
+
+                let mut pin_nodes: HashMap<String, String> = HashMap::new();
+                let mut vcc_node = "0".to_string();
+                let mut gnd_node = "0".to_string();
+                for pid in &comp.pins {
+                    let Some(pin) = doc.pins.get(pid.0 as usize) else {
+                        continue;
+                    };
+                    let Some(nid) = pin.net else {
+                        continue;
+                    };
+                    let Some(net) = doc.nets.get(nid.0 as usize) else {
+                        continue;
+                    };
+                    let sp_node = net_map
+                        .get(&net.name)
+                        .cloned()
+                        .unwrap_or_else(|| sanitize_node_name(&net.name));
+                    let canon = canonical_avr_pin(&pin.name);
+                    if matches!(canon.as_str(), "VCC" | "AVCC" | "VDD") {
+                        vcc_node.clone_from(&sp_node);
+                        pin_nodes.insert("VCC".to_string(), sp_node);
+                    } else if matches!(canon.as_str(), "GND" | "AGND" | "VSS") {
+                        gnd_node.clone_from(&sp_node);
+                        pin_nodes.insert("GND".to_string(), sp_node);
+                    } else if canon.starts_with('P') && canon.len() == 3 {
+                        let pin_l = canon.to_ascii_lowercase();
+                        let ref_l = safe_ref.to_ascii_lowercase();
+                        let v_raw = format!("mcu_vr_{ref_l}_{pin_l}");
+                        let v_node = format!("mcu_v_{ref_l}_{pin_l}");
+                        let g_raw = format!("mcu_gr_{ref_l}_{pin_l}");
+                        let g_node = format!("mcu_g_{ref_l}_{pin_l}");
+                        // Real `libngspice` external voltage & conductance sources driven synchronously by `probio-mcu`,
+                        // with physical 10 ns CMOS edge slew (`1k * 10p`) for C¹-smooth SPICE convergence.
+                        let _ = writeln!(
+                            body_lines,
+                            "V_MCU_V_{safe_ref}_{canon} {v_raw} 0 dc 0 external"
+                        );
+                        let _ = writeln!(
+                            body_lines,
+                            "R_MCU_VS_{safe_ref}_{canon} {v_raw} {v_node} 1k"
+                        );
+                        let _ = writeln!(body_lines, "C_MCU_VS_{safe_ref}_{canon} {v_node} 0 10p");
+                        let _ = writeln!(
+                            body_lines,
+                            "V_MCU_G_{safe_ref}_{canon} {g_raw} 0 dc 0 external"
+                        );
+                        let _ = writeln!(
+                            body_lines,
+                            "R_MCU_GS_{safe_ref}_{canon} {g_raw} {g_node} 1k"
+                        );
+                        let _ = writeln!(body_lines, "C_MCU_GS_{safe_ref}_{canon} {g_node} 0 10p");
+                        let _ = writeln!(
+                            body_lines,
+                            "B_MCU_{safe_ref}_{canon} {sp_node} 0 I=(v({sp_node}) - v({v_node})) * max(1e-7, v({g_node}))"
+                        );
+                        pin_nodes.insert(canon, sp_node);
+                    }
+                }
+                if vcc_node != gnd_node {
+                    let _ = writeln!(body_lines, "R_MCU_VDD_{safe_ref} {vcc_node} {gnd_node} 625");
+                }
+                mcu_specs.push(McuRunSpec {
+                    reference: comp.reference.clone(),
+                    variant,
+                    f_cpu_hz,
+                    firmware_hex,
+                    pin_nodes,
+                });
+            }
             ComponentClass::DnpMechanical => {}
         }
     }
@@ -790,7 +895,35 @@ pub fn build_spice_deck(
         }
     }
 
-    deck.push_str(&analysis.to_spice_card());
+    // When real AVR MCUs are present in a transient run, cap max timestep cleanly via `.tran`
+    // so hardware PWM & GPIO edges stay crisp without fighting ngspice's internal step control.
+    let analysis_card = if mcu_specs.is_empty() {
+        analysis.to_spice_card()
+    } else {
+        match analysis {
+            AnalysisConfig::Transient {
+                step_s,
+                stop_s,
+                start_s,
+                max_step_s,
+                uic,
+            } => {
+                let mcu_cap = (stop_s / 250.0).clamp(1e-7, 2.0e-6);
+                let capped_max = Some(max_step_s.map_or(mcu_cap, |m| m.min(mcu_cap)));
+                let capped_step = step_s.min(mcu_cap);
+                AnalysisConfig::Transient {
+                    step_s: capped_step,
+                    stop_s: *stop_s,
+                    start_s: *start_s,
+                    max_step_s: capped_max,
+                    uic: *uic,
+                }
+                .to_spice_card()
+            }
+            other => other.to_spice_card(),
+        }
+    };
+    deck.push_str(&analysis_card);
     deck.push_str("\n.end\n");
 
     let sanitized = sanitize_spice_deck(&deck, &opts.sanitize_policy)?;
@@ -799,7 +932,35 @@ pub fn build_spice_deck(
         param_bindings,
         ammeter_branches,
         net_map,
+        mcu_specs,
     })
+}
+
+fn load_sandboxed_firmware_hex(raw_path: &str, policy: &SanitizePolicy) -> Option<String> {
+    let expanded = if let Some(ref proj) = policy.project_dir {
+        raw_path.replace("${KIPRJMOD}", &proj.to_string_lossy())
+    } else {
+        raw_path.to_string()
+    };
+    let candidate = {
+        let p = std::path::PathBuf::from(&expanded);
+        if p.is_absolute() {
+            p
+        } else if let Some(ref proj) = policy.project_dir {
+            proj.join(p)
+        } else {
+            p
+        }
+    };
+    let canon = std::fs::canonicalize(&candidate).ok()?;
+    let allowed = policy
+        .allowed_roots
+        .iter()
+        .any(|r| std::fs::canonicalize(r).is_ok_and(|cr| canon.starts_with(cr)));
+    if !policy.allowed_roots.is_empty() && !allowed {
+        return None;
+    }
+    std::fs::read_to_string(canon).ok()
 }
 
 fn choose_ac_excitation_source(doc: &SchematicDocument, opts: &DeckOptions) -> Option<ComponentId> {

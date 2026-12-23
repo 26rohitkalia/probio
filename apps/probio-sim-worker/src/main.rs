@@ -22,6 +22,7 @@ use probio_sim::{
 
 #[allow(unsafe_code)]
 mod ngspice_ffi {
+    use std::collections::HashMap;
     use std::ffi::{CStr, CString};
     use std::os::raw::{c_char, c_int, c_short, c_void};
     use std::path::Path;
@@ -30,6 +31,7 @@ mod ngspice_ffi {
     use libloading::{Library, Symbol};
     use probio_core::signal::{PlotData, SignalDatabase, Trace, TraceValues};
     use probio_core::{TraceId, Unit};
+    use probio_mcu::{AvrMcu, McuRunSpec, McuTelemetry};
 
     #[repr(C)]
     #[derive(Debug, Clone, Copy)]
@@ -50,12 +52,35 @@ mod ngspice_ffi {
         v_length: c_int,
     }
 
+    /// Exact `sharedspice.h` `vecvalues` struct passed to `cb_send_data` on every accepted timestep.
+    #[repr(C)]
+    struct VecValues {
+        name: *mut c_char,
+        creal: f64,
+        cimag: f64,
+        is_scale: bool,
+        is_complex: bool,
+    }
+
+    /// Exact `sharedspice.h` `vecvaluesall` struct passed to `cb_send_data`.
+    #[repr(C)]
+    struct VecValuesAll {
+        veccount: c_int,
+        vecindex: c_int,
+        vecsa: *mut *mut VecValues,
+    }
+
     type SendCharFn = extern "C" fn(*mut c_char, c_int, *mut c_void) -> c_int;
     type SendStatFn = extern "C" fn(*mut c_char, c_int, *mut c_void) -> c_int;
     type ControlledExitFn = extern "C" fn(c_int, bool, bool, c_int, *mut c_void) -> c_int;
-    type SendDataFn = extern "C" fn(*mut c_void, c_int, c_int, *mut c_void) -> c_int;
+    type SendDataFn = extern "C" fn(*mut VecValuesAll, c_int, c_int, *mut c_void) -> c_int;
     type SendInitDataFn = extern "C" fn(*mut c_void, c_int, *mut c_void) -> c_int;
     type BgRunningFn = extern "C" fn(bool, c_int, *mut c_void) -> c_int;
+
+    type GetVsrcDataFn = extern "C" fn(*mut f64, f64, *mut c_char, c_int, *mut c_void) -> c_int;
+    type GetIsrcDataFn = extern "C" fn(*mut f64, f64, *mut c_char, c_int, *mut c_void) -> c_int;
+    type GetSyncDataFn =
+        extern "C" fn(f64, *mut f64, f64, c_int, c_int, c_int, *mut c_void) -> c_int;
 
     type FnInit = unsafe extern "C" fn(
         Option<SendCharFn>,
@@ -66,12 +91,27 @@ mod ngspice_ffi {
         Option<BgRunningFn>,
         *mut c_void,
     ) -> c_int;
+    type FnInitSync = unsafe extern "C" fn(
+        Option<GetVsrcDataFn>,
+        Option<GetIsrcDataFn>,
+        Option<GetSyncDataFn>,
+        *mut c_int,
+        *mut c_void,
+    ) -> c_int;
     type FnCirc = unsafe extern "C" fn(*const *const c_char) -> c_int;
     type FnCommand = unsafe extern "C" fn(*const c_char) -> c_int;
     type FnCurPlot = unsafe extern "C" fn() -> *const c_char;
     type FnAllPlots = unsafe extern "C" fn() -> *const *const c_char;
     type FnAllVecs = unsafe extern "C" fn(*const c_char) -> *const *const c_char;
     type FnGetVecInfo = unsafe extern "C" fn(*const c_char) -> *mut VectorInfo;
+
+    struct ActiveMcuInstance {
+        reference: String,
+        mcu: AvrMcu,
+        /// Lowercased SPICE node name -> list of canonical AVR pin names (`"VCC"`, `"PC0"`, ...)
+        node_to_pins: HashMap<String, Vec<String>>,
+        watched_pins: Vec<String>,
+    }
 
     struct CallbackState {
         log_lines: Vec<String>,
@@ -80,6 +120,9 @@ mod ngspice_ffi {
         hb_file: Option<std::fs::File>,
         hb_seq: u32,
         hb_suspect: String,
+        mcus: Vec<ActiveMcuInstance>,
+        /// Lowercased external source name (`v_mcu_v_u1_pd6`) -> `(mcu_idx, pin_name, is_conductance)`
+        vsrc_map: HashMap<String, (usize, String, bool)>,
     }
 
     extern "C" fn cb_send_char(msg: *mut c_char, _id: c_int, user: *mut c_void) -> c_int {
@@ -149,6 +192,155 @@ mod ngspice_ffi {
         status
     }
 
+    /// Required by `libngspice` (`outitf.c`) so `cb_send_data` is armed for every plot!
+    extern "C" fn cb_send_init_data(
+        _init_data: *mut c_void,
+        _id: c_int,
+        _user: *mut c_void,
+    ) -> c_int {
+        0
+    }
+
+    /// Invoked by `libngspice` on EVERY accepted transient timestep with live converged node voltages!
+    /// Feeds exact continuous analog voltages (VCC, GND, ADC0..5, GPIO inputs) into every active AVR
+    /// and commits the AVR's execution cleanly to `t_accepted`.
+    extern "C" fn cb_send_data(
+        vdata: *mut VecValuesAll,
+        _count: c_int,
+        _id: c_int,
+        user: *mut c_void,
+    ) -> c_int {
+        let _ = std::panic::catch_unwind(|| {
+            if vdata.is_null() || user.is_null() {
+                return;
+            }
+            let state = unsafe { &*(user.cast::<Mutex<CallbackState>>()) };
+            let Ok(mut guard) = state.lock() else {
+                return;
+            };
+            if guard.mcus.is_empty() {
+                return;
+            }
+            let all = unsafe { &*vdata };
+            if all.vecsa.is_null() || all.veccount <= 0 {
+                return;
+            }
+            let n = usize::try_from(all.veccount).unwrap_or(0);
+            let mut t_now: Option<f64> = None;
+            let mut sampled_nodes: Vec<(String, f64)> = Vec::new();
+            for i in 0..n {
+                let vp = unsafe { *all.vecsa.add(i) };
+                if vp.is_null() {
+                    continue;
+                }
+                let v = unsafe { &*vp };
+                if v.name.is_null() || !v.creal.is_finite() {
+                    continue;
+                }
+                let raw_name = unsafe { CStr::from_ptr(v.name) }
+                    .to_string_lossy()
+                    .to_ascii_lowercase();
+                let leaf = raw_name.rsplit('.').next().unwrap_or(&raw_name).trim();
+                if v.is_scale || leaf == "time" {
+                    t_now = Some(v.creal);
+                } else {
+                    let norm = leaf
+                        .strip_prefix("v(")
+                        .and_then(|s| s.strip_suffix(')'))
+                        .unwrap_or(leaf)
+                        .to_string();
+                    sampled_nodes.push((norm, v.creal));
+                }
+            }
+            for inst in &mut guard.mcus {
+                for (node, volts) in &sampled_nodes {
+                    if let Some(pins) = inst.node_to_pins.get(node) {
+                        for pin in pins {
+                            inst.mcu.set_analog_pin_voltage(pin, *volts);
+                        }
+                    }
+                }
+                if let Some(t) = t_now {
+                    inst.mcu.advance_to_time(t);
+                }
+            }
+        });
+        0
+    }
+
+    /// Invoked by `libngspice` during Newton solve for every `V_MCU_* external` source!
+    /// Uses a scratch preview clone when `actual_time > committed_time` so rejected SPICE steps NEVER
+    /// double-advance the AVR CPU!
+    extern "C" fn cb_get_vsrc_data(
+        v_out: *mut f64,
+        actual_time: f64,
+        src_name: *mut c_char,
+        _id: c_int,
+        user: *mut c_void,
+    ) -> c_int {
+        let _ = std::panic::catch_unwind(|| {
+            if v_out.is_null() || src_name.is_null() || user.is_null() {
+                return;
+            }
+            let name = unsafe { CStr::from_ptr(src_name) }
+                .to_string_lossy()
+                .to_ascii_lowercase();
+            let state = unsafe { &*(user.cast::<Mutex<CallbackState>>()) };
+            let Ok(guard) = state.lock() else {
+                return;
+            };
+            let Some(&(mcu_idx, ref pin, is_conductance)) = guard.vsrc_map.get(&name) else {
+                return;
+            };
+            let Some(inst) = guard.mcus.get(mcu_idx) else {
+                return;
+            };
+            let drive = if actual_time > inst.mcu.sim_time_s() + 1e-12 {
+                let mut preview = inst.mcu.clone();
+                preview.advance_to_time(actual_time);
+                preview.pin_drive(pin)
+            } else {
+                inst.mcu.pin_drive(pin)
+            };
+            unsafe {
+                *v_out = if is_conductance {
+                    drive.conductance_s
+                } else {
+                    drive.voltage_v
+                };
+            }
+        });
+        0
+    }
+
+    /// Synchronization hook invoked by `libngspice` around each transient step.
+    /// We let `.tran`'s `tmax` control timestep cleanly (avoiding end-of-tran negative timestep bugs)
+    /// and use accepted `actual_time` (when `loc == 0 && redostep == 0`) as a secondary commit trigger.
+    extern "C" fn cb_get_sync_data(
+        actual_time: f64,
+        _delta_time: *mut f64,
+        _old_delta: f64,
+        redostep: c_int,
+        _id: c_int,
+        loc: c_int,
+        user: *mut c_void,
+    ) -> c_int {
+        let _ = std::panic::catch_unwind(|| {
+            if user.is_null() || redostep != 0 || loc != 0 || actual_time <= 0.0 {
+                return;
+            }
+            let state = unsafe { &*(user.cast::<Mutex<CallbackState>>()) };
+            if let Ok(mut guard) = state.lock() {
+                for inst in &mut guard.mcus {
+                    if actual_time > inst.mcu.sim_time_s() {
+                        inst.mcu.advance_to_time(actual_time);
+                    }
+                }
+            }
+        });
+        0
+    }
+
     pub struct NgSpiceEngine {
         _lib: Library,
         fn_circ: FnCirc,
@@ -177,6 +369,11 @@ mod ngspice_ffi {
                     .get(b"ngSpice_Init\0")
                     .map_err(|e| format!("missing ngSpice_Init: {e}"))?;
                 *sym
+            };
+            let fn_init_sync: Option<FnInitSync> = unsafe {
+                lib.get::<FnInitSync>(b"ngSpice_Init_Sync\0")
+                    .ok()
+                    .map(|s| *s)
             };
             let fn_circ: FnCirc = unsafe {
                 let sym: Symbol<'_, FnCirc> = lib
@@ -232,6 +429,8 @@ mod ngspice_ffi {
                     hb_file,
                     hb_seq: 2,
                     hb_suspect: "init".to_string(),
+                    mcus: Vec::new(),
+                    vsrc_map: HashMap::new(),
                 })));
             let user_ptr = std::ptr::from_ref(cb_state).cast::<c_void>().cast_mut();
 
@@ -240,14 +439,26 @@ mod ngspice_ffi {
                     Some(cb_send_char),
                     Some(cb_send_stat),
                     Some(cb_controlled_exit),
-                    None,
-                    None,
+                    Some(cb_send_data),
+                    Some(cb_send_init_data),
                     None,
                     user_ptr,
                 )
             };
             if rc != 0 {
                 return Err(format!("ngSpice_Init returned non-zero status {rc}"));
+            }
+            if let Some(init_sync) = fn_init_sync {
+                let mut ident: c_int = 0;
+                let _ = unsafe {
+                    init_sync(
+                        Some(cb_get_vsrc_data),
+                        None,
+                        Some(cb_get_sync_data),
+                        &raw mut ident,
+                        user_ptr,
+                    )
+                };
             }
 
             let mut eng = Self {
@@ -347,8 +558,11 @@ mod ngspice_ffi {
         pub fn run_deck(
             &mut self,
             deck: &str,
-        ) -> Result<(SignalDatabase, String), (String, String)> {
+            mcu_specs: &[McuRunSpec],
+        ) -> Result<(SignalDatabase, String, Vec<McuTelemetry>), (String, String)> {
             self.clear_log();
+            self.install_mcus(mcu_specs)
+                .map_err(|e| (e, String::new()))?;
             let _ = self.command("destroy all");
             if self.has_loaded_circuit {
                 let _ = self.command("remcirc");
@@ -378,7 +592,66 @@ mod ngspice_ffi {
             }
 
             let db = self.extract_current_plot().map_err(|e| (e, log.clone()))?;
-            Ok((db, log))
+            let telemetry = self.collect_mcu_telemetry();
+            Ok((db, log, telemetry))
+        }
+
+        fn install_mcus(&self, specs: &[McuRunSpec]) -> Result<(), String> {
+            let mut mcus = Vec::with_capacity(specs.len());
+            let mut vsrc_map = HashMap::new();
+            for (idx, spec) in specs.iter().enumerate() {
+                let mcu = AvrMcu::from_ihex(spec.variant, spec.f_cpu_hz, &spec.firmware_hex)
+                    .map_err(|e| format!("MCU `{}` Intel HEX load error: {e}", spec.reference))?;
+                let mut node_to_pins: HashMap<String, Vec<String>> = HashMap::new();
+                let mut watched_pins = Vec::new();
+                let safe_ref = probio_sim::sanitize_node_name(&spec.reference).to_ascii_lowercase();
+                for (pin, node) in &spec.pin_nodes {
+                    let node_l = node.to_ascii_lowercase();
+                    node_to_pins.entry(node_l).or_default().push(pin.clone());
+                    watched_pins.push(pin.clone());
+                    let pin_l = pin.to_ascii_lowercase();
+                    if pin_l.starts_with('p') && pin_l.len() == 3 {
+                        vsrc_map.insert(
+                            format!("v_mcu_v_{safe_ref}_{pin_l}"),
+                            (idx, pin.clone(), false),
+                        );
+                        vsrc_map.insert(
+                            format!("v_mcu_g_{safe_ref}_{pin_l}"),
+                            (idx, pin.clone(), true),
+                        );
+                    }
+                }
+                mcus.push(ActiveMcuInstance {
+                    reference: spec.reference.clone(),
+                    mcu,
+                    node_to_pins,
+                    watched_pins,
+                });
+            }
+            if let Ok(mut g) = self.cb_state.lock() {
+                g.mcus = mcus;
+                g.vsrc_map = vsrc_map;
+            }
+            Ok(())
+        }
+
+        fn reset_mcus_for_rerun(&self) {
+            if let Ok(mut g) = self.cb_state.lock() {
+                for inst in &mut g.mcus {
+                    inst.mcu.reset_epoch();
+                }
+            }
+        }
+
+        fn collect_mcu_telemetry(&self) -> Vec<McuTelemetry> {
+            if let Ok(g) = self.cb_state.lock() {
+                g.mcus
+                    .iter()
+                    .map(|i| i.mcu.telemetry(&i.reference, &i.watched_pins))
+                    .collect()
+            } else {
+                Vec::new()
+            }
         }
 
         /// Fast warm-worker Bench Knob path (`alterparam` + `reset` + `destroy all` + `run`).
@@ -386,7 +659,7 @@ mod ngspice_ffi {
             &mut self,
             param_name: &str,
             value: f64,
-        ) -> Result<(SignalDatabase, String), (String, String)> {
+        ) -> Result<(SignalDatabase, String, Vec<McuTelemetry>), (String, String)> {
             if !self.has_loaded_circuit {
                 return Err((
                     "no circuit loaded in warm worker".to_string(),
@@ -394,6 +667,7 @@ mod ngspice_ffi {
                 ));
             }
             self.clear_log();
+            self.reset_mcus_for_rerun();
             let _ = self.command("destroy all");
             let alter_cmd = format!("alterparam {param_name} = {value:e}");
             let rc1 = self
@@ -409,7 +683,8 @@ mod ngspice_ffi {
                 ));
             }
             let db = self.extract_current_plot().map_err(|e| (e, log.clone()))?;
-            Ok((db, log))
+            let telemetry = self.collect_mcu_telemetry();
+            Ok((db, log, telemetry))
         }
 
         fn extract_current_plot(&self) -> Result<SignalDatabase, String> {
@@ -658,6 +933,7 @@ fn main() {
                 suspect_hint,
                 allowed_roots,
                 project_dir,
+                mcus,
             } => {
                 if let Some(ref mut f) = hb_file {
                     seq = seq.wrapping_add(2);
@@ -678,8 +954,8 @@ fn main() {
                         if let Some(ref mut eng) = engine {
                             eng.set_suspect_hint(&suspect_hint);
                             let t0 = Instant::now();
-                            match eng.run_deck(&clean_deck) {
-                                Ok((db, console_log)) => {
+                            match eng.run_deck(&clean_deck, &mcus) {
+                                Ok((db, console_log, mcu_telemetry)) => {
                                     runs_completed += 1;
                                     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
                                     if let Some(ref mut f) = hb_file {
@@ -696,6 +972,7 @@ fn main() {
                                         console_log,
                                         elapsed_ms,
                                         runs_completed,
+                                        mcu_telemetry,
                                     }
                                 }
                                 Err((message, console_log)) => WorkerResponse::Err {
@@ -733,7 +1010,7 @@ fn main() {
                 } else if let Some(ref mut eng) = engine {
                     let t0 = Instant::now();
                     match eng.alter_param_and_rerun(&param_name, value) {
-                        Ok((db, console_log)) => {
+                        Ok((db, console_log, mcu_telemetry)) => {
                             runs_completed += 1;
                             let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
                             WorkerResponse::Ok {
@@ -741,6 +1018,7 @@ fn main() {
                                 console_log,
                                 elapsed_ms,
                                 runs_completed,
+                                mcu_telemetry,
                             }
                         }
                         Err((message, console_log)) => WorkerResponse::Err {
