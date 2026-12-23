@@ -135,7 +135,8 @@ fn skip_ws_and_comments(bytes: &[u8], pos: &mut usize) {
         let b = bytes[*pos];
         if b.is_ascii_whitespace() {
             *pos += 1;
-        } else if b == b';' || b == b'#' {
+        } else if b == b';' {
+            // Note: `#` is NOT a KiCad S-expression comment delimiter (unquoted `#FLG01` / `#PWR01` atoms start with `#`).
             while *pos < bytes.len() && bytes[*pos] != b'\n' {
                 *pos += 1;
             }
@@ -313,8 +314,8 @@ pub fn apply_symbol_patches_in_memory(
                         })?;
                     current.replace_range(val_span.start..val_span.end, &escaped);
                 } else {
-                    // Insert cleanly indented hidden property right before the symbol's closing `)`
-                    let insert_at = sym.span().end.saturating_sub(1);
+                    // Insert cleanly indented hidden property at the start of the closing `)` line
+                    let insert_at = closing_paren_line_insert_pos(&current, sym);
                     let indent = detect_child_indent(&current, sym);
                     let snippet = format!(
                         "{indent}(property {} {} (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes))){line_ending}",
@@ -342,7 +343,7 @@ pub fn apply_symbol_patches_in_memory(
                         })?;
                     current.replace_range(val_span.start..val_span.end, flag_val);
                 } else {
-                    let insert_at = sym.span().end.saturating_sub(1);
+                    let insert_at = closing_paren_line_insert_pos(&current, sym);
                     let indent = detect_child_indent(&current, sym);
                     let snippet = format!("{indent}(exclude_from_sim {flag_val}){line_ending}");
                     current.insert_str(insert_at, &snippet);
@@ -364,6 +365,20 @@ fn find_placed_symbol_by_uuid<'a>(root: &'a SexP, uuid: &str) -> Option<&'a SexP
             .and_then(SexP::as_atom)
             == Some(uuid)
     })
+}
+
+fn closing_paren_line_insert_pos(src: &str, sym: &SexP) -> usize {
+    let close_pos = sym.span().end.saturating_sub(1);
+    let line_start = src[..close_pos].rfind('\n').map_or(0, |idx| idx + 1);
+    // If the closing `)` sits on its own indented line (`\t)`), insert BEFORE its indentation so `\t)` stays intact!
+    if src[line_start..close_pos]
+        .chars()
+        .all(|c| c == ' ' || c == '\t')
+    {
+        line_start
+    } else {
+        close_pos
+    }
 }
 
 fn detect_child_indent(src: &str, sym: &SexP) -> String {
@@ -397,45 +412,106 @@ pub enum DiffLineKind {
 pub fn compute_contextual_diff(old_src: &str, new_src: &str, context: usize) -> Vec<DiffLine> {
     let old_lines: Vec<&str> = old_src.lines().collect();
     let new_lines: Vec<&str> = new_src.lines().collect();
-    let max_len = old_lines.len().max(new_lines.len());
-    let mut changed = vec![false; max_len];
-    for (i, flag) in changed.iter_mut().enumerate() {
-        if old_lines.get(i) != new_lines.get(i) {
-            *flag = true;
+
+    // Trim identical prefix & suffix so LCS stays O(delta^2) even on huge `.kicad_sch` files
+    let mut prefix = 0_usize;
+    while prefix < old_lines.len()
+        && prefix < new_lines.len()
+        && old_lines[prefix] == new_lines[prefix]
+    {
+        prefix += 1;
+    }
+    let mut suffix = 0_usize;
+    while suffix + prefix < old_lines.len()
+        && suffix + prefix < new_lines.len()
+        && old_lines[old_lines.len() - 1 - suffix] == new_lines[new_lines.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+
+    let old_mid = &old_lines[prefix..old_lines.len() - suffix];
+    let new_mid = &new_lines[prefix..new_lines.len() - suffix];
+    if old_mid.is_empty() && new_mid.is_empty() {
+        return Vec::new();
+    }
+
+    // Build unified edit script via LCS on the changed middle region
+    let mut ops: Vec<(DiffLineKind, usize, &str)> = Vec::new();
+    for (idx, &line) in old_lines[..prefix].iter().enumerate() {
+        ops.push((DiffLineKind::Context, idx + 1, line));
+    }
+
+    let m = old_mid.len();
+    let n = new_mid.len();
+    if m * n <= 250_000 {
+        let mut dp = vec![vec![0_u32; n + 1]; m + 1];
+        for i in (0..m).rev() {
+            for j in (0..n).rev() {
+                dp[i][j] = if old_mid[i] == new_mid[j] {
+                    dp[i + 1][j + 1] + 1
+                } else {
+                    dp[i + 1][j].max(dp[i][j + 1])
+                };
+            }
+        }
+        let (mut i, mut j) = (0_usize, 0_usize);
+        while i < m && j < n {
+            if old_mid[i] == new_mid[j] {
+                ops.push((DiffLineKind::Context, prefix + j + 1, new_mid[j]));
+                i += 1;
+                j += 1;
+            } else if dp[i + 1][j] >= dp[i][j + 1] {
+                ops.push((DiffLineKind::Removed, prefix + i + 1, old_mid[i]));
+                i += 1;
+            } else {
+                ops.push((DiffLineKind::Added, prefix + j + 1, new_mid[j]));
+                j += 1;
+            }
+        }
+        while i < m {
+            ops.push((DiffLineKind::Removed, prefix + i + 1, old_mid[i]));
+            i += 1;
+        }
+        while j < n {
+            ops.push((DiffLineKind::Added, prefix + j + 1, new_mid[j]));
+            j += 1;
+        }
+    } else {
+        for (i, &l) in old_mid.iter().enumerate() {
+            ops.push((DiffLineKind::Removed, prefix + i + 1, l));
+        }
+        for (j, &l) in new_mid.iter().enumerate() {
+            ops.push((DiffLineKind::Added, prefix + j + 1, l));
         }
     }
-    let mut out = Vec::new();
-    for i in 0..max_len {
-        let near = (i.saturating_sub(context)..=(i + context).min(max_len.saturating_sub(1)))
-            .any(|j| changed[j]);
-        if !near {
-            continue;
-        }
-        match (old_lines.get(i), new_lines.get(i)) {
-            (Some(a), Some(b)) if a == b => out.push(DiffLine {
-                kind: DiffLineKind::Context,
-                line_no: i + 1,
-                text: (*a).to_string(),
-            }),
-            (a, b) => {
-                if let Some(rem) = a {
-                    out.push(DiffLine {
-                        kind: DiffLineKind::Removed,
-                        line_no: i + 1,
-                        text: (*rem).to_string(),
-                    });
-                }
-                if let Some(add) = b {
-                    out.push(DiffLine {
-                        kind: DiffLineKind::Added,
-                        line_no: i + 1,
-                        text: (*add).to_string(),
-                    });
-                }
+
+    let suf_start_new = new_lines.len() - suffix;
+    for (k, &line) in new_lines[suf_start_new..].iter().enumerate() {
+        ops.push((DiffLineKind::Context, suf_start_new + k + 1, line));
+    }
+
+    // Filter to lines within `context` of any Added/Removed op
+    let total = ops.len();
+    let mut keep = vec![false; total];
+    for (idx, (kind, _, _)) in ops.iter().enumerate() {
+        if *kind != DiffLineKind::Context {
+            let lo = idx.saturating_sub(context);
+            let hi = (idx + context).min(total.saturating_sub(1));
+            for flag in &mut keep[lo..=hi] {
+                *flag = true;
             }
         }
     }
-    out
+
+    ops.into_iter()
+        .enumerate()
+        .filter(|(idx, _)| keep[*idx])
+        .map(|(_, (kind, line_no, text))| DiffLine {
+            kind,
+            line_no,
+            text: text.to_string(),
+        })
+        .collect()
 }
 
 /// Result of an atomic surgical write-back to disk.

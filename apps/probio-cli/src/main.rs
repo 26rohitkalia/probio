@@ -1,14 +1,16 @@
 //! Headless CLI & Hardware CI Gate (`probio doctor`, `check`, `run`, `verify`, `export-html`).
+//! 100% project-agnostic: zero hardcoded stop times, frequencies, or silent trace fallbacks.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
-use probio_app_core::{reduce, AppState, Command};
-use probio_core::dsp::measure_waveform;
-use probio_core::signal::PlotData;
+use probio_core::dsp::{analyze_bode_stability, measure_waveform};
+use probio_core::expr::{evaluate_expression, SignalEnv};
+use probio_core::signal::{PlotData, TraceValues};
 use probio_core::value::{format_engineering, parse_engineering_value};
 use probio_core::Unit;
 use probio_kicad::{
@@ -16,8 +18,9 @@ use probio_kicad::{
     SchematicDocument,
 };
 use probio_sim::{
-    build_spice_deck, discover_environment, suggest_tran_step, AcSweepKind, AnalysisConfig,
-    DeckOptions, WarmWorkerClient,
+    audit_soa_stress, build_spice_deck, discover_environment, extract_real_component_vi,
+    lint_circuit_operating_point, sanitize_node_name, suggest_tran_step, AcSweepKind,
+    AnalysisConfig, DeckOptions, SanitizePolicy, WarmWorkerClient,
 };
 use serde::Serialize;
 
@@ -48,41 +51,93 @@ enum SubCmd {
     },
     /// Audit KiCad schematic parameters against the 16-class simulation readiness schema.
     Check {
-        /// Path to `.kicad_pro` or `.kicad_sch`
+        /// Path to `.kicad_pro`, `.kicad_sch`, or project directory
         project: PathBuf,
         #[arg(long)]
         json: bool,
     },
     /// Run a simulation on a KiCad project via the isolated `probio-sim-worker`.
     Run {
-        /// Path to `.kicad_pro` or `.kicad_sch`
+        /// Path to `.kicad_pro`, `.kicad_sch`, or project directory
         project: PathBuf,
         #[arg(long, value_enum, default_value_t = CliAnalysis::Tran)]
         analysis: CliAnalysis,
-        /// Transient stop time (e.g., `2m`, `500u`)
+        /// Transient stop time (e.g., `2m`, `500u`, `50n`, `100m`)
         #[arg(long, default_value = "2m")]
         stop: String,
+        /// Transient start saving time (e.g., `0`, `1m`)
+        #[arg(long, default_value = "0")]
+        start: String,
+        /// Optional transient max timestep (e.g., `1u`)
+        #[arg(long)]
+        max_step: Option<String>,
+        /// Use Initial Conditions (`.tran ... uic`)
+        #[arg(long)]
+        uic: bool,
+        /// AC sweep start frequency (e.g., `10`, `100`)
+        #[arg(long, default_value = "10")]
+        f_start: String,
+        /// AC sweep stop frequency (e.g., `1Meg`, `100Meg`)
+        #[arg(long, default_value = "1Meg")]
+        f_stop: String,
+        /// AC points per decade
+        #[arg(long, default_value_t = 35)]
+        points: usize,
+        /// Optional explicit AC excitation source RefDes (e.g., `V_IN`)
+        #[arg(long)]
+        ac_source: Option<String>,
         #[arg(long)]
         json: bool,
         #[arg(long)]
         csv: bool,
     },
-    /// Execute declarative `probio.toml` spec verification with deterministic CI exit codes.
+    /// Execute declarative `probio.toml` spec verification with strict deterministic CI exit codes.
     Verify {
-        /// Path to `.kicad_pro` or `.kicad_sch`
+        /// Path to `.kicad_pro`, `.kicad_sch`, or project directory
         project: PathBuf,
         /// Optional path to `probio.toml` (defaults to sibling `probio.toml`)
         #[arg(long)]
         spec: Option<PathBuf>,
+        /// Analysis type (`op`, `tran`, `ac`)
+        #[arg(long, value_enum, default_value_t = CliAnalysis::Tran)]
+        analysis: CliAnalysis,
+        /// Transient stop time (e.g., `2m`, `50m`)
+        #[arg(long, default_value = "2m")]
+        stop: String,
+        /// Transient start time
+        #[arg(long, default_value = "0")]
+        start: String,
+        /// Optional transient max timestep
+        #[arg(long)]
+        max_step: Option<String>,
+        /// Use Initial Conditions (`.tran ... uic`)
+        #[arg(long)]
+        uic: bool,
+        /// AC sweep start frequency
+        #[arg(long, default_value = "10")]
+        f_start: String,
+        /// AC sweep stop frequency
+        #[arg(long, default_value = "1Meg")]
+        f_stop: String,
+        /// AC points per decade
+        #[arg(long, default_value_t = 35)]
+        points: usize,
+        /// Optional explicit AC excitation source RefDes
+        #[arg(long)]
+        ac_source: Option<String>,
         /// Optional path to write a Git PR Markdown regression report
         #[arg(long)]
         markdown: Option<PathBuf>,
     },
-    /// Export a self-contained offline HTML Design Review Bundle (XSS-escaped).
+    /// Simulate and export a self-contained offline HTML Design Review Bundle (waveforms, SOA, lint, BOM).
     ExportHtml {
         project: PathBuf,
         #[arg(long)]
         out: PathBuf,
+        #[arg(long, value_enum, default_value_t = CliAnalysis::Tran)]
+        analysis: CliAnalysis,
+        #[arg(long, default_value = "2m")]
+        stop: String,
     },
 }
 
@@ -91,12 +146,55 @@ struct SpecEvalRow {
     name: String,
     expression: String,
     measured: Option<f64>,
+    unit: Unit,
     min: Option<f64>,
     max: Option<f64>,
     pass: bool,
+    diagnostic: Option<String>,
+}
+
+struct AnalysisFlags<'a> {
+    kind: CliAnalysis,
+    stop: &'a str,
+    start: &'a str,
+    max_step: Option<&'a str>,
+    uic: bool,
+    f_start: &'a str,
+    f_stop: &'a str,
+    points: usize,
 }
 
 fn resolve_sch_path(input: &Path) -> Result<PathBuf, String> {
+    if input.is_dir() {
+        let mut pro_files = Vec::new();
+        let mut sch_files = Vec::new();
+        if let Ok(entries) = fs::read_dir(input) {
+            for e in entries.flatten() {
+                let p = e.path();
+                if let Some(ext) = p.extension().and_then(|s| s.to_str()) {
+                    if ext.eq_ignore_ascii_case("kicad_pro") {
+                        pro_files.push(p);
+                    } else if ext.eq_ignore_ascii_case("kicad_sch") {
+                        sch_files.push(p);
+                    }
+                }
+            }
+        }
+        if let Some(pro) = pro_files.first() {
+            let sibling = pro.with_extension("kicad_sch");
+            if sibling.is_file() {
+                return Ok(sibling);
+            }
+        }
+        if sch_files.len() == 1 {
+            return Ok(sch_files.remove(0));
+        }
+        return Err(format!(
+            "directory `{}` does not contain a unique root `.kicad_sch` (found {})",
+            input.display(),
+            sch_files.len()
+        ));
+    }
     if input
         .extension()
         .and_then(|e| e.to_str())
@@ -119,43 +217,77 @@ fn resolve_sch_path(input: &Path) -> Result<PathBuf, String> {
     }
 }
 
-fn build_analysis(kind: CliAnalysis, stop_str: &str) -> Result<AnalysisConfig, String> {
-    match kind {
+fn build_analysis(flags: &AnalysisFlags<'_>) -> Result<AnalysisConfig, String> {
+    match flags.kind {
         CliAnalysis::Op => Ok(AnalysisConfig::OperatingPoint),
         CliAnalysis::Tran => {
-            let stop_s = parse_engineering_value(stop_str)
-                .map_err(|e| format!("invalid --stop `{stop_str}`: {e}"))?
+            let stop_s = parse_engineering_value(flags.stop)
+                .map_err(|e| format!("invalid --stop `{}`: {e}", flags.stop))?
                 .value;
+            let start_s = parse_engineering_value(flags.start)
+                .map_err(|e| format!("invalid --start `{}`: {e}", flags.start))?
+                .value;
+            let max_step_s = match flags.max_step {
+                Some(ms) => Some(
+                    parse_engineering_value(ms)
+                        .map_err(|e| format!("invalid --max-step `{ms}`: {e}"))?
+                        .value,
+                ),
+                None => None,
+            };
             Ok(AnalysisConfig::Transient {
                 step_s: suggest_tran_step(stop_s, None),
                 stop_s,
-                start_s: 0.0,
-                max_step_s: None,
-                uic: false,
+                start_s,
+                max_step_s,
+                uic: flags.uic,
             })
         }
-        CliAnalysis::Ac => Ok(AnalysisConfig::AcSmallSignal {
-            sweep: AcSweepKind::Decade,
-            points: 20,
-            f_start_hz: 10.0,
-            f_stop_hz: 1e6,
-        }),
+        CliAnalysis::Ac => {
+            let f_start_hz = parse_engineering_value(flags.f_start)
+                .map_err(|e| format!("invalid --f-start `{}`: {e}", flags.f_start))?
+                .value;
+            let f_stop_hz = parse_engineering_value(flags.f_stop)
+                .map_err(|e| format!("invalid --f-stop `{}`: {e}", flags.f_stop))?
+                .value;
+            Ok(AnalysisConfig::AcSmallSignal {
+                sweep: AcSweepKind::Decade,
+                points: flags.points.max(5),
+                f_start_hz,
+                f_stop_hz,
+            })
+        }
     }
 }
 
 fn run_sim_for_doc(
+    sch_path: &Path,
     doc: &SchematicDocument,
     analysis: &AnalysisConfig,
-) -> Result<(PlotData, f64), String> {
+    ac_source: Option<String>,
+) -> Result<(PlotData, HashMap<String, String>, f64), String> {
     let env = discover_environment();
     let worker_bin = env
         .worker_bin_path
         .ok_or_else(|| "probio-sim-worker binary not found (run `probio doctor`)".to_string())?;
-    let gen = build_spice_deck(doc, analysis, &DeckOptions::default())
-        .map_err(|e| format!("deck build failed: {e}"))?;
+    let project_dir = sch_path.parent().map(Path::to_path_buf);
+    let allowed_roots = project_dir.iter().cloned().collect::<Vec<_>>();
+    let opts = DeckOptions {
+        inject_ammeters: true,
+        ac_source_ref: ac_source,
+        sanitize_policy: SanitizePolicy {
+            allowed_roots: allowed_roots.clone(),
+            project_dir: project_dir.clone(),
+            allow_osdi: false,
+        },
+        ..DeckOptions::default()
+    };
+    let gen =
+        build_spice_deck(doc, analysis, &opts).map_err(|e| format!("deck build failed: {e}"))?;
 
     let mut client = WarmWorkerClient::spawn(worker_bin, env.libngspice_path)
         .map_err(|e| format!("failed to spawn worker: {e}"))?;
+    client.set_include_policy(project_dir, allowed_roots);
     let (db, _log, elapsed_ms) = client
         .run_deck(&gen.spice_deck, "cli_run")
         .map_err(|e| format!("simulation failed: {e}"))?;
@@ -164,52 +296,179 @@ fn run_sim_for_doc(
         .into_iter()
         .next()
         .ok_or_else(|| "simulation returned no plots".to_string())?;
-    Ok((plot, elapsed_ms))
+    Ok((plot, gen.ammeter_branches, elapsed_ms))
 }
 
-fn evaluate_spec_expression(plot: &PlotData, expr: &str) -> Option<f64> {
+fn find_exact_trace<'a>(
+    plot: &'a PlotData,
+    raw_name: &str,
+    ammeter_branches: &HashMap<String, String>,
+) -> Option<&'a probio_core::signal::Trace> {
+    let clean = raw_name.trim();
+    if let Some(t) = plot.find_trace(clean) {
+        return Some(t);
+    }
+    let sp = sanitize_node_name(clean);
+    if let Some(t) = plot
+        .find_trace(&sp)
+        .or_else(|| plot.find_trace(&format!("v({sp})")))
+        .or_else(|| plot.find_trace(&format!("v({clean})")))
+    {
+        return Some(t);
+    }
+    // Check Kirchhoff ammeter current map for component references (e.g. `i(R1)` or `R1`)
+    for (refdes, branch) in ammeter_branches {
+        if refdes.eq_ignore_ascii_case(clean) {
+            if let Some(t) = plot.find_trace(branch) {
+                return Some(t);
+            }
+        }
+    }
+    plot.find_trace(&format!("v_am_{}#branch", sp.to_ascii_lowercase()))
+        .or_else(|| plot.find_trace(&format!("{}#branch", sp.to_ascii_lowercase())))
+}
+
+/// Strictly evaluate a `probio.toml` verification expression.
+/// NEVER silently falls back to an unrelated trace on typo — returns `Err(reason)` so Hardware CI
+/// catches misspelled or missing nets immediately!
+fn evaluate_spec_expression(
+    plot: &PlotData,
+    ammeter_branches: &HashMap<String, String>,
+    expr: &str,
+) -> Result<(f64, Unit), String> {
     let trimmed = expr.trim();
     let lower = trimmed.to_ascii_lowercase();
+
     let (metric, inner) =
         if let Some(rest) = lower.strip_prefix("vpp(").and_then(|s| s.strip_suffix(')')) {
-            ("vpp", rest)
+            ("vpp", rest.trim())
         } else if let Some(rest) = lower
             .strip_prefix("vrms(")
             .and_then(|s| s.strip_suffix(')'))
         {
-            ("vrms", rest)
+            ("vrms", rest.trim())
         } else if let Some(rest) = lower
             .strip_prefix("vmax(")
             .and_then(|s| s.strip_suffix(')'))
         {
-            ("vmax", rest)
+            ("vmax", rest.trim())
         } else if let Some(rest) = lower
             .strip_prefix("vmin(")
             .and_then(|s| s.strip_suffix(')'))
         {
-            ("vmin", rest)
+            ("vmin", rest.trim())
         } else if let Some(rest) = lower
             .strip_prefix("vavg(")
             .and_then(|s| s.strip_suffix(')'))
         {
-            ("vavg", rest)
+            ("vavg", rest.trim())
+        } else if let Some(rest) = lower.strip_prefix("dc(").and_then(|s| s.strip_suffix(')')) {
+            ("dc", rest.trim())
+        } else if let Some(rest) = lower.strip_prefix("bw(").and_then(|s| s.strip_suffix(')')) {
+            ("bw", rest.trim())
+        } else if let Some(rest) = lower.strip_prefix("pm(").and_then(|s| s.strip_suffix(')')) {
+            ("pm", rest.trim())
+        } else if let Some(rest) = lower
+            .strip_prefix("imax(")
+            .and_then(|s| s.strip_suffix(')'))
+        {
+            ("imax", rest.trim())
+        } else if let Some(rest) = lower
+            .strip_prefix("irms(")
+            .and_then(|s| s.strip_suffix(')'))
+        {
+            ("irms", rest.trim())
+        } else if let Some(rest) = lower.strip_prefix("i(").and_then(|s| s.strip_suffix(')')) {
+            ("irms", rest.trim())
         } else {
-            ("vmax", lower.as_str())
+            // Try general unit-aware waveform expression (`V(a) - V(b)`, `V(out) * I(R1)`, etc.)
+            let mut env = SignalEnv {
+                x: plot.x.clone(),
+                ..SignalEnv::default()
+            };
+            for tr in &plot.traces {
+                let vals = match &tr.values {
+                    TraceValues::Real(v) => v.clone(),
+                    TraceValues::Complex(_) => tr.values.magnitude(),
+                };
+                env.insert(tr.name.clone(), tr.unit, vals.clone());
+                if tr.unit == Unit::Volt {
+                    env.insert(format!("v({})", tr.name), tr.unit, vals);
+                }
+            }
+            for (refdes, branch) in ammeter_branches {
+                if let Some(tr) = plot.find_trace(branch) {
+                    let vals = match &tr.values {
+                        TraceValues::Real(v) => v.clone(),
+                        TraceValues::Complex(_) => tr.values.magnitude(),
+                    };
+                    env.insert(format!("i({refdes})"), Unit::Ampere, vals);
+                }
+            }
+            let eval = evaluate_expression(trimmed, &env)
+                .map_err(|e| format!("spec expression `{trimmed}` failed: {e}"))?;
+            let val = if eval.values.len() >= 2 {
+                measure_waveform(&plot.x, &eval.values)
+                    .map(|m| m.max)
+                    .map_err(|e| e.to_string())?
+            } else {
+                eval.values
+                    .first()
+                    .copied()
+                    .ok_or_else(|| format!("empty result for `{trimmed}`"))?
+            };
+            return Ok((val, eval.unit));
         };
 
-    let target = plot
-        .find_trace(inner)
-        .or_else(|| plot.find_trace(&format!("v({inner})")))
-        .or_else(|| plot.traces.first())?;
-    let ys = target.values.magnitude();
-    let m = measure_waveform(&plot.x, &ys).ok()?;
-    match metric {
-        "vpp" => Some(m.vpp),
-        "vrms" => Some(m.rms),
-        "vmin" => Some(m.min),
-        "vavg" => Some(m.mean),
-        _ => Some(m.max),
+    let target = find_exact_trace(plot, inner, ammeter_branches)
+        .ok_or_else(|| format!("trace `{inner}` not found in simulation output"))?;
+
+    if metric == "bw" || metric == "pm" {
+        if !plot.is_complex {
+            return Err(format!(
+                "metric `{metric}(...)` requires `--analysis ac` complex sweep"
+            ));
+        }
+        let mag_db = target.values.magnitude_db();
+        let phase_deg = target.values.phase_deg_unwrapped();
+        let stab = analyze_bode_stability(&plot.x, &mag_db, &phase_deg);
+        return if metric == "bw" {
+            stab.cutoff_minus_3db_hz
+                .map(|hz| (hz, Unit::Hertz))
+                .ok_or_else(|| format!("no -3 dB cutoff found on `{inner}`"))
+        } else {
+            stab.phase_margin_deg
+                .map(|deg| (deg, Unit::Degree))
+                .ok_or_else(|| format!("no 0 dB gain crossover found on `{inner}`"))
+        };
     }
+
+    let ys = match &target.values {
+        TraceValues::Real(v) => v.clone(),
+        TraceValues::Complex(_) => target.values.magnitude(),
+    };
+    let unit = if matches!(metric, "imax" | "irms") {
+        Unit::Ampere
+    } else {
+        target.unit
+    };
+    if ys.len() == 1 || metric == "dc" {
+        let v = ys
+            .first()
+            .copied()
+            .ok_or_else(|| format!("trace `{inner}` has zero samples"))?;
+        return Ok((v, unit));
+    }
+    let m = measure_waveform(&plot.x, &ys).map_err(|e| e.to_string())?;
+    let val = match metric {
+        "vpp" => m.vpp,
+        "vrms" | "irms" => m.rms,
+        "vmin" => m.min,
+        "vavg" => m.mean,
+        "imax" => m.max.abs().max(m.min.abs()),
+        _ => m.max,
+    };
+    Ok((val, unit))
 }
 
 fn escape_html(raw: &str) -> String {
@@ -220,12 +479,117 @@ fn escape_html(raw: &str) -> String {
         .replace('\'', "&#39;")
 }
 
+fn render_svg_waveforms(plot: &PlotData) -> String {
+    let palette = ["#00E676", "#38BDF8", "#F59E0B", "#A78BFA", "#FB7185"];
+    let traces: Vec<_> = plot
+        .traces
+        .iter()
+        .filter(|t| {
+            !t.name.starts_with("am_")
+                && !t.name.starts_with("int_")
+                && !t.name.ends_with("#branch")
+        })
+        .take(5)
+        .collect();
+    if traces.is_empty() || plot.x.len() < 2 {
+        return "<p style='color:#7A8B82'>Single-point operating point (no time/frequency sweep SVG).</p>"
+            .to_string();
+    }
+    let w = 860.0_f64;
+    let h = 240.0_f64;
+    let pad_l = 52.0_f64;
+    let pad_r = 18.0_f64;
+    let pad_t = 18.0_f64;
+    let pad_b = 26.0_f64;
+    let pw = w - pad_l - pad_r;
+    let ph = h - pad_t - pad_b;
+
+    let xs: Vec<f64> = if plot.is_complex {
+        plot.x.iter().map(|v| v.max(1e-12).log10()).collect()
+    } else {
+        plot.x.clone()
+    };
+    let x_min = xs.iter().copied().fold(f64::INFINITY, f64::min);
+    let x_max = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let x_span = (x_max - x_min).max(1e-15);
+
+    let y_series: Vec<Vec<f64>> = traces
+        .iter()
+        .map(|tr| {
+            if plot.is_complex {
+                tr.values.magnitude_db()
+            } else {
+                tr.values.magnitude()
+            }
+        })
+        .collect();
+    let mut y_min = f64::INFINITY;
+    let mut y_max = f64::NEG_INFINITY;
+    for ys in &y_series {
+        for &v in ys {
+            if v.is_finite() {
+                y_min = y_min.min(v);
+                y_max = y_max.max(v);
+            }
+        }
+    }
+    if !y_min.is_finite() || (y_max - y_min).abs() < 1e-9 {
+        y_min = 0.0;
+        y_max = 1.0;
+    }
+    let y_span = (y_max - y_min).max(1e-12);
+
+    let mut svg = format!(
+        "<svg viewBox='0 0 {w} {h}' style='width:100%;max-width:920px;background:#0D110F;border:1px solid #1E2823;border-radius:8px;display:block'>\n"
+    );
+    for i in 0..=4 {
+        let py = pad_t + (f64::from(i) / 4.0) * ph;
+        let _ = writeln!(
+            svg,
+            "  <line x1='{pad_l}' y1='{py:.1}' x2='{:.1}' y2='{py:.1}' stroke='#18211C' stroke-width='1'/>",
+            pad_l + pw
+        );
+    }
+    let step = (xs.len() / 240).max(1);
+    for (ti, ys) in y_series.iter().enumerate() {
+        let col = palette[ti % palette.len()];
+        let mut pts = String::new();
+        for i in (0..xs.len().min(ys.len())).step_by(step) {
+            let px = pad_l + ((xs[i] - x_min) / x_span) * pw;
+            let py = pad_t + ph - ((ys[i] - y_min) / y_span) * ph;
+            let _ = write!(pts, "{px:.1},{py:.1} ");
+        }
+        let _ = writeln!(
+            svg,
+            "  <polyline fill='none' stroke='{col}' stroke-width='1.8' points='{pts}'/>"
+        );
+    }
+    let y_unit = if plot.is_complex { "dB" } else { "V" };
+    let _ = writeln!(
+        svg,
+        "  <text x='6' y='{:.1}' fill='#7A8B82' font-size='10' font-family='monospace'>{y_max:.2} {y_unit}</text>",
+        pad_t + 9.0
+    );
+    let _ = writeln!(
+        svg,
+        "  <text x='6' y='{:.1}' fill='#7A8B82' font-size='10' font-family='monospace'>{y_min:.2} {y_unit}</text>",
+        pad_t + ph
+    );
+    svg.push_str("</svg>\n<div style='display:flex;gap:14px;flex-wrap:wrap;margin-top:8px;font-family:monospace;font-size:12px'>");
+    for (ti, tr) in traces.iter().enumerate() {
+        let col = palette[ti % palette.len()];
+        let _ = write!(
+            svg,
+            "<span style='color:{col}'>● {}</span>",
+            escape_html(&tr.name)
+        );
+    }
+    svg.push_str("</div>");
+    svg
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
-
-    // Verify headless MVU state bus initializes cleanly
-    let mut app_state = AppState::default();
-    let _ = reduce(&mut app_state, Command::ClearDirty);
 
     match cli.command {
         SubCmd::Doctor { json } => {
@@ -326,6 +690,13 @@ fn main() -> ExitCode {
             project,
             analysis,
             stop,
+            start,
+            max_step,
+            uic,
+            f_start,
+            f_stop,
+            points,
+            ac_source,
             json,
             csv,
         } => {
@@ -339,18 +710,27 @@ fn main() -> ExitCode {
             let doc = match load_hierarchical_schematic(&sch) {
                 Ok(d) => d,
                 Err(e) => {
-                    eprintln!("error: {e}");
+                    eprintln!("error loading schematic: {e}");
                     return ExitCode::from(2);
                 }
             };
-            let cfg = match build_analysis(analysis, &stop) {
+            let cfg = match build_analysis(&AnalysisFlags {
+                kind: analysis,
+                stop: &stop,
+                start: &start,
+                max_step: max_step.as_deref(),
+                uic,
+                f_start: &f_start,
+                f_stop: &f_stop,
+                points,
+            }) {
                 Ok(c) => c,
                 Err(e) => {
                     eprintln!("error: {e}");
                     return ExitCode::from(2);
                 }
             };
-            let (plot, elapsed_ms) = match run_sim_for_doc(&doc, &cfg) {
+            let (plot, _ammeters, elapsed_ms) = match run_sim_for_doc(&sch, &doc, &cfg, ac_source) {
                 Ok(res) => res,
                 Err(e) => {
                     eprintln!("error: {e}");
@@ -366,15 +746,44 @@ fn main() -> ExitCode {
             } else if csv {
                 print!("{}", plot.x_name);
                 for tr in &plot.traces {
-                    print!(",{}", tr.name);
+                    if tr.name.starts_with("am_") || tr.name.starts_with("int_") {
+                        continue;
+                    }
+                    if matches!(tr.values, TraceValues::Complex(_)) {
+                        print!(",{}_db,{}_deg", tr.name, tr.name);
+                    } else {
+                        print!(",{}", tr.name);
+                    }
                 }
                 println!();
-                let mags: Vec<Vec<f64>> =
-                    plot.traces.iter().map(|t| t.values.magnitude()).collect();
+                let cols: Vec<(bool, Vec<f64>, Option<Vec<f64>>)> = plot
+                    .traces
+                    .iter()
+                    .filter(|t| !t.name.starts_with("am_") && !t.name.starts_with("int_"))
+                    .map(|t| {
+                        if matches!(t.values, TraceValues::Complex(_)) {
+                            (
+                                true,
+                                t.values.magnitude_db(),
+                                Some(t.values.phase_deg_unwrapped()),
+                            )
+                        } else {
+                            (false, t.values.magnitude(), None)
+                        }
+                    })
+                    .collect();
                 for (row, &xv) in plot.x.iter().enumerate() {
                     print!("{xv:e}");
-                    for col in &mags {
-                        print!(",{:e}", col.get(row).copied().unwrap_or(0.0));
+                    for (is_cx, v1, v2) in &cols {
+                        if *is_cx {
+                            print!(
+                                ",{:e},{:e}",
+                                v1.get(row).copied().unwrap_or(0.0),
+                                v2.as_ref().and_then(|p| p.get(row).copied()).unwrap_or(0.0)
+                            );
+                        } else {
+                            print!(",{:e}", v1.get(row).copied().unwrap_or(0.0));
+                        }
                     }
                     println!();
                 }
@@ -386,16 +795,38 @@ fn main() -> ExitCode {
                     plot.traces.len()
                 );
                 for tr in &plot.traces {
-                    let y = tr.values.magnitude();
-                    if let Ok(m) = measure_waveform(&plot.x, &y) {
+                    if tr.name.starts_with("am_") || tr.name.starts_with("int_") {
+                        continue;
+                    }
+                    if plot.is_complex {
+                        let mag = tr.values.magnitude_db();
+                        let ph = tr.values.phase_deg_unwrapped();
+                        let stab = analyze_bode_stability(&plot.x, &mag, &ph);
+                        let peak = mag.iter().copied().fold(f64::NEG_INFINITY, f64::max);
                         println!(
-                            "  {:<18} min={:<10} max={:<10} rms={:<10} vpp={}",
+                            "  {:<18} peak={:<9.2} dB  -3dB={}",
                             tr.name,
-                            format_engineering(m.min, tr.unit),
-                            format_engineering(m.max, tr.unit),
-                            format_engineering(m.rms, tr.unit),
-                            format_engineering(m.vpp, tr.unit)
+                            peak,
+                            stab.cutoff_minus_3db_hz.map_or_else(
+                                || "—".to_string(),
+                                |f| format_engineering(f, Unit::Hertz)
+                            )
                         );
+                    } else if tr.values.len() == 1 {
+                        let v = tr.values.magnitude().first().copied().unwrap_or(0.0);
+                        println!("  {:<18} dc={}", tr.name, format_engineering(v, tr.unit));
+                    } else {
+                        let y = tr.values.magnitude();
+                        if let Ok(m) = measure_waveform(&plot.x, &y) {
+                            println!(
+                                "  {:<18} min={:<10} max={:<10} rms={:<10} vpp={}",
+                                tr.name,
+                                format_engineering(m.min, tr.unit),
+                                format_engineering(m.max, tr.unit),
+                                format_engineering(m.rms, tr.unit),
+                                format_engineering(m.vpp, tr.unit)
+                            );
+                        }
                     }
                 }
             }
@@ -405,6 +836,15 @@ fn main() -> ExitCode {
         SubCmd::Verify {
             project,
             spec,
+            analysis,
+            stop,
+            start,
+            max_step,
+            uic,
+            f_start,
+            f_stop,
+            points,
+            ac_source,
             markdown,
         } => {
             let sch = match resolve_sch_path(&project) {
@@ -414,21 +854,32 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
+            let explicit_spec = spec.is_some();
             let spec_path = spec.unwrap_or_else(|| {
                 sch.parent()
                     .unwrap_or_else(|| Path::new("."))
                     .join("probio.toml")
             });
-            let config = if spec_path.is_file() {
-                match ProbioConfig::load(&spec_path) {
-                    Ok(c) => c,
-                    Err(e) => {
-                        eprintln!("error parsing `{}`: {e}", spec_path.display());
-                        return ExitCode::from(2);
-                    }
+            if !spec_path.is_file() {
+                if explicit_spec {
+                    eprintln!(
+                        "error: explicit --spec file `{}` does not exist (refusing silent PASS)",
+                        spec_path.display()
+                    );
+                    return ExitCode::from(2);
                 }
-            } else {
-                ProbioConfig::default()
+                eprintln!(
+                    "error: no `probio.toml` found at `{}` (pass `--spec <file>` to verify)",
+                    spec_path.display()
+                );
+                return ExitCode::from(2);
+            }
+            let config = match ProbioConfig::load(&spec_path) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("error parsing `{}`: {e}", spec_path.display());
+                    return ExitCode::from(2);
+                }
             };
             let doc = match load_hierarchical_schematic(&sch) {
                 Ok(d) => d,
@@ -437,14 +888,23 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
-            let analysis = AnalysisConfig::Transient {
-                step_s: suggest_tran_step(2e-3, None),
-                stop_s: 2e-3,
-                start_s: 0.0,
-                max_step_s: None,
-                uic: false,
+            let cfg = match build_analysis(&AnalysisFlags {
+                kind: analysis,
+                stop: &stop,
+                start: &start,
+                max_step: max_step.as_deref(),
+                uic,
+                f_start: &f_start,
+                f_stop: &f_stop,
+                points,
+            }) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(2);
+                }
             };
-            let (plot, elapsed_ms) = match run_sim_for_doc(&doc, &analysis) {
+            let (plot, ammeters, elapsed_ms) = match run_sim_for_doc(&sch, &doc, &cfg, ac_source) {
                 Ok(r) => r,
                 Err(e) => {
                     eprintln!("error: {e}");
@@ -453,9 +913,13 @@ fn main() -> ExitCode {
             };
 
             let mut rows = Vec::new();
-            let mut all_pass = true;
+            let mut all_pass = !config.specs.is_empty();
             for s in &config.specs {
-                let measured = evaluate_spec_expression(&plot, &s.expression);
+                let (measured, unit, diag) =
+                    match evaluate_spec_expression(&plot, &ammeters, &s.expression) {
+                        Ok((v, u)) => (Some(v), u, None),
+                        Err(e) => (None, Unit::Dimensionless, Some(e)),
+                    };
                 let pass = measured.is_some_and(|val| {
                     s.min.map_or(true, |lo| val >= lo) && s.max.map_or(true, |hi| val <= hi)
                 });
@@ -466,21 +930,29 @@ fn main() -> ExitCode {
                     name: s.name.clone(),
                     expression: s.expression.clone(),
                     measured,
+                    unit,
                     min: s.min,
                     max: s.max,
                     pass,
+                    diagnostic: diag,
                 });
             }
 
             let mut md = format!(
-                "# Probio Hardware Verification Report\n\n- **Schematic:** `{}`\n- **Runtime:** `{elapsed_ms:.1} ms` ({} traces)\n\n| Spec | Expression | Measured | Bounds | Status |\n|---|---|---|---|---|\n",
+                "# Probio Hardware Verification Report\n\n- **Schematic:** `{}`\n- **Spec File:** `{}`\n- **Runtime:** `{elapsed_ms:.1} ms` ({} traces)\n\n| Spec | Expression | Measured | Bounds | Status |\n|---|---|---|---|---|\n",
                 sch.display(),
+                spec_path.display(),
                 plot.traces.len()
             );
             for r in &rows {
-                let meas_s = r
-                    .measured
-                    .map_or_else(|| "N/A".to_string(), |v| format_engineering(v, Unit::Volt));
+                let meas_s = r.measured.map_or_else(
+                    || {
+                        r.diagnostic
+                            .as_deref()
+                            .map_or_else(|| "N/A".to_string(), |d| format!("ERR: {d}"))
+                    },
+                    |v| format_engineering(v, r.unit),
+                );
                 let bounds_s = format!(
                     "[{} .. {}]",
                     r.min
@@ -496,7 +968,7 @@ fn main() -> ExitCode {
                 );
             }
             if rows.is_empty() {
-                md.push_str("| (No specs in probio.toml) | — | — | — | **PASS** |\n");
+                md.push_str("| (No specs defined in probio.toml) | — | — | — | **FAIL** |\n");
             }
 
             if let Some(md_path) = markdown {
@@ -513,7 +985,12 @@ fn main() -> ExitCode {
             }
         }
 
-        SubCmd::ExportHtml { project, out } => {
+        SubCmd::ExportHtml {
+            project,
+            out,
+            analysis,
+            stop,
+        } => {
             let sch = match resolve_sch_path(&project) {
                 Ok(p) => p,
                 Err(e) => {
@@ -528,27 +1005,159 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
-            let title = escape_html(sch.file_name().and_then(|n| n.to_str()).unwrap_or("Probio"));
+            let cfg = match build_analysis(&AnalysisFlags {
+                kind: analysis,
+                stop: &stop,
+                start: "0",
+                max_step: None,
+                uic: false,
+                f_start: "10",
+                f_stop: "1Meg",
+                points: 35,
+            }) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(2);
+                }
+            };
+            let sim_res = run_sim_for_doc(&sch, &doc, &cfg, None);
+
+            let mut sim_section = String::new();
+            match sim_res {
+                Ok((plot, ammeters, elapsed_ms)) => {
+                    let svg = render_svg_waveforms(&plot);
+                    let _ = writeln!(
+                        sim_section,
+                        "<h2>Simulated Waveforms ({:.1} ms · {} pts)</h2>\n{svg}",
+                        elapsed_ms,
+                        plot.x.len()
+                    );
+
+                    // Measurements table
+                    sim_section.push_str("<h2>Signal Measurements</h2><table><thead><tr><th>Trace</th><th>Min</th><th>Max</th><th>RMS</th><th>Vpp</th></tr></thead><tbody>");
+                    let mut dc_map = HashMap::new();
+                    for tr in &plot.traces {
+                        if tr.name.starts_with("am_") || tr.name.starts_with("int_") {
+                            continue;
+                        }
+                        let ys = tr.values.magnitude();
+                        if let Some(&last) = ys.last() {
+                            dc_map.insert(tr.name.clone(), last);
+                        }
+                        if let Ok(m) = measure_waveform(&plot.x, &ys) {
+                            let _ = writeln!(
+                                sim_section,
+                                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                                escape_html(&tr.name),
+                                escape_html(&format_engineering(m.min, tr.unit)),
+                                escape_html(&format_engineering(m.max, tr.unit)),
+                                escape_html(&format_engineering(m.rms, tr.unit)),
+                                escape_html(&format_engineering(m.vpp, tr.unit)),
+                            );
+                        }
+                    }
+                    sim_section.push_str("</tbody></table>");
+
+                    // SOA Stress table
+                    if !plot.is_complex && plot.x.len() >= 4 {
+                        sim_section.push_str("<h2>SOA Stress Audit (Real Kirchhoff Branch Currents)</h2><table><thead><tr><th>RefDes</th><th>Vpeak</th><th>Ipeak</th><th>Ppeak</th><th>Stress</th><th>Status</th></tr></thead><tbody>");
+                        for comp in &doc.components {
+                            if comp.is_power_symbol() || comp.is_pwr_flag() {
+                                continue;
+                            }
+                            let (v, i) = extract_real_component_vi(&doc, comp, &plot, &ammeters);
+                            let rep = audit_soa_stress(comp, &plot.x, &v, &i);
+                            let _ = writeln!(
+                                sim_section,
+                                "<tr><td>{}</td><td>{:.2} V</td><td>{:.2} mA</td><td>{:.1} mW</td><td>{:.1}%</td><td>{}</td></tr>",
+                                escape_html(&rep.reference),
+                                rep.peak_v,
+                                rep.peak_i * 1000.0,
+                                rep.peak_p_w * 1000.0,
+                                rep.max_stress_pct,
+                                escape_html(&rep.status),
+                            );
+                        }
+                        sim_section.push_str("</tbody></table>");
+                    }
+
+                    // Circuit linter
+                    let findings = lint_circuit_operating_point(&doc, &dc_map);
+                    if !findings.is_empty() {
+                        sim_section.push_str("<h2>Circuit Linter Findings</h2><ul>");
+                        for f in findings {
+                            let _ = writeln!(
+                                sim_section,
+                                "<li><strong>[{}] {}</strong>: {} — {}</li>",
+                                escape_html(&f.severity),
+                                escape_html(&f.reference),
+                                escape_html(&f.headline),
+                                escape_html(&f.explanation)
+                            );
+                        }
+                        sim_section.push_str("</ul>");
+                    }
+                }
+                Err(e) => {
+                    let _ = writeln!(
+                        sim_section,
+                        "<h2>Simulation Diagnostics</h2><p style='color:#F59E0B'>{}</p>",
+                        escape_html(&e)
+                    );
+                }
+            }
+
             let mut rows_html = String::new();
-            for c in &doc.components {
+            for comp in &doc.components {
+                if comp.is_power_symbol() || comp.is_pwr_flag() {
+                    continue;
+                }
                 let _ = writeln!(
                     rows_html,
                     "<tr><td>{}</td><td>{}</td><td>{}</td></tr>",
-                    escape_html(&c.reference),
-                    escape_html(&c.value),
-                    escape_html(&c.lib_id)
+                    escape_html(&comp.reference),
+                    escape_html(&comp.value),
+                    escape_html(&comp.lib_id),
                 );
             }
             let html = format!(
-                "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Probio Review — {title}</title><style>body{{background:#070908;color:#F7F4EC;font-family:system-ui,sans-serif;padding:24px}}table{{border-collapse:collapse;width:100%}}th,td{{border:1px solid #1F2B25;padding:8px 10px;text-align:left}}th{{background:#111714;color:#2CF296}}</style></head><body><h1>Probio Design Review — {title}</h1><p>{} components · {} nets</p><table><thead><tr><th>RefDes</th><th>Value</th><th>Library Symbol</th></tr></thead><tbody>{rows_html}</tbody></table></body></html>",
-                doc.components.len(),
-                doc.nets.len()
+                r#"<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Probio Design Review — {title}</title>
+<style>
+  body {{ background: #070908; color: #F7F4EC; font-family: -apple-system, BlinkMacSystemFont, sans-serif; margin: 2rem; line-height: 1.5; }}
+  h1 {{ color: #00E676; margin-bottom: 0.25rem; }}
+  h2 {{ color: #2CF296; margin-top: 1.6rem; font-size: 1.05rem; }}
+  table {{ border-collapse: collapse; width: 100%; max-width: 920px; margin-top: 0.75rem; }}
+  th, td {{ border: 1px solid #1E2823; padding: 8px 12px; text-align: left; font-family: monospace; font-size: 0.85rem; }}
+  th {{ background: #121815; color: #2CF296; }}
+</style>
+</head>
+<body>
+<h1>Probio Engineering Design Review</h1>
+<p>Schematic: <code>{title}</code> · {comp_count} components · {net_count} electrical nets</p>
+{sim_section}
+<h2>Bill of Materials</h2>
+<table><thead><tr><th>RefDes</th><th>Value</th><th>Library Symbol</th></tr></thead>
+<tbody>{rows_html}</tbody></table>
+</body>
+</html>
+"#,
+                title = escape_html(&sch.display().to_string()),
+                comp_count = doc.components.len(),
+                net_count = doc.nets.len(),
             );
             if let Err(e) = fs::write(&out, html) {
-                eprintln!("error writing HTML bundle: {e}");
+                eprintln!("error writing `{}`: {e}", out.display());
                 return ExitCode::from(2);
             }
-            println!("Exported offline review bundle to {}", out.display());
+            println!(
+                "Exported full HTML Design Review Bundle to {}",
+                out.display()
+            );
             ExitCode::SUCCESS
         }
     }

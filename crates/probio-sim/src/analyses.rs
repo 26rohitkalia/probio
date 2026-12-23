@@ -25,7 +25,7 @@ pub struct EnvironmentReport {
 }
 
 /// Discover KiCad-bundled `libngspice`, XSPICE codemodels, `kicad-cli`, system `ngspice`,
-/// and `probio-sim-worker` without requiring any manual setup.
+/// and `probio-sim-worker` across macOS, Linux, and Windows without manual setup.
 #[must_use]
 pub fn discover_environment() -> EnvironmentReport {
     let lib_candidates = [
@@ -36,6 +36,9 @@ pub fn discover_environment() -> EnvironmentReport {
         "/usr/lib/x86_64-linux-gnu/libngspice.so.0",
         "/usr/lib/libngspice.so.0",
         "/usr/lib/libngspice.so",
+        r"C:\Program Files\KiCad\9.0\bin\ngspice.dll",
+        r"C:\Program Files\KiCad\8.0\bin\ngspice.dll",
+        r"C:\Program Files\KiCad\7.0\bin\ngspice.dll",
     ];
     let libngspice_path = std::env::var_os("PROBIO_LIBNGSPICE")
         .map(PathBuf::from)
@@ -53,6 +56,8 @@ pub fn discover_environment() -> EnvironmentReport {
         "/usr/local/lib/ngspice",
         "/usr/lib/x86_64-linux-gnu/ngspice",
         "/usr/lib/ngspice",
+        r"C:\Program Files\KiCad\9.0\lib\ngspice",
+        r"C:\Program Files\KiCad\8.0\lib\ngspice",
     ];
     let xspice_codemodels_dir = codemodel_candidates
         .iter()
@@ -63,14 +68,17 @@ pub fn discover_environment() -> EnvironmentReport {
         "/Applications/KiCad.app/Contents/MacOS/kicad-cli",
         "/usr/bin/kicad-cli",
         "/usr/local/bin/kicad-cli",
+        r"C:\Program Files\KiCad\9.0\bin\kicad-cli.exe",
+        r"C:\Program Files\KiCad\8.0\bin\kicad-cli.exe",
     ];
     let kicad_cli_path = kicad_cli_candidates
         .iter()
         .map(PathBuf::from)
         .find(|p| p.exists())
-        .or_else(|| which_in_path("kicad-cli"));
+        .or_else(|| which_in_path("kicad-cli"))
+        .or_else(|| which_in_path("kicad-cli.exe"));
 
-    let ngspice_cli_path = which_in_path("ngspice");
+    let ngspice_cli_path = which_in_path("ngspice").or_else(|| which_in_path("ngspice.exe"));
     let worker_bin_path = find_worker_binary();
 
     let degraded_mode_note = if libngspice_path.is_none() && ngspice_cli_path.is_none() {
@@ -115,21 +123,24 @@ fn find_worker_binary() -> Option<PathBuf> {
             return Some(p);
         }
     }
+    let bin_name = if cfg!(windows) {
+        "probio-sim-worker.exe"
+    } else {
+        "probio-sim-worker"
+    };
     if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            for candidate in [
-                dir.join("probio-sim-worker"),
-                dir.parent()
-                    .map(|p| p.join("probio-sim-worker"))
-                    .unwrap_or_default(),
-            ] {
-                if candidate.is_file() {
-                    return Some(candidate);
-                }
+        for anc in exe.ancestors().skip(1).take(6) {
+            let direct = anc.join(bin_name);
+            if direct.is_file() {
+                return Some(direct);
+            }
+            let dbg = anc.join("debug").join(bin_name);
+            if dbg.is_file() {
+                return Some(dbg);
             }
         }
     }
-    which_in_path("probio-sim-worker")
+    which_in_path(bin_name)
 }
 
 /// Deterministic XorShift64* PRNG for reproducible Monte Carlo simulations (`FR-SIM-06`).
@@ -498,6 +509,77 @@ impl ThermalPackageModel {
             tj_max_c: 175.0,
         }
     }
+
+    /// Infer realistic 2-stage Foster RC thermal parameters from any KiCad Footprint or package name!
+    #[must_use]
+    pub fn from_footprint(name: &str) -> Self {
+        let up = name.to_ascii_uppercase();
+        if up.contains("0402") {
+            Self {
+                r_th_jc: 180.0,
+                c_th_j: 0.002,
+                r_th_ca: 240.0,
+                c_th_c: 0.015,
+                tj_max_c: 155.0,
+            }
+        } else if up.contains("0603") {
+            Self {
+                r_th_jc: 120.0,
+                c_th_j: 0.004,
+                r_th_ca: 180.0,
+                c_th_c: 0.03,
+                tj_max_c: 155.0,
+            }
+        } else if up.contains("0805") {
+            Self {
+                r_th_jc: 85.0,
+                c_th_j: 0.007,
+                r_th_ca: 140.0,
+                c_th_c: 0.05,
+                tj_max_c: 155.0,
+            }
+        } else if up.contains("1206") {
+            Self {
+                r_th_jc: 55.0,
+                c_th_j: 0.012,
+                r_th_ca: 95.0,
+                c_th_c: 0.09,
+                tj_max_c: 155.0,
+            }
+        } else if up.contains("SOIC") || up.contains("SOP") {
+            Self {
+                r_th_jc: 32.0,
+                c_th_j: 0.015,
+                r_th_ca: 88.0,
+                c_th_c: 0.25,
+                tj_max_c: 150.0,
+            }
+        } else if up.contains("DPAK")
+            || up.contains("TO-252")
+            || up.contains("TO252")
+            || up.contains("SOT-223")
+        {
+            Self {
+                r_th_jc: 6.0,
+                c_th_j: 0.04,
+                r_th_ca: 52.0,
+                c_th_c: 0.8,
+                tj_max_c: 150.0,
+            }
+        } else if up.contains("TO-247") || up.contains("TO247") {
+            Self {
+                r_th_jc: 0.9,
+                c_th_j: 0.25,
+                r_th_ca: 24.0,
+                c_th_c: 4.5,
+                tj_max_c: 175.0,
+            }
+        } else if up.contains("TO-220") || up.contains("TO220") {
+            Self::to220()
+        } else {
+            Self::sot23()
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -662,13 +744,21 @@ pub fn compute_bh_hysteresis_loop(
     }
 }
 
-/// Parsed IBIS `.ibs` I/O buffer model summary (`FR-SIM-13`).
+/// `(pulldown_points, pullup_points)` I-V table pair for one IBIS `[Model]` section.
+pub type IbisViTablePair = (Vec<(f64, f64)>, Vec<(f64, f64)>);
+
+/// Parsed IBIS `.ibs` I/O buffer model summary (`FR-SIM-13`), preserving separate tables per `[Model]`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct IbisModel {
     pub component: String,
     pub models: Vec<String>,
+    /// Pulldown `(V, I)` points for the first `[Model]` (for quick access).
     pub pulldown_points: Vec<(f64, f64)>,
+    /// Pullup `(V, I)` points for the first `[Model]` (for quick access).
     pub pullup_points: Vec<(f64, f64)>,
+    /// Per-`[Model]` `(pulldown, pullup)` I-V tables so multi-model `.ibs` files are NEVER mixed!
+    #[serde(default)]
+    pub per_model_tables: HashMap<String, IbisViTablePair>,
     pub ramp_dv_dt_rising: Option<String>,
     pub ramp_dv_dt_falling: Option<String>,
 }
@@ -677,6 +767,7 @@ pub struct IbisModel {
 pub fn parse_ibis_file(src: &str) -> IbisModel {
     let mut ibis = IbisModel::default();
     let mut section = String::new();
+    let mut current_model = String::from("default");
     for raw in src.lines() {
         let line = raw.split('|').next().unwrap_or("").trim();
         if line.is_empty() {
@@ -689,7 +780,11 @@ pub fn parse_ibis_file(src: &str) -> IbisModel {
             if tag == "component" {
                 ibis.component = rest.to_string();
             } else if tag == "model" {
-                ibis.models.push(rest.to_string());
+                current_model = rest.to_string();
+                ibis.models.push(current_model.clone());
+                ibis.per_model_tables
+                    .entry(current_model.clone())
+                    .or_default();
             }
             section = tag;
             continue;
@@ -702,10 +797,22 @@ pub fn parse_ibis_file(src: &str) -> IbisModel {
                         parse_engineering_value(toks[0]),
                         parse_engineering_value(toks[1]),
                     ) {
+                        let entry = ibis
+                            .per_model_tables
+                            .entry(current_model.clone())
+                            .or_default();
+                        let is_first = ibis.models.len() <= 1
+                            || ibis.models.first().is_some_and(|m| m == &current_model);
                         if section == "pulldown" {
-                            ibis.pulldown_points.push((v.value, i.value));
+                            entry.0.push((v.value, i.value));
+                            if is_first {
+                                ibis.pulldown_points.push((v.value, i.value));
+                            }
                         } else {
-                            ibis.pullup_points.push((v.value, i.value));
+                            entry.1.push((v.value, i.value));
+                            if is_first {
+                                ibis.pullup_points.push((v.value, i.value));
+                            }
                         }
                     }
                 }
@@ -738,22 +845,35 @@ pub fn lint_circuit_operating_point<S: std::hash::BuildHasher>(
     doc: &SchematicDocument,
     node_voltages: &HashMap<String, f64, S>,
 ) -> Vec<CircuitLintFinding> {
+    let lookup_v = |net_name: &str, is_ground: bool| -> f64 {
+        if is_ground {
+            return 0.0;
+        }
+        let sp = crate::deck::sanitize_node_name(net_name);
+        node_voltages
+            .iter()
+            .find(|(k, _)| {
+                k.eq_ignore_ascii_case(net_name)
+                    || k.eq_ignore_ascii_case(&sp)
+                    || k.eq_ignore_ascii_case(&format!("v({sp})"))
+            })
+            .map_or(0.0, |(_, &v)| v)
+    };
+
     let mut findings = Vec::new();
     for comp in &doc.components {
         let class = ComponentClass::classify(comp);
         if class == ComponentClass::DnpMechanical {
             continue;
         }
-        let pin_nets: Vec<String> = comp
-            .pins
+        let ordered = crate::deck::resolve_ordered_pin_ids(doc, comp);
+        let connected_count = ordered
             .iter()
             .filter_map(|pid| doc.pins.get(pid.0 as usize))
-            .filter_map(|p| p.net)
-            .filter_map(|nid| doc.nets.get(nid.0 as usize))
-            .map(|n| n.name.clone())
-            .collect();
+            .filter(|p| p.net.is_some())
+            .count();
 
-        if pin_nets.len() < comp.pins.len() {
+        if connected_count < comp.pins.len() {
             findings.push(CircuitLintFinding {
                 reference: comp.reference.clone(),
                 severity: "WARN".to_string(),
@@ -762,18 +882,38 @@ pub fn lint_circuit_operating_point<S: std::hash::BuildHasher>(
             });
         }
 
-        if class == ComponentClass::Mosfet && pin_nets.len() >= 3 {
-            let vd = node_voltages.get(&pin_nets[0]).copied().unwrap_or(0.0);
-            let vg = node_voltages.get(&pin_nets[1]).copied().unwrap_or(0.0);
-            let vs = node_voltages.get(&pin_nets[2]).copied().unwrap_or(0.0);
+        if class == ComponentClass::Mosfet && ordered.len() >= 3 {
+            let pin_v = |pid: probio_core::PinId| -> f64 {
+                doc.pins
+                    .get(pid.0 as usize)
+                    .and_then(|p| p.net)
+                    .and_then(|nid| doc.nets.get(nid.0 as usize))
+                    .map_or(0.0, |n| lookup_v(&n.name, n.is_ground))
+            };
+            let vd = pin_v(ordered[0]);
+            let vg = pin_v(ordered[1]);
+            let vs = pin_v(ordered[2]);
             let vgs = vg - vs;
             let vds = vd - vs;
-            if vgs < 0.2 && vds.abs() > 0.5 {
+            let is_pmos = comp.lib_id.to_ascii_uppercase().contains("PMOS")
+                || comp.value.to_ascii_uppercase().contains("PMOS")
+                || comp.value.eq_ignore_ascii_case("BS250P")
+                || comp.value.eq_ignore_ascii_case("IRF9540N");
+            let in_cutoff = if is_pmos {
+                vgs > -0.2 && vds.abs() > 0.5
+            } else {
+                vgs < 0.2 && vds.abs() > 0.5
+            };
+            if in_cutoff {
                 findings.push(CircuitLintFinding {
                     reference: comp.reference.clone(),
                     severity: "INFO".to_string(),
-                    headline: format!("{} is in DC cutoff (Vgs = {vgs:.2} V)", comp.reference),
-                    explanation: "Gate-to-source voltage is below typical NMOS threshold; verify gate bias if linear amplification is intended.".to_string(),
+                    headline: format!(
+                        "{} ({}) is in DC cutoff (Vgs = {vgs:.2} V)",
+                        comp.reference,
+                        if is_pmos { "PMOS" } else { "NMOS" }
+                    ),
+                    explanation: "Gate-to-source drive is below conduction threshold at DC operating point; verify gate bias if linear amplification is intended.".to_string(),
                 });
             }
         }

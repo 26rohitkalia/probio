@@ -15,12 +15,8 @@
           <img src="mark.svg" alt="Probio Manta Glider" />
           <span class="brand-name">Probio<span class="brand-dot">.</span></span>
         </div>
-        <select id="demo-select" class="pill-select" title="Switch built-in KiCad circuit or local project">
-          <option value="rc-mosfet">RC Filter + NMOS Stage</option>
-          <option value="buck-12v-5v">Buck Converter (12 V → 5 V)</option>
-          <option value="rlc-bode">2nd-Order RLC Active Filter</option>
-        </select>
-        <button id="btn-open-local" class="btn-ghost" title="Open local KiCad 9 test project">Open KiCad…</button>
+        <select id="demo-select" class="pill-select" title="Switch built-in KiCad circuit or active local project"></select>
+        <button id="btn-open-local" class="btn-ghost" title="Open any local KiCad schematic (.kicad_sch) or project (.kicad_pro)">Open KiCad…</button>
       </div>
 
       <div class="tb-center">
@@ -29,6 +25,8 @@
           <button class="seg-btn" data-analysis="ac">AC Bode</button>
           <button class="seg-btn" data-analysis="op">DC .op</button>
         </div>
+        <input id="sim-range-input" class="eng-input mono" style="width:94px;height:24px;padding:0 6px;font-size:11px" value="2m" title="Transient stop time (e.g. 500u, 2m, 50m) or AC range (e.g. 10..1Meg)" />
+        <button id="btn-uic-toggle" class="btn-ghost" style="height:24px;padding:0 6px;font-size:10.5px" title="Toggle .tran UIC (Use Initial Conditions)">UIC</button>
         <button id="btn-run" class="btn-run" title="Run SPICE simulation (⌘↵ / F5)">
           <span>▶ Run</span>
           <span class="kbd">⌘↵</span>
@@ -60,31 +58,37 @@
         <div class="dock-body">
           <!-- Step 1: Verification & Audit -->
           <section class="step-card">
-            <div class="step-head" data-step="1">
+            <div class="step-head" data-step="1" title="Click to expand/collapse">
               <div class="step-title-wrap">
                 <span class="step-num">1</span>
                 <span class="step-title">Verification &amp; Audit</span>
               </div>
               <span id="audit-badge" class="step-badge ok">Ready</span>
             </div>
-            <div class="step-body" id="step-audit-list"></div>
+            <div class="step-body" id="step-audit-list" style="max-height:170px;overflow:auto"></div>
           </section>
 
           <!-- Step 2: Probes & Virtual Bench -->
           <section class="step-card">
-            <div class="step-head" data-step="2">
+            <div class="step-head" data-step="2" title="Click to expand/collapse">
               <div class="step-title-wrap">
                 <span class="step-num">2</span>
                 <span class="step-title">Probes &amp; Bench</span>
               </div>
-              <span id="probe-count-badge" class="step-badge">3</span>
+              <span id="probe-count-badge" class="step-badge">0</span>
             </div>
-            <div class="step-body" id="step-probe-list"></div>
+            <div class="step-body">
+              <div id="step-probe-list" style="max-height:160px;overflow:auto"></div>
+              <label style="display:flex;align-items:center;gap:6px;margin-top:5px;font-size:10.5px;color:var(--ink-3);cursor:pointer">
+                <input id="chk-show-unnamed-nets" type="checkbox" />
+                <span>Show unnamed internal nets (Net_*)</span>
+              </label>
+            </div>
           </section>
 
-          <!-- Step 3: Live Bench Knob (Warm Worker < 20ms) -->
+          <!-- Step 3: Live Bench Knob (Warm Worker) -->
           <section class="step-card">
-            <div class="step-head" data-step="3">
+            <div class="step-head" data-step="3" title="Click to expand/collapse">
               <div class="step-title-wrap">
                 <span class="step-num">3</span>
                 <span class="step-title">Live Bench Knob</span>
@@ -94,8 +98,8 @@
             <div class="step-body">
               <div class="knob-box">
                 <div class="knob-row">
-                  <span id="knob-target-label" class="mono" style="font-weight:700;color:var(--ink-1)">R1</span>
-                  <span id="knob-val-readout" class="mono" style="color:var(--emerald-bright);font-weight:700">1 kΩ</span>
+                  <span id="knob-target-label" class="mono" style="font-weight:700;color:var(--ink-1)">—</span>
+                  <span id="knob-val-readout" class="mono" style="color:var(--emerald-bright);font-weight:700">—</span>
                 </div>
                 <input id="bench-knob-slider" class="knob-slider" type="range" min="-100" max="100" value="0" />
                 <div class="knob-row" style="color:var(--ink-3);font-size:10px">
@@ -111,9 +115,9 @@
             </div>
           </section>
 
-          <!-- Step 4: Run History & Baselines -->
+          <!-- Step 4: Run History & Wipe Baselines -->
           <section class="step-card">
-            <div class="step-head" data-step="4">
+            <div class="step-head" data-step="4" title="Click to expand/collapse">
               <div class="step-title-wrap">
                 <span class="step-num">4</span>
                 <span class="step-title">Run History</span>
@@ -163,7 +167,7 @@
           <button class="dd-item" data-inst="notes"><span>Lab Notebook</span><span class="kbd">.md</span></button>
         </div>
 
-        <!-- Live SPICE Progress Rail (visible whenever libngspice is solving) -->
+        <!-- Live SPICE Progress Rail -->
         <div class="progress-rail" id="progress-rail">
           <span class="dot-live"></span>
           <strong id="progress-task" style="color:var(--emerald-bright)">SPICE</strong>
@@ -171,12 +175,11 @@
           <span id="progress-detail" class="mono" style="color:var(--ink-2)">Running…</span>
         </div>
 
-        <!-- Watch Strip (0px when empty) -->
+        <!-- Watch Strip -->
         <div class="watch-strip" id="watch-strip"></div>
 
-        <!-- Single or 50/50 Split Viewport Host -->
+        <!-- Single or Split Viewport Host -->
         <div class="viewport-host" id="viewport-host">
-          <!-- Schematic Two-Layer GPU Canvas2D Surface -->
           <div class="pane-surface" id="pane-schematic">
             <div class="hud-bar">
               <button class="hud-pill active" id="tool-select" title="Select / Inspect">Select</button>
@@ -188,24 +191,23 @@
               <canvas id="sch-static" class="canvas-layer"></canvas>
               <canvas id="sch-overlay" class="canvas-layer overlay"></canvas>
             </div>
-            <!-- Rule-of-One Floating Component Focus Card -->
             <div class="focus-card" id="focus-card">
               <div class="fc-head">
-                <span class="fc-ref" id="fc-ref">R1</span>
-                <span class="fc-val" id="fc-val">1 kΩ</span>
+                <span class="fc-ref" id="fc-ref">—</span>
+                <span class="fc-val" id="fc-val">—</span>
               </div>
-              <div class="fc-meta" id="fc-meta">Device:R · Tol 1% · 0.25W</div>
+              <div class="fc-meta" id="fc-meta">—</div>
               <div class="fc-hint">⌥+Scroll E24 tune · Click to inspect · Dbl-click edit</div>
             </div>
           </div>
 
-          <div class="split-divider" id="split-divider"></div>
+          <div class="split-divider" id="split-divider" title="Drag to resize split · Double-click for 50/50"></div>
 
-          <!-- Multi-Pane GPU Canvas2D Oscilloscope Surface -->
           <div class="pane-surface" id="pane-waveforms">
             <div class="pane-subbar">
               <div style="display:flex;align-items:center;gap:4px">
                 <button class="hud-pill active" id="scope-cursor-btn" title="Toggle A/B Measurement Cursors">A/B</button>
+                <button class="hud-pill" id="scope-pin-base" title="Pin current waveforms as Wipe Curtain baseline">Pin Base</button>
                 <button class="hud-pill" id="scope-wipe-btn" title="Baseline Wipe Curtain (W)">Wipe</button>
                 <button class="hud-pill" id="scope-pop-zoom" title="Pop Zoom History ([)">Zoom ↶</button>
                 <button class="hud-pill" id="scope-fit-btn" title="Auto-Fit Scope (F)">Fit</button>
@@ -223,17 +225,16 @@
             </div>
           </div>
 
-          <!-- Flagship Instrument View Surface -->
           <div class="pane-surface hidden" id="pane-instrument">
             <div class="instrument-view" id="instrument-root"></div>
           </div>
         </div>
 
-        <!-- Synchronized Time-Playback & Circuit State Scrubber (`Space` to Play/Pause) -->
+        <!-- Synchronized Sweep Playback & Live Schematic State Scrubber -->
         <div class="playback-bar" id="playback-bar">
-          <button id="btn-play-time" class="btn-ghost" style="height:22px;padding:0 9px" title="Animate real SPICE circuit states across time (Space)">▶ Play States</button>
-          <span id="playback-time" class="mono" style="min-width:68px;color:var(--emerald-bright);font-weight:700">t = 0 s</span>
-          <input id="playback-slider" class="playback-slider" type="range" min="0" max="1000" value="500" title="Scrub time to inspect live node voltages, currents, and MOSFET ON/OFF states" />
+          <button id="btn-play-time" class="btn-ghost" style="height:22px;padding:0 9px" title="Animate real SPICE circuit states (Space)">▶ Play States</button>
+          <span id="playback-time" class="mono" style="min-width:74px;color:var(--emerald-bright);font-weight:700">t = 0 s</span>
+          <input id="playback-slider" class="playback-slider" type="range" min="0" max="1000" value="500" title="Scrub sweep to inspect live node voltages, currents, and conduction states" />
           <span id="playback-state-pills" style="display:flex;gap:5px;overflow:hidden"></span>
         </div>
       </section>
@@ -276,14 +277,13 @@
         </div>
         <div class="status-right mono">
           <span id="status-stats">0 pts · 0.0 ms</span>
-          <span style="color:var(--emerald-bright)">0% Idle CPU</span>
+          <span id="status-activity" style="color:var(--emerald-bright)">Idle (0% CPU)</span>
           <button id="btn-shortcuts" class="status-tab" title="Keyboard Shortcuts (?)">?</button>
         </div>
       </div>
     </footer>
   </div>
 
-  <!-- PLANE 4 MODAL GATE (`⌘K`, KiCad Diff & Sync, Shortcuts, Settings) -->
   <div class="modal-scrim" id="modal-scrim" aria-hidden="true">
     <div class="modal-card" id="modal-card">
       <div class="modal-head">

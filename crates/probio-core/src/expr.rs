@@ -250,7 +250,7 @@ impl ExprParser<'_> {
 
         if self.peek() == Some(b'(') {
             let lower = ident.to_ascii_lowercase();
-            // SPICE probe token `v(...)`, `i(...)`, `p(...)`, `tj(...)`
+            // SPICE probe token `v(...)`, `v(a, b)`, `i(...)`, `p(...)`, `tj(...)`
             if matches!(lower.as_str(), "v" | "i" | "p" | "tj") {
                 let open = self.pos;
                 self.pos += 1;
@@ -262,6 +262,30 @@ impl ExprParser<'_> {
                         depth -= 1;
                     }
                     self.pos += 1;
+                }
+                let inner_raw = &self.src[open + 1..self.pos.saturating_sub(1)];
+                if lower == "v" {
+                    if let Some((a_raw, b_raw)) = inner_raw.split_once(',') {
+                        let a = a_raw.trim();
+                        let b = b_raw.trim();
+                        let lookup_v = |node: &str| -> Result<Vec<f64>, ExprError> {
+                            if node == "0" || node.eq_ignore_ascii_case("gnd") {
+                                return Ok(vec![0.0; self.env.x.len().max(1)]);
+                            }
+                            self.env
+                                .get(&format!("v({node})"))
+                                .or_else(|| self.env.get(node))
+                                .map(|(_, vals)| vals.clone())
+                                .ok_or_else(|| ExprError::UnknownSignal(format!("v({node})")))
+                        };
+                        let va = lookup_v(a)?;
+                        let vb = lookup_v(b)?;
+                        let n = va.len().min(vb.len());
+                        return Ok(EvaluatedTrace {
+                            unit: Unit::Volt,
+                            values: (0..n).map(|k| va[k] - vb[k]).collect(),
+                        });
+                    }
                 }
                 let full_sig = format!("{ident}{}", &self.src[open..self.pos]);
                 if let Some((u, vals)) = self.env.get(&full_sig) {

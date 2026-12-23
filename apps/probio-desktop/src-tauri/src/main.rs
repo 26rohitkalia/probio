@@ -1,13 +1,10 @@
 //! Pure-Cargo Tauri v2 Desktop Shell for Probio (Probium UI, `ADR-0002`).
 //!
-//! ZERO DUMMY PROXIES:
-//! - Every single component current `I(t)` and power `P(t)` comes from real `libngspice`
-//!   Kirchhoff ammeter branch currents (`V_AM_<REF>#branch`) and real node voltages!
-//! - Every single instrument (Bode `.ac`, High-Res FFT `.tran`, Monte Carlo + Tornado,
-//!   27-Corner PVT `.temp`, Multi-Device Curve Tracer `.dc` [MOSFET/BJT/Diode/Zener/LED],
-//!   Automated FMEA, E24 Goal-Seek Optimizer, Coupled Foster RC Electro-Thermal `Tj(t)`,
-//!   Nonlinear Magnetic Core `B–H` `.tran`, and `100 Hz – 100 MHz` PDN Impedance `Z(f)`)
-//!   executes 100% REAL SPICE decks inside isolated `probio-sim-worker` (`libngspice`).
+//! ZERO DUMMY PROXIES & 100% PROJECT-AGNOSTIC:
+//! - Every component current `I(t)` and power `P(t)` comes from real `libngspice` Kirchhoff
+//!   ammeter branch currents (`V_AM_<REF>#branch`) resolved via KiCad `Sim.Pins` + pin names.
+//! - Every instrument accepts user-chosen nets, metrics, timescales, frequency ranges, and
+//!   tolerances, and runs 100% real SPICE decks inside isolated `probio-sim-worker`.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![allow(clippy::needless_pass_by_value)] // Required by Tauri v2 `#[tauri::command]` macro signatures
@@ -27,23 +24,27 @@ use probio_core::dsp::{
     FftResult, WaveformMeasurements, WindowKind,
 };
 use probio_core::signal::{PlotData, TraceValues};
-use probio_core::value::{format_engineering, parse_engineering_value, ESeries};
+use probio_core::value::{
+    format_engineering, parse_engineering_value, parse_kicad_component_value, ESeries,
+};
 use probio_core::{ComponentId, Unit};
+use probio_kicad::schema::CURATED_MODELS;
 use probio_kicad::{
     apply_symbol_patches_in_memory, audit_component_parameters, compute_contextual_diff,
-    load_hierarchical_schematic, parse_kicad_sch_str, search_curated_models,
-    write_symbol_patches_atomic, ComponentClass, CuratedModel, DiffLine, ParameterIssue,
-    SchematicDocument, SymbolPatch,
+    find_curated_model, harvest_ratings, load_hierarchical_schematic, parse_kicad_sch_str,
+    search_curated_models, write_symbol_patches_atomic, ComponentClass, CuratedModel, DiffLine,
+    ParameterIssue, SchematicDocument, SymbolPatch,
 };
 use probio_sim::{
     audit_soa_stress, build_spice_deck, discover_environment, extract_real_component_vi,
     harvest_toleranced_parts, lint_circuit_operating_point, pin_voltage_at_idx,
-    pinpoint_convergence_root_cause, run_bh_core_spice, run_electro_thermal_spice,
-    run_multi_device_curve_tracer_spice, run_pdn_impedance_spice, sanitize_node_name,
-    suggest_tran_step, AcSweepKind, AnalysisConfig, BhLoopResult, CircuitLintFinding,
-    ConvergenceDiagnosis, DeckOptions, DeterministicRng, EnvironmentReport, FaultMode,
-    MonteCarloReport, MultiDeviceCurveResult, PdnSpiceResult, PvtCornerResult, SoaComponentReport,
-    ThermalPackageModel, ThermalTrajectory, TornadoBar, VirtualBenchElement, WarmWorkerClient,
+    pinpoint_convergence_root_cause, resolve_ordered_pin_ids, run_bh_core_spice_with_config,
+    run_device_curve_tracer_with_card, run_electro_thermal_spice, run_pdn_impedance_spice_range,
+    sanitize_node_name, suggest_tran_step, AcSweepKind, AnalysisConfig, BhCoreConfig, BhLoopResult,
+    CircuitLintFinding, ConvergenceDiagnosis, DeckOptions, DeterministicRng, EnvironmentReport,
+    FaultMode, MonteCarloReport, MultiDeviceCurveResult, PdnSpiceResult, PvtCornerResult,
+    SanitizePolicy, SoaComponentReport, ThermalPackageModel, ThermalTrajectory, TornadoBar,
+    VirtualBenchElement, WarmWorkerClient,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{ipc::Response, AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
@@ -52,18 +53,33 @@ use crate::demos::{demo_schematic_source, DemoMetadata, DEMOS};
 
 #[derive(Default)]
 struct DesktopRuntime {
+    project_title: String,
+    is_demo: bool,
     current_path: Option<PathBuf>,
     current_source: String,
     doc: Option<SchematicDocument>,
+    default_analysis: String,
+    default_stop_s: f64,
+    default_probes: Vec<String>,
+    last_stop_s: f64,
     param_bindings: HashMap<String, String>,
     ammeter_branches: HashMap<String, String>,
     last_plot: Option<PlotData>,
     last_deck: String,
     last_log: String,
     worker: Option<WarmWorkerClient>,
+    engine_version: Option<String>,
+    demo_notes: HashMap<String, String>,
 }
 
 struct AppRuntimeState(Arc<Mutex<DesktopRuntime>>);
+
+#[derive(Debug, Clone, Serialize)]
+struct DesktopEnvironmentPayload {
+    #[serde(flatten)]
+    env: EnvironmentReport,
+    engine_version: Option<String>,
+}
 
 #[derive(Debug, Clone, Serialize)]
 struct SimProgressEvent {
@@ -74,7 +90,7 @@ struct SimProgressEvent {
     done: bool,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 struct LoadedProjectPayload {
     title: String,
     path: Option<String>,
@@ -118,7 +134,7 @@ struct TimeFramePayload {
     components: Vec<ComponentFrameState>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 struct SimulationSummaryPayload {
     plot_name: String,
     is_complex: bool,
@@ -142,8 +158,16 @@ struct SimulationSummaryPayload {
 struct SimRunArgs {
     analysis: String,
     stop_s: Option<f64>,
+    #[serde(default)]
+    start_s: Option<f64>,
+    #[serde(default)]
+    max_step_s: Option<f64>,
+    #[serde(default)]
+    uic: Option<bool>,
     f_start_hz: Option<f64>,
     f_stop_hz: Option<f64>,
+    #[serde(default)]
+    ac_source_ref: Option<String>,
     value_overrides: HashMap<u32, String>,
     faults: HashMap<u32, String>,
     scope_probe_nets: Vec<String>,
@@ -163,6 +187,7 @@ struct MonteCarloBundle {
     tornado: Vec<TornadoBar>,
     target_trace: String,
     metric_label: String,
+    spec_tol_pct: f64,
     spice_runs_executed: usize,
     elapsed_ms: f64,
     spaghetti_x: Vec<f64>,
@@ -172,6 +197,7 @@ struct MonteCarloBundle {
 #[derive(Debug, Serialize)]
 struct BodeSweepPayload {
     trace_name: String,
+    input_ref_name: Option<String>,
     freqs_hz: Vec<f64>,
     mag_db: Vec<f64>,
     phase_deg: Vec<f64>,
@@ -200,6 +226,9 @@ struct ElectroThermalSpicePayload {
 #[derive(Debug, Serialize)]
 struct BhSpicePayload {
     loop_data: BhLoopResult,
+    derived_from_inductor: Option<String>,
+    h_peak_used: f64,
+    freq_hz_used: f64,
     elapsed_ms: f64,
 }
 
@@ -218,6 +247,7 @@ struct FmeaRow {
 #[derive(Debug, Serialize)]
 struct FmeaBundle {
     target_trace: String,
+    metric_label: String,
     rows: Vec<FmeaRow>,
     spice_runs_executed: usize,
     elapsed_ms: f64,
@@ -227,6 +257,7 @@ struct FmeaBundle {
 struct GoalSeekPayload {
     reference: String,
     target_trace: String,
+    metric_label: String,
     target_v: f64,
     best_value: f64,
     best_formatted: String,
@@ -242,9 +273,18 @@ struct GoalSeekPayload {
 #[derive(Debug, Serialize)]
 struct PvtSuiteBundle {
     target_trace: String,
+    metric_label: String,
+    spec_tol_pct: f64,
     corners: Vec<PvtCornerResult>,
     spice_runs_executed: usize,
     elapsed_ms: f64,
+}
+
+#[derive(Debug, Serialize)]
+struct CurveTracerDeviceOption {
+    model_name: String,
+    label: String,
+    from_schematic: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -259,6 +299,12 @@ struct DiffPreviewPayload {
     diff: Vec<DiffLine>,
     can_write_disk: bool,
     target_file: String,
+}
+
+#[derive(Debug, Serialize)]
+struct NotebookPayload {
+    content: String,
+    backing_path: Option<String>,
 }
 
 fn emit_progress(
@@ -281,35 +327,170 @@ fn emit_progress(
     );
 }
 
-fn spawn_fresh_worker() -> Result<WarmWorkerClient, String> {
+fn project_policy_for_path(
+    current_path: Option<&Path>,
+) -> (Option<PathBuf>, Vec<PathBuf>, SanitizePolicy) {
+    let proj_dir = current_path.and_then(|p| p.parent().map(Path::to_path_buf));
+    let allowed = proj_dir.iter().cloned().collect::<Vec<_>>();
+    let policy = SanitizePolicy {
+        allowed_roots: allowed.clone(),
+        project_dir: proj_dir.clone(),
+        allow_osdi: false,
+    };
+    (proj_dir, allowed, policy)
+}
+
+fn spawn_fresh_worker_for(current_path: Option<&Path>) -> Result<WarmWorkerClient, String> {
     let env = discover_environment();
     let worker_bin = env.worker_bin_path.ok_or_else(|| {
         "probio-sim-worker binary not found (run `cargo build -p probio-sim-worker`)".to_string()
     })?;
-    WarmWorkerClient::spawn(worker_bin, env.libngspice_path)
-        .map_err(|e| format!("failed to spawn probio-sim-worker: {e}"))
+    let mut client = WarmWorkerClient::spawn(worker_bin, env.libngspice_path)
+        .map_err(|e| format!("failed to spawn probio-sim-worker: {e}"))?;
+    let (proj_dir, allowed, _) = project_policy_for_path(current_path);
+    client.set_include_policy(proj_dir, allowed);
+    Ok(client)
 }
 
 fn ensure_worker(rt: &mut DesktopRuntime) -> Result<&mut WarmWorkerClient, String> {
+    let path_copy = rt.current_path.clone();
     if rt.worker.is_none() {
-        rt.worker = Some(spawn_fresh_worker()?);
+        rt.worker = Some(spawn_fresh_worker_for(path_copy.as_deref())?);
     }
-    rt.worker
+    let (proj_dir, allowed, _) = project_policy_for_path(path_copy.as_deref());
+    let w = rt
+        .worker
         .as_mut()
-        .ok_or_else(|| "worker unavailable".to_string())
+        .ok_or_else(|| "worker unavailable".to_string())?;
+    w.set_include_policy(proj_dir, allowed);
+    Ok(w)
 }
 
-fn primary_output_trace_name(plot: &PlotData) -> String {
-    for pref in ["vout", "out", "vgate", "vsw", "vmid"] {
+/// Infer a sensible default transient stop time directly from the schematic's time-varying
+/// sources (`PULSE`/`SIN` period × 3) or RC/LC time constants, instead of hardcoding `2 ms`!
+fn infer_default_stop_s(doc: &SchematicDocument) -> f64 {
+    let mut best_period: Option<f64> = None;
+    for comp in &doc.components {
+        if ComponentClass::classify(comp) != ComponentClass::Source {
+            continue;
+        }
+        let v_up = comp.value.to_ascii_uppercase();
+        if v_up.starts_with("PULSE") {
+            if let Some(inner) = comp
+                .value
+                .split('(')
+                .nth(1)
+                .and_then(|s| s.split(')').next())
+            {
+                let toks: Vec<&str> = inner.split_whitespace().collect();
+                if let Some(per_s) = toks.get(6) {
+                    if let Ok(p) = parse_engineering_value(per_s) {
+                        if p.value > 0.0 {
+                            best_period = Some(best_period.map_or(p.value, |cur| cur.max(p.value)));
+                        }
+                    }
+                }
+            }
+        } else if v_up.starts_with("SIN") {
+            if let Some(inner) = comp
+                .value
+                .split('(')
+                .nth(1)
+                .and_then(|s| s.split(')').next())
+            {
+                let toks: Vec<&str> = inner.split_whitespace().collect();
+                if let Some(freq_s) = toks.get(2) {
+                    if let Ok(p) = parse_engineering_value(freq_s) {
+                        if p.value > 0.0 {
+                            let per = 1.0 / p.value;
+                            best_period = Some(best_period.map_or(per, |cur| cur.max(per)));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(per) = best_period {
+        return (per * 3.0).clamp(1e-7, 2.0);
+    }
+
+    // Fallback: inspect passive R & C geometric mean for RC time constant
+    let mut r_vals = Vec::new();
+    let mut c_vals = Vec::new();
+    for comp in &doc.components {
+        match ComponentClass::classify(comp) {
+            ComponentClass::Resistor => {
+                if let Ok(p) = parse_kicad_component_value(&comp.value, true) {
+                    if p.value > 0.0 {
+                        r_vals.push(p.value);
+                    }
+                }
+            }
+            ComponentClass::Capacitor => {
+                if let Ok(p) = parse_kicad_component_value(&comp.value, false) {
+                    if p.value > 0.0 {
+                        c_vals.push(p.value);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if !r_vals.is_empty() && !c_vals.is_empty() {
+        r_vals.sort_by(f64::total_cmp);
+        c_vals.sort_by(f64::total_cmp);
+        let tau = r_vals[r_vals.len() / 2] * c_vals[c_vals.len() / 2];
+        return (tau * 8.0).clamp(1e-6, 1.0);
+    }
+    2.0e-3
+}
+
+/// Choose the target trace from an explicit user choice, falling back cleanly to any non-internal
+/// voltage node in the plot (never silently failing when a project doesn't have a net named `vout`).
+fn resolve_target_trace_name(plot: &PlotData, requested: Option<&str>) -> String {
+    if let Some(req) = requested.map(str::trim).filter(|s| !s.is_empty()) {
+        let sp = sanitize_node_name(req);
+        if let Some(tr) = plot
+            .find_trace(req)
+            .or_else(|| plot.find_trace(&sp))
+            .or_else(|| plot.find_trace(&format!("v({sp})")))
+        {
+            return tr.name.clone();
+        }
+    }
+    // Prefer any user-labeled non-ground voltage trace (excluding internal ammeter/series stubs)
+    for pref in ["vout", "out", "vo", "vgate", "vsw", "vmid"] {
         if let Some(tr) = plot.find_trace(pref) {
             return tr.name.clone();
         }
     }
     plot.traces
         .iter()
-        .find(|t| !t.name.ends_with("#branch") && !t.name.starts_with("am_"))
+        .find(|t| {
+            !t.name.ends_with("#branch")
+                && !t.name.starts_with("am_")
+                && !t.name.starts_with("int_")
+                && !t.name.starts_with("pcb_")
+        })
         .or_else(|| plot.traces.first())
         .map_or_else(|| "vout".to_string(), |t| t.name.clone())
+}
+
+fn extract_waveform_metric(x: &[f64], ys: &[f64], metric: &str) -> Result<f64, String> {
+    if ys.is_empty() {
+        return Err("empty trace".to_string());
+    }
+    if ys.len() == 1 {
+        return Ok(ys[0]);
+    }
+    let m = measure_waveform(x, ys).map_err(|e| e.to_string())?;
+    Ok(match metric.to_ascii_lowercase().as_str() {
+        "vpp" | "pp" => m.vpp,
+        "max" => m.max,
+        "min" => m.min,
+        "avg" | "mean" | "dc" => m.mean,
+        _ => m.rms,
+    })
 }
 
 fn summarize_plot(
@@ -326,8 +507,8 @@ fn summarize_plot(
     let mut node_dc_voltages = HashMap::new();
 
     for tr in &plot.traces {
-        // Hide internal ammeter stub nodes `am_*` from the user-facing voltage list
-        if tr.name.starts_with("am_") || tr.name.starts_with("int_") {
+        if tr.name.starts_with("am_") || tr.name.starts_with("int_") || tr.name.starts_with("pcb_")
+        {
             continue;
         }
         let ys = tr.values.magnitude();
@@ -367,7 +548,7 @@ fn summarize_plot(
         });
     }
 
-    let primary_name = primary_output_trace_name(plot);
+    let primary_name = resolve_target_trace_name(plot, None);
     let primary_trace = plot
         .find_trace(&primary_name)
         .or_else(|| plot.traces.first());
@@ -391,11 +572,10 @@ fn summarize_plot(
         None
     };
 
-    // 100% REAL SPICE SOA audit using exact `libngspice` V(pin1)-V(pin2) & `V_AM_<REF>#branch`!
     let mut soa = Vec::new();
     if !plot.is_complex && plot.x.len() >= 4 {
         for comp in &doc.components {
-            if comp.is_power_symbol() {
+            if comp.is_power_symbol() || comp.is_pwr_flag() {
                 continue;
             }
             let (v_across, i_through) =
@@ -427,13 +607,61 @@ fn summarize_plot(
 }
 
 #[tauri::command]
-fn get_environment() -> EnvironmentReport {
-    discover_environment()
+fn get_environment(state: State<'_, AppRuntimeState>) -> DesktopEnvironmentPayload {
+    let env = discover_environment();
+    let version = if let Ok(mut rt) = state.0.lock() {
+        if rt.engine_version.is_none() && env.libngspice_path.is_some() {
+            if let Ok(w) = ensure_worker(&mut rt) {
+                let ver = w.query_engine_version();
+                rt.engine_version = ver;
+            }
+        }
+        rt.engine_version.clone()
+    } else {
+        None
+    };
+    DesktopEnvironmentPayload {
+        env,
+        engine_version: version,
+    }
 }
 
 #[tauri::command]
 fn list_demos() -> Vec<DemoMetadata> {
     DEMOS.to_vec()
+}
+
+/// Return the currently loaded project (without overwriting it) for `?popout=` child windows!
+#[tauri::command]
+fn get_current_project(
+    state: State<'_, AppRuntimeState>,
+) -> Result<Option<LoadedProjectPayload>, String> {
+    let rt = state
+        .0
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?;
+    let Some(doc) = rt.doc.clone() else {
+        return Ok(None);
+    };
+    let issues = audit_component_parameters(&doc.components);
+    Ok(Some(LoadedProjectPayload {
+        title: rt.project_title.clone(),
+        path: rt.current_path.as_ref().map(|p| p.display().to_string()),
+        is_demo: rt.is_demo,
+        schematic: doc,
+        issues,
+        default_analysis: if rt.default_analysis.is_empty() {
+            "tran".to_string()
+        } else {
+            rt.default_analysis.clone()
+        },
+        default_stop_s: if rt.last_stop_s > 0.0 {
+            rt.last_stop_s
+        } else {
+            rt.default_stop_s.max(1e-6)
+        },
+        default_probes: rt.default_probes.clone(),
+    }))
 }
 
 #[tauri::command]
@@ -480,14 +708,25 @@ fn load_demo(
     let fake_path = PathBuf::from(format!("{demo_id}.kicad_sch"));
     let doc = parse_kicad_sch_str(src, &fake_path).map_err(|e| e.to_string())?;
     let issues = audit_component_parameters(&doc.components);
+    let default_probes: Vec<String> = meta
+        .default_probes
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
 
     let mut rt = state
         .0
         .lock()
         .map_err(|_| "state lock poisoned".to_string())?;
+    rt.project_title = meta.name.to_string();
+    rt.is_demo = true;
     rt.current_path = None;
     rt.current_source = src.to_string();
     rt.doc = Some(doc.clone());
+    rt.default_analysis = meta.default_analysis.to_string();
+    rt.default_stop_s = meta.default_stop_s;
+    rt.last_stop_s = meta.default_stop_s;
+    rt.default_probes.clone_from(&default_probes);
     rt.last_plot = None;
 
     Ok(LoadedProjectPayload {
@@ -498,11 +737,7 @@ fn load_demo(
         issues,
         default_analysis: meta.default_analysis.to_string(),
         default_stop_s: meta.default_stop_s,
-        default_probes: meta
-            .default_probes
-            .iter()
-            .map(|s| (*s).to_string())
-            .collect(),
+        default_probes,
     })
 }
 
@@ -530,21 +765,37 @@ fn load_project(
         .and_then(|s| s.to_str())
         .unwrap_or("KiCad Project")
         .to_string();
-    let default_probes: Vec<String> = doc
+    let mut default_probes: Vec<String> = doc
         .nets
         .iter()
         .filter(|n| !n.is_ground && !n.name.starts_with("Net_"))
         .take(4)
         .map(|n| n.name.clone())
         .collect();
+    if default_probes.is_empty() {
+        default_probes = doc
+            .nets
+            .iter()
+            .filter(|n| !n.is_ground)
+            .take(4)
+            .map(|n| n.name.clone())
+            .collect();
+    }
+    let inferred_stop = infer_default_stop_s(&doc);
 
     let mut rt = state
         .0
         .lock()
         .map_err(|_| "state lock poisoned".to_string())?;
+    rt.project_title.clone_from(&title);
+    rt.is_demo = false;
     rt.current_path = Some(sch_path.clone());
     rt.current_source = raw_src;
     rt.doc = Some(doc.clone());
+    rt.default_analysis = "tran".to_string();
+    rt.default_stop_s = inferred_stop;
+    rt.last_stop_s = inferred_stop;
+    rt.default_probes.clone_from(&default_probes);
     rt.last_plot = None;
 
     Ok(LoadedProjectPayload {
@@ -554,7 +805,7 @@ fn load_project(
         schematic: doc,
         issues,
         default_analysis: "tran".to_string(),
-        default_stop_s: 2.0e-3,
+        default_stop_s: inferred_stop,
         default_probes,
     })
 }
@@ -581,30 +832,41 @@ fn run_simulation(
         .doc
         .clone()
         .ok_or_else(|| "no schematic loaded".to_string())?;
+    let (_, _, policy) = project_policy_for_path(rt.current_path.as_deref());
+
+    let stop = args.stop_s.unwrap_or_else(|| {
+        if rt.last_stop_s > 0.0 {
+            rt.last_stop_s
+        } else {
+            infer_default_stop_s(&doc)
+        }
+    });
+    if stop > 0.0 && stop.is_finite() {
+        rt.last_stop_s = stop;
+    }
 
     let analysis = match args.analysis.as_str() {
         "op" => AnalysisConfig::OperatingPoint,
         "ac" => AnalysisConfig::AcSmallSignal {
             sweep: AcSweepKind::Decade,
             points: 35,
-            f_start_hz: args.f_start_hz.unwrap_or(10.0),
-            f_stop_hz: args.f_stop_hz.unwrap_or(1e6),
+            f_start_hz: args.f_start_hz.unwrap_or(10.0).max(1e-3),
+            f_stop_hz: args.f_stop_hz.unwrap_or(1e6).max(1.0),
         },
-        _ => {
-            let stop = args.stop_s.unwrap_or(2.0e-3);
-            AnalysisConfig::Transient {
-                step_s: suggest_tran_step(stop, None),
-                stop_s: stop,
-                start_s: 0.0,
-                max_step_s: None,
-                uic: false,
-            }
-        }
+        _ => AnalysisConfig::Transient {
+            step_s: suggest_tran_step(stop, None),
+            stop_s: stop,
+            start_s: args.start_s.unwrap_or(0.0).max(0.0),
+            max_step_s: args.max_step_s.filter(|&v| v > 0.0),
+            uic: args.uic.unwrap_or(false),
+        },
     };
 
     let mut opts = DeckOptions {
         gshunt: args.gshunt,
-        inject_ammeters: true, // Always measure REAL Kirchhoff branch currents in libngspice!
+        inject_ammeters: true,
+        ac_source_ref: args.ac_source_ref,
+        sanitize_policy: policy,
         ..DeckOptions::default()
     };
     for (id, val) in args.value_overrides {
@@ -681,8 +943,6 @@ fn warm_tune_component(
     new_value: String,
     state: State<'_, AppRuntimeState>,
 ) -> Result<SimulationSummaryPayload, String> {
-    let parsed = parse_engineering_value(&new_value)
-        .map_err(|e| format!("invalid engineering value `{new_value}`: {e}"))?;
     let mut rt = state
         .0
         .lock()
@@ -691,6 +951,13 @@ fn warm_tune_component(
         .doc
         .clone()
         .ok_or_else(|| "no schematic loaded".to_string())?;
+    let is_res = doc
+        .components
+        .iter()
+        .find(|c| c.reference.eq_ignore_ascii_case(&reference))
+        .is_some_and(|c| ComponentClass::classify(c) == ComponentClass::Resistor);
+    let parsed = parse_kicad_component_value(&new_value, is_res)
+        .map_err(|e| format!("invalid engineering value `{new_value}`: {e}"))?;
     let p_name =
         rt.param_bindings.get(&reference).cloned().ok_or_else(|| {
             format!("no tunable `.param` bound for `{reference}` (run once first)")
@@ -715,7 +982,7 @@ fn warm_tune_component(
 }
 
 /// Sample 100% REAL `libngspice` net voltages AND exact Kirchhoff ammeter branch currents
-/// (`V_AM_<REF>#branch`) + real power `|V * I|` at time fraction `frac`! Zero proxy formulas!
+/// (`V_AM_<REF>#branch`) using KiCad `Sim.Pins`/pin-name pinouts + polarity-aware PMOS/NMOS state!
 #[tauri::command]
 fn sample_time_frame(
     frac: f64,
@@ -744,7 +1011,8 @@ fn sample_time_frame(
 
     let mut net_voltages = HashMap::new();
     for tr in &plot.traces {
-        if tr.name.starts_with("am_") || tr.name.starts_with("int_") {
+        if tr.name.starts_with("am_") || tr.name.starts_with("int_") || tr.name.starts_with("pcb_")
+        {
             continue;
         }
         let v = match &tr.values {
@@ -756,18 +1024,25 @@ fn sample_time_frame(
 
     let mut components = Vec::new();
     for comp in &doc.components {
-        if comp.is_power_symbol() || comp.pins.len() < 2 {
+        if comp.is_power_symbol() || comp.is_pwr_flag() {
+            continue;
+        }
+        let ordered = resolve_ordered_pin_ids(doc, comp);
+        if ordered.len() < 2 {
             continue;
         }
         let class = ComponentClass::classify(comp);
+        let ratings = harvest_ratings(comp);
         let (v_across, i_amps) = {
-            let v0 = pin_voltage_at_idx(doc, plot, comp.pins[0].0 as usize, idx);
-            let v_neg = if matches!(class, ComponentClass::Mosfet | ComponentClass::Bjt)
-                && comp.pins.len() >= 3
+            let v0 = pin_voltage_at_idx(doc, plot, ordered[0].0 as usize, idx);
+            let v_neg = if matches!(
+                class,
+                ComponentClass::Mosfet | ComponentClass::Bjt | ComponentClass::Jfet
+            ) && ordered.len() >= 3
             {
-                pin_voltage_at_idx(doc, plot, comp.pins[2].0 as usize, idx)
+                pin_voltage_at_idx(doc, plot, ordered[2].0 as usize, idx)
             } else {
-                pin_voltage_at_idx(doc, plot, comp.pins[1].0 as usize, idx)
+                pin_voltage_at_idx(doc, plot, ordered[1].0 as usize, idx)
             };
             let fallback_key = format!(
                 "v_am_{}#branch",
@@ -791,20 +1066,30 @@ fn sample_time_frame(
             (v0 - v_neg, i)
         };
         let power_w = (v_across * i_amps).abs();
+        let i_cutoff_thresh = ratings
+            .i_max_a
+            .map_or(1e-5, |im| (im * 1e-4).clamp(1e-7, 1e-4));
+        let p_warm_thresh = ratings.p_max_w.map_or(0.125, |pm| pm * 0.5);
+
         let state_tag = match class {
-            ComponentClass::Mosfet if comp.pins.len() >= 3 => {
-                let vg = pin_voltage_at_idx(doc, plot, comp.pins[1].0 as usize, idx);
-                let vs = pin_voltage_at_idx(doc, plot, comp.pins[2].0 as usize, idx);
-                if i_amps.abs() < 1e-4 {
+            ComponentClass::Mosfet if ordered.len() >= 3 => {
+                let vg = pin_voltage_at_idx(doc, plot, ordered[1].0 as usize, idx);
+                let vs = pin_voltage_at_idx(doc, plot, ordered[2].0 as usize, idx);
+                let is_pmos = comp.lib_id.to_ascii_uppercase().contains("PMOS")
+                    || comp.value.to_ascii_uppercase().contains("PMOS")
+                    || find_curated_model(comp.prop("Sim.Name").unwrap_or(&comp.value))
+                        .is_some_and(|m| m.spice_card.to_ascii_uppercase().contains("PMOS"));
+                let vgs_eff = if is_pmos { vs - vg } else { vg - vs };
+                if i_amps.abs() < i_cutoff_thresh {
                     "CUTOFF"
-                } else if v_across.abs() < (vg - vs - 1.5).max(0.2) {
+                } else if v_across.abs() < (vgs_eff - 0.8).max(0.15) {
                     "ON·TRIODE"
                 } else {
                     "ON·SAT"
                 }
             }
             ComponentClass::Bjt => {
-                if i_amps.abs() < 1e-4 {
+                if i_amps.abs() < i_cutoff_thresh {
                     "CUTOFF"
                 } else if v_across.abs() < 0.35 {
                     "SAT"
@@ -813,30 +1098,34 @@ fn sample_time_frame(
                 }
             }
             ComponentClass::Diode | ComponentClass::Zener | ComponentClass::Led => {
-                if i_amps.abs() > 1e-4 {
-                    "FWD·ON"
+                if i_amps.abs() > i_cutoff_thresh {
+                    if v_across < -0.5 {
+                        "ZENER·BRK"
+                    } else {
+                        "FWD·ON"
+                    }
                 } else {
                     "REV·OFF"
                 }
             }
             ComponentClass::Capacitor => {
-                if i_amps > 1e-5 {
+                if i_amps > 1e-6 {
                     "CHRG"
-                } else if i_amps < -1e-5 {
+                } else if i_amps < -1e-6 {
                     "DISCH"
                 } else {
                     "HOLD"
                 }
             }
             ComponentClass::Inductor => {
-                if i_amps.abs() > 1e-3 {
+                if i_amps.abs() > 1e-4 {
                     "ENERGIZED"
                 } else {
                     "IDLE"
                 }
             }
             ComponentClass::Resistor => {
-                if power_w > 0.1 {
+                if power_w > p_warm_thresh {
                     "WARM"
                 } else {
                     "LIN"
@@ -946,7 +1235,8 @@ fn sample_cursor_readout(
     let actual_x = plot.x[idx];
     let mut values = Vec::new();
     for tr in &plot.traces {
-        if tr.name.starts_with("am_") || tr.name.starts_with("int_") {
+        if tr.name.starts_with("am_") || tr.name.starts_with("int_") || tr.name.starts_with("pcb_")
+        {
             continue;
         }
         let val = match &tr.values {
@@ -969,9 +1259,31 @@ fn sample_cursor_readout(
 
 #[tauri::command]
 fn step_e24_value(current: String, steps: i32) -> Result<String, String> {
-    let parsed = parse_engineering_value(&current).map_err(|e| e.to_string())?;
+    let parsed = parse_kicad_component_value(&current, true).map_err(|e| e.to_string())?;
     let next = ESeries::E24.step(parsed.value, steps);
-    Ok(format_engineering(next, Unit::Dimensionless))
+    Ok(format_spice_safe_eng(next))
+}
+
+fn format_spice_safe_eng(val: f64) -> String {
+    let abs = val.abs();
+    if abs >= 1e9 {
+        format!("{:.3}G", val / 1e9)
+    } else if abs >= 1e6 {
+        format!("{:.3}Meg", val / 1e6)
+    } else if abs >= 1e3 {
+        format!("{:.3}k", val / 1e3)
+    } else if abs >= 1.0 || abs == 0.0 {
+        format!("{val:.3}")
+    } else if abs >= 1e-3 {
+        format!("{:.3}m", val / 1e-3)
+    } else if abs >= 1e-6 {
+        format!("{:.3}u", val / 1e-6)
+    } else if abs >= 1e-9 {
+        format!("{:.3}n", val / 1e-9)
+    } else {
+        format!("{:.3}p", val / 1e-12)
+    }
+    .replace(".000", "")
 }
 
 #[tauri::command]
@@ -979,25 +1291,98 @@ fn search_models(query: String) -> Vec<&'static CuratedModel> {
     search_curated_models(&query)
 }
 
-/// REAL SPICE `.ac` Bode Sweep (`10 Hz – 1 MHz`) in `libngspice`!
+/// List curve-traceable semiconductors from the currently open KiCad schematic FIRST, followed by
+/// the curated SPICE library so the Curve Tracer is always project-aware!
 #[tauri::command]
-async fn run_bode_spice(
-    app: AppHandle,
-    f_start_hz: Option<f64>,
-    f_stop_hz: Option<f64>,
+fn list_curve_tracer_devices(
     state: State<'_, AppRuntimeState>,
-) -> Result<BodeSweepPayload, String> {
+) -> Result<Vec<CurveTracerDeviceOption>, String> {
     let doc = {
         let rt = state
             .0
             .lock()
             .map_err(|_| "state lock poisoned".to_string())?;
-        rt.doc
-            .clone()
-            .ok_or_else(|| "no schematic loaded".to_string())?
+        rt.doc.clone()
     };
-    let f0 = f_start_hz.unwrap_or(10.0);
-    let f1 = f_stop_hz.unwrap_or(1e6);
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    if let Some(d) = doc {
+        for comp in &d.components {
+            let cls = ComponentClass::classify(comp);
+            if matches!(
+                cls,
+                ComponentClass::Mosfet
+                    | ComponentClass::Bjt
+                    | ComponentClass::Jfet
+                    | ComponentClass::Diode
+                    | ComponentClass::Zener
+                    | ComponentClass::Led
+            ) {
+                let mname = comp
+                    .prop("Sim.Name")
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(&comp.value)
+                    .to_string();
+                let key = mname.to_ascii_uppercase();
+                if !mname.is_empty() && seen.insert(key) {
+                    out.push(CurveTracerDeviceOption {
+                        model_name: mname.clone(),
+                        label: format!("{} ({} · in schematic)", mname, comp.reference),
+                        from_schematic: true,
+                    });
+                }
+            }
+        }
+    }
+    for m in CURATED_MODELS {
+        if matches!(
+            m.class,
+            ComponentClass::Mosfet
+                | ComponentClass::Bjt
+                | ComponentClass::Jfet
+                | ComponentClass::Diode
+                | ComponentClass::Zener
+                | ComponentClass::Led
+        ) && seen.insert(m.name.to_ascii_uppercase())
+        {
+            out.push(CurveTracerDeviceOption {
+                model_name: m.name.to_string(),
+                label: format!("{} ({})", m.name, m.summary),
+                from_schematic: false,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// REAL SPICE `.ac` Bode Transfer Function `H(jω) = V(out) / V(in)` in `libngspice`!
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn run_bode_spice(
+    app: AppHandle,
+    output_net: Option<String>,
+    input_net: Option<String>,
+    ac_source_ref: Option<String>,
+    f_start_hz: Option<f64>,
+    f_stop_hz: Option<f64>,
+    points_per_dec: Option<usize>,
+    state: State<'_, AppRuntimeState>,
+) -> Result<BodeSweepPayload, String> {
+    let (doc, current_path) = {
+        let rt = state
+            .0
+            .lock()
+            .map_err(|_| "state lock poisoned".to_string())?;
+        (
+            rt.doc
+                .clone()
+                .ok_or_else(|| "no schematic loaded".to_string())?,
+            rt.current_path.clone(),
+        )
+    };
+    let f0 = f_start_hz.unwrap_or(10.0).max(1e-3);
+    let f1 = f_stop_hz.unwrap_or(1e6).max(f0 * 10.0);
+    let pts = points_per_dec.unwrap_or(35).clamp(10, 100);
 
     tauri::async_runtime::spawn_blocking(move || {
         let t0 = Instant::now();
@@ -1006,18 +1391,23 @@ async fn run_bode_spice(
             "AC Bode SPICE",
             0,
             2,
-            "Running libngspice .ac dec 35…",
+            &format!("Running libngspice .ac dec {pts} {f0:.1} {f1:.1}…"),
             false,
         );
+        let (_, _, policy) = project_policy_for_path(current_path.as_deref());
         let analysis = AnalysisConfig::AcSmallSignal {
             sweep: AcSweepKind::Decade,
-            points: 35,
+            points: pts,
             f_start_hz: f0,
             f_stop_hz: f1,
         };
-        let gen = build_spice_deck(&doc, &analysis, &DeckOptions::default())
-            .map_err(|e| e.to_string())?;
-        let mut worker = spawn_fresh_worker()?;
+        let opts = DeckOptions {
+            ac_source_ref,
+            sanitize_policy: policy,
+            ..DeckOptions::default()
+        };
+        let gen = build_spice_deck(&doc, &analysis, &opts).map_err(|e| e.to_string())?;
+        let mut worker = spawn_fresh_worker_for(current_path.as_deref())?;
         let (db, _, _) = worker
             .run_deck(&gen.spice_deck, "bode_ac")
             .map_err(|e| e.to_string())?;
@@ -1026,13 +1416,62 @@ async fn run_bode_spice(
             .into_iter()
             .next()
             .ok_or_else(|| "no AC plot returned".to_string())?;
-        let tname = primary_output_trace_name(&plot);
-        let tr = plot
-            .find_trace(&tname)
+        let out_name = resolve_target_trace_name(&plot, output_net.as_deref());
+        let tr_out = plot
+            .find_trace(&out_name)
             .or_else(|| plot.traces.first())
             .ok_or_else(|| "no trace in AC plot".to_string())?;
-        let mag_db = tr.values.magnitude_db();
-        let phase_deg = tr.values.phase_deg_unwrapped();
+
+        // Compute true complex transfer function `H(jω) = V(out) / V(in)` when input reference net is given!
+        let in_tr = input_net
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"))
+            .and_then(|n| {
+                let sp = sanitize_node_name(n);
+                plot.find_trace(n)
+                    .or_else(|| plot.find_trace(&sp))
+                    .or_else(|| plot.find_trace(&format!("v({sp})")))
+            })
+            .filter(|t| !t.name.eq_ignore_ascii_case(&tr_out.name));
+
+        let (mag_db, phase_deg, input_ref_name) =
+            if let (TraceValues::Complex(vo), Some(ti)) = (&tr_out.values, in_tr) {
+                if let TraceValues::Complex(vi) = &ti.values {
+                    let n = vo.len().min(vi.len());
+                    let ratio: Vec<(f64, f64)> = (0..n)
+                        .map(|k| {
+                            let (a, b) = vo[k];
+                            let (c, d) = vi[k];
+                            let denom = c * c + d * d;
+                            if denom < 1e-30 {
+                                (0.0, 0.0)
+                            } else {
+                                ((a * c + b * d) / denom, (b * c - a * d) / denom)
+                            }
+                        })
+                        .collect();
+                    let tv = TraceValues::Complex(ratio);
+                    (
+                        tv.magnitude_db(),
+                        tv.phase_deg_unwrapped(),
+                        Some(ti.name.clone()),
+                    )
+                } else {
+                    (
+                        tr_out.values.magnitude_db(),
+                        tr_out.values.phase_deg_unwrapped(),
+                        None,
+                    )
+                }
+            } else {
+                (
+                    tr_out.values.magnitude_db(),
+                    tr_out.values.phase_deg_unwrapped(),
+                    None,
+                )
+            };
+
         let stability = analyze_bode_stability(&plot.x, &mag_db, &phase_deg);
         let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
         emit_progress(
@@ -1044,7 +1483,8 @@ async fn run_bode_spice(
             true,
         );
         Ok(BodeSweepPayload {
-            trace_name: tr.name.clone(),
+            trace_name: tr_out.name.clone(),
+            input_ref_name,
             freqs_hz: plot.x,
             mag_db,
             phase_deg,
@@ -1060,18 +1500,27 @@ async fn run_bode_spice(
 #[tauri::command]
 async fn run_fft_spice(
     app: AppHandle,
+    target_net: Option<String>,
     window: String,
     stop_s: Option<f64>,
+    settling_frac: Option<f64>,
     state: State<'_, AppRuntimeState>,
 ) -> Result<FftSpicePayload, String> {
-    let doc = {
+    let (doc, current_path, active_stop) = {
         let rt = state
             .0
             .lock()
             .map_err(|_| "state lock poisoned".to_string())?;
-        rt.doc
+        let d = rt
+            .doc
             .clone()
-            .ok_or_else(|| "no schematic loaded".to_string())?
+            .ok_or_else(|| "no schematic loaded".to_string())?;
+        let s = if rt.last_stop_s > 0.0 {
+            rt.last_stop_s
+        } else {
+            infer_default_stop_s(&d)
+        };
+        (d, rt.current_path.clone(), s)
     };
 
     tauri::async_runtime::spawn_blocking(move || {
@@ -1084,18 +1533,23 @@ async fn run_fft_spice(
             "Running fine-step libngspice .tran for FFT…",
             false,
         );
-        let stop = stop_s.unwrap_or(4.0e-3);
-        let max_step = (stop / 2048.0).max(1e-9);
+        let stop = stop_s.unwrap_or(active_stop).max(1e-7);
+        let start = (stop * settling_frac.unwrap_or(0.0).clamp(0.0, 0.7)).max(0.0);
+        let max_step = ((stop - start) / 2048.0).max(1e-11);
+        let (_, _, policy) = project_policy_for_path(current_path.as_deref());
         let analysis = AnalysisConfig::Transient {
             step_s: max_step,
             stop_s: stop,
-            start_s: 0.0,
+            start_s: start,
             max_step_s: Some(max_step),
             uic: false,
         };
-        let gen = build_spice_deck(&doc, &analysis, &DeckOptions::default())
-            .map_err(|e| e.to_string())?;
-        let mut worker = spawn_fresh_worker()?;
+        let opts = DeckOptions {
+            sanitize_policy: policy,
+            ..DeckOptions::default()
+        };
+        let gen = build_spice_deck(&doc, &analysis, &opts).map_err(|e| e.to_string())?;
+        let mut worker = spawn_fresh_worker_for(current_path.as_deref())?;
         let (db, _, _) = worker
             .run_deck(&gen.spice_deck, "fft_tran")
             .map_err(|e| e.to_string())?;
@@ -1104,7 +1558,7 @@ async fn run_fft_spice(
             .into_iter()
             .next()
             .ok_or_else(|| "FFT SPICE returned no plot".to_string())?;
-        let tname = primary_output_trace_name(&plot);
+        let tname = resolve_target_trace_name(&plot, target_net.as_deref());
         let tr = plot
             .find_trace(&tname)
             .or_else(|| plot.traces.first())
@@ -1139,19 +1593,32 @@ async fn run_fft_spice(
 
 /// REAL SPICE Monte Carlo & OAT Tornado Sensitivity in `libngspice`!
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn run_monte_carlo_suite(
     app: AppHandle,
     runs: usize,
+    target_net: Option<String>,
+    metric: Option<String>,
+    spec_tol_pct: Option<f64>,
+    stop_s: Option<f64>,
+    seed: Option<u64>,
     state: State<'_, AppRuntimeState>,
 ) -> Result<MonteCarloBundle, String> {
-    let doc = {
+    let (doc, current_path, active_stop) = {
         let rt = state
             .0
             .lock()
             .map_err(|_| "state lock poisoned".to_string())?;
-        rt.doc
+        let d = rt
+            .doc
             .clone()
-            .ok_or_else(|| "no schematic loaded".to_string())?
+            .ok_or_else(|| "no schematic loaded".to_string())?;
+        let s = if rt.last_stop_s > 0.0 {
+            rt.last_stop_s
+        } else {
+            infer_default_stop_s(&d)
+        };
+        (d, rt.current_path.clone(), s)
     };
 
     tauri::async_runtime::spawn_blocking(move || {
@@ -1161,6 +1628,9 @@ async fn run_monte_carlo_suite(
             return Err("no toleranced passive components found in schematic".to_string());
         }
         let n_runs = runs.clamp(10, 100);
+        let metric_kind = metric.unwrap_or_else(|| "rms".to_string());
+        let tol_pct = spec_tol_pct.unwrap_or(10.0).clamp(0.5, 50.0);
+        let stop = stop_s.unwrap_or(active_stop).max(1e-7);
         let total_steps = n_runs + parts.len() * 2;
         emit_progress(
             &app,
@@ -1171,34 +1641,42 @@ async fn run_monte_carlo_suite(
             false,
         );
 
+        let (_, _, policy) = project_policy_for_path(current_path.as_deref());
         let analysis = AnalysisConfig::Transient {
-            step_s: suggest_tran_step(1.2e-3, None),
-            stop_s: 1.2e-3,
+            step_s: suggest_tran_step(stop, None),
+            stop_s: stop,
             start_s: 0.0,
             max_step_s: None,
             uic: false,
         };
-        let mut worker = spawn_fresh_worker()?;
-        let base_gen = build_spice_deck(&doc, &analysis, &DeckOptions::default())
-            .map_err(|e| e.to_string())?;
+        let mut worker = spawn_fresh_worker_for(current_path.as_deref())?;
+        let base_opts = DeckOptions {
+            sanitize_policy: policy.clone(),
+            ..DeckOptions::default()
+        };
+        let base_gen = build_spice_deck(&doc, &analysis, &base_opts).map_err(|e| e.to_string())?;
         let (base_db, _, _) = worker
             .run_deck(&base_gen.spice_deck, "mc_base")
             .map_err(|e| e.to_string())?;
         let base_plot = &base_db.plots[0];
-        let target_trace = primary_output_trace_name(base_plot);
+        let target_trace = resolve_target_trace_name(base_plot, target_net.as_deref());
         let base_ys = base_plot
             .find_trace(&target_trace)
             .map_or_else(Vec::new, |t| t.values.magnitude());
-        let base_rms = measure_waveform(&base_plot.x, &base_ys).map_or(1.0, |m| m.rms);
+        let base_metric =
+            extract_waveform_metric(&base_plot.x, &base_ys, &metric_kind).unwrap_or(1.0);
 
-        let mut rng = DeterministicRng::new(42);
+        let mut rng = DeterministicRng::new(seed.unwrap_or(42));
         let mut samples = Vec::with_capacity(n_runs);
         let mut spaghetti_x: Vec<f64> = Vec::new();
         let mut spaghetti_runs: Vec<Vec<f64>> = Vec::new();
         let mut executed = 1_usize;
 
         for trial in 0..n_runs {
-            let mut opts = DeckOptions::default();
+            let mut opts = DeckOptions {
+                sanitize_policy: policy.clone(),
+                ..DeckOptions::default()
+            };
             for p in &parts {
                 let z = rng.next_normal().clamp(-3.0, 3.0);
                 let val = (p.nominal * (1.0 + z * (p.tolerance_frac / 3.0))).max(1e-12);
@@ -1212,8 +1690,8 @@ async fn run_monte_carlo_suite(
             let plot = &db.plots[0];
             if let Some(tr) = plot.find_trace(&target_trace) {
                 let ys = tr.values.magnitude();
-                if let Ok(m) = measure_waveform(&plot.x, &ys) {
-                    samples.push(m.rms);
+                if let Ok(m) = extract_waveform_metric(&plot.x, &ys, &metric_kind) {
+                    samples.push(m);
                 }
                 if spaghetti_runs.len() < 24 && plot.x.len() >= 16 {
                     let (dx, dy) = downsample_uniform(&plot.x, &ys, 120);
@@ -1230,10 +1708,11 @@ async fn run_monte_carlo_suite(
                     trial + 1,
                     total_steps,
                     &format!(
-                        "libngspice trial {} / {} · V({}) RMS",
+                        "libngspice trial {} / {} · V({}) {}",
                         trial + 1,
                         n_runs,
-                        target_trace
+                        target_trace,
+                        metric_kind.to_ascii_uppercase()
                     ),
                     false,
                 );
@@ -1244,7 +1723,10 @@ async fn run_monte_carlo_suite(
         let mut step_idx = n_runs;
         for p in &parts {
             let mut eval_val = |v: f64| -> Result<f64, String> {
-                let mut opts = DeckOptions::default();
+                let mut opts = DeckOptions {
+                    sanitize_policy: policy.clone(),
+                    ..DeckOptions::default()
+                };
                 opts.value_overrides.insert(p.id, format!("{v:e}"));
                 let gen = build_spice_deck(&doc, &analysis, &opts).map_err(|e| e.to_string())?;
                 let (db, _, _) = worker
@@ -1255,9 +1737,7 @@ async fn run_monte_carlo_suite(
                 let ys = pl
                     .find_trace(&target_trace)
                     .map_or_else(Vec::new, |t| t.values.magnitude());
-                measure_waveform(&pl.x, &ys)
-                    .map(|m| m.rms)
-                    .map_err(|e| e.to_string())
+                extract_waveform_metric(&pl.x, &ys, &metric_kind)
             };
             let m_lo = eval_val(p.nominal * (1.0 - p.tolerance_frac))?;
             step_idx += 1;
@@ -1280,8 +1760,10 @@ async fn run_monte_carlo_suite(
         }
         tornado.sort_by(|a, b| b.span.total_cmp(&a.span));
 
+        let frac = tol_pct / 100.0;
+        let band = base_metric.abs().max(1e-3) * frac;
         let yield_summary =
-            compute_yield_cpk(&samples, Some(base_rms * 0.90), Some(base_rms * 1.10));
+            compute_yield_cpk(&samples, Some(base_metric - band), Some(base_metric + band));
         let top_leverage_part = tornado.first().map(|t| t.reference.clone());
         let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
         emit_progress(
@@ -1301,7 +1783,8 @@ async fn run_monte_carlo_suite(
             },
             tornado,
             target_trace: target_trace.clone(),
-            metric_label: format!("V({target_trace}) RMS (V)"),
+            metric_label: format!("V({target_trace}) {}", metric_kind.to_ascii_uppercase()),
+            spec_tol_pct: tol_pct,
             spice_runs_executed: executed,
             elapsed_ms,
             spaghetti_x,
@@ -1312,53 +1795,158 @@ async fn run_monte_carlo_suite(
     .map_err(|e| e.to_string())?
 }
 
-/// REAL SPICE 27-Corner PVT Verification Matrix in `libngspice`!
+/// Perturb real semiconductor `.model` parameters (`Vto`, `Kp`, `Bf`) in a SPICE deck for true
+/// `FF` (Fast-Fast: lower |Vto|, higher Kp/Bf) and `SS` (Slow-Slow: higher |Vto|, lower Kp/Bf) silicon corners!
+fn apply_silicon_process_corner_to_deck(deck: &str, proc_name: &str) -> String {
+    if proc_name == "TT" {
+        return deck.to_string();
+    }
+    let (vto_mult, gain_mult) = if proc_name == "FF" {
+        (0.88_f64, 1.18_f64)
+    } else {
+        (1.12_f64, 0.82_f64)
+    };
+    let mut out = String::with_capacity(deck.len() + 64);
+    for line in deck.lines() {
+        let trimmed = line.trim();
+        if trimmed.to_ascii_lowercase().starts_with(".model ") {
+            let mut toks = Vec::new();
+            for tok in line.split_whitespace() {
+                if let Some((k, v)) = tok.split_once('=') {
+                    let k_clean = k.trim_start_matches('(').to_ascii_lowercase();
+                    let trailing_paren = v.ends_with(')');
+                    let v_clean = v.trim_end_matches(')');
+                    let mult = match k_clean.as_str() {
+                        "vto" => Some(vto_mult),
+                        "kp" | "bf" | "beta" => Some(gain_mult),
+                        _ => None,
+                    };
+                    if let (Some(m), Ok(p)) = (mult, parse_engineering_value(v_clean)) {
+                        let prefix_paren = if k.starts_with('(') { "(" } else { "" };
+                        let suffix_paren = if trailing_paren { ")" } else { "" };
+                        let k_orig = k.trim_start_matches('(');
+                        toks.push(format!(
+                            "{prefix_paren}{k_orig}={:e}{suffix_paren}",
+                            p.value * m
+                        ));
+                        continue;
+                    }
+                }
+                toks.push(tok.to_string());
+            }
+            out.push_str(&toks.join(" "));
+            out.push('\n');
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Scale DC, PULSE, or SIN voltage source amplitude cleanly by `v_scale` for PVT supply corners.
+fn scale_source_value_str(raw: &str, v_scale: f64) -> Option<String> {
+    if let Ok(p) = parse_engineering_value(raw) {
+        return Some(format!("{:e}", p.value * v_scale));
+    }
+    let up = raw.to_ascii_uppercase();
+    if up.starts_with("PULSE(") || up.starts_with("SIN(") {
+        let open = raw.find('(')?;
+        let close = raw.rfind(')')?;
+        let prefix = &raw[..=open];
+        let mut args: Vec<String> = raw[open + 1..close]
+            .split_whitespace()
+            .map(ToString::to_string)
+            .collect();
+        for slot in 0..2.min(args.len()) {
+            if let Ok(p) = parse_engineering_value(&args[slot]) {
+                args[slot] = format!("{:e}", p.value * v_scale);
+            }
+        }
+        return Some(format!("{prefix}{})", args.join(" ")));
+    }
+    None
+}
+
+/// REAL SPICE 27-Corner PVT Verification Matrix in `libngspice` (Silicon `.model` FF/TT/SS ×
+/// Supply Voltage × `.temp`)!
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn run_pvt_suite(
     app: AppHandle,
+    target_net: Option<String>,
+    metric: Option<String>,
+    stop_s: Option<f64>,
+    spec_tol_pct: Option<f64>,
+    supply_tol_pct: Option<f64>,
+    temps_c: Option<Vec<f64>>,
     state: State<'_, AppRuntimeState>,
 ) -> Result<PvtSuiteBundle, String> {
-    let doc = {
+    let (doc, current_path, active_stop) = {
         let rt = state
             .0
             .lock()
             .map_err(|_| "state lock poisoned".to_string())?;
-        rt.doc
+        let d = rt
+            .doc
             .clone()
-            .ok_or_else(|| "no schematic loaded".to_string())?
+            .ok_or_else(|| "no schematic loaded".to_string())?;
+        let s = if rt.last_stop_s > 0.0 {
+            rt.last_stop_s
+        } else {
+            infer_default_stop_s(&d)
+        };
+        (d, rt.current_path.clone(), s)
     };
 
     tauri::async_runtime::spawn_blocking(move || {
         let t0 = Instant::now();
-        let processes = [("FF", 0.95_f64), ("TT", 1.00_f64), ("SS", 1.05_f64)];
-        let supplies = [0.90_f64, 1.00_f64, 1.10_f64];
-        let temps = [-40.0_f64, 25.0_f64, 85.0_f64];
-        let total = 27_usize;
-        let mut worker = spawn_fresh_worker()?;
+        let metric_kind = metric.unwrap_or_else(|| "rms".to_string());
+        let tol_pct = spec_tol_pct.unwrap_or(15.0).clamp(1.0, 60.0);
+        let sup_pct = supply_tol_pct.unwrap_or(10.0).clamp(1.0, 25.0);
+        let stop = stop_s.unwrap_or(active_stop).max(1e-7);
+        let processes = [("FF", 0.97_f64), ("TT", 1.00_f64), ("SS", 1.03_f64)];
+        let supplies = [1.0 - sup_pct / 100.0, 1.0, 1.0 + sup_pct / 100.0];
+        let temps = temps_c
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| vec![-40.0, 25.0, 85.0]);
+        let total = processes.len() * supplies.len() * temps.len();
+
+        let (_, _, policy) = project_policy_for_path(current_path.as_deref());
+        let mut worker = spawn_fresh_worker_for(current_path.as_deref())?;
         let analysis = AnalysisConfig::Transient {
-            step_s: suggest_tran_step(1.0e-3, None),
-            stop_s: 1.0e-3,
+            step_s: suggest_tran_step(stop, None),
+            stop_s: stop,
             start_s: 0.0,
             max_step_s: None,
             uic: false,
         };
 
         let parts = harvest_toleranced_parts(&doc.components);
-        let supply_sources: Vec<(ComponentId, f64)> = doc
+        let supply_sources: Vec<(ComponentId, String)> = doc
             .components
             .iter()
             .filter(|c| ComponentClass::classify(c) == ComponentClass::Source)
-            .filter_map(|c| parse_engineering_value(&c.value).ok().map(|p| (c.id, p.value)))
+            .map(|c| (c.id, c.value.clone()))
             .collect();
 
-        let base_gen = build_spice_deck(&doc, &analysis, &DeckOptions::default()).map_err(|e| e.to_string())?;
-        let (base_db, _, _) = worker.run_deck(&base_gen.spice_deck, "pvt_nom").map_err(|e| e.to_string())?;
+        let base_opts = DeckOptions {
+            sanitize_policy: policy.clone(),
+            ..DeckOptions::default()
+        };
+        let base_gen = build_spice_deck(&doc, &analysis, &base_opts).map_err(|e| e.to_string())?;
+        let (base_db, _, _) = worker
+            .run_deck(&base_gen.spice_deck, "pvt_nom")
+            .map_err(|e| e.to_string())?;
         let base_plot = &base_db.plots[0];
-        let target_trace = primary_output_trace_name(base_plot);
-        let base_ys = base_plot.find_trace(&target_trace).map_or_else(Vec::new, |t| t.values.magnitude());
-        let nom_val = measure_waveform(&base_plot.x, &base_ys).map_or(1.0, |m| m.rms);
-        let lo_spec = nom_val * 0.85;
-        let hi_spec = nom_val * 1.15;
+        let target_trace = resolve_target_trace_name(base_plot, target_net.as_deref());
+        let base_ys = base_plot
+            .find_trace(&target_trace)
+            .map_or_else(Vec::new, |t| t.values.magnitude());
+        let nom_val = extract_waveform_metric(&base_plot.x, &base_ys, &metric_kind).unwrap_or(1.0);
+        let band = nom_val.abs().max(1e-3) * (tol_pct / 100.0);
+        let lo_spec = nom_val - band;
+        let hi_spec = nom_val + band;
 
         let mut corners = Vec::with_capacity(total);
         let mut idx = 0_usize;
@@ -1368,29 +1956,36 @@ async fn run_pvt_suite(
                     idx += 1;
                     let mut opts = DeckOptions {
                         temp_c: Some(temp_c),
+                        sanitize_policy: policy.clone(),
                         ..DeckOptions::default()
                     };
                     for p in &parts {
-                        opts.value_overrides.insert(p.id, format!("{:e}", p.nominal * p_scale));
+                        opts.value_overrides
+                            .insert(p.id, format!("{:e}", p.nominal * p_scale));
                     }
-                    for &(sid, v_nom) in &supply_sources {
-                        opts.value_overrides.insert(sid, format!("{:e}", v_nom * v_scale));
+                    for (sid, raw_v) in &supply_sources {
+                        if let Some(scaled) = scale_source_value_str(raw_v, v_scale) {
+                            opts.value_overrides.insert(*sid, scaled);
+                        }
                     }
                     let gen = build_spice_deck(&doc, &analysis, &opts).map_err(|e| e.to_string())?;
+                    let corner_deck =
+                        apply_silicon_process_corner_to_deck(&gen.spice_deck, proc_name);
                     let (db, _, _) = worker
-                        .run_deck(&gen.spice_deck, &format!("pvt_{proc_name}_{temp_c}"))
+                        .run_deck(&corner_deck, &format!("pvt_{proc_name}_{temp_c}"))
                         .map_err(|e| format!("PVT corner {idx} failed: {e}"))?;
                     let pl = &db.plots[0];
                     let ys = pl
                         .find_trace(&target_trace)
                         .map_or_else(Vec::new, |t| t.values.magnitude());
-                    let metric = measure_waveform(&pl.x, &ys).map_or(0.0, |m| m.rms);
-                    let pass = metric >= lo_spec && metric <= hi_spec;
+                    let metric_val =
+                        extract_waveform_metric(&pl.x, &ys, &metric_kind).unwrap_or(0.0);
+                    let pass = metric_val >= lo_spec && metric_val <= hi_spec;
                     corners.push(PvtCornerResult {
                         process: proc_name.to_string(),
                         supply_v: v_scale * 100.0,
                         temp_c,
-                        metric,
+                        metric: metric_val,
                         pass,
                         is_worst: false,
                     });
@@ -1399,7 +1994,10 @@ async fn run_pvt_suite(
                         "PVT Corner SPICE",
                         idx,
                         total,
-                        &format!("libngspice corner {idx}/{total}: {proc_name} · {:.0}% Vdd · {temp_c:.0}°C", v_scale * 100.0),
+                        &format!(
+                            "libngspice corner {idx}/{total}: {proc_name} · {:.0}% Vdd · {temp_c:.0}°C",
+                            v_scale * 100.0
+                        ),
                         false,
                     );
                 }
@@ -1413,9 +2011,18 @@ async fn run_pvt_suite(
             corners[worst_i].is_worst = true;
         }
         let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        emit_progress(&app, "PVT Corner SPICE", total, total, &format!("27 real libngspice corners finished in {elapsed_ms:.0} ms"), true);
+        emit_progress(
+            &app,
+            "PVT Corner SPICE",
+            total,
+            total,
+            &format!("{total} real libngspice corners finished in {elapsed_ms:.0} ms"),
+            true,
+        );
         Ok(PvtSuiteBundle {
-            target_trace,
+            target_trace: target_trace.clone(),
+            metric_label: format!("V({target_trace}) {}", metric_kind.to_ascii_uppercase()),
+            spec_tol_pct: tol_pct,
             corners,
             spice_runs_executed: total + 1,
             elapsed_ms,
@@ -1425,12 +2032,36 @@ async fn run_pvt_suite(
     .map_err(|e| e.to_string())?
 }
 
-/// REAL SPICE Multi-Device Curve Tracer (MOSFET, BJT, Diode, Zener, LED) in `libngspice`!
+/// REAL SPICE Multi-Device Curve Tracer (NMOS/PMOS, NPN/PNP, JFET, Diode, Zener, LED, & schematic `.model` cards)!
 #[tauri::command]
 async fn run_curve_tracer_spice(
     app: AppHandle,
     model_name: String,
+    v_max: Option<f64>,
+    state: State<'_, AppRuntimeState>,
 ) -> Result<MultiDeviceCurveResult, String> {
+    let custom_card = {
+        let rt = state
+            .0
+            .lock()
+            .map_err(|_| "state lock poisoned".to_string())?;
+        rt.doc.as_ref().and_then(|d| {
+            d.spice_directives.iter().find_map(|dir| {
+                dir.lines().find_map(|l| {
+                    let toks: Vec<&str> = l.split_whitespace().collect();
+                    if toks.len() >= 3
+                        && toks[0].eq_ignore_ascii_case(".model")
+                        && toks[1].eq_ignore_ascii_case(&model_name)
+                    {
+                        Some(dir.clone())
+                    } else {
+                        None
+                    }
+                })
+            })
+        })
+    };
+
     tauri::async_runtime::spawn_blocking(move || {
         emit_progress(
             &app,
@@ -1440,8 +2071,13 @@ async fn run_curve_tracer_spice(
             &format!("Sweeping {model_name} .dc in libngspice…"),
             false,
         );
-        let mut worker = spawn_fresh_worker()?;
-        let res = run_multi_device_curve_tracer_spice(&mut worker, &model_name)?;
+        let mut worker = spawn_fresh_worker_for(None)?;
+        let res = run_device_curve_tracer_with_card(
+            &mut worker,
+            &model_name,
+            custom_card.as_deref(),
+            v_max,
+        )?;
         emit_progress(
             &app,
             "Curve Tracer SPICE",
@@ -1459,7 +2095,7 @@ async fn run_curve_tracer_spice(
     .map_err(|e| e.to_string())?
 }
 
-/// REAL SPICE Coupled Foster RC Electro-Thermal `Tj(t)` Solver in `libngspice`!
+/// REAL SPICE Coupled Foster RC Electro-Thermal `Tj(t)` Solver with footprint-aware package selection!
 #[tauri::command]
 async fn run_electro_thermal_cmd(
     app: AppHandle,
@@ -1468,7 +2104,7 @@ async fn run_electro_thermal_cmd(
     t_ambient_c: f64,
     state: State<'_, AppRuntimeState>,
 ) -> Result<ElectroThermalSpicePayload, String> {
-    let (time_s, power_w) = {
+    let (time_s, power_w, resolved_pkg_label) = {
         let rt = state
             .0
             .lock()
@@ -1485,11 +2121,23 @@ async fn run_electro_thermal_cmd(
             .components
             .iter()
             .find(|c| c.reference.eq_ignore_ascii_case(&reference))
-            .or_else(|| doc.components.iter().find(|c| !c.is_power_symbol()))
+            .or_else(|| {
+                doc.components
+                    .iter()
+                    .find(|c| !c.is_power_symbol() && !c.is_pwr_flag())
+            })
             .ok_or_else(|| format!("component `{reference}` not found"))?;
+        let pkg_label = if package.eq_ignore_ascii_case("auto") || package.trim().is_empty() {
+            comp.prop("Footprint")
+                .filter(|f| !f.trim().is_empty())
+                .unwrap_or("SOT-23")
+                .to_string()
+        } else {
+            package.clone()
+        };
         let (v, i) = extract_real_component_vi(doc, comp, plot, &rt.ammeter_branches);
         let p: Vec<f64> = v.iter().zip(&i).map(|(vv, ii)| (vv * ii).abs()).collect();
-        (plot.x.clone(), p)
+        (plot.x.clone(), p, pkg_label)
     };
 
     tauri::async_runtime::spawn_blocking(move || {
@@ -1498,14 +2146,13 @@ async fn run_electro_thermal_cmd(
             "Electro-Thermal SPICE",
             0,
             2,
-            &format!("Solving Foster RC Tj(t) for {reference} ({package}) in libngspice…"),
+            &format!(
+                "Solving Foster RC Tj(t) for {reference} ({resolved_pkg_label}) in libngspice…"
+            ),
             false,
         );
-        let pkg = match package.to_ascii_uppercase().as_str() {
-            "TO-220" => ThermalPackageModel::to220(),
-            _ => ThermalPackageModel::sot23(),
-        };
-        let mut worker = spawn_fresh_worker()?;
+        let pkg = ThermalPackageModel::from_footprint(&resolved_pkg_label);
+        let mut worker = spawn_fresh_worker_for(None)?;
         let (trajectory, t_out, elapsed_ms) =
             run_electro_thermal_spice(&mut worker, &time_s, &power_w, t_ambient_c, pkg)?;
         emit_progress(
@@ -1521,7 +2168,7 @@ async fn run_electro_thermal_cmd(
         );
         Ok(ElectroThermalSpicePayload {
             reference,
-            package,
+            package: resolved_pkg_label,
             t_ambient_c,
             time_s: t_out,
             trajectory,
@@ -1532,13 +2179,69 @@ async fn run_electro_thermal_cmd(
     .map_err(|e| e.to_string())?
 }
 
-/// REAL SPICE Nonlinear Magnetic Core `B–H` Hysteresis `.tran` Loop in `libngspice`!
+/// REAL SPICE Nonlinear Magnetic Core `B–H` Hysteresis `.tran` Loop — configurable core geometry
+/// AND optionally driven by an actual inductor `L*` current waveform from the open schematic!
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn compute_bh_loop(
     app: AppHandle,
-    h_peak: f64,
+    h_peak: Option<f64>,
     air_gap_mm: f64,
+    freq_hz: Option<f64>,
+    bs_tesla: Option<f64>,
+    br_tesla: Option<f64>,
+    hc_a_per_m: Option<f64>,
+    inductor_ref: Option<String>,
+    state: State<'_, AppRuntimeState>,
 ) -> Result<BhSpicePayload, String> {
+    // If an inductor in the open schematic is selected, derive real `H_peak = N * I_peak / le`
+    // and excitation frequency directly from its real `libngspice` Kirchhoff branch current!
+    let (derived_h, derived_freq, derived_ref) = {
+        let rt = state
+            .0
+            .lock()
+            .map_err(|_| "state lock poisoned".to_string())?;
+        if let (Some(l_ref), Some(doc), Some(plot)) = (
+            inductor_ref
+                .as_deref()
+                .filter(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("manual")),
+            rt.doc.as_ref(),
+            rt.last_plot.as_ref(),
+        ) {
+            if let Some(comp) = doc
+                .components
+                .iter()
+                .find(|c| c.reference.eq_ignore_ascii_case(l_ref))
+            {
+                let (_, i_vec) = extract_real_component_vi(doc, comp, plot, &rt.ammeter_branches);
+                let i_peak = i_vec
+                    .iter()
+                    .copied()
+                    .fold(0.0_f64, |acc, v| acc.max(v.abs()));
+                let f_est = measure_waveform(&plot.x, &i_vec)
+                    .ok()
+                    .and_then(|m| m.freq_hz);
+                // N=24 turns, le=40 mm -> H = N * I / le
+                let h_calc = (24.0 * i_peak / 0.04).max(20.0);
+                (Some(h_calc), f_est, Some(comp.reference.clone()))
+            } else {
+                (None, None, None)
+            }
+        } else {
+            (None, None, None)
+        }
+    };
+
+    let cfg = BhCoreConfig {
+        h_peak_a_per_m: derived_h.or(h_peak).unwrap_or(260.0),
+        air_gap_mm,
+        freq_hz: freq_hz.or(derived_freq).unwrap_or(100e3),
+        bs_tesla: bs_tesla.unwrap_or(0.42),
+        br_tesla: br_tesla.unwrap_or(0.16),
+        hc_a_per_m: hc_a_per_m.unwrap_or(22.0),
+        ..BhCoreConfig::default()
+    };
+
     tauri::async_runtime::spawn_blocking(move || {
         emit_progress(
             &app,
@@ -1548,8 +2251,8 @@ async fn compute_bh_loop(
             "Solving nonlinear hysteretic core .tran in libngspice…",
             false,
         );
-        let mut worker = spawn_fresh_worker()?;
-        let (loop_data, elapsed_ms) = run_bh_core_spice(&mut worker, h_peak, air_gap_mm, 100e3)?;
+        let mut worker = spawn_fresh_worker_for(None)?;
+        let (loop_data, elapsed_ms) = run_bh_core_spice_with_config(&mut worker, cfg)?;
         emit_progress(
             &app,
             "Magnetic B-H SPICE",
@@ -1563,6 +2266,9 @@ async fn compute_bh_loop(
         );
         Ok(BhSpicePayload {
             loop_data,
+            derived_from_inductor: derived_ref,
+            h_peak_used: cfg.h_peak_a_per_m,
+            freq_hz_used: cfg.freq_hz,
             elapsed_ms,
         })
     })
@@ -1570,23 +2276,30 @@ async fn compute_bh_loop(
     .map_err(|e| e.to_string())?
 }
 
-/// REAL SPICE PDN Output Impedance `|Z(f)|` (`100 Hz – 100 MHz` 1 A AC injection) in `libngspice`!
+/// REAL SPICE PDN Output Impedance `|Z(f)|` with configurable frequency bounds in `libngspice`!
 #[tauri::command]
 async fn run_pdn_cmd(
     app: AppHandle,
     rail_net: String,
     z_target_ohm: f64,
+    f_start_hz: Option<f64>,
+    f_stop_hz: Option<f64>,
     state: State<'_, AppRuntimeState>,
 ) -> Result<PdnSpiceResult, String> {
-    let doc = {
+    let (doc, current_path) = {
         let rt = state
             .0
             .lock()
             .map_err(|_| "state lock poisoned".to_string())?;
-        rt.doc
-            .clone()
-            .ok_or_else(|| "no schematic loaded".to_string())?
+        (
+            rt.doc
+                .clone()
+                .ok_or_else(|| "no schematic loaded".to_string())?,
+            rt.current_path.clone(),
+        )
     };
+    let f0 = f_start_hz.unwrap_or(100.0);
+    let f1 = f_stop_hz.unwrap_or(100e6);
 
     tauri::async_runtime::spawn_blocking(move || {
         emit_progress(
@@ -1594,11 +2307,12 @@ async fn run_pdn_cmd(
             "PDN Z(f) SPICE",
             0,
             2,
-            &format!("Injecting 1 A AC into `{rail_net}` (100 Hz – 100 MHz)…"),
+            &format!("Injecting 1 A AC into `{rail_net}` ({f0:.1} Hz – {f1:.1} Hz)…"),
             false,
         );
-        let mut worker = spawn_fresh_worker()?;
-        let res = run_pdn_impedance_spice(&mut worker, &doc, &rail_net, z_target_ohm)?;
+        let mut worker = spawn_fresh_worker_for(current_path.as_deref())?;
+        let res =
+            run_pdn_impedance_spice_range(&mut worker, &doc, &rail_net, z_target_ohm, f0, f1)?;
         emit_progress(
             &app,
             "PDN Z(f) SPICE",
@@ -1620,20 +2334,31 @@ async fn run_pdn_cmd(
 #[tauri::command]
 async fn run_fmea_spice(
     app: AppHandle,
+    target_net: Option<String>,
+    metric: Option<String>,
+    stop_s: Option<f64>,
     state: State<'_, AppRuntimeState>,
 ) -> Result<FmeaBundle, String> {
-    let doc = {
+    let (doc, current_path, active_stop) = {
         let rt = state
             .0
             .lock()
             .map_err(|_| "state lock poisoned".to_string())?;
-        rt.doc
+        let d = rt
+            .doc
             .clone()
-            .ok_or_else(|| "no schematic loaded".to_string())?
+            .ok_or_else(|| "no schematic loaded".to_string())?;
+        let s = if rt.last_stop_s > 0.0 {
+            rt.last_stop_s
+        } else {
+            infer_default_stop_s(&d)
+        };
+        (d, rt.current_path.clone(), s)
     };
 
     tauri::async_runtime::spawn_blocking(move || {
         let t0 = Instant::now();
+        let stop = stop_s.unwrap_or(active_stop).max(1e-7);
         let targets: Vec<_> = doc
             .components
             .iter()
@@ -1646,25 +2371,47 @@ async fn run_fmea_spice(
             .cloned()
             .collect();
         let total = targets.len() * 2;
+        let (_, _, policy) = project_policy_for_path(current_path.as_deref());
         let analysis = AnalysisConfig::Transient {
-            step_s: suggest_tran_step(1.2e-3, None),
-            stop_s: 1.2e-3,
+            step_s: suggest_tran_step(stop, None),
+            stop_s: stop,
             start_s: 0.0,
             max_step_s: None,
             uic: false,
         };
-        let mut worker = spawn_fresh_worker()?;
-        let base_gen = build_spice_deck(&doc, &analysis, &DeckOptions::default())
-            .map_err(|e| e.to_string())?;
+        let mut worker = spawn_fresh_worker_for(current_path.as_deref())?;
+        let base_opts = DeckOptions {
+            sanitize_policy: policy.clone(),
+            ..DeckOptions::default()
+        };
+        let base_gen = build_spice_deck(&doc, &analysis, &base_opts).map_err(|e| e.to_string())?;
         let (base_db, _, _) = worker
             .run_deck(&base_gen.spice_deck, "fmea_nom")
             .map_err(|e| e.to_string())?;
         let base_plot = &base_db.plots[0];
-        let target_trace = primary_output_trace_name(base_plot);
+        let target_trace = resolve_target_trace_name(base_plot, target_net.as_deref());
         let nom_ys = base_plot
             .find_trace(&target_trace)
             .map_or_else(Vec::new, |t| t.values.magnitude());
-        let nom_vpp = measure_waveform(&base_plot.x, &nom_ys).map_or(1.0, |m| m.vpp.max(1e-6));
+        let nom_meas = measure_waveform(&base_plot.x, &nom_ys).ok();
+        // Auto-select `rms` on DC circuits where `vpp ≈ 0` so FMEA never divides by zero!
+        let metric_kind = match metric
+            .as_deref()
+            .filter(|s| !s.eq_ignore_ascii_case("auto"))
+        {
+            Some(m) => m.to_string(),
+            None => {
+                if nom_meas.is_some_and(|m| m.vpp > 1e-3) {
+                    "vpp".to_string()
+                } else {
+                    "rms".to_string()
+                }
+            }
+        };
+        let nom_val = extract_waveform_metric(&base_plot.x, &nom_ys, &metric_kind)
+            .unwrap_or(1.0)
+            .abs()
+            .max(1e-6);
 
         let mut rows = Vec::with_capacity(total);
         let mut step = 0_usize;
@@ -1679,7 +2426,10 @@ async fn run_fmea_spice(
                     &format!("libngspice fault: {} = {label}…", comp.reference),
                     false,
                 );
-                let mut opts = DeckOptions::default();
+                let mut opts = DeckOptions {
+                    sanitize_policy: policy.clone(),
+                    ..DeckOptions::default()
+                };
                 opts.virtual_bench.push(VirtualBenchElement::Fault {
                     component: comp.id,
                     mode,
@@ -1696,13 +2446,15 @@ async fn run_fmea_spice(
                                 pl.find_trace(&target_trace)
                                     .map(|t| (pl, t.values.magnitude()))
                             })
-                            .and_then(|(pl, ys)| measure_waveform(&pl.x, &ys).ok())
-                            .map_or(0.0, |m| m.vpp);
+                            .and_then(|(pl, ys)| {
+                                extract_waveform_metric(&pl.x, &ys, &metric_kind).ok()
+                            })
+                            .unwrap_or(0.0);
                         (v, true)
                     }
                     Err(_) => (0.0, false),
                 };
-                let delta_pct = ((faulted - nom_vpp).abs() / nom_vpp) * 100.0;
+                let delta_pct = ((faulted - nom_val).abs() / nom_val) * 100.0;
                 let severity = if !converged || delta_pct >= 50.0 {
                     "CRITICAL"
                 } else if delta_pct >= 15.0 {
@@ -1714,7 +2466,7 @@ async fn run_fmea_spice(
                     component_id: comp.id.0,
                     reference: comp.reference.clone(),
                     fault: label.to_string(),
-                    nominal_metric: nom_vpp,
+                    nominal_metric: nom_val,
                     faulted_metric: faulted,
                     delta_pct,
                     severity: severity.to_string(),
@@ -1733,7 +2485,8 @@ async fn run_fmea_spice(
             true,
         );
         Ok(FmeaBundle {
-            target_trace,
+            target_trace: target_trace.clone(),
+            metric_label: format!("V({target_trace}) {}", metric_kind.to_ascii_uppercase()),
             rows,
             spice_runs_executed: total + 1,
             elapsed_ms,
@@ -1745,52 +2498,75 @@ async fn run_fmea_spice(
 
 /// REAL SPICE E24 Goal-Seek Optimizer in `libngspice`!
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn run_goal_seek_spice(
     app: AppHandle,
     reference: String,
+    target_net: Option<String>,
+    metric: Option<String>,
     target_v: f64,
+    stop_s: Option<f64>,
+    min_mult: Option<f64>,
+    max_mult: Option<f64>,
     state: State<'_, AppRuntimeState>,
 ) -> Result<GoalSeekPayload, String> {
-    let doc = {
+    let (doc, current_path, active_stop) = {
         let rt = state
             .0
             .lock()
             .map_err(|_| "state lock poisoned".to_string())?;
-        rt.doc
+        let d = rt
+            .doc
             .clone()
-            .ok_or_else(|| "no schematic loaded".to_string())?
+            .ok_or_else(|| "no schematic loaded".to_string())?;
+        let s = if rt.last_stop_s > 0.0 {
+            rt.last_stop_s
+        } else {
+            infer_default_stop_s(&d)
+        };
+        (d, rt.current_path.clone(), s)
     };
 
     tauri::async_runtime::spawn_blocking(move || {
         let t0 = Instant::now();
+        let metric_kind = metric.unwrap_or_else(|| "rms".to_string());
+        let stop = stop_s.unwrap_or(active_stop).max(1e-7);
         let comp = doc
             .components
             .iter()
             .find(|c| c.reference.eq_ignore_ascii_case(&reference))
             .cloned()
             .ok_or_else(|| format!("component `{reference}` not found"))?;
-        let nom = parse_engineering_value(&comp.value)
+        let is_res = ComponentClass::classify(&comp) == ComponentClass::Resistor;
+        let nom = parse_kicad_component_value(&comp.value, is_res)
             .map_err(|e| format!("cannot optimize non-numeric `{}`: {e}", comp.value))?
             .value;
 
+        let (_, _, policy) = project_policy_for_path(current_path.as_deref());
         let analysis = AnalysisConfig::Transient {
-            step_s: suggest_tran_step(1.2e-3, None),
-            stop_s: 1.2e-3,
+            step_s: suggest_tran_step(stop, None),
+            stop_s: stop,
             start_s: 0.0,
             max_step_s: None,
             uic: false,
         };
-        let mut worker = spawn_fresh_worker()?;
-        let base_gen = build_spice_deck(&doc, &analysis, &DeckOptions::default())
-            .map_err(|e| e.to_string())?;
+        let mut worker = spawn_fresh_worker_for(current_path.as_deref())?;
+        let base_opts = DeckOptions {
+            sanitize_policy: policy.clone(),
+            ..DeckOptions::default()
+        };
+        let base_gen = build_spice_deck(&doc, &analysis, &base_opts).map_err(|e| e.to_string())?;
         let (base_db, _, _) = worker
             .run_deck(&base_gen.spice_deck, "opt_base")
             .map_err(|e| e.to_string())?;
-        let target_trace = primary_output_trace_name(&base_db.plots[0]);
+        let target_trace = resolve_target_trace_name(&base_db.plots[0], target_net.as_deref());
         let mut runs_exec = 1_usize;
 
         let mut eval_spice = |w: &mut WarmWorkerClient, val: f64| -> Result<f64, String> {
-            let mut opts = DeckOptions::default();
+            let mut opts = DeckOptions {
+                sanitize_policy: policy.clone(),
+                ..DeckOptions::default()
+            };
             opts.value_overrides.insert(comp.id, format!("{val:e}"));
             let gen = build_spice_deck(&doc, &analysis, &opts).map_err(|e| e.to_string())?;
             let (db, _, _) = w
@@ -1801,13 +2577,11 @@ async fn run_goal_seek_spice(
             let ys = pl
                 .find_trace(&target_trace)
                 .map_or_else(Vec::new, |t| t.values.magnitude());
-            measure_waveform(&pl.x, &ys)
-                .map(|m| m.rms)
-                .map_err(|e| e.to_string())
+            extract_waveform_metric(&pl.x, &ys, &metric_kind)
         };
 
-        let lo = nom * 0.1;
-        let hi = nom * 10.0;
+        let lo = nom * min_mult.unwrap_or(0.1).clamp(0.001, 0.99);
+        let hi = nom * max_mult.unwrap_or(10.0).clamp(1.01, 1000.0);
         let mut cur = nom;
         let mut cur_v = eval_spice(&mut worker, cur)?;
         let mut cur_err = (cur_v - target_v).abs();
@@ -1825,7 +2599,7 @@ async fn run_goal_seek_spice(
                     "Iter {}/{max_iters}: {} = {} → {cur_v:.3} V",
                     iter + 1,
                     comp.reference,
-                    format_engineering(cur, Unit::Dimensionless)
+                    format_spice_safe_eng(cur)
                 ),
                 false,
             );
@@ -1865,12 +2639,13 @@ async fn run_goal_seek_spice(
 
         Ok(GoalSeekPayload {
             reference: comp.reference,
-            target_trace,
+            target_trace: target_trace.clone(),
+            metric_label: format!("V({target_trace}) {}", metric_kind.to_ascii_uppercase()),
             target_v,
             best_value: cur,
-            best_formatted: format_engineering(cur, Unit::Dimensionless),
+            best_formatted: format_spice_safe_eng(cur),
             snapped_e24: snapped,
-            snapped_formatted: format_engineering(snapped, Unit::Dimensionless),
+            snapped_formatted: format_spice_safe_eng(snapped),
             achieved_v: snapped_v,
             error_v: (snapped_v - target_v).abs(),
             spice_runs_executed: runs_exec,
@@ -1880,6 +2655,65 @@ async fn run_goal_seek_spice(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Read project-scoped Lab Notebook (`<project_dir>/probio-notes.md` on disk for local projects).
+#[tauri::command]
+fn read_lab_notebook(state: State<'_, AppRuntimeState>) -> Result<NotebookPayload, String> {
+    let rt = state
+        .0
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?;
+    let default_net = rt
+        .default_probes
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "net".to_string());
+    let default_md = format!(
+        "# Lab Notebook — {}\n\n- Design goal: verify operating margins, dynamics, and SOA stress.\n- Live libngspice metrics: V({default_net}) max={{{{{default_net}.max}}}}, rms={{{{{default_net}.rms}}}}, vpp={{{{{default_net}.vpp}}}}\n",
+        rt.project_title
+    );
+    if let Some(ref sch_path) = rt.current_path {
+        let notes_path = sch_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("probio-notes.md");
+        let content = fs::read_to_string(&notes_path).unwrap_or(default_md);
+        return Ok(NotebookPayload {
+            content,
+            backing_path: Some(notes_path.display().to_string()),
+        });
+    }
+    let key = rt.project_title.clone();
+    let content = rt.demo_notes.get(&key).cloned().unwrap_or(default_md);
+    Ok(NotebookPayload {
+        content,
+        backing_path: None,
+    })
+}
+
+/// Persist project-scoped Lab Notebook to `<project_dir>/probio-notes.md` (or per-demo memory).
+#[tauri::command]
+fn write_lab_notebook(
+    content: String,
+    state: State<'_, AppRuntimeState>,
+) -> Result<String, String> {
+    let mut rt = state
+        .0
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?;
+    if let Some(ref sch_path) = rt.current_path {
+        let notes_path = sch_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("probio-notes.md");
+        fs::write(&notes_path, &content)
+            .map_err(|e| format!("failed to save `{}`: {e}", notes_path.display()))?;
+        return Ok(format!("Saved {}", notes_path.display()));
+    }
+    let key = rt.project_title.clone();
+    rt.demo_notes.insert(key, content);
+    Ok("Saved in session".to_string())
 }
 
 #[tauri::command]
@@ -1993,6 +2827,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             get_environment,
             list_demos,
+            get_current_project,
             pick_kicad_file,
             load_demo,
             load_project,
@@ -2003,6 +2838,7 @@ fn main() {
             sample_cursor_readout,
             step_e24_value,
             search_models,
+            list_curve_tracer_devices,
             run_bode_spice,
             run_fft_spice,
             run_monte_carlo_suite,
@@ -2013,6 +2849,8 @@ fn main() {
             run_fmea_spice,
             run_goal_seek_spice,
             compute_bh_loop,
+            read_lab_notebook,
+            write_lab_notebook,
             preview_kicad_diff,
             apply_kicad_diff,
             open_popout_window,

@@ -1,7 +1,7 @@
 //! 16-class KiCad component parameter enforcement schema, curated verified SPICE model library
 //! with spec-based fuzzy search, and multi-`.subckt`/`.model` vendor `.lib` importer.
 
-use probio_core::value::{is_placeholder, parse_engineering_value};
+use probio_core::value::{is_placeholder, parse_engineering_value, parse_kicad_component_value};
 use probio_core::ComponentId;
 use serde::{Deserialize, Serialize};
 
@@ -38,29 +38,154 @@ pub enum ComponentClass {
 }
 
 impl ComponentClass {
-    /// Classify a KiCad schematic symbol from its reference designator, `lib_id`, and `exclude_from_sim`.
+    /// Classify a KiCad schematic symbol cleanly using KiCad's canonical `Sim.Device` /
+    /// `Spice_Primitive` first, then `lib_id` semantics, and finally RefDes prefixes without
+    /// misclassifying `IC*`, `VR*`, `CN*`, `LED*`, `TH*`, `J*` JFETs, or `PWR_FLAG`.
     #[must_use]
     pub fn classify(comp: &SchematicComponent) -> Self {
-        if comp.exclude_from_sim || comp.is_power_symbol() {
+        if comp.exclude_from_sim || comp.is_power_symbol() || comp.is_pwr_flag() {
             return Self::DnpMechanical;
         }
         let lib = comp.lib_id.to_ascii_uppercase();
         let rf = comp.reference.to_ascii_uppercase();
         let val = comp.value.to_ascii_uppercase();
+        if val == "DNP" || val == "NM" || val == "DO NOT POPULATE" {
+            return Self::DnpMechanical;
+        }
+
+        // 1. Honor explicit KiCad 8/9 `Sim.Device` or legacy `Spice_Primitive` FIRST!
+        if let Some(sim_dev) = comp
+            .prop("Sim.Device")
+            .or_else(|| comp.prop("Spice_Primitive"))
+            .map(|s| s.trim().to_ascii_uppercase())
+            .filter(|s| !s.is_empty())
+        {
+            return match sim_dev.as_str() {
+                "R" | "RES" => Self::Resistor,
+                "C" | "CAP" => Self::Capacitor,
+                "L" | "IND" => Self::Inductor,
+                "D" | "DIODE" => {
+                    if lib.contains("LED") || val.contains("LED") {
+                        Self::Led
+                    } else if lib.contains("ZENER")
+                        || val.starts_with("BZX")
+                        || val.starts_with("1N47")
+                    {
+                        Self::Zener
+                    } else {
+                        Self::Diode
+                    }
+                }
+                "NPN" | "PNP" | "BJT" | "Q" => Self::Bjt,
+                "NMOS" | "PMOS" | "MOS" | "M" => Self::Mosfet,
+                "NJF" | "PJF" | "JFET" | "J" => Self::Jfet,
+                "V" | "VSOURCE" | "VDC" | "VPULSE" | "VSIN" | "I" | "ISOURCE" | "IDC" => {
+                    Self::Source
+                }
+                "S" | "SW" | "SWITCH" => Self::Switch,
+                "K" | "XFMR" | "TRANSFORMER" => Self::Transformer,
+                "SUBCKT" | "X" => {
+                    if lib.contains("AMPLIFIER")
+                        || val.contains("LM358")
+                        || val.contains("TL07")
+                        || val.contains("OPA")
+                    {
+                        Self::OpAmp
+                    } else if lib.contains("COMPARATOR")
+                        || val.contains("LM393")
+                        || val.contains("LM311")
+                    {
+                        Self::Comparator
+                    } else if lib.contains("REGULATOR")
+                        || val.contains("LM78")
+                        || val.contains("AMS1117")
+                        || val.contains("LDO")
+                    {
+                        Self::Regulator
+                    } else {
+                        Self::Subcircuit
+                    }
+                }
+                _ => Self::Subcircuit,
+            };
+        }
+
+        // 2. Mechanical / Connector / DNP detection (do NOT swallow JFETs `J1`!)
+        let is_jfet_hint = lib.contains("JFET")
+            || lib.contains("NJF")
+            || lib.contains("PJF")
+            || find_curated_model(&comp.value).is_some_and(|m| m.class == Self::Jfet);
+        if is_jfet_hint {
+            return Self::Jfet;
+        }
         if rf.starts_with("TP")
-            || rf.starts_with('H')
-            || rf.starts_with('J')
             || rf.starts_with("FID")
+            || rf.starts_with("MH")
+            || rf.starts_with("CN")
+            || rf.starts_with("CON")
+            || rf.starts_with("HDR")
             || lib.contains("CONNECTOR")
             || lib.contains("MOUNTING")
-            || val == "DNP"
+            || lib.contains("TESTPOINT")
+            || (rf.starts_with('H') && !lib.contains("IND"))
+            || (rf.starts_with('J') && comp.pins.len() != 3)
+            || (rf.starts_with('J') && !lib.contains("FET") && !lib.contains("TRANSISTOR"))
         {
             return Self::DnpMechanical;
         }
-        if rf.starts_with('V')
-            || rf.starts_with('I')
-            || lib.contains("VSOURCE")
+
+        // 3. Library-first active & passive disambiguation before generic single-letter RefDes
+        if lib.contains("VSOURCE")
             || lib.contains("ISOURCE")
+            || lib.contains("SIMULATION_SPICE:V")
+            || lib.contains("SIMULATION_SPICE:I")
+        {
+            return Self::Source;
+        }
+        if lib.contains("LED") || rf.starts_with("LED") || rf.starts_with("LD") {
+            return Self::Led;
+        }
+        if lib.contains("ZENER") || lib.contains("D_ZENER") {
+            return Self::Zener;
+        }
+        if lib.contains("NMOS") || lib.contains("PMOS") || lib.contains("MOSFET") {
+            return Self::Mosfet;
+        }
+        if lib.contains("Q_NPN") || lib.contains("Q_PNP") || lib.contains("BJT") {
+            return Self::Bjt;
+        }
+        if lib.contains("TRANSF") {
+            return Self::Transformer;
+        }
+        if lib.contains("SWITCH") || rf.starts_with("SW") {
+            return Self::Switch;
+        }
+        if rf.starts_with("IC") {
+            return Self::Subcircuit;
+        }
+        if rf.starts_with("TH") || rf.starts_with("RT") || rf.starts_with("RV") {
+            return Self::Resistor;
+        }
+        if rf.starts_with("VR") {
+            if lib.contains("POT") || lib.contains("RES") || lib.contains("VARISTOR") {
+                return Self::Resistor;
+            }
+            if lib.contains("REG") || val.contains("78") || val.contains("LDO") {
+                return Self::Regulator;
+            }
+            return Self::Subcircuit;
+        }
+
+        // 4. Canonical single-letter RefDes prefixes (with guard so `IC1` != `I`, `VR1` != `V`)
+        let second_is_digit = rf.as_bytes().get(1).is_some_and(u8::is_ascii_digit);
+        if (rf.starts_with('V') || rf.starts_with('I'))
+            && (second_is_digit
+                || rf.starts_with("VIN")
+                || rf.starts_with("VCC")
+                || rf.starts_with("VDD")
+                || rf.starts_with("VS")
+                || rf.starts_with("VP")
+                || rf.starts_with("I_"))
         {
             return Self::Source;
         }
@@ -70,40 +195,34 @@ impl ComponentClass {
         if rf.starts_with('C') {
             return Self::Capacitor;
         }
-        if rf.starts_with('T') || lib.contains("TRANSF") {
+        if rf.starts_with('T') {
+            if lib.contains("TRANSISTOR")
+                || lib.contains("NPN")
+                || lib.contains("PNP")
+                || comp.pins.len() == 3
+            {
+                return Self::Bjt;
+            }
             return Self::Transformer;
         }
         if rf.starts_with('L') {
             return Self::Inductor;
         }
-        if rf.starts_with("SW") || lib.contains("SWITCH") {
-            return Self::Switch;
-        }
         if rf.starts_with('D') {
-            if lib.contains("LED") || val.contains("LED") {
+            if val.contains("LED") {
                 return Self::Led;
             }
-            if lib.contains("ZENER") || val.starts_with("BZX") || val.starts_with("1N47") {
+            if val.starts_with("BZX") || val.starts_with("1N47") || val.starts_with("BZV") {
                 return Self::Zener;
             }
             return Self::Diode;
         }
-        if rf.starts_with('M')
-            || lib.contains("NMOS")
-            || lib.contains("PMOS")
-            || lib.contains("MOS")
-        {
+        if rf.starts_with('M') {
             return Self::Mosfet;
         }
         if rf.starts_with('Q') {
-            if lib.contains("NMOS") || lib.contains("PMOS") || lib.contains("FET") {
-                if lib.contains("JFET") {
-                    return Self::Jfet;
-                }
+            if lib.contains("FET") {
                 return Self::Mosfet;
-            }
-            if lib.contains("JFET") {
-                return Self::Jfet;
             }
             return Self::Bjt;
         }
@@ -187,7 +306,7 @@ pub fn audit_component_parameters(components: &[SchematicComponent]) -> Vec<Para
                     suggested_fix: Some(default_fix.to_string()),
                 });
             } else {
-                match parse_engineering_value(&comp.value) {
+                match parse_kicad_component_value(&comp.value, false) {
                     Ok(p) if p.spice_milli_mega_hazard => {
                         issues.push(ParameterIssue {
                             component: comp.id,
@@ -295,21 +414,48 @@ pub fn audit_component_parameters(components: &[SchematicComponent]) -> Vec<Para
 #[must_use]
 pub fn harvest_ratings(comp: &SchematicComponent) -> ComponentRatings {
     let mut r = ComponentRatings::default();
-    if let Some(tol) = comp.prop("Tolerance") {
-        let clean = tol.replace(['±', '%', ' '], "");
-        if let Ok(pct) = clean.parse::<f64>() {
+    if let Some(tol) = comp.prop("Tolerance").or_else(|| comp.prop("Tol")) {
+        let lower = tol.to_ascii_lowercase();
+        let clean = lower.replace(['±', '%', ' '], "");
+        if let Some(ppm_s) = clean.strip_suffix("ppm") {
+            if let Ok(ppm) = ppm_s.parse::<f64>() {
+                r.tolerance_frac = Some((ppm * 1e-6).abs());
+            }
+        } else if let Ok(pct) = clean.parse::<f64>() {
             r.tolerance_frac = Some((pct / 100.0).abs());
         }
     }
-    if let Some(pw) = comp.prop("Power_Rating") {
+    if let Some(pw) = comp
+        .prop("Power_Rating")
+        .or_else(|| comp.prop("Power"))
+        .or_else(|| comp.prop("Wattage"))
+    {
         if let Ok(p) = parse_engineering_value(pw) {
             r.p_max_w = Some(p.value);
+        }
+    }
+    if let Some(vr) = comp
+        .prop("Voltage_Rating")
+        .or_else(|| comp.prop("Max_Voltage"))
+        .or_else(|| comp.prop("Voltage"))
+    {
+        if let Ok(p) = parse_engineering_value(vr) {
+            r.v_max_v = Some(p.value);
+        }
+    }
+    if let Some(ir) = comp
+        .prop("Current_Rating")
+        .or_else(|| comp.prop("Max_Current"))
+    {
+        if let Ok(p) = parse_engineering_value(ir) {
+            r.i_max_a = Some(p.value);
         }
     }
     if let Some(params) = comp.prop("Sim.Params") {
         for tok in params.split_whitespace() {
             if let Some((k, v)) = tok.split_once('=') {
-                if let Ok(parsed) = parse_engineering_value(v) {
+                let v_clean = v.trim_matches('"');
+                if let Ok(parsed) = parse_engineering_value(v_clean) {
                     match k.to_ascii_lowercase().as_str() {
                         "esr" => r.esr_ohm = Some(parsed.value),
                         "dcr" => r.dcr_ohm = Some(parsed.value),
@@ -481,6 +627,28 @@ pub const CURATED_MODELS: &[CuratedModel] = &[
         spice_card: ".model IRLML2502 NMOS(Level=1 Vto=0.9 Kp=18.0 Lambda=0.015 Rd=0.025 Rs=0.015 Cgso=650p)",
     },
     CuratedModel {
+        name: "BS250P",
+        class: ComponentClass::Mosfet,
+        summary: "45 V · 230 mA · logic-level PMOS",
+        keywords: "pmos mosfet 45v 230ma bs250p high-side switch",
+        pins: &["D", "G", "S"],
+        v_max_v: 45.0,
+        i_max_a: 0.23,
+        p_max_w: 0.36,
+        spice_card: ".model BS250P PMOS(Level=1 Vto=-2.0 Kp=0.18 Lambda=0.02 Rd=1.2 Rs=0.6 Cgdo=18p Cgso=28p)",
+    },
+    CuratedModel {
+        name: "IRF9540N",
+        class: ComponentClass::Mosfet,
+        summary: "100 V · 23 A · 117 mΩ power PMOS",
+        keywords: "pmos power mosfet 100v 23a irf9540n to220 high-side",
+        pins: &["D", "G", "S"],
+        v_max_v: 100.0,
+        i_max_a: 23.0,
+        p_max_w: 140.0,
+        spice_card: ".model IRF9540N PMOS(Level=1 Vto=-3.4 Kp=7.5 Lambda=0.015 Rd=0.06 Rs=0.03 Cgso=1.2n)",
+    },
+    CuratedModel {
         name: "2N5457",
         class: ComponentClass::Jfet,
         summary: "25 V · N-Channel JFET audio/buffer",
@@ -494,35 +662,46 @@ pub const CURATED_MODELS: &[CuratedModel] = &[
     CuratedModel {
         name: "LM358",
         class: ComponentClass::OpAmp,
-        summary: "32 V · 1 MHz dual general-purpose Op-Amp",
+        summary: "32 V · 1 MHz dual general-purpose Op-Amp (Rout 50 Ω, Iq 0.7 mA)",
         keywords: "opamp amplifier 32v 1mhz lm358 single supply",
         pins: &["IN+", "IN-", "VCC", "VEE", "OUT"],
         v_max_v: 32.0,
         i_max_a: 0.04,
         p_max_w: 0.5,
-        spice_card: ".subckt LM358 inp inn vcc vee out\nRin inp inn 2Meg\nEgain n1 0 inp inn 100k\nRp n1 n2 1k\nCp n2 0 15.9u\nBout out 0 V=min(v(vcc)-1.2, max(v(vee)+0.05, v(n2)))\n.ends LM358",
+        spice_card: ".subckt LM358 inp inn vcc vee out\nRin inp inn 2Meg\nIq vcc vee dc 0.7m\nEgain n1 0 inp inn 100k\nRp n1 n2 1k\nCp n2 0 15.9u\nBout n_int 0 V=min(v(vcc)-1.2, max(v(vee)+0.05, v(n2)))\nRout n_int out 50\n.ends LM358",
     },
     CuratedModel {
         name: "TL072",
         class: ComponentClass::OpAmp,
-        summary: "36 V · 3 MHz low-noise JFET Op-Amp",
+        summary: "36 V · 3 MHz low-noise JFET Op-Amp (Rout 60 Ω, Iq 1.4 mA)",
         keywords: "opamp jfet audio low noise 3mhz tl072",
         pins: &["IN+", "IN-", "VCC", "VEE", "OUT"],
         v_max_v: 36.0,
         i_max_a: 0.04,
         p_max_w: 0.68,
-        spice_card: ".subckt TL072 inp inn vcc vee out\nRin inp inn 1T\nEgain n1 0 inp inn 200k\nRp n1 n2 1k\nCp n2 0 5.3u\nBout out 0 V=min(v(vcc)-1.5, max(v(vee)+1.5, v(n2)))\n.ends TL072",
+        spice_card: ".subckt TL072 inp inn vcc vee out\nRin inp inn 1T\nIq vcc vee dc 1.4m\nEgain n1 0 inp inn 200k\nRp n1 n2 1k\nCp n2 0 5.3u\nBout n_int 0 V=min(v(vcc)-1.5, max(v(vee)+1.5, v(n2)))\nRout n_int out 60\n.ends TL072",
     },
     CuratedModel {
         name: "LM7805",
         class: ComponentClass::Regulator,
-        summary: "5.0 V · 1.5 A linear voltage regulator",
+        summary: "5.0 V · 1.5 A linear voltage regulator (Rout 20 mΩ, Iq 5 mA)",
         keywords: "regulator ldo 5v linear lm7805",
         pins: &["IN", "GND", "OUT"],
         v_max_v: 35.0,
         i_max_a: 1.5,
         p_max_w: 15.0,
-        spice_card: ".subckt LM7805 in gnd out\nBout out gnd V=min(5.0, max(0, v(in,gnd)-2.0))\nRout out gnd 10k\n.ends LM7805",
+        spice_card: ".subckt LM7805 in gnd out\nIq in gnd dc 5m\nBout n_reg gnd V=min(5.0, max(0, v(in,gnd)-2.0))\nRout n_reg out 0.02\n.ends LM7805",
+    },
+    CuratedModel {
+        name: "AMS1117_3V3",
+        class: ComponentClass::Regulator,
+        summary: "3.3 V · 1.0 A low-dropout linear regulator (Rout 25 mΩ, Iq 5 mA)",
+        keywords: "regulator ldo 3.3v 3v3 linear ams1117",
+        pins: &["IN", "GND", "OUT"],
+        v_max_v: 15.0,
+        i_max_a: 1.0,
+        p_max_w: 1.2,
+        spice_card: ".subckt AMS1117_3V3 in gnd out\nIq in gnd dc 5m\nBout n_reg gnd V=min(3.3, max(0, v(in,gnd)-1.1))\nRout n_reg out 0.025\n.ends AMS1117_3V3",
     },
 ];
 
@@ -591,21 +770,38 @@ pub fn parse_vendor_lib(lib_text: &str) -> Vec<ImportedSpiceModel> {
         }
         let lower = trimmed.to_ascii_lowercase();
         if lower.starts_with(".subckt ") {
-            let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+            let mut header = trimmed.to_string();
+            let mut block = vec![lines[i]];
+            i += 1;
+            while i < lines.len() && lines[i].trim_start().starts_with('+') {
+                block.push(lines[i]);
+                if let Some(rest) = lines[i].trim_start().strip_prefix('+') {
+                    header.push(' ');
+                    header.push_str(rest.trim());
+                }
+                i += 1;
+            }
+            let tokens: Vec<&str> = header.split_whitespace().collect();
             let name = tokens.get(1).copied().unwrap_or("SUBCKT").to_string();
             let pins: Vec<String> = tokens
                 .iter()
                 .skip(2)
-                .take_while(|t| !t.contains('='))
-                .map(|s| (*s).to_string())
+                .take_while(|t| !t.eq_ignore_ascii_case("params:") && !t.contains('='))
+                .map(|s| s.trim_matches(|c| c == '(' || c == ')').to_string())
+                .filter(|s| !s.is_empty())
                 .collect();
-            let mut block = vec![lines[i]];
-            i += 1;
+            let mut depth = 1_usize;
             while i < lines.len() {
                 block.push(lines[i]);
-                if lines[i].trim().to_ascii_lowercase().starts_with(".ends") {
-                    i += 1;
-                    break;
+                let sub_low = lines[i].trim().to_ascii_lowercase();
+                if sub_low.starts_with(".subckt ") {
+                    depth += 1;
+                } else if sub_low == ".ends" || sub_low.starts_with(".ends ") {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        i += 1;
+                        break;
+                    }
                 }
                 i += 1;
             }

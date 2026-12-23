@@ -69,12 +69,17 @@ mod ngspice_ffi {
     type FnCirc = unsafe extern "C" fn(*const *const c_char) -> c_int;
     type FnCommand = unsafe extern "C" fn(*const c_char) -> c_int;
     type FnCurPlot = unsafe extern "C" fn() -> *const c_char;
+    type FnAllPlots = unsafe extern "C" fn() -> *const *const c_char;
     type FnAllVecs = unsafe extern "C" fn(*const c_char) -> *const *const c_char;
     type FnGetVecInfo = unsafe extern "C" fn(*const c_char) -> *mut VectorInfo;
 
     struct CallbackState {
         log_lines: Vec<String>,
         fatal_exit: Option<c_int>,
+        last_stat_time_s: f64,
+        hb_file: Option<std::fs::File>,
+        hb_seq: u32,
+        hb_suspect: String,
     }
 
     extern "C" fn cb_send_char(msg: *mut c_char, _id: c_int, user: *mut c_void) -> c_int {
@@ -94,7 +99,33 @@ mod ngspice_ffi {
         0
     }
 
-    extern "C" fn cb_send_stat(_msg: *mut c_char, _id: c_int, _user: *mut c_void) -> c_int {
+    extern "C" fn cb_send_stat(msg: *mut c_char, _id: c_int, user: *mut c_void) -> c_int {
+        let _ = std::panic::catch_unwind(|| {
+            if msg.is_null() || user.is_null() {
+                return;
+            }
+            let text = unsafe { CStr::from_ptr(msg) }.to_string_lossy();
+            // ngspice sends lines like `"tran 12.5%"` or `"Reference value : 1.234e-04"`
+            let parsed_t = text
+                .split_whitespace()
+                .rev()
+                .find_map(|tok| tok.trim_end_matches('%').parse::<f64>().ok());
+            if let Some(val) = parsed_t {
+                let state = unsafe { &*(user.cast::<Mutex<CallbackState>>()) };
+                if let Ok(mut guard) = state.lock() {
+                    if !text.contains('%') {
+                        guard.last_stat_time_s = val;
+                    }
+                    let seq = guard.hb_seq.wrapping_add(2);
+                    guard.hb_seq = seq;
+                    let t_s = guard.last_stat_time_s;
+                    let suspect = guard.hb_suspect.clone();
+                    if let Some(ref mut f) = guard.hb_file {
+                        let _ = probio_sim::write_heartbeat_slot(f, seq, t_s, &suspect);
+                    }
+                }
+            }
+        });
         0
     }
 
@@ -123,10 +154,12 @@ mod ngspice_ffi {
         fn_circ: FnCirc,
         fn_command: FnCommand,
         fn_cur_plot: FnCurPlot,
+        fn_all_plots: Option<FnAllPlots>,
         fn_all_vecs: FnAllVecs,
         fn_get_vec_info: FnGetVecInfo,
         cb_state: &'static Mutex<CallbackState>,
         has_loaded_circuit: bool,
+        version_str: String,
     }
 
     impl NgSpiceEngine {
@@ -163,6 +196,11 @@ mod ngspice_ffi {
                     .map_err(|e| format!("missing ngSpice_CurPlot: {e}"))?;
                 *sym
             };
+            let fn_all_plots: Option<FnAllPlots> = unsafe {
+                lib.get::<FnAllPlots>(b"ngSpice_AllPlots\0")
+                    .ok()
+                    .map(|s| *s)
+            };
             let fn_all_vecs: FnAllVecs = unsafe {
                 let sym: Symbol<'_, FnAllVecs> = lib
                     .get(b"ngSpice_AllVecs\0")
@@ -176,10 +214,24 @@ mod ngspice_ffi {
                 *sym
             };
 
+            let hb_file = std::env::var_os("PROBIO_HEARTBEAT_FILE").and_then(|p| {
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .read(true)
+                    .write(true)
+                    .truncate(false)
+                    .open(p)
+                    .ok()
+            });
+
             let cb_state: &'static Mutex<CallbackState> =
                 Box::leak(Box::new(Mutex::new(CallbackState {
                     log_lines: Vec::new(),
                     fatal_exit: None,
+                    last_stat_time_s: 0.0,
+                    hb_file,
+                    hb_seq: 2,
+                    hb_suspect: "init".to_string(),
                 })));
             let user_ptr = std::ptr::from_ref(cb_state).cast::<c_void>().cast_mut();
 
@@ -198,16 +250,51 @@ mod ngspice_ffi {
                 return Err(format!("ngSpice_Init returned non-zero status {rc}"));
             }
 
-            Ok(Self {
+            let mut eng = Self {
                 _lib: lib,
                 fn_circ,
                 fn_command,
                 fn_cur_plot,
+                fn_all_plots,
                 fn_all_vecs,
                 fn_get_vec_info,
                 cb_state,
                 has_loaded_circuit: false,
-            })
+                version_str: String::new(),
+            };
+            // Query real ngspice version banner dynamically!
+            eng.clear_log();
+            let _ = eng.command("version -s");
+            let (ver_log, _) = eng.take_log();
+            eng.version_str = ver_log
+                .lines()
+                .find_map(|l| {
+                    let clean = l.trim().trim_start_matches("stdout ").trim();
+                    if clean.to_ascii_lowercase().contains("ngspice") {
+                        Some(
+                            clean
+                                .split_whitespace()
+                                .take(3)
+                                .collect::<Vec<_>>()
+                                .join(" "),
+                        )
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or_else(|| "libngspice".to_string());
+            Ok(eng)
+        }
+
+        pub fn version(&self) -> &str {
+            &self.version_str
+        }
+
+        pub fn set_suspect_hint(&self, suspect: &str) {
+            if let Ok(mut g) = self.cb_state.lock() {
+                g.hb_suspect = suspect.to_string();
+                g.last_stat_time_s = 0.0;
+            }
         }
 
         fn clear_log(&self) {
@@ -303,19 +390,64 @@ mod ngspice_ffi {
         }
 
         fn extract_current_plot(&self) -> Result<SignalDatabase, String> {
-            // SAFETY: libngspice returns a pointer to the current plot name string.
-            let cur_ptr = unsafe { (self.fn_cur_plot)() };
-            if cur_ptr.is_null() {
-                return Err("ngSpice_CurPlot returned null".to_string());
+            // Collect all non-const plots (crucial for `.noise`, which creates BOTH `noise1` spectrum & `noise2` scalar!)
+            let mut plot_names: Vec<String> = Vec::new();
+            if let Some(fn_all) = self.fn_all_plots {
+                let ptr = unsafe { fn_all() };
+                if !ptr.is_null() {
+                    let mut off = 0_usize;
+                    loop {
+                        let p = unsafe { *ptr.add(off) };
+                        if p.is_null() {
+                            break;
+                        }
+                        let name = unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned();
+                        if name != "const" {
+                            plot_names.push(name);
+                        }
+                        off += 1;
+                    }
+                }
             }
-            let plot_name = unsafe { CStr::from_ptr(cur_ptr) }
-                .to_string_lossy()
-                .into_owned();
-            if plot_name == "const" {
-                return Err("simulation produced no analysis plot (still on `const`)".to_string());
+            if plot_names.is_empty() {
+                let cur_ptr = unsafe { (self.fn_cur_plot)() };
+                if cur_ptr.is_null() {
+                    return Err("ngSpice_CurPlot returned null".to_string());
+                }
+                let plot_name = unsafe { CStr::from_ptr(cur_ptr) }
+                    .to_string_lossy()
+                    .into_owned();
+                if plot_name == "const" {
+                    return Err(
+                        "simulation produced no analysis plot (still on `const`)".to_string()
+                    );
+                }
+                plot_names.push(plot_name);
+            } else {
+                // Prefer spectrum plot `noise1` ahead of scalar `noise2` so `plots[0]` has full frequency data!
+                if let Some(pos) = plot_names
+                    .iter()
+                    .position(|n| n.to_ascii_lowercase().starts_with("noise1"))
+                {
+                    let n1 = plot_names.remove(pos);
+                    plot_names.insert(0, n1);
+                }
             }
 
-            let plot_c = CString::new(plot_name.as_str()).map_err(|e| e.to_string())?;
+            let mut plots = Vec::with_capacity(plot_names.len());
+            for plot_name in plot_names {
+                if let Ok(p) = self.extract_named_plot(&plot_name) {
+                    plots.push(p);
+                }
+            }
+            if plots.is_empty() {
+                return Err("no extractable vectors found in ngspice plots".to_string());
+            }
+            Ok(SignalDatabase { plots })
+        }
+
+        fn extract_named_plot(&self, plot_name: &str) -> Result<PlotData, String> {
+            let plot_c = CString::new(plot_name).map_err(|e| e.to_string())?;
             let vecs_ptr = unsafe { (self.fn_all_vecs)(plot_c.as_ptr()) };
             if vecs_ptr.is_null() {
                 return Err(format!(
@@ -326,7 +458,6 @@ mod ngspice_ffi {
             let mut vec_names = Vec::new();
             let mut offset = 0_usize;
             loop {
-                // SAFETY: NULL-terminated array of C strings returned by ngSpice_AllVecs.
                 let p = unsafe { *vecs_ptr.add(offset) };
                 if p.is_null() {
                     break;
@@ -337,7 +468,7 @@ mod ngspice_ffi {
 
             let mut plot = PlotData {
                 title: "Probio Simulation".to_string(),
-                plot_name: plot_name.clone(),
+                plot_name: plot_name.to_string(),
                 is_complex: false,
                 x_name: String::new(),
                 x_unit: Unit::Dimensionless,
@@ -345,20 +476,18 @@ mod ngspice_ffi {
                 traces: Vec::new(),
             };
 
-            // Choose scale vector first (`time`, `frequency`, `v-sweep`, or index 0)
+            // Choose scale vector cleanly (`time`, `frequency`, `temp-sweep`, `*-sweep`)
             let scale_name = vec_names
                 .iter()
                 .find(|n| {
                     let l = n.to_ascii_lowercase();
                     l == "time" || l == "frequency" || l.ends_with("-sweep")
                 })
-                .cloned()
-                .or_else(|| vec_names.first().cloned());
+                .cloned();
 
             for name in &vec_names {
                 let full_name = format!("{plot_name}.{name}");
                 let c_full = CString::new(full_name.as_str()).map_err(|e| e.to_string())?;
-                // SAFETY: ngGet_Vec_Info returns pointer to VectorInfo owned by ngspice.
                 let info_ptr = unsafe { (self.fn_get_vec_info)(c_full.as_ptr()) };
                 if info_ptr.is_null() {
                     continue;
@@ -371,8 +500,11 @@ mod ngspice_ffi {
 
                 let is_scale = scale_name.as_deref() == Some(name.as_str());
                 let unit = infer_unit_from_ngspice(info.v_type, name);
+                // ngspice VF_COMPLEX = 2
+                let is_complex_vec = !info.v_compdata.is_null()
+                    && (info.v_realdata.is_null() || (info.v_flags & 2) != 0);
 
-                if !info.v_compdata.is_null() && info.v_realdata.is_null() {
+                if is_complex_vec {
                     let slice = unsafe { std::slice::from_raw_parts(info.v_compdata, len) };
                     if is_scale {
                         plot.x_name.clone_from(name);
@@ -416,7 +548,7 @@ mod ngspice_ffi {
                 }
             }
 
-            Ok(SignalDatabase { plots: vec![plot] })
+            Ok(plot)
         }
     }
 
@@ -494,20 +626,34 @@ fn main() {
                 engine: "ngspice".to_string(),
                 backend: backend_name.to_string(),
                 runs_completed,
+                engine_version: engine
+                    .as_ref()
+                    .map_or_else(|| "unavailable".to_string(), |e| e.version().to_string()),
             },
-            WorkerCommand::RunDeck { deck, suspect_hint } => {
+            WorkerCommand::RunDeck {
+                deck,
+                suspect_hint,
+                allowed_roots,
+                project_dir,
+            } => {
                 if let Some(ref mut f) = hb_file {
                     seq = seq.wrapping_add(2);
                     let _ = write_heartbeat_slot(f, seq, 0.0, &suspect_hint);
                 }
-                // Defense-in-depth: worker also re-sanitizes deck before passing to C FFI!
-                match sanitize_spice_deck(&deck, &SanitizePolicy::default()) {
+                let policy = SanitizePolicy {
+                    allowed_roots,
+                    project_dir,
+                    allow_osdi: false,
+                };
+                // Defense-in-depth: worker re-sanitizes deck with explicitly authorized roots!
+                match sanitize_spice_deck(&deck, &policy) {
                     Err(e) => WorkerResponse::Err {
                         message: format!("worker sanitizer rejected deck: {e}"),
                         console_log: String::new(),
                     },
                     Ok(clean_deck) => {
                         if let Some(ref mut eng) = engine {
+                            eng.set_suspect_hint(&suspect_hint);
                             let t0 = Instant::now();
                             match eng.run_deck(&clean_deck) {
                                 Ok((db, console_log)) => {

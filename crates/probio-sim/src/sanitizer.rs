@@ -39,21 +39,31 @@ pub struct SanitizePolicy {
     pub allow_osdi: bool,
 }
 
-/// Unfold SPICE `+` continuation lines into logical statements with their starting 1-based line number.
-fn unfold_logical_lines(raw_deck: &str) -> Vec<(usize, String)> {
-    let mut logical: Vec<(usize, String)> = Vec::new();
+/// Unfold SPICE `+` continuation lines into `(line_no, emitted_statement, collapsed_inspect_statement)`.
+///
+/// Crucially:
+/// - `emitted_statement` inserts a space when joining `+` continuation lines so multi-line vendor
+///   `.model` / `.subckt` cards (`Is=14.34f\n+Bf=255.9`) are NEVER mangled into `Is=14.34fBf=255.9`!
+/// - `collapsed_inspect_statement` joins without spaces so smuggling attacks like `.\n+control` or
+///   `sh\n+ell` are still reconstructed and blocked!
+fn unfold_logical_lines(raw_deck: &str) -> Vec<(usize, String, String)> {
+    let mut logical: Vec<(usize, String, String)> = Vec::new();
     for (idx, raw_line) in raw_deck.lines().enumerate() {
         let line_no = idx + 1;
         let trimmed_start = raw_line.trim_start();
         if let Some(rest) = trimmed_start.strip_prefix('+') {
-            if let Some((_, prev)) = logical.last_mut() {
-                // Join without introducing whitespace so split tokens like `.\n+control`
-                // and `sh\n+ell` are reconstructed and caught!
-                prev.push_str(rest);
+            if let Some((_, emit_prev, inspect_prev)) = logical.last_mut() {
+                if !emit_prev.ends_with(char::is_whitespace)
+                    && !rest.starts_with(char::is_whitespace)
+                {
+                    emit_prev.push(' ');
+                }
+                emit_prev.push_str(rest);
+                inspect_prev.push_str(rest);
                 continue;
             }
         }
-        logical.push((line_no, raw_line.to_string()));
+        logical.push((line_no, raw_line.to_string(), raw_line.to_string()));
     }
     logical
 }
@@ -92,8 +102,9 @@ pub fn sanitize_spice_deck(
     let mut clean_lines = Vec::with_capacity(logical_lines.len());
 
     // Line 1 in SPICE is always the title line (unless empty), still disallow backticks
-    for (idx, (line_no, stmt)) in logical_lines.into_iter().enumerate() {
+    for (idx, (line_no, stmt, inspect_stmt)) in logical_lines.into_iter().enumerate() {
         let trimmed = stmt.trim();
+        let inspect_trimmed = inspect_stmt.trim();
         if idx == 0 {
             if trimmed.contains('`') {
                 return Err(SanitizeError::ShellInjection {
@@ -110,21 +121,25 @@ pub fn sanitize_spice_deck(
         }
 
         // Reject backticks & shell subshells anywhere in executable SPICE statements
-        if trimmed.contains('`') || trimmed.contains("$(") {
+        if trimmed.contains('`')
+            || trimmed.contains("$(")
+            || inspect_trimmed.contains('`')
+            || inspect_trimmed.contains("$(")
+        {
             return Err(SanitizeError::ShellInjection {
                 line: line_no,
                 snippet: trimmed.to_string(),
             });
         }
 
-        let lower = trimmed.to_ascii_lowercase();
+        let lower = inspect_trimmed.to_ascii_lowercase();
         let first_tok = lower
             .split_whitespace()
             .next()
             .unwrap_or("")
             .trim_start_matches(';');
 
-        // Also check collapsed-whitespace prefix to catch `. control` or `.  shell`
+        // Also check collapsed-whitespace prefix to catch `. control` or `.  shell` or `.\n+control`
         let compact: String = lower.chars().filter(|c| !c.is_whitespace()).collect();
         for blocked in [
             ".control", ".endc", ".shell", ".sys", ".wrdata", ".write", ".source", ".compose",
@@ -172,14 +187,30 @@ pub fn sanitize_spice_deck(
             });
         }
 
-        // Validate `.include` / `.lib` file paths against canonical allowed roots (`NFR-SEC-02`)
+        // Validate `.include` / `.lib` file paths (supporting quoted paths containing spaces!) (`NFR-SEC-02`)
         if matches!(first_tok, ".include" | ".inc" | ".lib") {
-            let mut parts = trimmed.split_whitespace();
-            let directive = parts.next().unwrap_or(".include");
-            if let Some(raw_target) = parts.next() {
-                let target_clean = raw_target.trim_matches('"').trim_matches('\'');
-                let expanded = expand_kicad_vars(target_clean, policy.project_dir.as_deref());
+            let directive = trimmed.split_whitespace().next().unwrap_or(".include");
+            let rest = trimmed[directive.len()..].trim();
+            if let Some(target_clean) = extract_include_target(rest) {
+                let expanded = expand_kicad_vars(&target_clean, policy.project_dir.as_deref());
                 validate_include_path(line_no, directive, &expanded, policy)?;
+                let mut rebuilt = format!("{directive} \"{}\"", expanded.replace('"', ""));
+                // Preserve optional `.lib <file> <section>` trailing section name
+                if first_tok == ".lib" {
+                    let after = if rest.starts_with('"') || rest.starts_with('\'') {
+                        let q = rest.chars().next().unwrap_or('"');
+                        rest[1..].find(q).map_or("", |end| rest[end + 2..].trim())
+                    } else {
+                        rest.split_once(char::is_whitespace)
+                            .map_or("", |(_, tail)| tail.trim())
+                    };
+                    if !after.is_empty() {
+                        rebuilt.push(' ');
+                        rebuilt.push_str(after);
+                    }
+                }
+                clean_lines.push(rebuilt);
+                continue;
             }
         }
 
@@ -187,6 +218,21 @@ pub fn sanitize_spice_deck(
     }
 
     Ok(clean_lines.join("\n"))
+}
+
+fn extract_include_target(rest: &str) -> Option<String> {
+    if rest.is_empty() {
+        return None;
+    }
+    if let Some(after_q) = rest.strip_prefix('"') {
+        let end = after_q.find('"').unwrap_or(after_q.len());
+        return Some(after_q[..end].to_string());
+    }
+    if let Some(after_q) = rest.strip_prefix('\'') {
+        let end = after_q.find('\'').unwrap_or(after_q.len());
+        return Some(after_q[..end].to_string());
+    }
+    rest.split_whitespace().next().map(ToString::to_string)
 }
 
 fn expand_kicad_vars(raw: &str, project_dir: Option<&Path>) -> String {

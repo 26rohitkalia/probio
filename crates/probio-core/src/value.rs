@@ -80,6 +80,102 @@ pub fn is_placeholder(raw: &str) -> bool {
     )
 }
 
+/// Parse a real-world KiCad schematic component value string such as `"100nF 50V X7R"`,
+/// `"10k 1%"`, `"4k7Ω"`, `"10uF/16V"`, `"10k-1%"`, or `"1M"` (treating uppercase `M` on
+/// resistors as Megaohm when `treat_uppercase_m_as_mega` is true).
+pub fn parse_kicad_component_value(
+    raw: &str,
+    treat_uppercase_m_as_mega: bool,
+) -> Result<ParsedValue, ValueError> {
+    let norm = normalize_engineering_input(raw);
+    if norm.is_empty() {
+        return Err(ValueError::Empty);
+    }
+    if is_placeholder(&norm) {
+        return Err(ValueError::Placeholder(norm));
+    }
+
+    // 1. Strip rating-slash annotations like `10uF/16V`, `100n/50V/X7R`, `10k/0.25W`
+    //    (only when RHS looks like a voltage/wattage/dielectric/tolerance rating, NOT math like `5V/20mA`)
+    let primary_candidate = extract_kicad_primary_token(&norm);
+
+    // 2. Try direct single-literal parse on the primary token first
+    if let Ok(mut parsed) = parse_single_literal(&primary_candidate) {
+        if treat_uppercase_m_as_mega && parsed.spice_milli_mega_hazard {
+            // In KiCad schematics, `1M` / `10M` / `2M2` on a resistor means Megaohm (1e6), not milli!
+            parsed.value *= 1e9;
+            parsed.spice_milli_mega_hazard = false;
+            parsed.suggested_fix = None;
+        }
+        return Ok(parsed);
+    }
+
+    // 3. Fall back to full expression evaluator (e.g. `5V / 20mA`, `1 / (2 * pi * 10k * 10n)`)
+    let mut parsed = parse_engineering_value(&norm)?;
+    if treat_uppercase_m_as_mega && parsed.spice_milli_mega_hazard {
+        parsed.value *= 1e9;
+        parsed.spice_milli_mega_hazard = false;
+        parsed.suggested_fix = None;
+    }
+    Ok(parsed)
+}
+
+fn extract_kicad_primary_token(norm: &str) -> String {
+    // Take first whitespace-delimited token if trailing tokens are BOM specs (e.g. `100nF 50V X7R`, `10k 1%`)
+    let tokens: Vec<&str> = norm.split_whitespace().collect();
+    let head = if tokens.len() >= 2 {
+        // Don't split genuine math expressions like `5V / 20mA` or `10k + 4.7k`
+        let second = tokens[1];
+        if matches!(second, "+" | "-" | "*" | "/" | "^") {
+            return norm.to_string();
+        }
+        // Keep `<num> <unit>` pairs like `4.7 uF` or `10 kOhm` intact!
+        if tokens[0]
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'+' | b'-' | b'e' | b'E'))
+            && parse_single_literal(&format!("{}{}", tokens[0], second)).is_ok()
+        {
+            return format!("{}{}", tokens[0], second);
+        }
+        tokens[0]
+    } else {
+        norm
+    };
+
+    // Handle `10uF/16V`, `100n/50V/X7R`, `4.7u/25V`, `10k/0.25W`
+    if let Some((lhs, rhs)) = head.split_once('/') {
+        let rhs_first = rhs.split('/').next().unwrap_or("");
+        let rhs_up = rhs_first.to_ascii_uppercase();
+        let rhs_is_rating = rhs_up.ends_with('V')
+            || rhs_up.ends_with("WV")
+            || rhs_up.ends_with('W')
+            || rhs_up.ends_with('%')
+            || matches!(
+                rhs_up.as_str(),
+                "X7R" | "X5R" | "C0G" | "NP0" | "Y5V" | "0402" | "0603" | "0805" | "1206"
+            );
+        if rhs_is_rating && parse_single_literal(lhs).is_ok() {
+            return lhs.to_string();
+        }
+    }
+
+    // Handle `10k-1%` or `100nF-10%`
+    if let Some((lhs, rhs)) = head.rsplit_once('-') {
+        if !lhs.is_empty()
+            && !lhs.ends_with(['e', 'E'])
+            && (rhs.ends_with('%')
+                || rhs.eq_ignore_ascii_case("X7R")
+                || rhs.eq_ignore_ascii_case("X5R")
+                || rhs.eq_ignore_ascii_case("C0G"))
+            && parse_single_literal(lhs).is_ok()
+        {
+            return lhs.to_string();
+        }
+    }
+
+    head.to_string()
+}
+
 /// Parse an engineering literal (`10k`, `4k7`, `4.7 µF`, `1e-6`, `10M`) or inline arithmetic
 /// expression (`5V / 20mA`, `1 / (2 * pi * 10k * 10n)`).
 pub fn parse_engineering_value(raw: &str) -> Result<ParsedValue, ValueError> {
@@ -202,7 +298,7 @@ fn parse_single_literal(s: &str) -> Result<ParsedValue, ValueError> {
 }
 
 fn try_parse_rkm(compact: &str) -> Option<ParsedValue> {
-    // Matches patterns like 4k7, 2u2, 10R5, 3M3, 1n5 (digits + single letter + digits)
+    // Matches patterns like 4k7, 4k7ohm, 2u2, 2u2F, 10R5, 3M3, 1n5F (digits + single letter + digits + optional unit tail)
     let bytes = compact.as_bytes();
     let mut i = 0;
     if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
@@ -216,20 +312,36 @@ fn try_parse_rkm(compact: &str) -> Option<ParsedValue> {
         return None;
     }
     let letter = bytes[i] as char;
-    let rest = &compact[i + 1..];
-    if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+    let frac_start = i + 1;
+    let mut j = frac_start;
+    while j < bytes.len() && bytes[j].is_ascii_digit() {
+        j += 1;
+    }
+    let frac_digits = &compact[frac_start..j];
+    if frac_digits.is_empty() {
         return None;
     }
-    let (scale, unit, hazard, fix) = match letter {
+    let tail = &compact[j..];
+    let tail_unit = parse_unit_tail(&tail.to_ascii_lowercase()).ok()?;
+    let (scale, default_unit, hazard, fix) = match letter {
         'R' | 'r' => (1.0, Some(Unit::Ohm), false, None),
         'k' | 'K' => (1e3, None, false, None),
         'm' => (1e-3, None, false, None),
-        'M' => (
-            1e-3,
-            None,
-            true,
-            Some(format!("{}.{}Meg", &compact[..i], rest)),
-        ),
+        'M' => {
+            if matches!(
+                tail_unit,
+                Some(Unit::Ohm | Unit::Hertz | Unit::Volt | Unit::Watt | Unit::Ampere)
+            ) {
+                (1e6, tail_unit, false, None)
+            } else {
+                (
+                    1e-3,
+                    None,
+                    true,
+                    Some(format!("{}.{}Meg", &compact[..i], frac_digits)),
+                )
+            }
+        }
         'u' | 'U' => (1e-6, None, false, None),
         'n' | 'N' => (1e-9, None, false, None),
         'p' | 'P' => (1e-12, None, false, None),
@@ -237,11 +349,11 @@ fn try_parse_rkm(compact: &str) -> Option<ParsedValue> {
         'g' | 'G' => (1e9, None, false, None),
         _ => return None,
     };
-    let num_str = format!("{}.{}", &compact[..i], rest);
+    let num_str = format!("{}.{}", &compact[..i], frac_digits);
     let base: f64 = num_str.parse().ok()?;
     Some(ParsedValue {
         value: base * scale,
-        unit,
+        unit: tail_unit.or(default_unit),
         spice_milli_mega_hazard: hazard,
         suggested_fix: fix,
         source_formula: None,

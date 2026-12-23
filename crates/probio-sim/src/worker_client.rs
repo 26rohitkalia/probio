@@ -5,7 +5,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::mpsc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use probio_core::signal::SignalDatabase;
 use serde::{Deserialize, Serialize};
@@ -76,6 +77,10 @@ pub enum WorkerCommand {
     RunDeck {
         deck: String,
         suspect_hint: String,
+        #[serde(default)]
+        allowed_roots: Vec<PathBuf>,
+        #[serde(default)]
+        project_dir: Option<PathBuf>,
     },
     AlterParamAndRerun {
         param_name: String,
@@ -98,6 +103,8 @@ pub enum WorkerResponse {
         engine: String,
         backend: String,
         runs_completed: u64,
+        #[serde(default)]
+        engine_version: String,
     },
     Ok {
         database: SignalDatabase,
@@ -132,6 +139,8 @@ pub enum WorkerError {
     },
     #[error("worker crashed ({}) at t={:e}s, suspect={}", .0.exit_detail, .0.sim_time_s, .0.suspect)]
     Crashed(WorkerCrashReport),
+    #[error("simulation timed out after {0} ms (runaway solver terminated)")]
+    Timeout(u64),
 }
 
 /// Persistent warm out-of-process `probio-sim-worker` supervisor.
@@ -150,9 +159,12 @@ pub struct WarmWorkerClient {
     heartbeat_path: PathBuf,
     child: Option<Child>,
     stdin: Option<ChildStdin>,
-    stdout: Option<BufReader<ChildStdout>>,
+    stdout_rx: Option<mpsc::Receiver<std::io::Result<String>>>,
     runs_since_spawn: u64,
     max_runs_before_recycle: u64,
+    timeout_ms: u64,
+    allowed_roots: Vec<PathBuf>,
+    project_dir: Option<PathBuf>,
 }
 
 impl WarmWorkerClient {
@@ -186,12 +198,30 @@ impl WarmWorkerClient {
             heartbeat_path,
             child: None,
             stdin: None,
-            stdout: None,
+            stdout_rx: None,
             runs_since_spawn: 0,
             max_runs_before_recycle: 250,
+            timeout_ms: 30_000,
+            allowed_roots: Vec::new(),
+            project_dir: None,
         };
         client.ensure_spawned()?;
         Ok(client)
+    }
+
+    /// Configure authorized `.include`/`.lib` root directories and `${KIPRJMOD}` project dir.
+    pub fn set_include_policy(
+        &mut self,
+        project_dir: Option<PathBuf>,
+        allowed_roots: Vec<PathBuf>,
+    ) {
+        self.project_dir = project_dir;
+        self.allowed_roots = allowed_roots;
+    }
+
+    /// Configure per-command solver timeout in milliseconds (default: 30,000 ms).
+    pub const fn set_timeout_ms(&mut self, timeout_ms: u64) {
+        self.timeout_ms = timeout_ms;
     }
 
     fn ensure_spawned(&mut self) -> Result<(), WorkerError> {
@@ -215,15 +245,37 @@ impl WarmWorkerClient {
 
         let mut child = cmd.spawn()?;
         let stdin = child.stdin.take();
-        let stdout = child.stdout.take().map(BufReader::new);
+        let stdout: Option<ChildStdout> = child.stdout.take();
+        let rx = stdout.map(|out| {
+            let (tx, rx) = mpsc::channel();
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(out);
+                loop {
+                    let mut line = String::new();
+                    match reader.read_line(&mut line) {
+                        Ok(0) => break,
+                        Ok(_) => {
+                            if tx.send(Ok(line)).is_err() {
+                                break;
+                            }
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Err(e));
+                            break;
+                        }
+                    }
+                }
+            });
+            rx
+        });
         self.child = Some(child);
         self.stdin = stdin;
-        self.stdout = stdout;
+        self.stdout_rx = rx;
         self.runs_since_spawn = 0;
         Ok(())
     }
 
-    /// Execute one JSON-RPC command against the live warm worker.
+    /// Execute one JSON-RPC command against the live warm worker with timeout enforcement.
     pub fn send(&mut self, req: &WorkerCommand) -> Result<WorkerResponse, WorkerError> {
         if self.runs_since_spawn >= self.max_runs_before_recycle {
             self.kill_and_reset();
@@ -237,26 +289,45 @@ impl WarmWorkerClient {
             }
         }
 
-        let mut resp_line = String::new();
-        let bytes = if let Some(stdout) = self.stdout.as_mut() {
-            match stdout.read_line(&mut resp_line) {
-                Ok(n) => n,
-                Err(e) => return Err(self.handle_crash_or_io(e)),
+        let resp_line = match self
+            .stdout_rx
+            .as_ref()
+            .map(|rx| rx.recv_timeout(Duration::from_millis(self.timeout_ms)))
+        {
+            Some(Ok(Ok(l))) => l,
+            Some(Ok(Err(e))) => return Err(self.handle_crash_or_io(e)),
+            Some(Err(mpsc::RecvTimeoutError::Timeout)) => {
+                self.kill_and_reset();
+                return Err(WorkerError::Timeout(self.timeout_ms));
             }
-        } else {
-            0
+            Some(Err(mpsc::RecvTimeoutError::Disconnected)) | None => {
+                return Err(self.build_crash_error());
+            }
         };
-
-        if bytes == 0 {
-            // Worker closed stdout unexpectedly (crash / SIGSEGV / SIGKILL)
-            return Err(self.build_crash_error());
-        }
 
         let resp: WorkerResponse = serde_json::from_str(&resp_line)?;
         if matches!(resp, WorkerResponse::Ok { .. }) {
             self.runs_since_spawn += 1;
         }
         Ok(resp)
+    }
+
+    /// Query the live `libngspice` version reported by the worker process.
+    pub fn query_engine_version(&mut self) -> Option<String> {
+        match self.send(&WorkerCommand::Ping).ok()? {
+            WorkerResponse::Pong {
+                engine_version,
+                backend,
+                ..
+            } => {
+                if engine_version.is_empty() {
+                    Some(backend)
+                } else {
+                    Some(engine_version)
+                }
+            }
+            _ => None,
+        }
     }
 
     /// Run a complete SPICE deck and return the double-precision `SignalDatabase` + console log.
@@ -268,6 +339,8 @@ impl WarmWorkerClient {
         match self.send(&WorkerCommand::RunDeck {
             deck: deck.to_string(),
             suspect_hint: suspect_hint.to_string(),
+            allowed_roots: self.allowed_roots.clone(),
+            project_dir: self.project_dir.clone(),
         })? {
             WorkerResponse::Ok {
                 database,
@@ -324,7 +397,7 @@ impl WarmWorkerClient {
     /// Force-terminate a runaway worker (`SIGKILL` / `TerminateProcess`) and clean up state.
     pub fn kill_and_reset(&mut self) {
         self.stdin.take();
-        self.stdout.take();
+        self.stdout_rx.take();
         if let Some(mut c) = self.child.take() {
             let _ = c.kill();
             let _ = c.wait();
@@ -350,7 +423,7 @@ impl WarmWorkerClient {
                 |s| format!("{s}"),
             );
         self.stdin.take();
-        self.stdout.take();
+        self.stdout_rx.take();
         let hb = read_heartbeat_slot(&self.heartbeat_path).unwrap_or(HeartbeatSnapshot {
             seq: 0,
             sim_time_s: 0.0,

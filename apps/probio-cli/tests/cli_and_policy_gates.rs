@@ -127,7 +127,7 @@ max = 15.0
     let md_text = fs::read_to_string(&md_out).unwrap();
     assert!(md_text.contains("PASS"));
 
-    // `probio export-html` with XSS safety
+    // `probio export-html` must actually simulate and embed SVG waveforms + SOA audit!
     let html_out = std::env::temp_dir().join("probio_review.html");
     let exp = Command::new(probio_bin())
         .args([
@@ -139,7 +139,49 @@ max = 15.0
         .output()
         .expect("run export-html");
     assert!(exp.status.success());
-    assert!(fs::read_to_string(&html_out).unwrap().contains("#070908"));
+    let html_txt = fs::read_to_string(&html_out).unwrap();
+    assert!(html_txt.contains("#070908"));
+    assert!(
+        html_txt.contains("<svg"),
+        "probio export-html must embed real simulated SVG waveforms, not just a BOM table"
+    );
+
+    // Strict Hardware CI Gate: missing `--spec` MUST fail (never silent PASS!)
+    let missing_spec = Command::new(probio_bin())
+        .args([
+            "verify",
+            sch_copy.to_str().unwrap(),
+            "--spec",
+            "/nonexistent/missing_probio_spec.toml",
+        ])
+        .output()
+        .expect("run verify missing spec");
+    assert!(
+        !missing_spec.status.success(),
+        "probio verify MUST fail on missing explicit --spec file"
+    );
+
+    // Strict Hardware CI Gate: misspelled net in probio.toml MUST fail (never fall back to traces[0]!)
+    let bad_spec_path = std::env::temp_dir().join("probio_typo_spec.toml");
+    fs::write(
+        &bad_spec_path,
+        "schema_version = 1\n\n[[specs]]\nname = \"Typo net\"\nexpression = \"Vmax(totally_nonexistent_net_xyz)\"\nmin = 0.0\nmax = 100.0\n",
+    )
+    .unwrap();
+    let typo_verify = Command::new(probio_bin())
+        .args([
+            "verify",
+            sch_copy.to_str().unwrap(),
+            "--spec",
+            bad_spec_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run verify typo net");
+    assert!(
+        !typo_verify.status.success(),
+        "probio verify MUST fail loudly when a spec net does not exist"
+    );
+    let _ = fs::remove_file(&bad_spec_path);
 
     // Cleanup
     #[cfg(unix)]
@@ -263,5 +305,26 @@ fn layer4_architecture_crate_isolation_double_precision_and_trademark_gates() {
             !desktop_main.contains(forbidden_proxy),
             "NO-DUMMY-PROXY GATE VIOLATION: found `{forbidden_proxy}` in desktop main.rs"
         );
+    }
+
+    // 6. Project-Agnostic UI Gate:
+    //    Forbid hardcoded demo shortcuts (`'PULSE 5V'`, `=== 'V1'`, `=== 'vout'`, `'libngspice-44'`)
+    //    from ever returning to `apps/probio-desktop/ui/`.
+    if ui_dir.is_dir() {
+        for entry in fs::read_dir(&ui_dir).unwrap().flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) == Some("js") {
+                let txt = fs::read_to_string(&p).unwrap_or_default();
+                for forbidden_shortcut in
+                    ["'PULSE 5V'", "=== 'V1'", "=== 'vout'", "'libngspice-44'"]
+                {
+                    assert!(
+                        !txt.contains(forbidden_shortcut),
+                        "PROJECT-AGNOSTIC UI GATE VIOLATION: found `{forbidden_shortcut}` in `{}`",
+                        p.display()
+                    );
+                }
+            }
+        }
     }
 }

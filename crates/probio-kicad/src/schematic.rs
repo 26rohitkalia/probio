@@ -66,6 +66,9 @@ pub struct LibPin {
     pub y: f64,
     pub angle_deg: f64,
     pub length: f64,
+    /// KiCad symbol unit (`0` = shared across all units, `1..=N` = unit-specific).
+    #[serde(default)]
+    pub unit: u32,
 }
 
 /// Parsed embedded symbol template from `(lib_symbols ...)`.
@@ -73,7 +76,16 @@ pub struct LibPin {
 pub struct LibSymbol {
     pub lib_id: String,
     pub graphics: Vec<SymbolGraphic>,
+    /// Per-unit graphics (`0` = shared across all units, `1..=N` = unit-specific).
+    #[serde(default)]
+    pub unit_graphics: HashMap<u32, Vec<SymbolGraphic>>,
     pub pins: Vec<LibPin>,
+    #[serde(default)]
+    pub extends: Option<String>,
+}
+
+const fn default_unit_one() -> u32 {
+    1
 }
 
 /// World-space transformed component pin.
@@ -105,6 +117,8 @@ pub struct SchematicComponent {
     pub rotation_deg: f64,
     pub mirror_x: bool,
     pub mirror_y: bool,
+    #[serde(default = "default_unit_one")]
+    pub unit: u32,
     pub exclude_from_sim: bool,
     pub properties: HashMap<String, String>,
     pub pins: Vec<PinId>,
@@ -120,8 +134,20 @@ impl SchematicComponent {
         self.properties.get(key).map(String::as_str)
     }
 
+    /// True for KiCad ERC `power:PWR_FLAG` annotations (`#FLG*`). These are NEVER electrical power
+    /// rails and MUST NOT be merged with each other!
+    #[must_use]
+    pub fn is_pwr_flag(&self) -> bool {
+        self.value.eq_ignore_ascii_case("PWR_FLAG")
+            || self.lib_id.to_ascii_uppercase().ends_with(":PWR_FLAG")
+            || self.reference.to_ascii_uppercase().starts_with("#FLG")
+    }
+
     #[must_use]
     pub fn is_power_symbol(&self) -> bool {
+        if self.is_pwr_flag() {
+            return false;
+        }
         self.reference.starts_with('#') || self.lib_id.starts_with("power:")
     }
 }
@@ -301,6 +327,9 @@ pub struct SchematicDocument {
     pub labels: Vec<NetLabel>,
     pub nets: Vec<ElectricalNet>,
     pub sheets: Vec<SheetInstance>,
+    /// SPICE directives extracted from schematic `(text "...")` boxes (`.model`, `.subckt`, `.param`, `.include`, `.lib`, `.ic`).
+    #[serde(default)]
+    pub spice_directives: Vec<String>,
     #[serde(skip)]
     pub spatial_index: SpatialIndex,
 }
@@ -336,6 +365,31 @@ pub fn parse_kicad_sch_str(
                 lib_symbols.insert(lib_sym.lib_id.clone(), lib_sym);
             }
         }
+        // Resolve KiCad `(extends "ParentLibSym")` inheritance (supports optional library prefix)
+        let keys: Vec<String> = lib_symbols.keys().cloned().collect();
+        for key in keys {
+            let parent_name = lib_symbols.get(&key).and_then(|s| s.extends.clone());
+            if let Some(pname) = parent_name {
+                let lib_prefix = key.split(':').next().unwrap_or("");
+                let parent_opt = lib_symbols
+                    .get(&pname)
+                    .or_else(|| lib_symbols.get(&format!("{lib_prefix}:{pname}")))
+                    .cloned();
+                if let Some(parent) = parent_opt {
+                    if let Some(child) = lib_symbols.get_mut(&key) {
+                        if child.graphics.is_empty() {
+                            child.graphics = parent.graphics;
+                        }
+                        if child.unit_graphics.is_empty() {
+                            child.unit_graphics = parent.unit_graphics;
+                        }
+                        if child.pins.is_empty() {
+                            child.pins = parent.pins;
+                        }
+                    }
+                }
+            }
+        }
     }
 
     let mut components = Vec::new();
@@ -365,12 +419,26 @@ pub fn parse_kicad_sch_str(
             .unwrap_or("");
         let mirror_x = mirror == "x";
         let mirror_y = mirror == "y";
-        let exclude_from_sim = sym_node
-            .find_child("exclude_from_sim")
+        let mut unit = sym_node
+            .find_child("unit")
+            .and_then(SexP::as_list)
+            .and_then(|items| items.get(1))
+            .and_then(SexP::as_atom)
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(1);
+        let dnp = sym_node
+            .find_child("dnp")
             .and_then(SexP::as_list)
             .and_then(|items| items.get(1))
             .and_then(SexP::as_atom)
             == Some("yes");
+        let exclude_from_sim = dnp
+            || sym_node
+                .find_child("exclude_from_sim")
+                .and_then(SexP::as_list)
+                .and_then(|items| items.get(1))
+                .and_then(SexP::as_atom)
+                == Some("yes");
 
         let mut properties = HashMap::new();
         for prop in sym_node.children_with_head("property") {
@@ -383,10 +451,26 @@ pub fn parse_kicad_sch_str(
                 }
             }
         }
-        let reference = properties
+        // Harvest KiCad 7/8/9 `(instances (project ... (path "<p>" (reference "<ref>") (unit N))))`
+        let instance_entries = parse_symbol_instances(sym_node);
+        for (ipath, iref, iunit) in &instance_entries {
+            properties.insert(format!("__inst_ref:{ipath}"), iref.clone());
+            if let Some(u) = iunit {
+                properties.insert(format!("__inst_unit:{ipath}"), u.to_string());
+            }
+        }
+        let mut reference = properties
             .get("Reference")
             .cloned()
             .unwrap_or_else(|| format!("U{}", components.len() + 1));
+        if let Some((_, iref, iunit)) = instance_entries.iter().find(|(p, _, _)| p == "/") {
+            if !iref.is_empty() {
+                reference.clone_from(iref);
+            }
+            if let Some(u) = iunit {
+                unit = *u;
+            }
+        }
         let value = properties.get("Value").cloned().unwrap_or_default();
 
         let comp_id = ComponentId(u32::try_from(components.len()).unwrap_or(u32::MAX));
@@ -397,7 +481,12 @@ pub fn parse_kicad_sch_str(
         let mut max_y = y + 2.54;
 
         if let Some(template) = lib_symbols.get(&lib_id) {
+            let has_multi_unit = template.pins.iter().any(|lp| lp.unit > 1);
             for lp in &template.pins {
+                // Only attach pins belonging to this placed unit (or shared unit 0)!
+                if has_multi_unit && lp.unit != 0 && lp.unit != unit {
+                    continue;
+                }
                 let (wx, wy) = transform_lib_point(lp.x, lp.y, x, y, rot, mirror_x, mirror_y);
                 let ang_rad = lp.angle_deg.to_radians();
                 let bx_local = lp.x + lp.length * ang_rad.cos();
@@ -437,6 +526,7 @@ pub fn parse_kicad_sch_str(
             rotation_deg: rot,
             mirror_x,
             mirror_y,
+            unit,
             exclude_from_sim,
             properties,
             pins: comp_pins,
@@ -497,6 +587,29 @@ pub fn parse_kicad_sch_str(
         }
     }
 
+    // Harvest embedded SPICE directives from schematic `(text "...")` boxes
+    let mut spice_directives = Vec::new();
+    for txt in root.children_with_head("text") {
+        if let Some(body) = txt
+            .as_list()
+            .and_then(|items| items.get(1))
+            .and_then(SexP::as_atom)
+        {
+            let trimmed = body.trim();
+            let low = trimmed.to_ascii_lowercase();
+            if low.starts_with(".model ")
+                || low.starts_with(".subckt ")
+                || low.starts_with(".param ")
+                || low.starts_with(".include ")
+                || low.starts_with(".lib ")
+                || low.starts_with(".ic ")
+                || low.starts_with(".options ")
+            {
+                spice_directives.push(trimmed.to_string());
+            }
+        }
+    }
+
     let nets = build_electrical_nets(
         &mut components,
         &mut pins,
@@ -525,12 +638,25 @@ pub fn parse_kicad_sch_str(
         labels,
         nets,
         sheets,
+        spice_directives,
         spatial_index,
     })
 }
 
+#[derive(Debug, Clone)]
+struct CollectedSheet {
+    name: String,
+    uuid_path: String,
+    parent_uuid_path: String,
+    file_path: PathBuf,
+    /// `(pin_name, x, y)` in the parent sheet's coordinate space.
+    sheet_pins: Vec<(String, f64, f64)>,
+}
+
 /// Recursively load a KiCad schematic including multi-instance `(sheet ...)` sub-sheets,
-/// enforcing cycle detection and canonical path-traversal guards (`FR-KICAD-03`).
+/// preserving sub-sheet electrical nets, resolving `(sheet (pin ...))` ↔ `hierarchical_label`,
+/// merging `global_label` & power nets across sheets, applying `(instances ...)` references,
+/// and enforcing cycle detection and canonical path-traversal guards (`FR-KICAD-03`).
 pub fn load_hierarchical_schematic(root_sch: &Path) -> Result<SchematicDocument, SchematicError> {
     let canonical_root_dir = root_sch
         .parent()
@@ -557,40 +683,220 @@ pub fn load_hierarchical_schematic(root_sch: &Path) -> Result<SchematicDocument,
         &mut extra_sheets,
     )?;
 
-    for (name, uuid_path, sub_path) in extra_sheets {
-        let total = *file_counts.get(&sub_path).unwrap_or(&1);
+    // Track `(sheet_uuid_path -> net_id_at_sheet_point)` & global/power net registry across sheets
+    let mut sheet_wires_by_path: HashMap<String, Vec<SchematicWire>> = HashMap::new();
+    sheet_wires_by_path.insert("/".to_string(), doc.wires.clone());
+    let mut global_net_by_key: HashMap<String, usize> = HashMap::new();
+    for l in &doc.labels {
+        if l.kind == LabelKind::Global {
+            if let Some(nid) = l.net {
+                global_net_by_key
+                    .entry(l.name.to_ascii_uppercase())
+                    .or_insert(nid.0 as usize);
+            }
+        }
+    }
+    for comp in &doc.components {
+        if comp.is_power_symbol() && !comp.value.is_empty() {
+            let key = normalize_power_name(&comp.value);
+            if let Some(&pid) = comp.pins.first() {
+                if let Some(nid) = doc.pins.get(pid.0 as usize).and_then(|p| p.net) {
+                    global_net_by_key.entry(key).or_insert(nid.0 as usize);
+                }
+            }
+        }
+    }
+    for (idx, net) in doc.nets.iter().enumerate() {
+        if net.is_ground {
+            global_net_by_key.entry("0".to_string()).or_insert(idx);
+        }
+    }
+
+    for sh in extra_sheets {
+        let total = *file_counts.get(&sh.file_path).unwrap_or(&1);
         let idx = doc
             .sheets
             .iter()
-            .filter(|s| s.file_path == sub_path)
+            .filter(|s| s.file_path == sh.file_path)
             .count()
             + 1;
         doc.sheets.push(SheetInstance {
-            name: name.clone(),
-            uuid_path: uuid_path.clone(),
-            file_path: sub_path.clone(),
+            name: sh.name.clone(),
+            uuid_path: sh.uuid_path.clone(),
+            file_path: sh.file_path.clone(),
             instance_index: idx,
             total_file_instances: total,
         });
-        let sub_src = fs::read_to_string(&sub_path)?;
-        let sub_doc = parse_kicad_sch_str(&sub_src, &sub_path)?;
+        let sub_src = fs::read_to_string(&sh.file_path)?;
+        let sub_doc = parse_kicad_sch_str(&sub_src, &sh.file_path)?;
         for (k, v) in sub_doc.lib_symbols {
             doc.lib_symbols.entry(k).or_insert(v);
         }
+        doc.spice_directives.extend(sub_doc.spice_directives);
+
+        // Map each local `sub_doc.nets` index -> unified `doc.nets` index
+        let mut sub_net_map: HashMap<usize, usize> = HashMap::new();
+
+        // 1. Bind sub-sheet `hierarchical_label` nets to parent `(sheet (pin "<name>" (at x y)))` nets!
+        let parent_wires = sheet_wires_by_path
+            .get(&sh.parent_uuid_path)
+            .cloned()
+            .unwrap_or_default();
+        for (pin_name, px, py) in &sh.sheet_pins {
+            let parent_net = parent_wires
+                .iter()
+                .find(|w| point_to_segment_dist(*px, *py, w.x1, w.y1, w.x2, w.y2) < 0.1)
+                .and_then(|w| w.net)
+                .map(|nid| nid.0 as usize);
+            if let Some(p_nid) = parent_net {
+                for l in &sub_doc.labels {
+                    if l.kind == LabelKind::Hierarchical && l.name.eq_ignore_ascii_case(pin_name) {
+                        if let Some(sub_nid) = l.net {
+                            sub_net_map.insert(sub_nid.0 as usize, p_nid);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Bind sub-sheet `global_label`, ground, and `power:` symbol nets to global nets!
+        for l in &sub_doc.labels {
+            if l.kind == LabelKind::Global {
+                if let Some(sub_nid) = l.net {
+                    let key = l.name.to_ascii_uppercase();
+                    if let Some(&g_nid) = global_net_by_key.get(&key) {
+                        sub_net_map.entry(sub_nid.0 as usize).or_insert(g_nid);
+                    }
+                }
+            }
+        }
+        for comp in &sub_doc.components {
+            if comp.is_power_symbol() && !comp.value.is_empty() {
+                let key = normalize_power_name(&comp.value);
+                for &pid in &comp.pins {
+                    if let Some(sub_nid) = sub_doc.pins.get(pid.0 as usize).and_then(|p| p.net) {
+                        if let Some(&g_nid) = global_net_by_key.get(&key) {
+                            sub_net_map.entry(sub_nid.0 as usize).or_insert(g_nid);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Allocate fresh unified `doc.nets` for sub-sheet-local nets (prefixed cleanly by sheet name)
+        let prefix = sh.name.replace('/', "_");
+        for (s_idx, s_net) in sub_doc.nets.iter().enumerate() {
+            if let Some(&target_nid) = sub_net_map.get(&s_idx) {
+                if s_net.is_ground {
+                    doc.nets[target_nid].is_ground = true;
+                }
+                continue;
+            }
+            if s_net.is_ground {
+                if let Some(&g_nid) = global_net_by_key.get("0") {
+                    sub_net_map.insert(s_idx, g_nid);
+                    continue;
+                }
+            }
+            let new_idx = doc.nets.len();
+            let scoped_name = if s_net.is_ground {
+                s_net.name.clone()
+            } else {
+                format!("{prefix}_{}", s_net.name)
+            };
+            doc.nets.push(ElectricalNet {
+                id: NetId(u32::try_from(new_idx).unwrap_or(u32::MAX)),
+                name: scoped_name,
+                is_ground: s_net.is_ground,
+                wires: Vec::new(),
+                pins: Vec::new(),
+            });
+            if s_net.is_ground {
+                global_net_by_key.entry("0".to_string()).or_insert(new_idx);
+            }
+            sub_net_map.insert(s_idx, new_idx);
+        }
+
+        // Register any newly created global/power nets from this sub-sheet for sibling sheets
+        for l in &sub_doc.labels {
+            if l.kind == LabelKind::Global {
+                if let Some(sub_nid) = l.net {
+                    if let Some(&u_nid) = sub_net_map.get(&(sub_nid.0 as usize)) {
+                        global_net_by_key
+                            .entry(l.name.to_ascii_uppercase())
+                            .or_insert(u_nid);
+                    }
+                }
+            }
+        }
+        for comp in &sub_doc.components {
+            if comp.is_power_symbol() && !comp.value.is_empty() {
+                let key = normalize_power_name(&comp.value);
+                if let Some(&pid) = comp.pins.first() {
+                    if let Some(sub_nid) = sub_doc.pins.get(pid.0 as usize).and_then(|p| p.net) {
+                        if let Some(&u_nid) = sub_net_map.get(&(sub_nid.0 as usize)) {
+                            global_net_by_key.entry(key).or_insert(u_nid);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Record sub-sheet wires with unified net IDs (for nested child sheet pin lookups)
+        let remapped_sub_wires: Vec<SchematicWire> = sub_doc
+            .wires
+            .iter()
+            .cloned()
+            .map(|mut w| {
+                w.net = w
+                    .net
+                    .and_then(|nid| sub_net_map.get(&(nid.0 as usize)).copied())
+                    .map(|u| NetId(u32::try_from(u).unwrap_or(u32::MAX)));
+                w
+            })
+            .collect();
+        sheet_wires_by_path.insert(sh.uuid_path.clone(), remapped_sub_wires);
+
+        // 5. Append sub-sheet pins & components with resolved unified NetIds and `(instances ...)` refs!
         let pin_base = doc.pins.len();
         let comp_base = doc.components.len();
         for mut p in sub_doc.pins {
-            p.id = PinId(u32::try_from(pin_base + p.id.0 as usize).unwrap_or(u32::MAX));
+            let new_pid = PinId(u32::try_from(pin_base + p.id.0 as usize).unwrap_or(u32::MAX));
+            p.id = new_pid;
             p.component =
                 ComponentId(u32::try_from(comp_base + p.component.0 as usize).unwrap_or(u32::MAX));
-            p.net = None;
+            p.net = p
+                .net
+                .and_then(|nid| sub_net_map.get(&(nid.0 as usize)).copied())
+                .map(|u| {
+                    let unified = NetId(u32::try_from(u).unwrap_or(u32::MAX));
+                    doc.nets[u].pins.push(new_pid);
+                    unified
+                });
             doc.pins.push(p);
         }
         for mut comp in sub_doc.components {
             let cid = ComponentId(u32::try_from(doc.components.len()).unwrap_or(u32::MAX));
             comp.id = cid;
-            comp.sheet_path.clone_from(&uuid_path);
+            comp.sheet_path.clone_from(&sh.uuid_path);
             comp.shared_instance_count = total;
+            // Apply KiCad `(instances ...)` reference override for this hierarchical sheet path if present
+            if let Some(inst_ref) = comp
+                .properties
+                .get(&format!("__inst_ref:{}", sh.uuid_path))
+                .or_else(|| {
+                    comp.properties
+                        .get(&format!("__inst_ref:{}/", sh.uuid_path))
+                })
+                .cloned()
+            {
+                if !inst_ref.is_empty() {
+                    comp.reference = inst_ref;
+                }
+            } else if total > 1 && !comp.is_power_symbol() && !comp.is_pwr_flag() {
+                // Disambiguate reused sheet components when `(instances ...)` is absent
+                comp.reference = format!("{}_{}", comp.reference, idx);
+            }
             comp.pins = comp
                 .pins
                 .into_iter()
@@ -611,8 +917,13 @@ fn collect_subsheets(
     parent_path: &str,
     stack: &mut HashSet<PathBuf>,
     file_counts: &mut HashMap<PathBuf, usize>,
-    out: &mut Vec<(String, String, PathBuf)>,
+    out: &mut Vec<CollectedSheet>,
 ) -> Result<(), SchematicError> {
+    let parent_key = if parent_path.is_empty() {
+        "/".to_string()
+    } else {
+        parent_path.to_string()
+    };
     for sheet in sexp.children_with_head("sheet") {
         let mut sheet_name = String::new();
         let mut sheet_file = String::new();
@@ -647,16 +958,29 @@ fn collect_subsheets(
             .and_then(SexP::as_atom)
             .unwrap_or("sheet");
         let uuid_path = format!("{parent_path}/{uuid}");
+        let mut sheet_pins = Vec::new();
+        for sp in sheet.children_with_head("pin") {
+            if let Some(pname) = sp
+                .as_list()
+                .and_then(|items| items.get(1))
+                .and_then(SexP::as_atom)
+            {
+                let (px, py, _) = parse_at(sp.find_child("at"));
+                sheet_pins.push((pname.to_string(), px, py));
+            }
+        }
         *file_counts.entry(canonical.clone()).or_insert(0) += 1;
-        out.push((
-            if sheet_name.is_empty() {
+        out.push(CollectedSheet {
+            name: if sheet_name.is_empty() {
                 sheet_file.clone()
             } else {
                 sheet_name
             },
-            uuid_path.clone(),
-            canonical.clone(),
-        ));
+            uuid_path: uuid_path.clone(),
+            parent_uuid_path: parent_key.clone(),
+            file_path: canonical.clone(),
+            sheet_pins,
+        });
 
         let sub_src = fs::read_to_string(&canonical)?;
         let sub_sexp = parse_sexpr(&sub_src)?;
@@ -675,6 +999,7 @@ fn collect_subsheets(
 }
 
 /// Transform KiCad library coordinates (Y-up) into schematic coordinates (Y-down).
+/// Matches KiCad `.kicad_sch` transform order: convert Y-up → Y-down, rotate first, then mirror!
 #[must_use]
 pub fn transform_lib_point(
     lx: f64,
@@ -685,17 +1010,17 @@ pub fn transform_lib_point(
     mirror_x: bool,
     mirror_y: bool,
 ) -> (f64, f64) {
-    let mut px = lx;
-    let mut py = -ly; // KiCad lib_symbols use Y-up; schematic uses Y-down
+    let px = lx;
+    let py = -ly; // KiCad lib_symbols use Y-up; schematic uses Y-down
+    let rad = -rot_deg.to_radians();
+    let mut rx = px * rad.cos() - py * rad.sin();
+    let mut ry = px * rad.sin() + py * rad.cos();
     if mirror_x {
-        py = -py;
+        ry = -ry;
     }
     if mirror_y {
-        px = -px;
+        rx = -rx;
     }
-    let rad = -rot_deg.to_radians();
-    let rx = px * rad.cos() - py * rad.sin();
-    let ry = px * rad.sin() + py * rad.cos();
     (sx + rx, sy + ry)
 }
 
@@ -710,27 +1035,100 @@ fn parse_at(at_node: Option<&SexP>) -> (f64, f64, f64) {
     )
 }
 
+fn parse_symbol_instances(sym_node: &SexP) -> Vec<(String, String, Option<u32>)> {
+    let mut out = Vec::new();
+    let Some(insts) = sym_node.find_child("instances") else {
+        return out;
+    };
+    for proj in insts.children_with_head("project") {
+        for path_node in proj.children_with_head("path") {
+            let Some(p_str) = path_node
+                .as_list()
+                .and_then(|items| items.get(1))
+                .and_then(SexP::as_atom)
+            else {
+                continue;
+            };
+            let iref = path_node
+                .find_child("reference")
+                .and_then(SexP::as_list)
+                .and_then(|items| items.get(1))
+                .and_then(SexP::as_atom)
+                .unwrap_or("")
+                .to_string();
+            let iunit = path_node
+                .find_child("unit")
+                .and_then(SexP::as_list)
+                .and_then(|items| items.get(1))
+                .and_then(SexP::as_atom)
+                .and_then(|s| s.parse::<u32>().ok());
+            out.push((p_str.to_string(), iref, iunit));
+        }
+    }
+    out
+}
+
 fn parse_lib_symbol(sym_node: &SexP) -> Option<LibSymbol> {
     let lib_id = sym_node.as_list()?.get(1)?.as_atom()?.to_string();
+    let extends = sym_node
+        .find_child("extends")
+        .and_then(SexP::as_list)
+        .and_then(|items| items.get(1))
+        .and_then(SexP::as_atom)
+        .map(ToString::to_string);
     let mut graphics = Vec::new();
+    let mut unit_graphics: HashMap<u32, Vec<SymbolGraphic>> = HashMap::new();
     let mut pins = Vec::new();
 
-    collect_lib_graphics_and_pins(sym_node, &mut graphics, &mut pins);
+    collect_lib_graphics_and_pins(sym_node, 0, &mut graphics, &mut unit_graphics, &mut pins);
     Some(LibSymbol {
         lib_id,
         graphics,
+        unit_graphics,
         pins,
+        extends,
     })
+}
+
+fn parse_subsymbol_unit_and_style(name: &str) -> (u32, u32) {
+    let mut parts = name.rsplit('_');
+    let style = parts
+        .next()
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(1);
+    let unit = parts
+        .next()
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(0);
+    (unit, style)
 }
 
 fn collect_lib_graphics_and_pins(
     node: &SexP,
+    current_unit: u32,
     graphics: &mut Vec<SymbolGraphic>,
+    unit_graphics: &mut HashMap<u32, Vec<SymbolGraphic>>,
     pins: &mut Vec<LibPin>,
 ) {
     for sub in node.children_with_head("symbol") {
-        collect_lib_graphics_and_pins(sub, graphics, pins);
+        let sub_name = sub
+            .as_list()
+            .and_then(|items| items.get(1))
+            .and_then(SexP::as_atom)
+            .unwrap_or("");
+        let (unit, style) = parse_subsymbol_unit_and_style(sub_name);
+        // Skip De Morgan alternate body styles (`style > 1`) so pins & graphics aren't duplicated
+        if style > 1 {
+            continue;
+        }
+        collect_lib_graphics_and_pins(sub, unit, graphics, unit_graphics, pins);
     }
+    let mut push_g = |g: SymbolGraphic| {
+        if current_unit <= 1 {
+            graphics.push(g.clone());
+        }
+        unit_graphics.entry(current_unit).or_default().push(g);
+    };
     for poly in node.children_with_head("polyline") {
         if let Some(pts) = poly.find_child("pts") {
             let points: Vec<(f64, f64)> = pts
@@ -738,7 +1136,7 @@ fn collect_lib_graphics_and_pins(
                 .filter_map(|xy| Some((xy.f64_at(1)?, xy.f64_at(2)?)))
                 .collect();
             if points.len() >= 2 {
-                graphics.push(SymbolGraphic::Polyline {
+                push_g(SymbolGraphic::Polyline {
                     points,
                     stroke_width: parse_stroke_width(poly),
                     fill: parse_fill(poly),
@@ -748,7 +1146,7 @@ fn collect_lib_graphics_and_pins(
     }
     for rect in node.children_with_head("rectangle") {
         if let (Some(s), Some(e)) = (rect.find_child("start"), rect.find_child("end")) {
-            graphics.push(SymbolGraphic::Rectangle {
+            push_g(SymbolGraphic::Rectangle {
                 x1: s.f64_at(1).unwrap_or(0.0),
                 y1: s.f64_at(2).unwrap_or(0.0),
                 x2: e.f64_at(1).unwrap_or(0.0),
@@ -760,7 +1158,7 @@ fn collect_lib_graphics_and_pins(
     }
     for circ in node.children_with_head("circle") {
         if let (Some(c), Some(r)) = (circ.find_child("center"), circ.find_child("radius")) {
-            graphics.push(SymbolGraphic::Circle {
+            push_g(SymbolGraphic::Circle {
                 cx: c.f64_at(1).unwrap_or(0.0),
                 cy: c.f64_at(2).unwrap_or(0.0),
                 radius: r.f64_at(1).unwrap_or(1.0),
@@ -775,7 +1173,7 @@ fn collect_lib_graphics_and_pins(
             arc.find_child("mid"),
             arc.find_child("end"),
         ) {
-            graphics.push(SymbolGraphic::Arc {
+            push_g(SymbolGraphic::Arc {
                 start: (s.f64_at(1).unwrap_or(0.0), s.f64_at(2).unwrap_or(0.0)),
                 mid: (m.f64_at(1).unwrap_or(0.0), m.f64_at(2).unwrap_or(0.0)),
                 end: (e.f64_at(1).unwrap_or(0.0), e.f64_at(2).unwrap_or(0.0)),
@@ -810,6 +1208,7 @@ fn collect_lib_graphics_and_pins(
             y: py,
             angle_deg: ang,
             length,
+            unit: current_unit,
         });
     }
 }
@@ -992,7 +1391,7 @@ fn build_electrical_nets(
         pin.net = Some(nets[nid].id);
     }
 
-    // Assign human-readable net names from labels & power symbols
+    // Assign human-readable net names from labels & power symbols (OR-ing `is_ground`, never clearing it!)
     for l in labels.iter_mut() {
         let q = quantize_pt(l.x, l.y);
         let target = pt_owner.get(&q).copied().or_else(|| {
@@ -1003,19 +1402,25 @@ fn build_electrical_nets(
         if let Some(node) = target {
             let r = uf_find(&mut parent, node);
             if let Some(&nid) = root_to_net.get(&r) {
-                nets[nid].name.clone_from(&l.name);
-                nets[nid].is_ground = is_ground_name(&l.name);
+                let lbl_gnd = is_ground_name(&l.name);
+                if !nets[nid].is_ground || lbl_gnd {
+                    nets[nid].name.clone_from(&l.name);
+                }
+                nets[nid].is_ground |= lbl_gnd;
                 l.net = Some(nets[nid].id);
             }
         }
     }
     for comp in components.iter() {
         if comp.is_power_symbol() && !comp.value.is_empty() {
+            let pwr_gnd = is_ground_name(&comp.value);
             for &pid in &comp.pins {
                 let r = uf_find(&mut parent, w_n + pid.0 as usize);
                 if let Some(&nid) = root_to_net.get(&r) {
-                    nets[nid].name.clone_from(&comp.value);
-                    nets[nid].is_ground = is_ground_name(&comp.value);
+                    if !nets[nid].is_ground || pwr_gnd {
+                        nets[nid].name.clone_from(&comp.value);
+                    }
+                    nets[nid].is_ground |= pwr_gnd;
                 }
             }
         }
@@ -1024,11 +1429,14 @@ fn build_electrical_nets(
     nets
 }
 
+/// Only explicit SPICE reference-zero ground names map automatically to node `0`.
+/// Separate analog/digital/chassis grounds (`AGND`, `DGND`, `PGND`, `EARTH`) and negative supply
+/// rails (`VSS`) MUST stay distinct nets so shunts, star-grounds, and split rails are never shorted!
 #[must_use]
 pub fn is_ground_name(name: &str) -> bool {
     matches!(
         name.trim().to_ascii_uppercase().as_str(),
-        "0" | "GND" | "AGND" | "DGND" | "PGND" | "VSS" | "GNDA" | "GNDD" | "EARTH"
+        "0" | "GND" | "GNDREF"
     )
 }
 

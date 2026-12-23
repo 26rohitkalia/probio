@@ -1,9 +1,8 @@
 /**
  * Two-Layer Viewport-Sized GPU Canvas2D Multi-Pane Oscilloscope (`ADR-0002`, `SRS §3.4`).
- * - Pulls decimated `f32` plot vertices via binary `tauri::ipc::Response` (zero JSON arrays!).
- * - Renders `1-2-5` crisp DPR-snapped gridlines + 8-Color Jewel Trace Palette on Layer 0.
- * - Renders 2-Track CoordinateSpine (Live Playhead + stationary `A`/`B` cursors), Box-Zoom,
- *   and Wipe Curtain (`W`) on Layer 1 in `< 0.5 ms` (`0%` idle CPU).
+ * - Preserves `probedSet` across resize, box-zoom, and pop-zoom!
+ * - True `1-2-5` crisp DPR-snapped gridlines, auto-scaled AC magnitude (never clipped at [-60,10]),
+ *   unit-aware Y-axis labels, A/B cursor ΔX + ΔY readouts, and REAL Baseline Wipe Curtain (`W`)!
  */
 
 export const JEWEL_PALETTE = [
@@ -23,16 +22,18 @@ export class ScopeCanvas {
     this.width = 640;
     this.height = 420;
     this.dpr = window.devicePixelRatio || 1;
-    this.pad = { left: 56, right: 16, top: 18, bottom: 30 };
+    this.pad = { left: 62, right: 16, top: 18, bottom: 30 };
 
     this.summary = null;
+    this.probedSet = new Set();
     this.xMin = 0;
     this.xMax = 1e-3;
     this.yMin = -1;
     this.yMax = 6;
     this.zoomStack = [];
 
-    this.visibleTraces = []; // [{ name, color, verts: Float32Array, isComplex }]
+    this.visibleTraces = []; // [{ name, color, verts: Float32Array, summary }]
+    this.baselineTraces = null; // Pinned snapshot for REAL Baseline Wipe Curtain (`W`)!
     this.muted = new Set();
     this.solo = null;
     this.preSoloMask = null;
@@ -42,7 +43,7 @@ export class ScopeCanvas {
     this.cursorsEnabled = true;
     this.cursorAFrac = 0.25;
     this.cursorBFrac = 0.72;
-    this._dragTarget = null; // 'A' | 'B' | 'box' | 'wipe'
+    this._dragTarget = null;
     this._boxStart = null;
     this._boxCur = null;
     this.wipeEnabled = false;
@@ -52,6 +53,21 @@ export class ScopeCanvas {
     this.resize();
   }
 
+  _tokens() {
+    const cs = getComputedStyle(document.documentElement);
+    return {
+      bg: cs.getPropertyValue('--p0-canvas').trim() || '#070908',
+      well: cs.getPropertyValue('--p1-surface').trim() || '#0A0E0C',
+      grid: cs.getPropertyValue('--seam').trim() || '#18211C',
+      border: cs.getPropertyValue('--seam-strong').trim() || '#24322B',
+      ink1: cs.getPropertyValue('--ink-1').trim() || '#F7F4EC',
+      ink3: cs.getPropertyValue('--ink-3').trim() || '#7A8B82',
+      emerald: cs.getPropertyValue('--emerald').trim() || '#00E676',
+      emeraldBright: cs.getPropertyValue('--emerald-bright').trim() || '#2CF296',
+      amber: cs.getPropertyValue('--amber').trim() || '#F59E0B',
+    };
+  }
+
   plotRect() {
     return {
       x: this.pad.left,
@@ -59,6 +75,18 @@ export class ScopeCanvas {
       w: Math.max(40, this.width - this.pad.left - this.pad.right),
       h: Math.max(40, this.height - this.pad.top - this.pad.bottom),
     };
+  }
+
+  pinBaseline() {
+    if (!this.visibleTraces.length) return false;
+    this.baselineTraces = this.visibleTraces.map((t) => ({
+      name: t.name,
+      color: t.color,
+      verts: new Float32Array(t.verts),
+    }));
+    this.renderStatic();
+    this.renderOverlay();
+    return true;
   }
 
   resize() {
@@ -74,32 +102,46 @@ export class ScopeCanvas {
     this.refreshVertices();
   }
 
-  setSummary(summary, probedSet) {
+  async setSummary(summary, probedSet) {
+    // Auto-capture previous traces as baseline before replacing if user hasn't pinned one yet
+    if (this.visibleTraces.length && !this.baselineTraces) {
+      this.baselineTraces = this.visibleTraces.map((t) => ({
+        name: t.name,
+        color: t.color,
+        verts: new Float32Array(t.verts),
+      }));
+    }
     this.summary = summary;
+    if (probedSet) this.probedSet = new Set(probedSet);
     this.zoomStack = [];
     this.xMin = summary.x_min;
     this.xMax = summary.x_max > summary.x_min ? summary.x_max : summary.x_min + 1e-3;
 
-    // Auto-compute safe Y bounds with ±8% padding across visible traces
+    const active = summary.traces.filter((t) => this.probedSet.size === 0 || this.probedSet.has(t.name));
+    const list = active.length ? active : summary.traces.slice(0, 4);
+
     let lo = Infinity;
     let hi = -Infinity;
-    const active = summary.traces.filter((t) => probedSet.size === 0 || probedSet.has(t.name));
-    const list = active.length ? active : summary.traces.slice(0, 4);
     for (const tr of list) {
       if (summary.is_complex) {
-        lo = Math.min(lo, -60);
-        hi = Math.max(hi, 10);
+        // Compute genuine dB bounds from real linear magnitude measurements (never clip at [-60, 10]!)
+        if (tr.measurements) {
+          const minDb = tr.measurements.min > 1e-12 ? 20 * Math.log10(tr.measurements.min) : -120;
+          const maxDb = tr.measurements.max > 1e-12 ? 20 * Math.log10(tr.measurements.max) : 0;
+          lo = Math.min(lo, Math.max(-140, minDb));
+          hi = Math.max(hi, maxDb);
+        }
       } else if (tr.measurements) {
         lo = Math.min(lo, tr.measurements.min);
         hi = Math.max(hi, tr.measurements.max);
       }
     }
     if (!Number.isFinite(lo) || !Number.isFinite(hi)) {
-      lo = -1;
-      hi = 5;
+      lo = summary.is_complex ? -80 : -1;
+      hi = summary.is_complex ? 20 : 5;
     }
-    if (Math.abs(hi - lo) < 1e-6) {
-      const margin = Math.max(Math.abs(hi) * 0.1, 0.5);
+    if (Math.abs(hi - lo) < 1e-9) {
+      const margin = Math.max(Math.abs(hi) * 0.1, summary.is_complex ? 10 : 0.25);
       lo -= margin;
       hi += margin;
     } else {
@@ -109,18 +151,19 @@ export class ScopeCanvas {
     }
     this.yMin = lo;
     this.yMax = hi;
-    return this.refreshVertices(probedSet);
+    return this.refreshVertices();
   }
 
-  async refreshVertices(probedSet) {
+  async refreshVertices(overrideProbed) {
+    if (overrideProbed) this.probedSet = new Set(overrideProbed);
     if (!this.summary) {
       this.renderStatic();
       this.renderOverlay();
       return;
     }
     const pr = this.plotRect();
-    const candidates = probedSet && probedSet.size > 0
-      ? this.summary.traces.filter((t) => probedSet.has(t.name))
+    const candidates = this.probedSet && this.probedSet.size > 0
+      ? this.summary.traces.filter((t) => this.probedSet.has(t.name))
       : this.summary.traces.slice(0, 5);
     const active = candidates.length ? candidates : this.summary.traces.slice(0, 4);
 
@@ -187,40 +230,68 @@ export class ScopeCanvas {
     this.refreshVertices();
   }
 
+  _yAxisUnit() {
+    if (this.summary && this.summary.is_complex) return 'dB';
+    const vis = this.visibleTraces.find((t) => this.isTraceVisible(t.name));
+    return (vis && vis.summary && vis.summary.unit_symbol) || 'V';
+  }
+
+  _samplePrimaryYAtFrac(frac) {
+    const tr = this.visibleTraces.find((t) => this.isTraceVisible(t.name) && t.verts && t.verts.length >= 4);
+    if (!tr) return null;
+    const pr = this.plotRect();
+    const targetSx = frac * pr.w;
+    let bestSy = null;
+    let bestDx = Infinity;
+    for (let i = 0; i < tr.verts.length; i += 2) {
+      const sx = tr.verts[i];
+      const sy = tr.verts[i + 1];
+      if (!Number.isFinite(sx) || !Number.isFinite(sy)) continue;
+      const d = Math.abs(sx - targetSx);
+      if (d < bestDx) {
+        bestDx = d;
+        bestSy = sy;
+      }
+    }
+    if (bestSy == null) return null;
+    return this.yMax - (bestSy / pr.h) * (this.yMax - this.yMin);
+  }
+
   renderStatic() {
     const ctx = this.sCtx;
+    const tok = this._tokens();
     const pr = this.plotRect();
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    ctx.fillStyle = '#070908';
+    ctx.fillStyle = tok.bg;
     ctx.fillRect(0, 0, this.width, this.height);
 
-    // Plot well
-    ctx.fillStyle = '#0A0E0C';
+    ctx.fillStyle = tok.well;
     ctx.fillRect(pr.x, pr.y, pr.w, pr.h);
 
-    // Crisp 0.5px DPR-snapped 1-2-5 gridlines
-    ctx.strokeStyle = '#18211C';
+    // True `1-2-5` DPR-snapped gridlines!
+    ctx.strokeStyle = tok.grid;
     ctx.lineWidth = 1;
     ctx.font = '10px "SF Mono", Menlo, monospace';
-    ctx.fillStyle = '#7A8B82';
+    ctx.fillStyle = tok.ink3;
 
-    const yDivs = 6;
-    for (let i = 0; i <= yDivs; i++) {
-      const frac = i / yDivs;
+    const yUnit = this._yAxisUnit();
+    const yTicks = compute125Ticks(this.yMin, this.yMax, 6);
+    for (const val of yTicks) {
+      const frac = (this.yMax - val) / Math.max(1e-15, this.yMax - this.yMin);
       const py = Math.round(pr.y + frac * pr.h) + 0.5;
+      if (py < pr.y - 1 || py > pr.y + pr.h + 1) continue;
       ctx.beginPath();
       ctx.moveTo(pr.x, py);
       ctx.lineTo(pr.x + pr.w, py);
       ctx.stroke();
 
-      const val = this.yMax - frac * (this.yMax - this.yMin);
       ctx.textAlign = 'right';
       ctx.textBaseline = 'middle';
-      const suffix = this.summary && this.summary.is_complex ? ' dB' : ' V';
-      ctx.fillText(formatCompact(val) + suffix, pr.x - 6, py);
+      ctx.fillText(yUnit === 'dB' ? `${val.toFixed(0)} dB` : formatEngUnit(val, yUnit), pr.x - 6, py);
     }
 
-    const xDivs = Math.max(3, Math.min(6, Math.floor(pr.w / 78)));
+    const xUnit = this.summary ? this.summary.x_unit : 's';
+    const xDivs = Math.max(3, Math.min(6, Math.floor(pr.w / 82)));
     for (let i = 0; i <= xDivs; i++) {
       const frac = i / xDivs;
       const px = Math.round(pr.x + frac * pr.w) + 0.5;
@@ -239,97 +310,112 @@ export class ScopeCanvas {
       }
       ctx.textAlign = i === 0 ? 'left' : i === xDivs ? 'right' : 'center';
       ctx.textBaseline = 'top';
-      const xUnit = this.summary ? this.summary.x_unit : 's';
       ctx.fillText(formatEngUnit(xVal, xUnit), px, pr.y + pr.h + 6);
     }
 
-    // Plot border
-    ctx.strokeStyle = '#24322B';
+    ctx.strokeStyle = tok.border;
     ctx.strokeRect(pr.x + 0.5, pr.y + 0.5, pr.w, pr.h);
 
-    // Draw binary Float32Array traces clipped to plot well
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(pr.x, pr.y, pr.w, pr.h);
-    ctx.clip();
-
-    for (const tr of this.visibleTraces) {
-      if (!this.isTraceVisible(tr.name)) continue;
-      const v = tr.verts;
-      if (!v || v.length < 4) continue;
-      ctx.strokeStyle = tr.color;
-      ctx.lineWidth = 1.85;
-      ctx.lineJoin = 'round';
+    const drawTraceList = (traces, clipRect, dashed, alpha) => {
+      ctx.save();
       ctx.beginPath();
-      let started = false;
-      for (let i = 0; i < v.length; i += 2) {
-        const sx = v[i];
-        const sy = v[i + 1];
-        if (!Number.isFinite(sx) || !Number.isFinite(sy)) {
-          started = false;
-          continue;
+      ctx.rect(clipRect.x, clipRect.y, clipRect.w, clipRect.h);
+      ctx.clip();
+      ctx.globalAlpha = alpha;
+      ctx.setLineDash(dashed ? [5, 4] : []);
+      for (const tr of traces) {
+        if (!this.isTraceVisible(tr.name)) continue;
+        const v = tr.verts;
+        if (!v || v.length < 4) continue;
+        ctx.strokeStyle = tr.color;
+        ctx.lineWidth = dashed ? 1.5 : 1.85;
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        let started = false;
+        for (let i = 0; i < v.length; i += 2) {
+          const sx = v[i];
+          const sy = v[i + 1];
+          if (!Number.isFinite(sx) || !Number.isFinite(sy)) {
+            started = false;
+            continue;
+          }
+          const px = pr.x + sx;
+          const py = pr.y + sy;
+          if (!started) {
+            ctx.moveTo(px, py);
+            started = true;
+          } else {
+            ctx.lineTo(px, py);
+          }
         }
-        const px = pr.x + sx;
-        const py = pr.y + sy;
-        if (!started) {
-          ctx.moveTo(px, py);
-          started = true;
-        } else {
-          ctx.lineTo(px, py);
-        }
+        ctx.stroke();
       }
-      ctx.stroke();
+      ctx.restore();
+    };
+
+    if (this.wipeEnabled && this.baselineTraces && this.baselineTraces.length) {
+      const splitX = pr.x + this.wipeFrac * pr.w;
+      // Left of curtain: pinned BASELINE traces (dashed); Right of curtain: LIVE traces!
+      drawTraceList(this.baselineTraces, { x: pr.x, y: pr.y, w: Math.max(0, splitX - pr.x), h: pr.h }, true, 0.78);
+      drawTraceList(this.visibleTraces, { x: splitX, y: pr.y, w: Math.max(0, pr.x + pr.w - splitX), h: pr.h }, false, 1.0);
+    } else {
+      drawTraceList(this.visibleTraces, pr, false, 1.0);
     }
-    ctx.restore();
   }
 
   renderOverlay() {
     const ctx = this.oCtx;
+    const tok = this._tokens();
     const pr = this.plotRect();
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.clearRect(0, 0, this.width, this.height);
 
-    // Track 2: Stationary A/B Measurement Cursors (`SRS §3.4`)
+    // Track 2: Stationary A/B Measurement Cursors with ΔX AND ΔY (`SRS §3.4`)
     if (this.cursorsEnabled && this.summary) {
       const xa = Math.round(pr.x + this.cursorAFrac * pr.w) + 0.5;
       const xb = Math.round(pr.x + this.cursorBFrac * pr.w) + 0.5;
-      this._drawCursorRail(ctx, xa, pr, 'A', '#00E676');
+      this._drawCursorRail(ctx, xa, pr, 'A', tok.emerald);
       this._drawCursorRail(ctx, xb, pr, 'B', '#38BDF8');
 
-      // ΔX badge at top between A and B
       const xA = this._fracToX(this.cursorAFrac);
       const xB = this._fracToX(this.cursorBFrac);
       const dx = Math.abs(xB - xA);
       const xUnit = this.summary.x_unit || 's';
+      const yA = this._samplePrimaryYAtFrac(this.cursorAFrac);
+      const yB = this._samplePrimaryYAtFrac(this.cursorBFrac);
+      const yUnit = this._yAxisUnit();
+      const dyTxt = (yA != null && yB != null)
+        ? ` · ΔY=${yUnit === 'dB' ? (yB - yA).toFixed(1) + ' dB' : formatEngUnit(yB - yA, yUnit)}`
+        : '';
       const label = xUnit === 's' && dx > 1e-12
-        ? `Δt = ${formatEngUnit(dx, 's')} · ${formatEngUnit(1 / dx, 'Hz')}`
-        : `ΔX = ${formatEngUnit(dx, xUnit)}`;
-      const midX = (xa + xb) * 0.5;
+        ? `Δt=${formatEngUnit(dx, 's')} (${formatEngUnit(1 / dx, 'Hz')})${dyTxt}`
+        : `ΔX=${formatEngUnit(dx, xUnit)}${dyTxt}`;
+      const midX = Math.max(pr.x + 80, Math.min(pr.x + pr.w - 80, (xa + xb) * 0.5));
       ctx.save();
       ctx.font = '700 10px "SF Mono", Menlo, monospace';
       const tw = ctx.measureText(label).width;
-      ctx.fillStyle = 'rgba(18, 24, 21, 0.92)';
+      ctx.fillStyle = 'rgba(18, 24, 21, 0.94)';
       ctx.strokeStyle = 'rgba(0, 230, 118, 0.45)';
       drawRoundRect(ctx, midX - tw * 0.5 - 6, pr.y + 6, tw + 12, 16, 4);
       ctx.fill();
       ctx.stroke();
-      ctx.fillStyle = '#F7F4EC';
+      ctx.fillStyle = tok.ink1;
       ctx.textAlign = 'center';
       ctx.fillText(label, midX, pr.y + 17);
       ctx.restore();
     }
 
-    // Track 1: Live Synchronized Time-Playback Playhead Spine (emerald vertical beam)
+    // Track 1: Live Synchronized Playhead Spine
     if (this.playheadFrac != null && this.summary) {
       const px = Math.round(pr.x + this.playheadFrac * pr.w) + 0.5;
       ctx.save();
-      ctx.strokeStyle = '#2CF296';
+      ctx.strokeStyle = tok.emeraldBright;
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.moveTo(px, pr.y);
       ctx.lineTo(px, pr.y + pr.h);
       ctx.stroke();
-      ctx.fillStyle = '#2CF296';
+      ctx.fillStyle = tok.emeraldBright;
       ctx.beginPath();
       ctx.moveTo(px - 5, pr.y);
       ctx.lineTo(px + 5, pr.y);
@@ -339,7 +425,7 @@ export class ScopeCanvas {
       ctx.restore();
     }
 
-    // Track 1: Live Hover Playhead Crosshair
+    // Live Hover Crosshair
     if (this.hoverX != null && this.hoverX >= pr.x && this.hoverX <= pr.x + pr.w) {
       const px = Math.round(this.hoverX) + 0.5;
       ctx.save();
@@ -352,22 +438,27 @@ export class ScopeCanvas {
       ctx.restore();
     }
 
-    // Wipe Curtain (`W`)
+    // REAL Baseline Wipe Curtain (`W`)
     if (this.wipeEnabled) {
       const wx = Math.round(pr.x + this.wipeFrac * pr.w) + 0.5;
       ctx.save();
-      ctx.fillStyle = 'rgba(0, 230, 118, 0.06)';
-      ctx.fillRect(wx, pr.y, pr.x + pr.w - wx, pr.h);
-      ctx.strokeStyle = '#00E676';
+      ctx.strokeStyle = tok.amber;
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.moveTo(wx, pr.y);
       ctx.lineTo(wx, pr.y + pr.h);
       ctx.stroke();
+      ctx.font = '800 9px "SF Mono", monospace';
+      ctx.fillStyle = tok.amber;
+      ctx.textAlign = 'right';
+      ctx.fillText('BASELINE', wx - 6, pr.y + pr.h - 6);
+      ctx.fillStyle = tok.emeraldBright;
+      ctx.textAlign = 'left';
+      ctx.fillText('LIVE', wx + 6, pr.y + pr.h - 6);
       ctx.restore();
     }
 
-    // Box Zoom Selection Rectangle
+    // Box Zoom Rectangle
     if (this._dragTarget === 'box' && this._boxStart && this._boxCur) {
       const x = Math.min(this._boxStart.x, this._boxCur.x);
       const y = Math.min(this._boxStart.y, this._boxCur.y);
@@ -375,7 +466,7 @@ export class ScopeCanvas {
       const h = Math.abs(this._boxCur.y - this._boxStart.y);
       ctx.save();
       ctx.fillStyle = 'rgba(0, 230, 118, 0.12)';
-      ctx.strokeStyle = '#00E676';
+      ctx.strokeStyle = tok.emerald;
       ctx.lineWidth = 1.25;
       ctx.fillRect(x, y, w, h);
       ctx.strokeRect(x, y, w, h);
@@ -456,6 +547,7 @@ export class ScopeCanvas {
       }
       if (this._dragTarget === 'wipe') {
         this.wipeFrac = frac;
+        this.renderStatic();
         this.renderOverlay();
         return;
       }
@@ -468,7 +560,7 @@ export class ScopeCanvas {
       this.hoverX = sx;
       this.renderOverlay();
       if (this.summary && sx >= pr.x && sx <= pr.x + pr.w) {
-        this.cb.onHoverX(this._fracToX(frac));
+        this.cb.onHoverX(this._fracToX(frac), frac);
       }
     });
 
@@ -507,6 +599,22 @@ export class ScopeCanvas {
   }
 }
 
+function compute125Ticks(min, max, target) {
+  if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min) return [];
+  const span = max - min;
+  const approx = span / Math.max(2, target);
+  const mag = Math.pow(10, Math.floor(Math.log10(approx)));
+  const norm = approx / mag;
+  const mult = norm <= 1.5 ? 1 : norm <= 3.5 ? 2 : norm <= 7.5 ? 5 : 10;
+  const step = mult * mag;
+  const first = Math.ceil(min / step) * step;
+  const ticks = [];
+  for (let v = first; v <= max + step * 1e-6 && ticks.length < 32; v += step) {
+    ticks.push(Math.abs(v) < step * 1e-9 ? 0 : v);
+  }
+  return ticks;
+}
+
 function drawRoundRect(ctx, x, y, w, h, r) {
   const rr = Math.min(r, w * 0.5, h * 0.5);
   ctx.beginPath();
@@ -518,22 +626,17 @@ function drawRoundRect(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
-function formatCompact(v) {
-  if (Math.abs(v) >= 100 || Math.abs(v) === 0) return v.toFixed(1);
-  if (Math.abs(v) >= 1) return v.toFixed(2);
-  return v.toFixed(3);
-}
-
 export function formatEngUnit(v, unit) {
   const abs = Math.abs(v);
-  if (abs === 0) return `0 ${unit}`;
+  if (abs === 0) return `0${unit ? ' ' + unit : ''}`;
   const table = [
-    [1e6, 'M'], [1e3, 'k'], [1, ''], [1e-3, 'm'], [1e-6, 'µ'], [1e-9, 'n'], [1e-12, 'p'],
+    [1e12, 'T'], [1e9, 'G'], [1e6, 'M'], [1e3, 'k'], [1, ''],
+    [1e-3, 'm'], [1e-6, 'µ'], [1e-9, 'n'], [1e-12, 'p'], [1e-15, 'f'],
   ];
   for (const [scale, pfx] of table) {
     if (abs >= scale) {
-      return `${(v / scale).toPrecision(3)} ${pfx}${unit}`;
+      return `${Number((v / scale).toPrecision(3))} ${pfx}${unit}`.trim();
     }
   }
-  return `${v.toExponential(2)} ${unit}`;
+  return `${v.toExponential(2)} ${unit}`.trim();
 }

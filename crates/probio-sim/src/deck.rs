@@ -5,8 +5,8 @@
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 
-use probio_core::value::parse_engineering_value;
-use probio_core::ComponentId;
+use probio_core::value::{parse_engineering_value, parse_kicad_component_value};
+use probio_core::{ComponentId, PinId};
 use probio_kicad::{
     find_curated_model, harvest_ratings, ComponentClass, NetPcbParasitics, SchematicComponent,
     SchematicDocument,
@@ -25,6 +25,12 @@ pub enum DeckError {
     MissingGround,
     #[error("component `{0}` has insufficient connected pins for SPICE export")]
     DisconnectedComponent(String),
+    #[error("component `{reference}` has unparseable value `{value}`: {reason}")]
+    InvalidComponentValue {
+        reference: String,
+        value: String,
+        reason: String,
+    },
 }
 
 /// AC sweep spacing mode.
@@ -156,7 +162,18 @@ impl AnalysisConfig {
                 transfer_type,
             } => format!(".pz {pos_in} {neg_in} {pos_out} {neg_out} {transfer_type} pz"),
             Self::TempSweep { temps_c } => {
-                if let Some(&first) = temps_c.first() {
+                if temps_c.len() >= 2 {
+                    let t0 = temps_c[0];
+                    let t1 = temps_c[temps_c.len() - 1];
+                    let step = ((t1 - t0) / u32::try_from(temps_c.len() - 1).map_or(1.0, f64::from))
+                        .abs()
+                        .max(0.5);
+                    if t1 >= t0 {
+                        format!(".dc temp {t0:.2} {t1:.2} {step:.2}")
+                    } else {
+                        format!(".dc temp {t0:.2} {t1:.2} -{step:.2}")
+                    }
+                } else if let Some(&first) = temps_c.first() {
                     format!(".temp {first:.2}\n.op")
                 } else {
                     ".op".to_string()
@@ -206,10 +223,13 @@ pub struct DeckOptions {
     pub reltol: Option<f64>,
     pub extra_models: Vec<String>,
     pub sanitize_policy: SanitizePolicy,
-    /// When true, injects zero-volt SPICE ammeters (`V_AM_<REF>`) in series with pin 1 of every
-    /// non-source component so `libngspice` solves exact Kirchhoff branch currents (`#branch`)
-    /// for EVERY resistor, capacitor, inductor, diode, BJT, MOSFET, and subcircuit!
+    /// When true, injects zero-volt SPICE ammeters (`V_AM_<REF>`) in series with the primary
+    /// current-carrying pin (Drain/Collector/Anode/Pin 1) of every non-source component so
+    /// `libngspice` solves exact Kirchhoff branch currents (`#branch`)!
     pub inject_ammeters: bool,
+    /// Optional explicit source reference to receive AC stimulus (`ac 1`) during `.ac` analysis.
+    /// When `None`, Probio prefers signal sources (`PULSE`/`SIN`/`AC`/`VIN`) over DC supply rails.
+    pub ac_source_ref: Option<String>,
 }
 
 /// Generated SPICE netlist deck along with warm-worker parameter bindings, ammeter branch map, & net map.
@@ -270,10 +290,44 @@ pub fn build_spice_deck(
     let mut param_bindings: HashMap<String, String> = HashMap::new();
     let mut ammeter_branches: HashMap<String, String> = HashMap::new();
     let mut models_needed: BTreeSet<String> = BTreeSet::new();
+    let mut includes_needed: BTreeSet<String> = BTreeSet::new();
     let mut param_lines = String::new();
     let mut body_lines = String::new();
     let is_ac_analysis = matches!(analysis, AnalysisConfig::AcSmallSignal { .. });
-    let mut ac_excited = false;
+
+    // Collect model/subcircuit names explicitly supplied in schematic text directives or `extra_models`
+    let mut user_defined_models: BTreeSet<String> = BTreeSet::new();
+    for block in doc.spice_directives.iter().chain(opts.extra_models.iter()) {
+        for line in block.lines() {
+            let trimmed = line.trim();
+            let low = trimmed.to_ascii_lowercase();
+            if low.starts_with(".model ") || low.starts_with(".subckt ") {
+                if let Some(mname) = trimmed.split_whitespace().nth(1) {
+                    user_defined_models.insert(mname.to_ascii_uppercase());
+                }
+            }
+        }
+    }
+
+    // Choose the single best AC excitation source cleanly (user-specified > explicit AC > signal source > VIN > first source)
+    let chosen_ac_source: Option<ComponentId> = if is_ac_analysis {
+        choose_ac_excitation_source(doc, opts)
+    } else {
+        None
+    };
+
+    // Track nets already driven by an explicit schematic voltage source
+    let mut driven_power_nets: BTreeSet<String> = BTreeSet::new();
+    for comp in &doc.components {
+        if ComponentClass::classify(comp) == ComponentClass::Source {
+            let nodes = component_pin_nodes(doc, comp, &net_map);
+            for n in nodes {
+                if n != "0" {
+                    driven_power_nets.insert(n);
+                }
+            }
+        }
+    }
 
     for comp in &doc.components {
         let class = ComponentClass::classify(comp);
@@ -315,8 +369,11 @@ pub fn build_spice_deck(
             FaultMode::Normal => {}
         }
 
-        // Inject exact 0V Kirchhoff SPICE ammeter in series with pin 0 of every non-source part!
-        if opts.inject_ammeters && class != ComponentClass::Source {
+        // Inject exact 0V Kirchhoff SPICE ammeter in series with resolved primary terminal (`nodes[0]`,
+        // which is guaranteed to be Drain for MOSFET, Collector for BJT, Anode for Diode, Pin 1 for Passives!)
+        if opts.inject_ammeters
+            && !matches!(class, ComponentClass::Source | ComponentClass::Transformer)
+        {
             let am_name = format!("V_AM_{safe_ref}");
             let am_node = format!("am_{safe_ref}");
             let _ = writeln!(body_lines, "{am_name} {} {am_node} dc 0", nodes[0]);
@@ -335,7 +392,14 @@ pub fn build_spice_deck(
                     _ => 'R',
                 };
                 let elem_name = ensure_prefix(&safe_ref, prefix);
-                let num_val = parse_engineering_value(&safe_val).map_or(1.0, |p| p.value);
+                let parsed =
+                    parse_kicad_component_value(&safe_val, class == ComponentClass::Resistor)
+                        .map_err(|e| DeckError::InvalidComponentValue {
+                            reference: comp.reference.clone(),
+                            value: safe_val.clone(),
+                            reason: e.to_string(),
+                        })?;
+                let num_val = parsed.value;
                 let p_name = format!("p_{}", safe_ref.to_ascii_lowercase());
                 let _ = writeln!(param_lines, ".param {p_name} = {num_val:e}");
                 param_bindings.insert(comp.reference.clone(), p_name.clone());
@@ -360,7 +424,10 @@ pub fn build_spice_deck(
             }
             ComponentClass::Source => {
                 let is_curr = comp.reference.to_ascii_uppercase().starts_with('I')
-                    || comp.lib_id.to_ascii_uppercase().contains("ISOURCE");
+                    || comp.lib_id.to_ascii_uppercase().contains("ISOURCE")
+                    || comp.prop("Sim.Device").is_some_and(|d| {
+                        d.eq_ignore_ascii_case("ISOURCE") || d.eq_ignore_ascii_case("I")
+                    });
                 let elem = ensure_prefix(&safe_ref, if is_curr { 'I' } else { 'V' });
                 if !is_curr {
                     ammeter_branches.insert(
@@ -373,22 +440,31 @@ pub fn build_spice_deck(
                     &safe_val,
                     sim_params,
                     comp.prop("Sim.Type"),
-                    is_ac_analysis && !ac_excited,
+                    chosen_ac_source == Some(comp.id),
                 );
-                if spec.to_ascii_lowercase().contains("ac ") {
-                    ac_excited = true;
-                }
                 let _ = writeln!(body_lines, "{elem} {} {} {spec}", nodes[0], nodes[1]);
             }
             ComponentClass::Diode | ComponentClass::Zener | ComponentClass::Led => {
                 let elem = ensure_prefix(&safe_ref, 'D');
-                let model = resolve_model_name(comp, class, &mut models_needed);
+                let model = resolve_model_name(
+                    comp,
+                    class,
+                    &user_defined_models,
+                    &mut models_needed,
+                    &mut includes_needed,
+                )?;
                 let _ = writeln!(body_lines, "{elem} {} {} {model}", nodes[0], nodes[1]);
             }
             ComponentClass::Bjt => {
                 if nodes.len() >= 3 {
                     let elem = ensure_prefix(&safe_ref, 'Q');
-                    let model = resolve_model_name(comp, class, &mut models_needed);
+                    let model = resolve_model_name(
+                        comp,
+                        class,
+                        &user_defined_models,
+                        &mut models_needed,
+                        &mut includes_needed,
+                    )?;
                     let _ = writeln!(
                         body_lines,
                         "{elem} {} {} {} {model}",
@@ -399,7 +475,13 @@ pub fn build_spice_deck(
             ComponentClass::Mosfet => {
                 if nodes.len() >= 3 {
                     let elem = ensure_prefix(&safe_ref, 'M');
-                    let model = resolve_model_name(comp, class, &mut models_needed);
+                    let model = resolve_model_name(
+                        comp,
+                        class,
+                        &user_defined_models,
+                        &mut models_needed,
+                        &mut includes_needed,
+                    )?;
                     // 4-terminal MOSFET card: D G S B (bulk tied to source by default for 3-pin FET)
                     let bulk = nodes.get(3).unwrap_or(&nodes[2]);
                     let _ = writeln!(
@@ -412,7 +494,13 @@ pub fn build_spice_deck(
             ComponentClass::Jfet => {
                 if nodes.len() >= 3 {
                     let elem = ensure_prefix(&safe_ref, 'J');
-                    let model = resolve_model_name(comp, class, &mut models_needed);
+                    let model = resolve_model_name(
+                        comp,
+                        class,
+                        &user_defined_models,
+                        &mut models_needed,
+                        &mut includes_needed,
+                    )?;
                     let _ = writeln!(
                         body_lines,
                         "{elem} {} {} {} {model}",
@@ -425,13 +513,97 @@ pub fn build_spice_deck(
             | ComponentClass::Regulator
             | ComponentClass::Subcircuit => {
                 let elem = ensure_prefix(&safe_ref, 'X');
-                let model = resolve_model_name(comp, class, &mut models_needed);
+                let model = resolve_model_name(
+                    comp,
+                    class,
+                    &user_defined_models,
+                    &mut models_needed,
+                    &mut includes_needed,
+                )?;
                 let _ = writeln!(body_lines, "{elem} {} {model}", nodes.join(" "));
             }
-            ComponentClass::Switch | ComponentClass::Transformer => {
-                let _ = writeln!(body_lines, "R_SW_{safe_ref} {} {} 1e-2", nodes[0], nodes[1]);
+            ComponentClass::Switch => {
+                // Respect switch state from `Sim.Params` / `Value` (default: OPEN `1e9` unless closed/ON)
+                let sp_low = comp
+                    .prop("Sim.Params")
+                    .unwrap_or(&safe_val)
+                    .to_ascii_lowercase();
+                let is_closed = sp_low.contains("closed")
+                    || sp_low.contains("state=1")
+                    || sp_low.contains("on");
+                let r_sw = if is_closed { "1e-2" } else { "1e9" };
+                let _ = writeln!(
+                    body_lines,
+                    "R_SW_{safe_ref} {} {} {r_sw}",
+                    nodes[0], nodes[1]
+                );
+            }
+            ComponentClass::Transformer => {
+                // Real magnetically coupled transformer (`L_PRI`, `L_SEC`, `K_XFMR`) when >= 4 pins!
+                let l_pri = parse_kicad_component_value(&safe_val, false)
+                    .map_or(1e-3, |p| p.value.max(1e-9));
+                let turns_ratio = comp
+                    .prop("Sim.Params")
+                    .and_then(|s| {
+                        s.split_whitespace().find_map(|tok| {
+                            let (k, v) = tok.split_once('=')?;
+                            if k.eq_ignore_ascii_case("ratio") || k.eq_ignore_ascii_case("n") {
+                                v.parse::<f64>().ok()
+                            } else {
+                                None
+                            }
+                        })
+                    })
+                    .unwrap_or(1.0);
+                let l_sec = l_pri * turns_ratio * turns_ratio;
+                let _ = writeln!(
+                    body_lines,
+                    "L_{safe_ref}_PRI {} {} {l_pri:e}",
+                    nodes[0], nodes[1]
+                );
+                if nodes.len() >= 4 {
+                    let _ = writeln!(
+                        body_lines,
+                        "L_{safe_ref}_SEC {} {} {l_sec:e}",
+                        nodes[2], nodes[3]
+                    );
+                    let _ = writeln!(
+                        body_lines,
+                        "K_{safe_ref} L_{safe_ref}_PRI L_{safe_ref}_SEC 0.995"
+                    );
+                }
             }
             ComponentClass::DnpMechanical => {}
+        }
+    }
+
+    // Auto-drive standard KiCad named voltage power symbols (e.g. `power:+3V3`, `power:+5V`,
+    // `power:+12V`, `power:-12V`) ONLY when no explicit `VSOURCE` already drives that rail!
+    let mut auto_rails_emitted: BTreeSet<String> = BTreeSet::new();
+    for comp in &doc.components {
+        if !comp.is_power_symbol() || comp.value.is_empty() {
+            continue;
+        }
+        let Some(v_rail) = parse_power_rail_voltage(&comp.value) else {
+            continue;
+        };
+        if let Some(&pid) = comp.pins.first() {
+            if let Some(net_name) = doc
+                .pins
+                .get(pid.0 as usize)
+                .and_then(|p| p.net)
+                .and_then(|nid| doc.nets.get(nid.0 as usize))
+                .filter(|n| !n.is_ground)
+                .map(|n| n.name.clone())
+            {
+                if let Some(sp_node) = net_map.get(&net_name) {
+                    if !driven_power_nets.contains(sp_node)
+                        && auto_rails_emitted.insert(sp_node.clone())
+                    {
+                        let _ = writeln!(body_lines, "V_PWR_{sp_node} {sp_node} 0 dc {v_rail:e}");
+                    }
+                }
+            }
         }
     }
 
@@ -458,38 +630,74 @@ pub fn build_spice_deck(
                 let _ = writeln!(body_lines, "R_VJUMP_{i} {na} {nb} 1m");
             }
             VirtualBenchElement::TianLoopProbe { net_name } => {
+                // Real series Tian/Middlebrook voltage + current loop-gain injection splitting the node
                 let sp = net_map
                     .get(net_name)
                     .cloned()
                     .unwrap_or_else(|| sanitize_node_name(net_name));
-                let _ = writeln!(body_lines, "V_TIAN_{i} {sp} {sp}_tian dc 0 ac 1");
-                let _ = writeln!(body_lines, "R_TIAN_{i} {sp}_tian {sp} 1u");
+                let split_node = format!("{sp}_tian_ret");
+                // Rebind first non-source occurrence of `sp` in `body_lines` to `split_node` so the
+                // AC probe breaks the loop in series instead of shorting across itself!
+                let mut replaced_once = false;
+                let mut new_body = String::with_capacity(body_lines.len() + 64);
+                for line in body_lines.lines() {
+                    if !replaced_once && !line.starts_with('*') && !line.starts_with('V') {
+                        let toks: Vec<&str> = line.split_whitespace().collect();
+                        if toks.len() >= 3 && toks[1] == sp {
+                            let mut mod_toks = toks;
+                            mod_toks[1] = split_node.as_str();
+                            let _ = writeln!(new_body, "{}", mod_toks.join(" "));
+                            replaced_once = true;
+                            continue;
+                        }
+                    }
+                    let _ = writeln!(new_body, "{line}");
+                }
+                body_lines = new_body;
+                let _ = writeln!(body_lines, "V_TIAN_{i} {sp} {split_node} dc 0 ac 1");
+                if !replaced_once {
+                    let _ = writeln!(body_lines, "R_TIAN_RET_{i} {split_node} 0 1G");
+                }
             }
             VirtualBenchElement::Fault { .. } => {}
         }
     }
 
-    // Optional `.kicad_pcb` copper parasitic shunt/series annotations (`FR-KICAD-06`)
+    // Optional `.kicad_pcb` copper parasitic R-L-C injection (`FR-KICAD-06`)
     if opts.include_pcb_parasitics {
         for (i, p) in opts.pcb_parasitics.iter().enumerate() {
             if let Some(sp) = net_map.get(&p.net_name) {
-                if sp != "0" && p.inductance_nh > 0.0 {
+                if sp != "0" && (p.inductance_nh > 0.0 || p.resistance_ohm > 0.0) {
                     let _ = writeln!(
                         body_lines,
                         "* PCB parasitic on {}: L={:.2}nH R={:.4}Ohm Z0={:.1}Ohm",
                         p.net_name, p.inductance_nh, p.resistance_ohm, p.approx_z0_ohm
                     );
-                    // Model modest trace-to-ground capacitance (~0.1 pF/mm)
-                    let c_pf = (p.total_length_mm * 0.1).max(0.1);
-                    let _ = writeln!(body_lines, "C_PCB_{i} {sp} 0 {c_pf:.3}p");
+                    let r_val = p.resistance_ohm.max(1e-4);
+                    let l_val = (p.inductance_nh * 1e-9).max(1e-12);
+                    let c_pf = (p.total_length_mm * 0.08).max(0.05);
+                    let mid_r = format!("pcb_r_{i}");
+                    let mid_l = format!("pcb_l_{i}");
+                    let _ = writeln!(body_lines, "R_PCB_{i} {sp} {mid_r} {r_val:e}");
+                    let _ = writeln!(body_lines, "L_PCB_{i} {mid_r} {mid_l} {l_val:e}");
+                    let _ = writeln!(body_lines, "C_PCB_{i} {mid_l} 0 {c_pf:.3}p");
+                    let _ = writeln!(body_lines, "R_PCB_SH_{i} {mid_l} 0 1G");
                 }
             }
         }
     }
 
+    for inc in &includes_needed {
+        deck.push_str(inc);
+        deck.push('\n');
+    }
     deck.push_str(&param_lines);
     deck.push_str(&body_lines);
 
+    for dir in &doc.spice_directives {
+        deck.push_str(dir);
+        deck.push('\n');
+    }
     for model_card in &models_needed {
         deck.push_str(model_card);
         deck.push('\n');
@@ -511,36 +719,349 @@ pub fn build_spice_deck(
     })
 }
 
+fn choose_ac_excitation_source(doc: &SchematicDocument, opts: &DeckOptions) -> Option<ComponentId> {
+    let sources: Vec<&SchematicComponent> = doc
+        .components
+        .iter()
+        .filter(|c| ComponentClass::classify(c) == ComponentClass::Source)
+        .collect();
+    if sources.is_empty() {
+        return None;
+    }
+    if let Some(ref explicit) = opts.ac_source_ref {
+        if let Some(s) = sources
+            .iter()
+            .find(|c| c.reference.eq_ignore_ascii_case(explicit))
+        {
+            return Some(s.id);
+        }
+    }
+    // 1. Source already declaring explicit `AC`
+    if let Some(s) = sources.iter().find(|c| {
+        let v = c.value.to_ascii_uppercase();
+        let p = c.prop("Sim.Params").unwrap_or("").to_ascii_uppercase();
+        v.contains("AC ") || p.contains("AC=") || p.contains("AC ")
+    }) {
+        return Some(s.id);
+    }
+    // 2. Time-varying signal source (`PULSE`, `SIN`, `PWL`, `VSIN`, `VPULSE`)
+    if let Some(s) = sources.iter().find(|c| {
+        let v = c.value.to_ascii_uppercase();
+        let t = c.prop("Sim.Type").unwrap_or("").to_ascii_uppercase();
+        let lib = c.lib_id.to_ascii_uppercase();
+        v.starts_with("PULSE")
+            || v.starts_with("SIN")
+            || v.starts_with("PWL")
+            || matches!(t.as_str(), "PULSE" | "SIN" | "AC")
+            || lib.contains("VPULSE")
+            || lib.contains("VSIN")
+    }) {
+        return Some(s.id);
+    }
+    // 3. Signal-named source (`VIN`, `VSIG`, `V_IN`, `VSRC`, `IIN`) rather than supply (`VCC`, `VDD`, `V_SUP`)
+    if let Some(s) = sources.iter().find(|c| {
+        let r = c.reference.to_ascii_uppercase();
+        r.contains("IN") || r.contains("SIG") || r.contains("SRC") || r.contains("GEN")
+    }) {
+        return Some(s.id);
+    }
+    // 4. First non-supply source, else first source
+    sources
+        .iter()
+        .find(|c| {
+            let r = c.reference.to_ascii_uppercase();
+            !(r.contains("VCC")
+                || r.contains("VDD")
+                || r.contains("VEE")
+                || r.contains("VSS")
+                || r.contains("SUP"))
+        })
+        .or_else(|| sources.first())
+        .map(|c| c.id)
+}
+
+fn parse_power_rail_voltage(name: &str) -> Option<f64> {
+    let s = name.trim().to_ascii_uppercase();
+    if s.is_empty()
+        || matches!(
+            s.as_str(),
+            "0" | "GND" | "GNDREF" | "VCC" | "VDD" | "VEE" | "VSS"
+        )
+    {
+        return None;
+    }
+    let sign = if s.starts_with('-') {
+        -1.0
+    } else if s.starts_with('+') {
+        1.0
+    } else {
+        return None;
+    };
+    let body = &s[1..];
+    // Handle `+3V3` -> 3.3, `+1V8` -> 1.8, `+5V` -> 5.0, `+12V` -> 12.0, `+3.3V` -> 3.3, `-15V` -> -15.0
+    if let Some((whole, frac)) = body.split_once('V') {
+        if whole.is_empty() {
+            return None;
+        }
+        let num_str = if frac.is_empty() {
+            whole.to_string()
+        } else if frac.bytes().all(|b| b.is_ascii_digit()) {
+            format!("{whole}.{frac}")
+        } else {
+            return None;
+        };
+        if let Ok(v) = num_str.parse::<f64>() {
+            if v.is_finite() && v > 0.0 && v <= 1000.0 {
+                return Some(sign * v);
+            }
+        }
+    }
+    None
+}
+
 fn resolve_model_name(
     comp: &SchematicComponent,
     class: ComponentClass,
+    user_defined_models: &BTreeSet<String>,
     models_needed: &mut BTreeSet<String>,
-) -> String {
+    includes_needed: &mut BTreeSet<String>,
+) -> Result<String, DeckError> {
+    // Emit `.include` for KiCad `Sim.Library` when specified
+    if let Some(lib_path) = comp
+        .prop("Sim.Library")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let safe_lib = sanitize_spice_token(lib_path)?;
+        includes_needed.insert(format!(".include \"{safe_lib}\""));
+    }
+
     let candidate = comp
         .prop("Sim.Name")
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(&comp.value);
+    let cand_clean = sanitize_node_name(candidate);
+
+    // 1. If the model is explicitly defined in schematic text directives, `extra_models`, or `Sim.Library`, use it verbatim!
+    if user_defined_models.contains(&cand_clean.to_ascii_uppercase())
+        || comp
+            .prop("Sim.Library")
+            .is_some_and(|s| !s.trim().is_empty())
+    {
+        return Ok(cand_clean);
+    }
+
+    // 2. Curated library match
     if let Some(curated) = find_curated_model(candidate) {
         models_needed.insert(curated.spice_card.to_string());
-        return curated.name.to_string();
+        return Ok(curated.name.to_string());
     }
-    // Fallback sensible default curated model for common schematic placeholder names (e.g. `NMOS`, `D`)
+
+    // 3. Polarity-aware fallback ONLY for generic placeholder names (`NMOS`, `PMOS`, `NPN`, `PNP`, `D`, `LED`, `OpAmp`)
+    let lib_up = comp.lib_id.to_ascii_uppercase();
+    let val_up = candidate.to_ascii_uppercase();
+    let is_pmos = lib_up.contains("PMOS") || val_up.contains("PMOS");
+    let is_pnp = lib_up.contains("PNP") || val_up.contains("PNP");
+    let is_3v3_reg = val_up.contains("3V3") || val_up.contains("3.3") || val_up.contains("1117");
+
     let fallback_name = match class {
-        ComponentClass::Mosfet => Some("2N7002"),
-        ComponentClass::Bjt => Some("2N2222"),
+        ComponentClass::Mosfet => Some(if is_pmos { "BS250P" } else { "2N7002" }),
+        ComponentClass::Bjt => Some(if is_pnp { "2N3906" } else { "2N2222" }),
         ComponentClass::Diode => Some("1N4148"),
         ComponentClass::Zener => Some("BZX84C5V1"),
         ComponentClass::Led => Some("LED_GREEN"),
         ComponentClass::Jfet => Some("2N5457"),
         ComponentClass::OpAmp => Some("LM358"),
-        ComponentClass::Regulator => Some("LM7805"),
+        ComponentClass::Regulator => Some(if is_3v3_reg { "AMS1117_3V3" } else { "LM7805" }),
         _ => None,
     };
     if let Some(fb) = fallback_name.and_then(find_curated_model) {
         models_needed.insert(fb.spice_card.to_string());
-        return fb.name.to_string();
+        return Ok(fb.name.to_string());
     }
-    sanitize_node_name(candidate)
+    Ok(cand_clean)
+}
+
+/// Resolve a component's `PinId`s in exact SPICE node order (`[D, G, S]` for MOSFET, `[C, B, E]`
+/// for BJT, `[A, K]` for Diode/Zener/LED, `[IN+, IN-, VCC, VEE, OUT]` for OpAmp, etc.)!
+///
+/// Priority order:
+/// 1. Explicit KiCad `Sim.Pins` (`"1=D 2=G 3=S"`, `"1=A 2=K"`, `"1=1 2=2"`) or `Spice_Node_Sequence`.
+/// 2. Semantic KiCad pin names (`D`/`G`/`S`, `C`/`B`/`E`, `A`/`K`, `+`/`-`/`V+`/`V-`/`OUT`).
+/// 3. Standard KiCad library symbol pinout conventions (`Device:D` is `1=K, 2=A`; `Q_NMOS_GDS` is `1=G, 2=D, 3=S`).
+/// 4. Numeric pin number order.
+#[must_use]
+pub fn resolve_ordered_pin_ids(doc: &SchematicDocument, comp: &SchematicComponent) -> Vec<PinId> {
+    let placed: Vec<&probio_kicad::PlacedPin> = comp
+        .pins
+        .iter()
+        .filter_map(|pid| doc.pins.get(pid.0 as usize))
+        .collect();
+    if placed.is_empty() {
+        return Vec::new();
+    }
+
+    let class = ComponentClass::classify(comp);
+
+    // 1. Honor KiCad 8/9 `Sim.Pins` (format: `"1=D 2=G 3=S"` or `"1=1 2=2 3=3"` where LHS is SPICE slot 1..N and RHS is KiCad pin number or name!)
+    if let Some(sim_pins) = comp
+        .prop("Sim.Pins")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let mut mapped: Vec<(usize, PinId)> = Vec::new();
+        for tok in sim_pins.split_whitespace() {
+            if let Some((lhs, rhs)) = tok.split_once('=') {
+                // KiCad 8/9 format is `<spice_seq>=<kicad_pin_num>` (e.g. `1=2 2=1`) OR `<kicad_pin_num>=<spice_role>` (e.g. `1=G 2=D 3=S`)
+                if let Ok(spice_pos) = lhs.parse::<usize>() {
+                    if let Some(pin) = placed.iter().find(|p| p.number == rhs) {
+                        mapped.push((spice_pos, pin.id));
+                        continue;
+                    }
+                    // Also handle `<kicad_pin_num>=<role>` e.g. `1=G 2=D 3=S`
+                    if let (Some(pin), Some(role_slot)) = (
+                        placed.iter().find(|p| p.number == lhs),
+                        spice_role_slot(class, rhs),
+                    ) {
+                        mapped.push((role_slot, pin.id));
+                    }
+                }
+            }
+        }
+        if mapped.len() >= 2 {
+            mapped.sort_by_key(|(slot, _)| *slot);
+            return mapped.into_iter().map(|(_, pid)| pid).collect();
+        }
+    }
+
+    // 1b. Legacy KiCad `Spice_Node_Sequence` (space-separated KiCad pin numbers in SPICE order, e.g. `"2 1 3"`)
+    if let Some(seq) = comp
+        .prop("Spice_Node_Sequence")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let mapped: Vec<PinId> = seq
+            .split_whitespace()
+            .filter_map(|pnum| placed.iter().find(|p| p.number == pnum).map(|p| p.id))
+            .collect();
+        if mapped.len() >= 2 {
+            return mapped;
+        }
+    }
+
+    // 2. Semantic KiCad pin name matching (`D`/`G`/`S`, `C`/`B`/`E`, `A`/`K`, `IN+`/`IN-`/`VCC`/`VEE`/`OUT`)
+    let mut by_name: Vec<(usize, PinId)> = placed
+        .iter()
+        .filter_map(|p| spice_role_slot(class, &p.name).map(|slot| (slot, p.id)))
+        .collect();
+    if by_name.len() == placed.len()
+        || (matches!(
+            class,
+            ComponentClass::Mosfet | ComponentClass::Bjt | ComponentClass::Jfet
+        ) && by_name.len() >= 3)
+        || (matches!(
+            class,
+            ComponentClass::Diode | ComponentClass::Zener | ComponentClass::Led
+        ) && by_name.len() == 2)
+    {
+        by_name.sort_by_key(|(slot, _)| *slot);
+        by_name.dedup_by_key(|(_, pid)| *pid);
+        if by_name.len() >= 2 {
+            return by_name.into_iter().map(|(_, pid)| pid).collect();
+        }
+    }
+
+    // 3. Standard KiCad `lib_id` pinout suffix conventions (e.g. `Q_NMOS_GDS`, `Q_NPN_BCE`, `Device:D`)
+    let lib_up = comp.lib_id.to_ascii_uppercase();
+    if matches!(class, ComponentClass::Mosfet | ComponentClass::Jfet) && placed.len() >= 3 {
+        if let Some(suffix) = lib_up.rsplit('_').next() {
+            if suffix.len() == 3
+                && suffix.contains('D')
+                && suffix.contains('G')
+                && suffix.contains('S')
+            {
+                let mut num_sorted = placed.clone();
+                num_sorted.sort_by_key(|p| p.number.parse::<usize>().unwrap_or(999));
+                let pos_of = |ch: char| suffix.find(ch);
+                if let (Some(di), Some(gi), Some(si)) = (pos_of('D'), pos_of('G'), pos_of('S')) {
+                    let mut out = vec![num_sorted[di].id, num_sorted[gi].id, num_sorted[si].id];
+                    if let Some(fourth) = num_sorted.get(3) {
+                        out.push(fourth.id);
+                    }
+                    return out;
+                }
+            }
+        }
+    }
+    if class == ComponentClass::Bjt && placed.len() >= 3 {
+        if let Some(suffix) = lib_up.rsplit('_').next() {
+            if suffix.len() == 3
+                && suffix.contains('C')
+                && suffix.contains('B')
+                && suffix.contains('E')
+            {
+                let mut num_sorted = placed.clone();
+                num_sorted.sort_by_key(|p| p.number.parse::<usize>().unwrap_or(999));
+                let pos_of = |ch: char| suffix.find(ch);
+                if let (Some(ci), Some(bi), Some(ei)) = (pos_of('C'), pos_of('B'), pos_of('E')) {
+                    return vec![num_sorted[ci].id, num_sorted[bi].id, num_sorted[ei].id];
+                }
+            }
+        }
+    }
+
+    // 4. Default: numeric pin order
+    let mut ordered: Vec<(usize, PinId)> = placed
+        .iter()
+        .enumerate()
+        .map(|(idx, p)| (p.number.parse::<usize>().unwrap_or(idx + 100), p.id))
+        .collect();
+    ordered.sort_by_key(|(rank, _)| *rank);
+    ordered.into_iter().map(|(_, pid)| pid).collect()
+}
+
+fn spice_role_slot(class: ComponentClass, raw_name: &str) -> Option<usize> {
+    let n = raw_name.trim().to_ascii_uppercase();
+    match class {
+        ComponentClass::Diode | ComponentClass::Zener | ComponentClass::Led => match n.as_str() {
+            "A" | "ANODE" | "+" => Some(1),
+            "K" | "C" | "CATHODE" | "-" => Some(2),
+            _ => None,
+        },
+        ComponentClass::Mosfet | ComponentClass::Jfet => match n.as_str() {
+            "D" | "DRAIN" => Some(1),
+            "G" | "GATE" => Some(2),
+            "S" | "SOURCE" => Some(3),
+            "B" | "BULK" | "SUB" => Some(4),
+            _ => None,
+        },
+        ComponentClass::Bjt => match n.as_str() {
+            "C" | "COLLECTOR" => Some(1),
+            "B" | "BASE" => Some(2),
+            "E" | "EMITTER" => Some(3),
+            _ => None,
+        },
+        ComponentClass::OpAmp | ComponentClass::Comparator => match n.as_str() {
+            "+" | "IN+" | "INP" | "VP" | "NONINV" => Some(1),
+            "-" | "IN-" | "INN" | "VN" | "INV" => Some(2),
+            "V+" | "VCC" | "VDD" | "VS+" => Some(3),
+            "V-" | "VEE" | "VSS" | "VS-" | "GND" => Some(4),
+            "OUT" | "O" | "VO" | "VOUT" | "~" => Some(5),
+            _ => None,
+        },
+        ComponentClass::Regulator => match n.as_str() {
+            "IN" | "VI" | "VIN" => Some(1),
+            "GND" | "ADJ" | "COM" => Some(2),
+            "OUT" | "VO" | "VOUT" => Some(3),
+            _ => None,
+        },
+        ComponentClass::Source => match n.as_str() {
+            "+" | "POS" | "P" => Some(1),
+            "-" | "NEG" | "N" => Some(2),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 fn component_pin_nodes(
@@ -548,22 +1069,10 @@ fn component_pin_nodes(
     comp: &SchematicComponent,
     net_map: &HashMap<String, String>,
 ) -> Vec<String> {
-    // Respect KiCad `Sim.Pins` ordering if provided (e.g., "1=D 2=G 3=S" or "1=+ 2=-")
-    let mut ordered_pins: Vec<(usize, &probio_kicad::PlacedPin)> = comp
-        .pins
-        .iter()
-        .filter_map(|pid| doc.pins.get(pid.0 as usize))
-        .enumerate()
-        .map(|(idx, p)| {
-            let num_rank = p.number.parse::<usize>().unwrap_or(idx + 100);
-            (num_rank, p)
-        })
-        .collect();
-    ordered_pins.sort_by_key(|(rank, _)| *rank);
-
-    ordered_pins
+    resolve_ordered_pin_ids(doc, comp)
         .into_iter()
-        .map(|(_, pin)| {
+        .filter_map(|pid| doc.pins.get(pid.0 as usize))
+        .map(|pin| {
             pin.net
                 .and_then(|nid| doc.nets.get(nid.0 as usize))
                 .and_then(|n| net_map.get(&n.name))
@@ -582,11 +1091,32 @@ fn build_source_spec(
     needs_ac_stimulus: bool,
 ) -> String {
     let v_up = val.to_ascii_uppercase();
-    if v_up.starts_with("PULSE") || v_up.starts_with("SIN") || v_up.starts_with("PWL") {
+    // 1. KiCad 8/9 `Simulation_SPICE:VSOURCE` / `VPULSE` / `VSIN` `Sim.Params` key-value syntax!
+    if !sim_params.is_empty() && sim_params.contains('=') {
+        if let Some(parsed_spec) = parse_kicad_source_sim_params(sim_params, needs_ac_stimulus) {
+            return parsed_spec;
+        }
+    }
+
+    if v_up.starts_with("PULSE") {
         if needs_ac_stimulus {
-            // Bias pulse/signal source at active mid-rail DC + 1 V AC small-signal perturbation
-            let dc_bias = extract_pulse_mid_bias(val).unwrap_or(2.5);
-            return format!("dc {dc_bias:.3} ac 1");
+            let dc_bias = extract_pulse_mid_bias(val).unwrap_or(0.0);
+            return format!("dc {dc_bias:e} ac 1");
+        }
+        return val.to_string();
+    }
+    if v_up.starts_with("SIN") {
+        if needs_ac_stimulus {
+            // For SIN(vo va freq ...), DC bias is `vo` (first arg), NOT `(vo+va)/2`!
+            let dc_bias = extract_first_paren_arg(val).unwrap_or(0.0);
+            return format!("dc {dc_bias:e} ac 1");
+        }
+        return val.to_string();
+    }
+    if v_up.starts_with("PWL") {
+        if needs_ac_stimulus {
+            let dc_bias = extract_pwl_initial_bias(val).unwrap_or(0.0);
+            return format!("dc {dc_bias:e} ac 1");
         }
         return val.to_string();
     }
@@ -598,7 +1128,8 @@ fn build_source_spec(
     }
     if sim_type.is_some_and(|t| t.eq_ignore_ascii_case("PULSE")) && !sim_params.is_empty() {
         if needs_ac_stimulus {
-            return "dc 2.5 ac 1".to_string();
+            let dc_bias = extract_pulse_mid_bias(&format!("PULSE({sim_params})")).unwrap_or(0.0);
+            return format!("dc {dc_bias:e} ac 1");
         }
         return format!("PULSE({sim_params})");
     }
@@ -612,10 +1143,112 @@ fn build_source_spec(
         return sim_params.to_string();
     }
     if needs_ac_stimulus {
-        "dc 5 ac 1".to_string()
+        "dc 0 ac 1".to_string()
     } else {
-        "dc 5".to_string()
+        "dc 0".to_string()
     }
+}
+
+fn parse_kicad_source_sim_params(sim_params: &str, needs_ac_stimulus: bool) -> Option<String> {
+    let mut kv: HashMap<String, String> = HashMap::new();
+    for tok in sim_params.split_whitespace() {
+        if let Some((k, v)) = tok.split_once('=') {
+            kv.insert(
+                k.to_ascii_lowercase(),
+                v.trim_matches('"').trim_matches('\'').to_string(),
+            );
+        }
+    }
+    let kind = kv
+        .get("type")
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let ac_mag = kv
+        .get("ac")
+        .and_then(|s| parse_engineering_value(s).ok().map(|p| p.value));
+    match kind.as_str() {
+        "dc" => {
+            let dc = kv
+                .get("dc")
+                .or_else(|| kv.get("v"))
+                .and_then(|s| parse_engineering_value(s).ok().map(|p| p.value))
+                .unwrap_or(0.0);
+            if needs_ac_stimulus || ac_mag.is_some() {
+                Some(format!("dc {dc:e} ac {:e}", ac_mag.unwrap_or(1.0)))
+            } else {
+                Some(format!("dc {dc:e}"))
+            }
+        }
+        "pulse" => {
+            let v1 = kv
+                .get("v1")
+                .or_else(|| kv.get("val1"))
+                .map_or("0", String::as_str);
+            let v2 = kv
+                .get("v2")
+                .or_else(|| kv.get("val2"))
+                .map_or("5", String::as_str);
+            if needs_ac_stimulus {
+                let n1 = parse_engineering_value(v1).map_or(0.0, |p| p.value);
+                let n2 = parse_engineering_value(v2).map_or(0.0, |p| p.value);
+                return Some(format!(
+                    "dc {:e} ac {:e}",
+                    0.5 * (n1 + n2),
+                    ac_mag.unwrap_or(1.0)
+                ));
+            }
+            let td = kv.get("td").map_or("0", String::as_str);
+            let tr = kv.get("tr").map_or("10n", String::as_str);
+            let tf = kv.get("tf").map_or("10n", String::as_str);
+            let pw = kv.get("pw").map_or("500u", String::as_str);
+            let per = kv.get("per").map_or("1m", String::as_str);
+            Some(format!("PULSE({v1} {v2} {td} {tr} {tf} {pw} {per})"))
+        }
+        "sin" => {
+            let vo = kv
+                .get("vo")
+                .or_else(|| kv.get("dc"))
+                .map_or("0", String::as_str);
+            let va = kv
+                .get("va")
+                .or_else(|| kv.get("amp"))
+                .map_or("1", String::as_str);
+            if needs_ac_stimulus {
+                let n0 = parse_engineering_value(vo).map_or(0.0, |p| p.value);
+                return Some(format!("dc {n0:e} ac {:e}", ac_mag.unwrap_or(1.0)));
+            }
+            let freq = kv
+                .get("freq")
+                .or_else(|| kv.get("f"))
+                .map_or("1k", String::as_str);
+            Some(format!("SIN({vo} {va} {freq})"))
+        }
+        _ => {
+            if let Some(dc_s) = kv.get("dc") {
+                if let Ok(p) = parse_engineering_value(dc_s) {
+                    if needs_ac_stimulus || ac_mag.is_some() {
+                        return Some(format!("dc {:e} ac {:e}", p.value, ac_mag.unwrap_or(1.0)));
+                    }
+                    return Some(format!("dc {:e}", p.value));
+                }
+            }
+            None
+        }
+    }
+}
+
+fn extract_first_paren_arg(spec: &str) -> Option<f64> {
+    let inner = spec.split('(').nth(1)?.split(')').next()?;
+    let tok = inner.split_whitespace().next()?;
+    parse_engineering_value(tok).ok().map(|p| p.value)
+}
+
+fn extract_pwl_initial_bias(spec: &str) -> Option<f64> {
+    let inner = spec.split('(').nth(1)?.split(')').next()?;
+    let mut it = inner.split_whitespace();
+    let _t0 = it.next()?;
+    let v0 = it.next()?;
+    parse_engineering_value(v0).ok().map(|p| p.value)
 }
 
 fn extract_pulse_mid_bias(pulse_str: &str) -> Option<f64> {
@@ -644,15 +1277,19 @@ fn ensure_prefix(name: &str, prefix: char) -> String {
     }
 }
 
-/// Sanitize a KiCad net name into a valid SPICE node identifier (no spaces or special chars).
+/// Sanitize a KiCad net name into a collision-free valid SPICE node identifier.
+/// Crucially encodes `+` as `_pos_` and `-` as `_neg_` so split rails (`+12V`/`-12V`, `V+`/`V-`)
+/// and differential pairs (`USB_D+`/`USB_D-`, `IN+`/`IN-`) NEVER short together!
 #[must_use]
 pub fn sanitize_node_name(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
+    let mut out = String::with_capacity(raw.len() + 8);
     for ch in raw.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '_' {
-            out.push(ch);
-        } else {
-            out.push('_');
+        match ch {
+            '+' => out.push_str("_pos_"),
+            '-' => out.push_str("_neg_"),
+            '/' => out.push_str("_s_"),
+            c if c.is_ascii_alphanumeric() || c == '_' => out.push(c),
+            _ => out.push('_'),
         }
     }
     if out.is_empty() {

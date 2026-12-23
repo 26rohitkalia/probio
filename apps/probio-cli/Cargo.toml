@@ -14,7 +14,6 @@ path = "src/main.rs"
 
 [dependencies]
 clap = { workspace = true }
-probio-app-core = { path = "../../crates/probio-app-core" }
 probio-core = { path = "../../crates/probio-core" }
 probio-kicad = { path = "../../crates/probio-kicad" }
 probio-sim = { path = "../../crates/probio-sim" }

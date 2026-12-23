@@ -152,18 +152,21 @@ pub struct EnvelopeBucket {
 }
 
 /// Decimates a contiguous `(x, y)` `f64` waveform slice over the full range into at most
-/// `max_buckets` glitch-preserving min/max buckets.
+/// `max_buckets` glitch-preserving min/max buckets. Handles both ascending and descending `x`.
 #[must_use]
 pub fn decimate_envelope(x: &[f64], y: &[f64], max_buckets: usize) -> Vec<EnvelopeBucket> {
     let n = x.len().min(y.len());
     if n == 0 || max_buckets == 0 {
         return Vec::new();
     }
-    decimate_envelope_window(x, y, x[0], x[n - 1], max_buckets)
+    let lo = x[0].min(x[n - 1]);
+    let hi = x[0].max(x[n - 1]);
+    decimate_envelope_window(x, y, lo, hi, max_buckets)
 }
 
 /// Decimates `(x, y)` strictly within `[x_start, x_end]` using binary search for O(log N + visible)
 /// performance, preserving 1-sample glitches and recording `NaN`/`±Inf` gaps cleanly.
+/// Automatically handles descending `x` sweeps (e.g. negative PNP `.dc` sweeps).
 #[must_use]
 pub fn decimate_envelope_window(
     x: &[f64],
@@ -175,6 +178,11 @@ pub fn decimate_envelope_window(
     let n = x.len().min(y.len());
     if n == 0 || max_buckets == 0 || x_end < x_start {
         return Vec::new();
+    }
+    if n >= 2 && x[n - 1] < x[0] {
+        let xr: Vec<f64> = x[..n].iter().rev().copied().collect();
+        let yr: Vec<f64> = y[..n].iter().rev().copied().collect();
+        return decimate_envelope_window(&xr, &yr, x_start, x_end, max_buckets);
     }
 
     let i0 = x[..n].partition_point(|&v| v < x_start).saturating_sub(1);
@@ -306,13 +314,18 @@ pub fn compute_safe_y_bounds(y: &[f64], log_scale: bool) -> SafeAxisBounds {
     }
 }
 
-/// Resample a variable-timestep `.tran` waveform onto a strictly uniform `n_samples` grid
-/// using piecewise-linear `f64` interpolation (`FR-DSP-01`).
+/// Resample a variable-timestep `.tran` or `.dc` waveform onto a strictly uniform `n_samples` grid
+/// using piecewise-linear `f64` interpolation (`FR-DSP-01`). Supports descending `x` sweeps too.
 #[must_use]
 pub fn resample_uniform(x: &[f64], y: &[f64], n_samples: usize) -> (Vec<f64>, Vec<f64>) {
     let n = x.len().min(y.len());
     if n < 2 || n_samples < 2 {
         return (x[..n].to_vec(), y[..n].to_vec());
+    }
+    if x[n - 1] < x[0] {
+        let xr: Vec<f64> = x[..n].iter().rev().copied().collect();
+        let yr: Vec<f64> = y[..n].iter().rev().copied().collect();
+        return resample_uniform(&xr, &yr, n_samples);
     }
     let t0 = x[0];
     let t1 = x[n - 1];

@@ -127,11 +127,16 @@ pub fn measure_waveform(t: &[f64], y: &[f64]) -> Result<WaveformMeasurements, Ds
     let rise_time_s = find_transition_time(&t[..n], &y[..n], lo, hi, true);
     let fall_time_s = find_transition_time(&t[..n], &y[..n], hi, lo, false);
 
-    // Overshoot relative to last-quarter settled mean
+    // Step overshoot relative to last-quarter settled mean — only valid when waveform actually
+    // settles in the last quarter (avoids reporting ~100% overshoot on steady sine/square waves!)
     let tail_start = (n * 3) / 4;
-    let tail_mean =
-        y[tail_start..n].iter().sum::<f64>() / u32::try_from(n - tail_start).map_or(1.0, f64::from);
-    let overshoot_pct = if (tail_mean - min).abs() > 1e-9 && max > tail_mean {
+    let tail = &y[tail_start..n];
+    let tail_min = tail.iter().copied().fold(f64::INFINITY, f64::min);
+    let tail_max = tail.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let tail_vpp = (tail_max - tail_min).max(0.0);
+    let tail_mean = tail.iter().sum::<f64>() / u32::try_from(tail.len()).map_or(1.0, f64::from);
+    let settled = vpp > 1e-12 && tail_vpp < 0.25 * vpp;
+    let overshoot_pct = if settled && (tail_mean - min).abs() > 1e-9 && max > tail_mean {
         Some(((max - tail_mean) / (tail_mean - min).abs()) * 100.0)
     } else {
         None
@@ -301,11 +306,17 @@ pub fn compute_fft(
     }
     let thd_pct = (harm_pow.sqrt() / fund_mag) * 100.0;
 
-    // SFDR & SNR (exclude ±2 bins around fundamental and DC)
+    // SFDR & SNR (exclude window-specific main-lobe guard bins around fundamental and DC)
+    let guard_bins = match window {
+        WindowKind::Rectangular => 2,
+        WindowKind::Hann => 3,
+        WindowKind::BlackmanHarris => 4,
+        WindowKind::FlatTop => 5,
+    };
     let mut max_spur = 1e-15_f64;
     let mut noise_pow = 0.0;
     for (k, &m) in mags.iter().enumerate().skip(1) {
-        if k.abs_diff(fund_bin) <= 2 {
+        if k.abs_diff(fund_bin) <= guard_bins {
             continue;
         }
         if m > max_spur {
@@ -513,8 +524,24 @@ pub fn analyze_bode_stability(
         };
     }
 
-    let dc_db = mag_db[0];
-    let target_3db = dc_db - 3.0;
+    // Reference passband gain: peak magnitude for band-pass/high-pass, or low-freq gain for low-pass
+    let (peak_idx, peak_db) =
+        mag_db[..n]
+            .iter()
+            .enumerate()
+            .fold((0, f64::NEG_INFINITY), |(bi, bv), (i, &v)| {
+                if v.is_finite() && v > bv {
+                    (i, v)
+                } else {
+                    (bi, bv)
+                }
+            });
+    let ref_db = if peak_db.is_finite() && (peak_db - mag_db[0]) > 3.0 {
+        peak_db
+    } else {
+        mag_db[0]
+    };
+    let target_3db = ref_db - 3.0;
     let mut cutoff_minus_3db_hz = None;
     let mut gain_crossover_hz = None;
     let mut phase_margin_deg = None;
@@ -522,7 +549,14 @@ pub fn analyze_bode_stability(
     let mut gain_margin_db = None;
 
     for i in 0..(n - 1) {
-        if cutoff_minus_3db_hz.is_none() && mag_db[i] >= target_3db && mag_db[i + 1] < target_3db {
+        // High-pass rising -3 dB crossing (before peak) OR low-pass falling -3 dB crossing (after peak)
+        if cutoff_minus_3db_hz.is_none()
+            && ((i >= peak_idx && mag_db[i] >= target_3db && mag_db[i + 1] < target_3db)
+                || (peak_idx > 0
+                    && i < peak_idx
+                    && mag_db[i] <= target_3db
+                    && mag_db[i + 1] > target_3db))
+        {
             let alpha = (target_3db - mag_db[i]) / (mag_db[i + 1] - mag_db[i]);
             let f = 10_f64.powf(
                 freqs_hz[i].log10() + alpha * (freqs_hz[i + 1].log10() - freqs_hz[i].log10()),
@@ -535,8 +569,16 @@ pub fn analyze_bode_stability(
                 freqs_hz[i].log10() + alpha * (freqs_hz[i + 1].log10() - freqs_hz[i].log10()),
             );
             let ph = phase_deg[i] + alpha * (phase_deg[i + 1] - phase_deg[i]);
+            // Wrap phase margin smoothly into [-180, 180] even for inverting stages
+            let mut pm = 180.0 + ph;
+            while pm > 180.0 {
+                pm -= 360.0;
+            }
+            while pm < -180.0 {
+                pm += 360.0;
+            }
             gain_crossover_hz = Some(f);
-            phase_margin_deg = Some(180.0 + ph);
+            phase_margin_deg = Some(pm);
         }
         if phase_crossover_hz.is_none() && phase_deg[i] >= -180.0 && phase_deg[i + 1] < -180.0 {
             let alpha = (-180.0 - phase_deg[i]) / (phase_deg[i + 1] - phase_deg[i]);
@@ -591,12 +633,13 @@ pub fn analyze_smps(
             vout_ripple_vpp: 0.0,
         };
     }
-    // Use steady-state second half for power & ripple
+    // Use steady-state second half with signed instantaneous power `v(t)*i(t)` so reactive
+    // circulating energy cancels out cleanly; take `.abs()` only on the net average power!
     let s = n / 2;
-    let p_in_v: Vec<f64> = (s..n).map(|i| (v_in[i] * i_in[i]).abs()).collect();
-    let p_out_v: Vec<f64> = (s..n).map(|i| (v_out[i] * i_out[i]).abs()).collect();
-    let p_in_w = measure_waveform(&t[s..n], &p_in_v).map_or(0.0, |m| m.mean);
-    let p_out_w = measure_waveform(&t[s..n], &p_out_v).map_or(0.0, |m| m.mean);
+    let p_in_v: Vec<f64> = (s..n).map(|i| v_in[i] * i_in[i]).collect();
+    let p_out_v: Vec<f64> = (s..n).map(|i| v_out[i] * i_out[i]).collect();
+    let p_in_w = measure_waveform(&t[s..n], &p_in_v).map_or(0.0, |m| m.mean.abs());
+    let p_out_w = measure_waveform(&t[s..n], &p_out_v).map_or(0.0, |m| m.mean.abs());
     let vout_ripple_vpp = measure_waveform(&t[s..n], &v_out[s..n]).map_or(0.0, |m| m.vpp);
     let efficiency_pct = if p_in_w > 1e-12 {
         (p_out_w / p_in_w) * 100.0

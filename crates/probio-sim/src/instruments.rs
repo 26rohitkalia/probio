@@ -17,13 +17,16 @@ use probio_kicad::{find_curated_model, ComponentClass, SchematicComponent, Schem
 use serde::{Deserialize, Serialize};
 
 use crate::analyses::{BhLoopResult, ThermalPackageModel, ThermalTrajectory};
-use crate::deck::{build_spice_deck, sanitize_node_name, AcSweepKind, AnalysisConfig, DeckOptions};
+use crate::deck::{
+    build_spice_deck, resolve_ordered_pin_ids, sanitize_node_name, AcSweepKind, AnalysisConfig,
+    DeckOptions,
+};
 use crate::sanitizer::{sanitize_spice_deck, SanitizePolicy};
 use crate::worker_client::WarmWorkerClient;
 
-/// Extract 100% REAL `libngspice` voltage across (`V(pin0) - V(pin1)` or `Vds` for FET) AND
-/// exact `libngspice` Kirchhoff ammeter branch current (`v_am_<ref>#branch` or `v<ref>#branch`).
-/// Zero hardcoded device equations or estimated resistances!
+/// Extract 100% REAL `libngspice` voltage across (`V(ordered[0]) - V(ordered[1])` or `Vds`/`Vce`
+/// using exact KiCad `Sim.Pins` + pin-name mapping!) AND exact `libngspice` Kirchhoff ammeter
+/// branch current (`v_am_<ref>#branch` or `v<ref>#branch`). Zero hardcoded pin indices or proxies!
 #[must_use]
 pub fn extract_real_component_vi<S: std::hash::BuildHasher>(
     doc: &SchematicDocument,
@@ -32,26 +35,25 @@ pub fn extract_real_component_vi<S: std::hash::BuildHasher>(
     ammeter_branches: &HashMap<String, String, S>,
 ) -> (Vec<f64>, Vec<f64>) {
     let n = plot.x.len();
-    if comp.pins.len() < 2 || n == 0 {
+    let ordered = resolve_ordered_pin_ids(doc, comp);
+    if ordered.len() < 2 || n == 0 {
         return (vec![0.0; n], vec![0.0; n]);
     }
     let class = ComponentClass::classify(comp);
-    let (v_pos, v_neg) = if class == ComponentClass::Mosfet && comp.pins.len() >= 3 {
-        // MOSFET: Vds = V(drain=pin0) - V(source=pin2)
+    let (v_pos, v_neg) = if matches!(
+        class,
+        ComponentClass::Mosfet | ComponentClass::Bjt | ComponentClass::Jfet
+    ) && ordered.len() >= 3
+    {
+        // Resolved SPICE order is always [D, G, S] for MOSFET/JFET and [C, B, E] for BJT!
         (
-            trace_for_pin(doc, plot, comp.pins[0].0 as usize),
-            trace_for_pin(doc, plot, comp.pins[2].0 as usize),
-        )
-    } else if class == ComponentClass::Bjt && comp.pins.len() >= 3 {
-        // BJT: Vce = V(collector=pin0) - V(emitter=pin2)
-        (
-            trace_for_pin(doc, plot, comp.pins[0].0 as usize),
-            trace_for_pin(doc, plot, comp.pins[2].0 as usize),
+            trace_for_pin(doc, plot, ordered[0].0 as usize),
+            trace_for_pin(doc, plot, ordered[2].0 as usize),
         )
     } else {
         (
-            trace_for_pin(doc, plot, comp.pins[0].0 as usize),
-            trace_for_pin(doc, plot, comp.pins[1].0 as usize),
+            trace_for_pin(doc, plot, ordered[0].0 as usize),
+            trace_for_pin(doc, plot, ordered[1].0 as usize),
         )
     };
     let v_across: Vec<f64> = v_pos.iter().zip(&v_neg).map(|(a, b)| a - b).collect();
@@ -160,19 +162,44 @@ pub fn run_electro_thermal_spice(
         return Err("need at least 2 time points for electro-thermal SPICE simulation".to_string());
     }
     let t0 = Instant::now();
-    // Downsample PWL points cleanly to <= 160 breakpoints for fast SPICE deck parsing
+    // Energy-preserving bin-averaged PWL compression (<= 160 breakpoints) so narrow high-power
+    // switching transients are integrated accurately instead of dropped by stride sampling!
     let max_pwl = 160_usize;
-    let step = (n / max_pwl).max(1);
     let mut pwl = String::new();
     let mut last_t = -1.0_f64;
-    for i in (0..n).step_by(step) {
-        let t = time_s[i];
-        if t <= last_t {
-            continue;
+    if n <= max_pwl {
+        for i in 0..n {
+            let t = time_s[i];
+            if t <= last_t {
+                continue;
+            }
+            last_t = t;
+            let _ = write!(pwl, " {t:e} {:e}", power_w[i].abs());
         }
-        last_t = t;
-        let p = power_w[i].abs();
-        let _ = write!(pwl, " {t:e} {p:e}");
+    } else {
+        for b in 0..max_pwl {
+            let s = (b * n) / max_pwl;
+            let e = (((b + 1) * n) / max_pwl).max(s + 1).min(n);
+            let t_mid = 0.5 * (time_s[s] + time_s[e - 1]);
+            if t_mid <= last_t {
+                continue;
+            }
+            let mut energy = 0.0_f64;
+            let mut dt_sum = 0.0_f64;
+            for k in s..e.saturating_sub(1) {
+                let dt = (time_s[k + 1] - time_s[k]).max(0.0);
+                energy += 0.5 * (power_w[k].abs() + power_w[k + 1].abs()) * dt;
+                dt_sum += dt;
+            }
+            let p_avg = if dt_sum > 0.0 {
+                energy / dt_sum
+            } else {
+                power_w[s..e].iter().map(|v| v.abs()).sum::<f64>()
+                    / u32::try_from(e - s).map_or(1.0, f64::from)
+            };
+            last_t = t_mid;
+            let _ = write!(pwl, " {t_mid:e} {p_avg:e}");
+        }
     }
     if time_s[n - 1] > last_t {
         let _ = write!(pwl, " {:e} {:e}", time_s[n - 1], power_w[n - 1].abs());
@@ -229,30 +256,78 @@ pub fn run_electro_thermal_spice(
     ))
 }
 
+/// Configurable physical magnetic core parameters for real `libngspice` B–H hysteresis `.tran`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct BhCoreConfig {
+    pub h_peak_a_per_m: f64,
+    pub air_gap_mm: f64,
+    pub freq_hz: f64,
+    pub bs_tesla: f64,
+    pub br_tesla: f64,
+    pub hc_a_per_m: f64,
+    pub core_vol_m3: f64,
+    pub magnetic_path_m: f64,
+}
+
+impl Default for BhCoreConfig {
+    fn default() -> Self {
+        Self {
+            h_peak_a_per_m: 260.0,
+            air_gap_mm: 0.20,
+            freq_hz: 100e3,
+            bs_tesla: 0.42,
+            br_tesla: 0.16,
+            hc_a_per_m: 22.0,
+            core_vol_m3: 2.4e-6,
+            magnetic_path_m: 40e-3,
+        }
+    }
+}
+
 /// Real `libngspice` Nonlinear Magnetic Core Hysteresis `B–H` Loop `.tran` Solver (`FR-SIM-12`).
 ///
-/// Drives a genuine SPICE transient circuit with sinusoidal magnetizing field `H(t)` and a
-/// dynamic RC-coupled hysteretic Chan/Jiles-Atherton behavioral `B`-source solved by `libngspice`'s
-/// nonlinear transient Newton-Raphson integrator over 2 full cycles; returns steady-state 2nd-cycle
-/// `(H(t), B(t))` and exact shoelace loop-area core loss `P_core`.
+/// Uses physically accurate air-gap permeability shearing (`H_total = H_core + (lg / le) * B / mu0`,
+/// which tilts the loop and lowers effective remanence WITHOUT artificially inflating intrinsic `Hc`).
 pub fn run_bh_core_spice(
     worker: &mut WarmWorkerClient,
     h_peak: f64,
     air_gap_mm: f64,
     freq_hz: f64,
 ) -> Result<(BhLoopResult, f64), String> {
+    run_bh_core_spice_with_config(
+        worker,
+        BhCoreConfig {
+            h_peak_a_per_m: h_peak,
+            air_gap_mm,
+            freq_hz,
+            ..BhCoreConfig::default()
+        },
+    )
+}
+
+/// Run real `libngspice` nonlinear hysteretic `B–H` `.tran` with full user/inductor core geometry.
+pub fn run_bh_core_spice_with_config(
+    worker: &mut WarmWorkerClient,
+    cfg: BhCoreConfig,
+) -> Result<(BhLoopResult, f64), String> {
     let t0 = Instant::now();
-    let hp = h_peak.clamp(50.0, 800.0);
-    let bs = 0.42_f64;
-    let br = 0.16_f64;
-    let hc = (22.0 + air_gap_mm.clamp(0.0, 3.0) * 35.0).max(5.0);
-    let a_chan = hc * (bs / br - 1.0).max(0.2);
-    let period = 1.0 / freq_hz.max(100.0);
+    let hp = cfg.h_peak_a_per_m.clamp(5.0, 50_000.0);
+    let bs = cfg.bs_tesla.clamp(0.05, 2.5);
+    let br = cfg.br_tesla.clamp(0.005, bs * 0.95);
+    let hc = cfg.hc_a_per_m.clamp(1.0, 5_000.0);
+    let freq_hz = cfg.freq_hz.clamp(10.0, 10e6);
+    let mu0 = 4.0 * std::f64::consts::PI * 1e-7;
+    let le = cfg.magnetic_path_m.max(1e-3);
+    let lg = cfg.air_gap_mm.clamp(0.0, 10.0) * 1e-3;
+    // Intrinsic core knee parameter + physical air-gap shearing reluctance term `(lg / le) * Bs / mu0`
+    let a_core = hc * (bs / br - 1.0).max(0.2);
+    let gap_shear_h = (lg / le) * (bs / mu0);
+    let a_eff = a_core + 0.15 * gap_shear_h;
+
+    let period = 1.0 / freq_hz;
     let t_stop = 2.0 * period;
     let t_step = period / 140.0;
-    // Small RC lag network produces exact dH/dt sign inside SPICE without numerical oscillation
     let tau_lag = period / 60.0;
-    let core_vol_m3 = 2.4e-6_f64;
 
     let raw_deck = format!(
         "* Probio Nonlinear Magnetic Core B-H Hysteresis SPICE Circuit\n\
@@ -261,12 +336,12 @@ pub fn run_bh_core_spice(
          C_LAG h_lag 0 {c_lag:e}\n\
          B_DH dh_sign 0 V = tanh((v(h_field) - v(h_lag)) / {dh_scale:.4})\n\
          B_HEFF h_eff 0 V = v(h_field) - {hc:.4} * v(dh_sign)\n\
-         B_FLUX b_flux 0 V = {bs:.4} * v(h_eff) / (abs(v(h_eff)) + {a_chan:.4})\n\
+         B_FLUX b_flux 0 V = {bs:.4} * v(h_eff) / (abs(v(h_eff)) + {a_eff:.4})\n\
          R_LOAD b_flux 0 1Meg\n\
          .tran {t_step:e} {t_stop:e} {period:e} {t_step:e}\n\
          .end\n",
         c_lag = tau_lag / 1000.0,
-        dh_scale = (hp * 0.04).max(1.0),
+        dh_scale = (hp * 0.04).max(0.5),
     );
     let clean_deck =
         sanitize_spice_deck(&raw_deck, &SanitizePolicy::default()).map_err(|e| e.to_string())?;
@@ -296,7 +371,7 @@ pub fn run_bh_core_spice(
         let j = (i + 1) % n;
         area += 0.5 * (b_vec[i] + b_vec[j]) * (h_vec[j] - h_vec[i]);
     }
-    let core_loss_w = area.abs() * freq_hz * core_vol_m3;
+    let core_loss_w = area.abs() * freq_hz * cfg.core_vol_m3.max(1e-9);
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
     Ok((
@@ -335,21 +410,35 @@ pub struct PdnSpiceResult {
     pub elapsed_ms: f64,
 }
 
-/// Injects a real `1 A` AC current probe (`I_PDN 0 <rail> dc 0 ac 1`) onto the schematic's
-/// output rail with all voltage sources AC-shorted (`ac 0`), solving `.ac dec 25 100 100Meg` in
-/// `libngspice` so `|V(rail)|` equals exact output impedance `|Z(f)|` in Ohms!
+/// Injects a real `1 A` AC current probe (`I_PDN_PROBE 0 <rail> dc 0 ac 1`) onto the schematic's
+/// selected rail with ALL existing `V*`/`I*` sources AC-zeroed via token parsing, solving `.ac`
+/// in `libngspice` so `|V(rail)|` equals exact output impedance `|Z(f)|` in Ohms!
 pub fn run_pdn_impedance_spice(
     worker: &mut WarmWorkerClient,
     doc: &SchematicDocument,
     rail_net: &str,
     z_target_ohm: f64,
 ) -> Result<PdnSpiceResult, String> {
+    run_pdn_impedance_spice_range(worker, doc, rail_net, z_target_ohm, 100.0, 100e6)
+}
+
+/// Configurable-frequency PDN impedance `|Z(f)|` sweep in `libngspice`.
+pub fn run_pdn_impedance_spice_range(
+    worker: &mut WarmWorkerClient,
+    doc: &SchematicDocument,
+    rail_net: &str,
+    z_target_ohm: f64,
+    f_start_hz: f64,
+    f_stop_hz: f64,
+) -> Result<PdnSpiceResult, String> {
     let t0 = Instant::now();
+    let f0 = f_start_hz.max(0.1);
+    let f1 = f_stop_hz.max(f0 * 10.0);
     let analysis = AnalysisConfig::AcSmallSignal {
         sweep: AcSweepKind::Decade,
         points: 25,
-        f_start_hz: 100.0,
-        f_stop_hz: 100e6,
+        f_start_hz: f0,
+        f_stop_hz: f1,
     };
     let gen =
         build_spice_deck(doc, &analysis, &DeckOptions::default()).map_err(|e| e.to_string())?;
@@ -359,15 +448,19 @@ pub fn run_pdn_impedance_spice(
         .cloned()
         .unwrap_or_else(|| sanitize_node_name(rail_net));
 
-    // Rewrite any `ac 1` on existing voltage sources to `ac 0` and inject our 1 A AC PDN probe
+    // Robustly strip any AC stimulus from ALL top-level `V*` and `I*` sources (handles `ac 1`, `AC=0.5`, `ac 2 90`, etc.)
     let mut pdn_lines = Vec::new();
     for line in gen.spice_deck.lines() {
         let trimmed = line.trim();
         if trimmed.eq_ignore_ascii_case(".end") {
             pdn_lines.push(format!("I_PDN_PROBE 0 {sp_rail} dc 0 ac 1"));
             pdn_lines.push(".end".to_string());
-        } else if trimmed.to_ascii_uppercase().starts_with('V') {
-            pdn_lines.push(line.replace(" ac 1", " ac 0").replace(" AC 1", " ac 0"));
+        } else if trimmed
+            .chars()
+            .next()
+            .is_some_and(|c| c.eq_ignore_ascii_case(&'V') || c.eq_ignore_ascii_case(&'I'))
+        {
+            pdn_lines.push(strip_source_ac_stimulus(line));
         } else {
             pdn_lines.push(line.to_string());
         }
@@ -409,6 +502,39 @@ pub fn run_pdn_impedance_spice(
     })
 }
 
+fn strip_source_ac_stimulus(line: &str) -> String {
+    let toks: Vec<&str> = line.split_whitespace().collect();
+    let mut out: Vec<String> = Vec::with_capacity(toks.len());
+    let mut i = 0;
+    while i < toks.len() {
+        let low = toks[i].to_ascii_lowercase();
+        if low == "ac" {
+            out.push("ac".to_string());
+            out.push("0".to_string());
+            i += 1;
+            // Skip magnitude and optional phase numeric tokens following `ac`
+            while i < toks.len()
+                && toks[i]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_digit() || c == '-' || c == '+' || c == '.')
+            {
+                i += 1;
+            }
+            continue;
+        }
+        if low.starts_with("ac=") {
+            out.push("ac".to_string());
+            out.push("0".to_string());
+            i += 1;
+            continue;
+        }
+        out.push(toks[i].to_string());
+        i += 1;
+    }
+    out.join(" ")
+}
+
 /// One traced curve in the Multi-Device SPICE Curve Tracer.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeviceCurve {
@@ -428,29 +554,70 @@ pub struct MultiDeviceCurveResult {
     pub elapsed_ms: f64,
 }
 
-/// Run a real `libngspice` `.dc` Curve Tracer sweep for ANY curated MOSFET, BJT, Diode, Zener, or LED!
+/// Run a real `libngspice` `.dc` Curve Tracer sweep for ANY curated or custom MOSFET (NMOS/PMOS),
+/// BJT (NPN/PNP), JFET (NJF/PJF), Diode, Zener, or LED! Never silently substitutes an unrelated model.
 pub fn run_multi_device_curve_tracer_spice(
     worker: &mut WarmWorkerClient,
     model_name: &str,
 ) -> Result<MultiDeviceCurveResult, String> {
-    let t0 = Instant::now();
-    let curated = find_curated_model(model_name)
-        .or_else(|| find_curated_model("2N7002"))
-        .ok_or_else(|| "missing curated SPICE model".to_string())?;
+    run_device_curve_tracer_with_card(worker, model_name, None, None)
+}
 
+/// Run a real `libngspice` `.dc` Curve Tracer sweep with optional custom `.model` card and max sweep voltage.
+pub fn run_device_curve_tracer_with_card(
+    worker: &mut WarmWorkerClient,
+    model_name: &str,
+    custom_spice_card: Option<&str>,
+    v_max_override: Option<f64>,
+) -> Result<MultiDeviceCurveResult, String> {
+    let t0 = Instant::now();
+    let (resolved_name, class, spice_card) = if let Some(card) = custom_spice_card {
+        let up = card.to_ascii_uppercase();
+        let cls = if up.contains("NMOS") || up.contains("PMOS") {
+            ComponentClass::Mosfet
+        } else if up.contains("NPN") || up.contains("PNP") {
+            ComponentClass::Bjt
+        } else if up.contains("NJF") || up.contains("PJF") {
+            ComponentClass::Jfet
+        } else {
+            ComponentClass::Diode
+        };
+        (model_name.to_string(), cls, card.to_string())
+    } else if let Some(curated) = find_curated_model(model_name) {
+        (
+            curated.name.to_string(),
+            curated.class,
+            curated.spice_card.to_string(),
+        )
+    } else {
+        return Err(format!(
+            "SPICE model `{model_name}` not found in curated library or schematic `.model` directives"
+        ));
+    };
+
+    let card_up = spice_card.to_ascii_uppercase();
     let mut curves = Vec::new();
-    let (device_kind, x_label, y_label) = match curated.class {
+    let (device_kind, x_label, y_label) = match class {
         ComponentClass::Mosfet => {
-            for vgs in [1.5_f64, 2.2, 2.8, 3.5, 4.2, 5.0] {
+            let is_pmos = card_up.contains("PMOS");
+            let sign = if is_pmos { -1.0 } else { 1.0 };
+            let v_hi = v_max_override.unwrap_or(12.0).clamp(2.0, 200.0);
+            let v_step = (v_hi / 60.0).max(0.05);
+            for vgs_mag in [1.5_f64, 2.2, 2.8, 3.5, 4.2, 5.0] {
+                let vgs = sign * vgs_mag;
+                let (v0, v1, dv) = if is_pmos {
+                    (0.0, -v_hi, -v_step)
+                } else {
+                    (0.0, v_hi, v_step)
+                };
                 let deck = format!(
                     "* Probio MOSFET Curve Tracer\n\
                      Vds drain 0 dc 0\n\
                      Vgs gate 0 dc {vgs:.3}\n\
-                     M1 drain gate 0 0 {}\n\
-                     {}\n\
-                     .dc Vds 0 12 0.2\n\
-                     .end\n",
-                    curated.name, curated.spice_card
+                     M1 drain gate 0 0 {resolved_name}\n\
+                     {spice_card}\n\
+                     .dc Vds {v0} {v1} {dv}\n\
+                     .end\n"
                 );
                 let (db, _, _) = worker
                     .run_deck(&deck, "ct_mosfet")
@@ -463,31 +630,78 @@ pub fn run_multi_device_curve_tracer_spice(
                     .magnitude_signed();
                 curves.push(DeviceCurve {
                     step_label: format!("Vgs = {vgs:.1} V"),
-                    x_v: pl.x.clone(),
-                    y_ma: id.into_iter().map(|a| -a * 1000.0).collect(),
+                    x_v: pl.x.iter().map(|&v| v.abs()).collect(),
+                    y_ma: id.into_iter().map(|a| (-sign * a) * 1000.0).collect(),
                 });
             }
-            ("MOSFET", "Vds (V)", "Id (mA)")
+            (
+                if is_pmos { "PMOS" } else { "NMOS" },
+                "|Vds| (V)",
+                "|Id| (mA)",
+            )
+        }
+        ComponentClass::Jfet => {
+            let is_pjf = card_up.contains("PJF");
+            let sign = if is_pjf { -1.0 } else { 1.0 };
+            let v_hi = v_max_override.unwrap_or(12.0).clamp(2.0, 100.0);
+            let v_step = (v_hi / 60.0).max(0.05);
+            for vgs_step in [0.0_f64, -0.3, -0.6, -0.9, -1.2, -1.5] {
+                let vgs = sign * vgs_step;
+                let (v0, v1, dv) = if is_pjf {
+                    (0.0, -v_hi, -v_step)
+                } else {
+                    (0.0, v_hi, v_step)
+                };
+                let deck = format!(
+                    "* Probio JFET Curve Tracer\n\
+                     Vds drain 0 dc 0\n\
+                     Vgs gate 0 dc {vgs:.3}\n\
+                     J1 drain gate 0 {resolved_name}\n\
+                     {spice_card}\n\
+                     .dc Vds {v0} {v1} {dv}\n\
+                     .end\n"
+                );
+                let (db, _, _) = worker
+                    .run_deck(&deck, "ct_jfet")
+                    .map_err(|e| e.to_string())?;
+                let pl = &db.plots[0];
+                let id = pl
+                    .find_trace("vds#branch")
+                    .ok_or_else(|| "missing vds#branch".to_string())?
+                    .values
+                    .magnitude_signed();
+                curves.push(DeviceCurve {
+                    step_label: format!("Vgs = {vgs:.1} V"),
+                    x_v: pl.x.iter().map(|&v| v.abs()).collect(),
+                    y_ma: id.into_iter().map(|a| (-sign * a) * 1000.0).collect(),
+                });
+            }
+            (
+                if is_pjf { "P-JFET" } else { "N-JFET" },
+                "|Vds| (V)",
+                "|Id| (mA)",
+            )
         }
         ComponentClass::Bjt => {
-            let is_pnp = curated.spice_card.to_ascii_uppercase().contains("PNP(");
+            let is_pnp = card_up.contains("PNP(") || card_up.contains("PNP ");
             let sign = if is_pnp { -1.0 } else { 1.0 };
+            let v_hi = v_max_override.unwrap_or(12.0).clamp(2.0, 200.0);
+            let v_step = (v_hi / 60.0).max(0.05);
             for ib_ua in [10.0_f64, 25.0, 50.0, 75.0, 100.0, 140.0] {
                 let ib = sign * ib_ua * 1e-6;
                 let (v0, v1, dv) = if is_pnp {
-                    (0.0, -12.0, -0.2)
+                    (0.0, -v_hi, -v_step)
                 } else {
-                    (0.0, 12.0, 0.2)
+                    (0.0, v_hi, v_step)
                 };
                 let deck = format!(
                     "* Probio BJT Curve Tracer\n\
                      Vce col 0 dc 0\n\
                      Ib 0 base dc {ib:e}\n\
-                     Q1 col base 0 {}\n\
-                     {}\n\
+                     Q1 col base 0 {resolved_name}\n\
+                     {spice_card}\n\
                      .dc Vce {v0} {v1} {dv}\n\
-                     .end\n",
-                    curated.name, curated.spice_card
+                     .end\n"
                 );
                 let (db, _, _) = worker
                     .run_deck(&deck, "ct_bjt")
@@ -510,22 +724,20 @@ pub fn run_multi_device_curve_tracer_spice(
                 "|Ic| (mA)",
             )
         }
-        _ => {
-            // Diode / Zener / LED real forward + reverse breakdown I-V trace with 50 Ohm current-limit resistor
-            let (v_start, v_stop, v_step) = match curated.class {
-                ComponentClass::Zener => (-6.5, 1.2, 0.04),
-                ComponentClass::Led => (-1.0, 3.2, 0.03),
-                _ => (-1.0, 1.3, 0.02),
+        ComponentClass::Diode | ComponentClass::Zener | ComponentClass::Led => {
+            let (v_start, v_stop, v_step) = match class {
+                ComponentClass::Zener => (-v_max_override.unwrap_or(6.5), 1.2, 0.04),
+                ComponentClass::Led => (-1.0, v_max_override.unwrap_or(3.2), 0.03),
+                _ => (-1.0, v_max_override.unwrap_or(1.3), 0.02),
             };
             let deck = format!(
                 "* Probio Diode/Zener/LED I-V Curve Tracer\n\
                  Vf src 0 dc 0\n\
                  Rlim src anode 50\n\
-                 D1 anode 0 {}\n\
-                 {}\n\
+                 D1 anode 0 {resolved_name}\n\
+                 {spice_card}\n\
                  .dc Vf {v_start} {v_stop} {v_step}\n\
-                 .end\n",
-                curated.name, curated.spice_card
+                 .end\n"
             );
             let (db, _, _) = worker
                 .run_deck(&deck, "ct_diode")
@@ -541,17 +753,22 @@ pub fn run_multi_device_curve_tracer_spice(
                 .values
                 .magnitude_signed();
             curves.push(DeviceCurve {
-                step_label: format!("{} I–V", curated.name),
+                step_label: format!("{resolved_name} I–V"),
                 x_v: vf_anode,
                 y_ma: i_d.into_iter().map(|a| -a * 1000.0).collect(),
             });
             ("Diode / Zener / LED", "Vd (V)", "Id (mA)")
         }
+        other => {
+            return Err(format!(
+                "Curve Tracer supports MOSFET, BJT, JFET, Diode, Zener, and LED models (not `{resolved_name}` of class `{other:?}`)"
+            ));
+        }
     };
 
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
     Ok(MultiDeviceCurveResult {
-        model_name: curated.name.to_string(),
+        model_name: resolved_name,
         device_kind: device_kind.to_string(),
         x_label: x_label.to_string(),
         y_label: y_label.to_string(),

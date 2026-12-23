@@ -1,19 +1,11 @@
 /**
- * Flagship Real-SPICE Instrument Views (`SRS §3.8`):
- * Every analytical instrument runs REAL `libngspice` decks via `probio-sim-worker`,
- * streaming live `sim-progress` events and rendering crisp Canvas2D visualizations:
- *   - Bode / AC Analyzer (dual Mag + Phase plots from real `.ac` sweep)
- *   - FFT Spectrum & THD (Hann window spectrum + harmonic -dBc markers)
- *   - Monte Carlo & OAT Tornado (real SPICE trials + 24 overlaid spaghetti curves + Histogram + Cpk)
- *   - 27-Corner PVT Matrix (real SPICE `.temp` × supply × process corners)
- *   - Automated FMEA Sweep (real SPICE OPEN/SHORT faults + 1-click `[Inject Fault]`)
- *   - MOSFET Curve Tracer (real nested `.dc Vds` family across 6 `Vgs` steps)
- *   - E24 Goal-Seek Optimizer (real SPICE-in-the-loop convergence + 1-click `[Apply E24]`)
- *   - SOA Stress & Electro-Thermal Dynamic Tj(t) (real pin-to-pin SPICE V/I/W)
- *   - Magnetic B–H Loop, SPICE Netlist Deck, and Lab Notebook
+ * Project-Agnostic Real-SPICE Instrument Views (`SRS §3.8`):
+ * Every analytical instrument exposes explicit target net, input net, metric, range, tolerance,
+ * and device selectors, and executes 100% real `libngspice` decks via `probio-sim-worker`.
+ * Zero hardcoded demo nets, zero hardcoded packages, zero `Math.min(...arr)` stack overflows!
  */
 
-import { JEWEL_PALETTE } from './scope_canvas.js';
+import { JEWEL_PALETTE, formatEngUnit } from './scope_canvas.js';
 
 export function escapeHtml(str) {
   return String(str ?? '')
@@ -24,18 +16,93 @@ export function escapeHtml(str) {
     .replaceAll("'", '&#39;');
 }
 
+function getSchematicNets(state) {
+  const raw = (state.schematic && state.schematic.nets) || [];
+  const named = raw.filter((n) => !n.is_ground && !n.name.startsWith('Net_'));
+  const unnamed = raw.filter((n) => !n.is_ground && n.name.startsWith('Net_'));
+  return named.length ? [...named, ...unnamed] : raw.filter((n) => !n.is_ground);
+}
+
+function defaultTargetNet(state) {
+  const nets = getSchematicNets(state);
+  if (!nets.length) return '';
+  for (const p of state.probedNets || []) {
+    if (nets.some((n) => n.name === p)) return p;
+  }
+  return nets[0].name;
+}
+
+function netSelectOptions(state, selected) {
+  const nets = getSchematicNets(state);
+  if (!nets.length) return '<option value="">(no nets)</option>';
+  return nets
+    .map((n) => `<option value="${escapeHtml(n.name)}" ${n.name === selected ? 'selected' : ''}>${escapeHtml(n.name)}</option>`)
+    .join('');
+}
+
+function metricSelectOptions(selected = 'rms') {
+  return [
+    ['rms', 'RMS'],
+    ['vpp', 'Vpp'],
+    ['max', 'Max'],
+    ['min', 'Min'],
+    ['avg', 'DC / Avg'],
+  ]
+    .map(([v, l]) => `<option value="${v}" ${v === selected ? 'selected' : ''}>${l}</option>`)
+    .join('');
+}
+
+export function parseEngNumber(raw, fallback) {
+  if (raw == null) return fallback;
+  const s = String(raw).trim().replace(/µ|μ/g, 'u');
+  if (!s) return fallback;
+  const meg = s.match(/^([+-]?[0-9]*\.?[0-9]+(?:[eE][+-]?[0-9]+)?)\s*[mM][eE][gG]/);
+  if (meg) return parseFloat(meg[1]) * 1e6;
+  const m = s.match(/^([+-]?[0-9]*\.?[0-9]+(?:[eE][+-]?[0-9]+)?)\s*([fFpPnNuUmMkKGgTt]?)/);
+  if (!m) return fallback;
+  const num = parseFloat(m[1]);
+  if (!Number.isFinite(num)) return fallback;
+  const pfx = m[2];
+  const scale = {
+    f: 1e-15, F: 1e-15, p: 1e-12, P: 1e-12, n: 1e-9, N: 1e-9,
+    u: 1e-6, U: 1e-6, m: 1e-3, '': 1, k: 1e3, K: 1e3, M: 1e6, g: 1e9, G: 1e9, t: 1e12, T: 1e12,
+  }[pfx] ?? 1;
+  return num * scale;
+}
+
+function arrayMinMax(arr) {
+  let min = Infinity;
+  let max = -Infinity;
+  for (let i = 0; i < arr.length; i++) {
+    const v = arr[i];
+    if (!Number.isFinite(v)) continue;
+    if (v < min) min = v;
+    if (v > max) max = v;
+  }
+  if (!Number.isFinite(min) || !Number.isFinite(max)) return [0, 1];
+  return [min, max];
+}
+
 export async function renderInstrumentView(kind, rootEl, state, api) {
   const sim = state.simSummary;
+  const defNet = defaultTargetNet(state);
+  const compCount = (state.schematic && state.schematic.components.length) || 0;
 
-  // 1. REAL SPICE AC BODE ANALYZER
+  // 1. REAL SPICE AC BODE ANALYZER — H(jω) = V(out) / V(in) with full frequency & net controls
   if (kind === 'bode') {
+    const netOpts = netSelectOptions(state, defNet);
+    const inOpts = `<option value="none">Direct V(out) (1V AC src)</option>` + netSelectOptions(state, '');
     rootEl.innerHTML = `
       <div class="inst-card">
         <h3>
           <span>Bode / AC Small-Signal Analyzer (Real libngspice .ac)</span>
-          <div style="display:flex;gap:6px;align-items:center">
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+            <select id="bode-out-sel" class="pill-select" style="height:24px" title="Output net">${netOpts}</select>
+            <select id="bode-in-sel" class="pill-select" style="height:24px" title="Reference input net for H(jω)=V(out)/V(in)">${inOpts}</select>
+            <input id="bode-f0" class="eng-input mono" style="width:62px;height:24px;padding:0 5px" value="10" title="Start Hz" />
+            <input id="bode-f1" class="eng-input mono" style="width:68px;height:24px;padding:0 5px" value="1Meg" title="Stop Hz" />
             <span id="bode-meta" class="step-badge ok mono">Ready</span>
-            <button id="btn-run-bode" class="btn-run" style="height:24px">▶ Run .ac Sweep</button>
+            <button id="btn-run-bode" class="btn-run" style="height:24px">▶ Run .ac</button>
           </div>
         </h3>
         <div class="inst-grid-2">
@@ -50,11 +117,11 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
         </div>
         <div class="inst-grid-2">
           <div>
-            <div style="font-size:10.5px;color:var(--ink-3);margin-bottom:4px">Magnitude |H(jω)| (dB vs log Hz)</div>
+            <div style="font-size:10.5px;color:var(--ink-3);margin-bottom:4px">Magnitude |H(jω)| (dB vs Frequency)</div>
             <canvas id="bode-mag-cv" class="inst-canvas"></canvas>
           </div>
           <div>
-            <div style="font-size:10.5px;color:var(--ink-3);margin-bottom:4px">Unwrapped Phase ∠H(jω) (deg vs log Hz)</div>
+            <div style="font-size:10.5px;color:var(--ink-3);margin-bottom:4px">Unwrapped Phase ∠H(jω) (deg vs Frequency)</div>
             <canvas id="bode-phase-cv" class="inst-canvas"></canvas>
           </div>
         </div>
@@ -62,23 +129,35 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
 
     const execBode = async () => {
       const btn = document.getElementById('btn-run-bode');
+      const outNet = document.getElementById('bode-out-sel').value || null;
+      const inNet = document.getElementById('bode-in-sel').value;
+      const f0 = parseEngNumber(document.getElementById('bode-f0').value, 10);
+      const f1 = parseEngNumber(document.getElementById('bode-f1').value, 1e6);
       btn.disabled = true;
       btn.textContent = 'Solving .ac…';
       try {
-        const res = await api.runBodeSpice(10.0, 1e6);
-        document.getElementById('bode-meta').textContent = `V(${res.trace_name}) · ${res.freqs_hz.length} pts · ${res.elapsed_ms.toFixed(0)} ms`;
-        document.getElementById('bode-bw').textContent = res.stability.cutoff_minus_3db_hz ? `${res.stability.cutoff_minus_3db_hz.toFixed(1)} Hz` : '—';
-        document.getElementById('bode-ugf').textContent = res.stability.gain_crossover_hz ? `${res.stability.gain_crossover_hz.toFixed(1)} Hz` : '—';
+        const res = await api.runBodeSpice({
+          outputNet: outNet,
+          inputNet: inNet === 'none' ? null : inNet,
+          fStartHz: f0,
+          fStopHz: f1,
+        });
+        const tfLabel = res.input_ref_name
+          ? `V(${res.trace_name})/V(${res.input_ref_name})`
+          : `V(${res.trace_name})`;
+        document.getElementById('bode-meta').textContent = `${tfLabel} · ${res.freqs_hz.length} pts · ${res.elapsed_ms.toFixed(0)} ms`;
+        document.getElementById('bode-bw').textContent = res.stability.cutoff_minus_3db_hz ? formatEngUnit(res.stability.cutoff_minus_3db_hz, 'Hz') : '—';
+        document.getElementById('bode-ugf').textContent = res.stability.gain_crossover_hz ? formatEngUnit(res.stability.gain_crossover_hz, 'Hz') : '—';
         document.getElementById('bode-pm').textContent = res.stability.phase_margin_deg != null ? `${res.stability.phase_margin_deg.toFixed(1)}°` : '—';
         document.getElementById('bode-gm').textContent = res.stability.gain_margin_db != null ? `${res.stability.gain_margin_db.toFixed(1)} dB` : '—';
         const logF = res.freqs_hz.map((f) => Math.log10(Math.max(1e-3, f)));
-        drawLineCanvas('bode-mag-cv', logF, res.mag_db, '#38BDF8', 'log Hz', 'dB');
-        drawLineCanvas('bode-phase-cv', logF, res.phase_deg, '#A78BFA', 'log Hz', '°');
+        drawLineCanvas('bode-mag-cv', logF, res.mag_db, '#38BDF8', 'Hz', 'dB', { xLog10: true });
+        drawLineCanvas('bode-phase-cv', logF, res.phase_deg, '#A78BFA', 'Hz', '°', { xLog10: true });
       } catch (err) {
         document.getElementById('bode-meta').textContent = `Error: ${err}`;
       } finally {
         btn.disabled = false;
-        btn.textContent = '▶ Run .ac Sweep';
+        btn.textContent = '▶ Run .ac';
       }
     };
     document.getElementById('btn-run-bode').addEventListener('click', execBode);
@@ -88,18 +167,22 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
 
   // 2. REAL SPICE HIGH-RES FFT SPECTRUM & DISTORTION
   if (kind === 'fft') {
+    const netOpts = netSelectOptions(state, defNet);
+    const defaultStopStr = formatEngUnit(state.stopS || 2e-3, '').replace(/\s+/g, '');
     rootEl.innerHTML = `
       <div class="inst-card">
         <h3>
           <span>FFT Spectrum &amp; Distortion Analyzer (Real libngspice .tran + 2048-pt FFT)</span>
-          <div style="display:flex;gap:6px;align-items:center">
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+            <select id="fft-net-sel" class="pill-select" style="height:24px" title="Target net">${netOpts}</select>
             <select id="fft-win-sel" class="pill-select" style="height:24px">
-              <option value="hann" selected>Hann Window</option>
+              <option value="hann" selected>Hann</option>
               <option value="blackman">Blackman-Harris</option>
               <option value="flattop">Flat-Top</option>
               <option value="rect">Rectangular</option>
             </select>
-            <button id="btn-run-fft" class="btn-run" style="height:24px">▶ Run FFT in SPICE</button>
+            <input id="fft-stop" class="eng-input mono" style="width:68px;height:24px;padding:0 5px" value="${escapeHtml(defaultStopStr)}" title="Window stop time (s)" />
+            <button id="btn-run-fft" class="btn-run" style="height:24px">▶ Run FFT</button>
           </div>
         </h3>
         <canvas id="fft-canvas" class="inst-canvas" style="height:240px"></canvas>
@@ -108,16 +191,18 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
     const execFft = async () => {
       const btn = document.getElementById('btn-run-fft');
       const win = document.getElementById('fft-win-sel').value;
+      const targetNet = document.getElementById('fft-net-sel').value || null;
+      const stopS = parseEngNumber(document.getElementById('fft-stop').value, state.stopS || 2e-3);
       btn.disabled = true;
       btn.textContent = 'Running fine .tran…';
       try {
-        const res = await api.runFftSpice(win);
+        const res = await api.runFftSpice({ targetNet, window: win, stopS, settlingFrac: 0.1 });
         const f = res.fft;
         const harms = f.harmonics_dbc || [];
         document.getElementById('fft-metrics').innerHTML = `
           <div class="inst-grid-2">
             <div class="knob-box mono">
-              <div class="knob-row"><span>Fundamental f0</span><strong>${f.fundamental_hz.toFixed(1)} Hz</strong></div>
+              <div class="knob-row"><span>Fundamental f0</span><strong>${formatEngUnit(f.fundamental_hz, 'Hz')}</strong></div>
               <div class="knob-row"><span>THD</span><strong style="color:var(--emerald-bright)">${f.thd_pct.toFixed(2)} %</strong></div>
               <div class="knob-row"><span>SFDR</span><strong>${f.sfdr_db.toFixed(1)} dB</strong></div>
             </div>
@@ -127,29 +212,41 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
               <div class="knob-row"><span>libngspice Runtime</span><span>${res.elapsed_ms.toFixed(0)} ms · V(${escapeHtml(res.trace_name)})</span></div>
             </div>
           </div>
-          ${harms.length ? `<div class="knob-box mono" style="margin-top:8px;font-size:11px"><div style="color:var(--ink-3);margin-bottom:4px">Harmonic Spurs (dBc)</div><div style="display:flex;gap:14px;flex-wrap:wrap">${harms.map(([ord, hz, dbc]) => `<span>H${ord} (${hz.toFixed(0)} Hz): <strong style="color:var(--amber)">${dbc.toFixed(1)} dBc</strong></span>`).join('')}</div></div>` : ''}`;
-        drawLineCanvas('fft-canvas', f.freqs_hz, f.mag_db, '#38BDF8', 'Hz', 'dB');
+          ${harms.length ? `<div class="knob-box mono" style="margin-top:8px;font-size:11px"><div style="color:var(--ink-3);margin-bottom:4px">Harmonic Spurs (dBc)</div><div style="display:flex;gap:14px;flex-wrap:wrap">${harms.map(([ord, hz, dbc]) => `<span>H${ord} (${formatEngUnit(hz, 'Hz')}): <strong style="color:var(--amber)">${dbc.toFixed(1)} dBc</strong></span>`).join('')}</div></div>` : ''}`;
+        // Plot log-frequency spectrum (skipping DC bin 0) so low fundamentals aren't squashed into 1 px!
+        const logF = [];
+        const dbVals = [];
+        for (let i = 1; i < f.freqs_hz.length; i++) {
+          if (f.freqs_hz[i] > 0) {
+            logF.push(Math.log10(f.freqs_hz[i]));
+            dbVals.push(f.mag_db[i]);
+          }
+        }
+        drawLineCanvas('fft-canvas', logF, dbVals, '#38BDF8', 'Hz', 'dB', { xLog10: true });
+      } catch (err) {
+        document.getElementById('fft-metrics').innerHTML = `<div style="color:var(--crimson)">${escapeHtml(err)}</div>`;
       } finally {
         btn.disabled = false;
-        btn.textContent = '▶ Run FFT in SPICE';
+        btn.textContent = '▶ Run FFT';
       }
     };
     document.getElementById('btn-run-fft').addEventListener('click', execFft);
-    document.getElementById('fft-win-sel').addEventListener('change', execFft);
     await execFft();
     return;
   }
 
-  // 2b. REAL SPICE PDN TARGET IMPEDANCE Z(f) (100 Hz – 100 MHz 1A AC Injection)
+  // 3. REAL SPICE PDN TARGET IMPEDANCE Z(f) (Log-Log with dashed Z_target mask!)
   if (kind === 'pdn') {
-    const nets = (state.schematic ? state.schematic.nets : []).filter((n) => !n.is_ground && !n.name.startsWith('Net_'));
-    const netOpts = nets.map((n) => `<option value="${escapeHtml(n.name)}" ${n.name === 'vout' ? 'selected' : ''}>${escapeHtml(n.name)}</option>`).join('');
+    const netOpts = netSelectOptions(state, defNet);
     rootEl.innerHTML = `
       <div class="inst-card">
         <h3>
-          <span>PDN Target Impedance Z(f) (Real libngspice 1 A AC Injection · 100 Hz – 100 MHz)</span>
-          <div style="display:flex;gap:6px;align-items:center">
-            <select id="pdn-rail-sel" class="pill-select" style="height:24px">${netOpts || '<option value="vout">vout</option>'}</select>
+          <span>PDN Target Impedance Z(f) (Real libngspice 1 A AC Injection · Log-Log)</span>
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+            <select id="pdn-rail-sel" class="pill-select" style="height:24px">${netOpts}</select>
+            <input id="pdn-ztarget" class="eng-input mono" style="width:64px;height:24px;padding:0 5px" value="10" title="Z_target (Ω)" />
+            <input id="pdn-f0" class="eng-input mono" style="width:56px;height:24px;padding:0 5px" value="100" title="Start Hz" />
+            <input id="pdn-f1" class="eng-input mono" style="width:72px;height:24px;padding:0 5px" value="100Meg" title="Stop Hz" />
             <button id="btn-run-pdn" class="btn-run" style="height:24px">▶ Sweep Z(f)</button>
           </div>
         </h3>
@@ -159,16 +256,25 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
     const execPdn = async () => {
       const btn = document.getElementById('btn-run-pdn');
       const rail = document.getElementById('pdn-rail-sel').value;
+      const zTarget = Math.max(1e-4, parseEngNumber(document.getElementById('pdn-ztarget').value, 10));
+      const f0 = parseEngNumber(document.getElementById('pdn-f0').value, 100);
+      const f1 = parseEngNumber(document.getElementById('pdn-f1').value, 100e6);
       btn.disabled = true;
       btn.textContent = 'Sweeping Z(f)…';
       try {
-        const res = await api.runPdnSpice(rail, 50.0);
-        const logF = res.freqs_hz.map((f) => Math.log10(Math.max(1, f)));
-        drawLineCanvas('pdn-canvas', logF, res.z_mag_ohm, '#2DD4BF', 'log Hz', 'Ω');
+        const res = await api.runPdnSpice({ railNet: rail, zTargetOhm: zTarget, fStartHz: f0, fStopHz: f1 });
+        const logF = res.freqs_hz.map((f) => Math.log10(Math.max(1e-3, f)));
+        const logZ = res.z_mag_ohm.map((z) => Math.log10(Math.max(1e-6, z)));
+        drawLineCanvas('pdn-canvas', logF, logZ, '#2DD4BF', 'Hz', 'Ω', {
+          xLog10: true,
+          yLog10: true,
+          refLineY: Math.log10(zTarget),
+          refLineLabel: `Z_target ${formatEngUnit(zTarget, 'Ω')}`,
+        });
         document.getElementById('pdn-metrics').innerHTML = `
           <div class="knob-box mono">
             <div class="knob-row"><span>Rail Probed (1 A AC)</span><strong>${escapeHtml(res.rail_net)}</strong></div>
-            <div class="knob-row"><span>Peak Impedance |Z_max|</span><strong style="color:var(--emerald-bright)">${res.peak_z_ohm.toFixed(2)} Ω @ ${res.peak_freq_hz.toFixed(0)} Hz</strong></div>
+            <div class="knob-row"><span>Peak Impedance |Z_max|</span><strong style="color:${res.pass ? 'var(--emerald-bright)' : 'var(--crimson)'}">${formatEngUnit(res.peak_z_ohm, 'Ω')} @ ${formatEngUnit(res.peak_freq_hz, 'Hz')} (${res.pass ? 'PASS' : 'EXCEEDS TARGET'})</strong></div>
             <div class="knob-row"><span>libngspice Runtime</span><span>${res.elapsed_ms.toFixed(0)} ms (${res.freqs_hz.length} freq pts)</span></div>
           </div>`;
       } catch (err) {
@@ -179,39 +285,45 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
       }
     };
     document.getElementById('btn-run-pdn').addEventListener('click', execPdn);
-    document.getElementById('pdn-rail-sel').addEventListener('change', execPdn);
     await execPdn();
     return;
   }
 
-  // 3. REAL SPICE MONTE CARLO & OAT TORNADO SENSITIVITY
+  // 4. REAL SPICE MONTE CARLO & OAT TORNADO SENSITIVITY
   if (kind === 'mc') {
+    const netOpts = netSelectOptions(state, defNet);
     rootEl.innerHTML = `
       <div class="inst-card">
         <h3>
           <span>Monte Carlo &amp; Tornado Sensitivity (Real libngspice Trials)</span>
-          <div style="display:flex;gap:6px;align-items:center">
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+            <select id="mc-net-sel" class="pill-select" style="height:24px" title="Target net">${netOpts}</select>
+            <select id="mc-metric-sel" class="pill-select" style="height:24px" title="Measured metric">${metricSelectOptions('rms')}</select>
+            <input id="mc-tol-pct" class="eng-input mono" style="width:52px;height:24px;padding:0 5px" value="10" title="Spec tolerance ±%" />
             <select id="mc-runs-sel" class="pill-select" style="height:24px">
-              <option value="20">20 SPICE Runs</option>
-              <option value="35" selected>35 SPICE Runs</option>
-              <option value="60">60 SPICE Runs</option>
+              <option value="20">20 Runs</option>
+              <option value="35" selected>35 Runs</option>
+              <option value="60">60 Runs</option>
             </select>
             <button id="btn-run-mc" class="btn-run" style="height:24px">▶ Run SPICE MC</button>
           </div>
         </h3>
-        <div id="mc-results-host"><div style="color:var(--ink-3);padding:12px">Click <strong>▶ Run SPICE MC</strong> (or wait for initial sweep…) to run randomized component tolerances directly in libngspice.</div></div>
+        <div id="mc-results-host"><div style="color:var(--ink-3);padding:12px">Choose target net, metric, and spec tolerance, then click <strong>▶ Run SPICE MC</strong>.</div></div>
       </div>`;
 
     const execMc = async () => {
       const btn = document.getElementById('btn-run-mc');
       const runs = Number(document.getElementById('mc-runs-sel').value);
+      const targetNet = document.getElementById('mc-net-sel').value || null;
+      const metric = document.getElementById('mc-metric-sel').value;
+      const specTolPct = parseFloat(document.getElementById('mc-tol-pct').value) || 10;
       btn.disabled = true;
       btn.textContent = `Running ${runs} SPICE trials…`;
       try {
-        const b = await api.runMonteCarlo(runs);
+        const b = await api.runMonteCarlo({ runs, targetNet, metric, specTolPct, stopS: state.stopS });
         const y = b.mc.yield_summary;
         const rows = b.tornado
-          .map((t) => `<tr><td class="mono" style="font-weight:700">${escapeHtml(t.reference)}</td><td class="mono">${t.metric_at_low.toFixed(3)} V</td><td class="mono">${t.metric_at_high.toFixed(3)} V</td><td class="mono" style="color:var(--emerald-bright)">${(t.span * 1000).toFixed(1)} mV</td></tr>`)
+          .map((t) => `<tr><td class="mono" style="font-weight:700">${escapeHtml(t.reference)}</td><td class="mono">${formatEngUnit(t.metric_at_low, 'V')}</td><td class="mono">${formatEngUnit(t.metric_at_high, 'V')}</td><td class="mono" style="color:var(--emerald-bright)">${formatEngUnit(t.span, 'V')}</td></tr>`)
           .join('');
         document.getElementById('mc-results-host').innerHTML = `
           <div class="inst-grid-2">
@@ -226,8 +338,8 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
           </div>
           <div class="inst-grid-2" style="margin-top:10px">
             <div class="knob-box mono">
-              <div class="knob-row"><span>Mean / σ</span><strong>${y.mean.toFixed(3)} V / ±${(y.sigma * 1000).toFixed(1)} mV</strong></div>
-              <div class="knob-row"><span>Cp / Cpk (±10% Spec)</span><strong style="color:var(--emerald-bright)">${y.cp ? y.cp.toFixed(2) : '—'} / ${y.cpk ? y.cpk.toFixed(2) : '—'}</strong></div>
+              <div class="knob-row"><span>Mean / σ</span><strong>${formatEngUnit(y.mean, 'V')} / ±${formatEngUnit(y.sigma, 'V')}</strong></div>
+              <div class="knob-row"><span>Cp / Cpk (±${b.spec_tol_pct.toFixed(1)}% Spec)</span><strong style="color:var(--emerald-bright)">${y.cp ? y.cp.toFixed(2) : '—'} / ${y.cpk ? y.cpk.toFixed(2) : '—'}</strong></div>
               <div class="knob-row"><span>Top-Leverage BOM Part</span><strong style="color:var(--amber)">${escapeHtml(b.mc.top_leverage_part || '—')}</strong></div>
             </div>
             <div class="knob-box">
@@ -247,79 +359,75 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
       }
     };
     document.getElementById('btn-run-mc').addEventListener('click', execMc);
-    await execMc();
+    if (compCount <= 16) await execMc();
     return;
   }
 
-  // 4. REAL SPICE 27-CORNER PVT MATRIX
+  // 5. REAL SPICE 27-CORNER PVT MATRIX (Silicon .model FF/TT/SS × Supply × .temp)
   if (kind === 'pvt') {
+    const netOpts = netSelectOptions(state, defNet);
     rootEl.innerHTML = `
       <div class="inst-card">
         <h3>
-          <span>27-Corner PVT Verification Matrix (Real libngspice .temp × Supply × Process)</span>
-          <button id="btn-run-pvt" class="btn-run" style="height:24px">▶ Run 27 SPICE Corners</button>
+          <span>27-Corner PVT Matrix (Real libngspice Silicon FF/TT/SS × Supply × .temp)</span>
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+            <select id="pvt-net-sel" class="pill-select" style="height:24px">${netOpts}</select>
+            <select id="pvt-metric-sel" class="pill-select" style="height:24px">${metricSelectOptions('rms')}</select>
+            <input id="pvt-tol-pct" class="eng-input mono" style="width:52px;height:24px;padding:0 5px" value="15" title="Spec pass/fail ±%" />
+            <button id="btn-run-pvt" class="btn-run" style="height:24px">▶ Run 27 Corners</button>
+          </div>
         </h3>
-        <div id="pvt-host"><div style="color:var(--ink-3)">Running 27 real SPICE corners…</div></div>
+        <div id="pvt-host"><div style="color:var(--ink-3);padding:12px">Select target net, metric, and pass/fail tolerance, then click <strong>▶ Run 27 Corners</strong>.</div></div>
       </div>`;
     const execPvt = async () => {
       const btn = document.getElementById('btn-run-pvt');
+      const targetNet = document.getElementById('pvt-net-sel').value || null;
+      const metric = document.getElementById('pvt-metric-sel').value;
+      const specTolPct = parseFloat(document.getElementById('pvt-tol-pct').value) || 15;
       btn.disabled = true;
       btn.textContent = 'Solving 27 corners…';
       try {
-        const res = await api.runPvt();
+        const res = await api.runPvt({ targetNet, metric, specTolPct, stopS: state.stopS });
         const rows = res.corners
           .map((c) => `<tr>
             <td class="mono" style="font-weight:700">${escapeHtml(c.process)}</td>
             <td class="mono">${c.supply_v.toFixed(0)}% Vdd</td>
             <td class="mono">${c.temp_c.toFixed(0)} °C</td>
-            <td class="mono">${c.metric.toFixed(3)} V</td>
+            <td class="mono">${formatEngUnit(c.metric, 'V')}</td>
             <td><span class="step-badge ${c.pass ? 'ok' : 'err'}">${c.pass ? 'PASS' : 'FAIL'}${c.is_worst ? ' ★ Worst' : ''}</span></td>
           </tr>`)
           .join('');
         document.getElementById('pvt-host').innerHTML = `
-          <div style="font-size:11px;color:var(--ink-2);margin-bottom:6px">Measured <strong>V(${escapeHtml(res.target_trace)}) RMS</strong> across 27 real libngspice runs in <strong class="mono">${res.elapsed_ms.toFixed(0)} ms</strong>.</div>
+          <div style="font-size:11px;color:var(--ink-2);margin-bottom:6px">Measured <strong>${escapeHtml(res.metric_label)}</strong> across ${res.corners.length} real libngspice corners in <strong class="mono">${res.elapsed_ms.toFixed(0)} ms</strong>.</div>
           <table class="data-table">
-            <thead><tr><th>Process</th><th>Supply</th><th>Temp (.temp)</th><th>SPICE RMS</th><th>Status (±15%)</th></tr></thead>
+            <thead><tr><th>Process (.model)</th><th>Supply</th><th>Temp (.temp)</th><th>SPICE Value</th><th>Status (±${res.spec_tol_pct.toFixed(0)}%)</th></tr></thead>
             <tbody>${rows}</tbody>
           </table>`;
       } catch (err) {
         document.getElementById('pvt-host').innerHTML = `<div style="color:var(--crimson)">${escapeHtml(err)}</div>`;
       } finally {
         btn.disabled = false;
-        btn.textContent = '▶ Run 27 SPICE Corners';
+        btn.textContent = '▶ Run 27 Corners';
       }
     };
     document.getElementById('btn-run-pvt').addEventListener('click', execPvt);
-    await execPvt();
+    if (compCount <= 16) await execPvt();
     return;
   }
 
-  // 5. REAL SPICE MULTI-DEVICE CURVE TRACER (MOSFET, BJT, DIODE, ZENER, LED)
+  // 6. REAL SPICE MULTI-DEVICE CURVE TRACER (Schematic devices FIRST + curated library!)
   if (kind === 'curve') {
+    const devices = await api.listCurveTracerDevices().catch(() => []);
+    const devOpts = devices.length
+      ? devices.map((d) => `<option value="${escapeHtml(d.model_name)}">${escapeHtml(d.label)}</option>`).join('')
+      : '<option value="2N7002">2N7002</option>';
     rootEl.innerHTML = `
       <div class="inst-card">
         <h3>
           <span>Multi-Device Curve Tracer (Real libngspice .dc Sweep)</span>
-          <div style="display:flex;gap:6px;align-items:center">
-            <select id="ct-model-sel" class="pill-select" style="height:24px">
-              <optgroup label="MOSFETs (Id vs Vds)">
-                <option value="2N7002">2N7002 (60V Logic NMOS)</option>
-                <option value="BSS138">BSS138 (50V Low-Vth NMOS)</option>
-                <option value="IRF540N">IRF540N (100V Power NMOS)</option>
-                <option value="IRLML2502">IRLML2502 (20V Ultra-Low Vth)</option>
-              </optgroup>
-              <optgroup label="BJTs (Ic vs Vce)">
-                <option value="2N2222">2N2222 (40V NPN)</option>
-                <option value="2N3904">2N3904 (40V NPN)</option>
-                <option value="2N3906">2N3906 (40V PNP)</option>
-              </optgroup>
-              <optgroup label="Diodes / Zener / LED (I-V)">
-                <option value="1N4148">1N4148 (Switching Diode)</option>
-                <option value="1N5819">1N5819 (40V Schottky)</option>
-                <option value="BZX84C5V1">BZX84C5V1 (5.1V Zener Breakdown)</option>
-                <option value="LED_GREEN">LED_GREEN (Emerald LED)</option>
-              </optgroup>
-            </select>
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+            <select id="ct-model-sel" class="pill-select" style="height:24px;max-width:290px">${devOpts}</select>
+            <input id="ct-vmax" class="eng-input mono" style="width:58px;height:24px;padding:0 5px" value="12" title="Max sweep voltage (V)" />
             <button id="btn-run-ct" class="btn-run" style="height:24px">▶ Trace in SPICE</button>
           </div>
         </h3>
@@ -330,10 +438,11 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
     const execCt = async () => {
       const btn = document.getElementById('btn-run-ct');
       const model = document.getElementById('ct-model-sel').value;
+      const vMax = parseFloat(document.getElementById('ct-vmax').value);
       btn.disabled = true;
       btn.textContent = 'Sweeping .dc…';
       try {
-        const res = await api.runCurveTracer(model);
+        const res = await api.runCurveTracer({ modelName: model, vMax: Number.isFinite(vMax) ? vMax : null });
         drawMultiCurveCanvas(
           'ct-canvas',
           res.curves.map((c, idx) => ({
@@ -348,6 +457,8 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
         document.getElementById('ct-legend').innerHTML = res.curves
           .map((c, idx) => `<span style="display:inline-flex;align-items:center;gap:5px"><span class="swatch" style="background:${JEWEL_PALETTE[idx % JEWEL_PALETTE.length]}"></span>${escapeHtml(c.step_label)}</span>`)
           .join('') + `<span style="color:var(--ink-3);margin-left:auto">${escapeHtml(res.device_kind)} · ${res.elapsed_ms.toFixed(0)} ms in libngspice</span>`;
+      } catch (err) {
+        document.getElementById('ct-legend').innerHTML = `<span style="color:var(--crimson)">${escapeHtml(err)}</span>`;
       } finally {
         btn.disabled = false;
         btn.textContent = '▶ Trace in SPICE';
@@ -359,35 +470,42 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
     return;
   }
 
-  // 6. REAL SPICE AUTOMATED FMEA FAULT SWEEP
+  // 7. REAL SPICE AUTOMATED FMEA FAULT SWEEP
   if (kind === 'fmea') {
+    const netOpts = netSelectOptions(state, defNet);
     rootEl.innerHTML = `
       <div class="inst-card">
         <h3>
           <span>Automated FMEA — OPEN / SHORT Fault Sweep (Real libngspice)</span>
-          <button id="btn-run-fmea" class="btn-run" style="height:24px">▶ Run FMEA Sweep</button>
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+            <select id="fmea-net-sel" class="pill-select" style="height:24px">${netOpts}</select>
+            <select id="fmea-metric-sel" class="pill-select" style="height:24px"><option value="auto" selected>Auto (Vpp / DC RMS)</option>${metricSelectOptions('')}</select>
+            <button id="btn-run-fmea" class="btn-run" style="height:24px">▶ Run FMEA Sweep</button>
+          </div>
         </h3>
-        <div id="fmea-host"><div style="color:var(--ink-3)">Sweeping OPEN and SHORT faults across all circuit components…</div></div>
+        <div id="fmea-host"><div style="color:var(--ink-3);padding:12px">Click <strong>▶ Run FMEA Sweep</strong> to evaluate OPEN and SHORT faults across all components in libngspice.</div></div>
       </div>`;
     const execFmea = async () => {
       const btn = document.getElementById('btn-run-fmea');
+      const targetNet = document.getElementById('fmea-net-sel').value || null;
+      const metric = document.getElementById('fmea-metric-sel').value;
       btn.disabled = true;
       btn.textContent = 'Injecting faults…';
       try {
-        const res = await api.runFmea();
+        const res = await api.runFmea({ targetNet, metric, stopS: state.stopS });
         const rows = res.rows
           .map((r) => `<tr>
             <td class="mono" style="font-weight:700">${escapeHtml(r.reference)}</td>
             <td><span class="step-badge ${r.fault === 'OPEN' ? 'warn' : 'err'}">${escapeHtml(r.fault)}</span></td>
-            <td class="mono">${r.nominal_metric.toFixed(2)} V</td>
-            <td class="mono">${r.faulted_metric.toFixed(2)} V</td>
+            <td class="mono">${formatEngUnit(r.nominal_metric, 'V')}</td>
+            <td class="mono">${formatEngUnit(r.faulted_metric, 'V')}</td>
             <td class="mono" style="color:${r.delta_pct >= 50 ? 'var(--crimson)' : 'var(--amber)'}">${r.delta_pct.toFixed(1)}%</td>
             <td><span class="step-badge ${r.severity === 'CRITICAL' ? 'err' : r.severity === 'MAJOR' ? 'warn' : 'ok'}">${escapeHtml(r.severity)}</span></td>
             <td><button class="btn-ghost" style="height:20px;font-size:10px" data-inject-cid="${r.component_id}" data-inject-mode="${escapeHtml(r.fault)}">Inject Live</button></td>
           </tr>`)
           .join('');
         document.getElementById('fmea-host').innerHTML = `
-          <div style="font-size:11px;color:var(--ink-2);margin-bottom:6px">Evaluated <strong>${res.rows.length} real SPICE fault scenarios</strong> on <strong>V(${escapeHtml(res.target_trace)}) Vpp</strong> in <strong class="mono">${res.elapsed_ms.toFixed(0)} ms</strong>.</div>
+          <div style="font-size:11px;color:var(--ink-2);margin-bottom:6px">Evaluated <strong>${res.rows.length} real SPICE fault scenarios</strong> on <strong>${escapeHtml(res.metric_label)}</strong> in <strong class="mono">${res.elapsed_ms.toFixed(0)} ms</strong>.</div>
           <table class="data-table">
             <thead><tr><th>Part</th><th>Fault</th><th>Nominal</th><th>Faulted</th><th>Δ Deviation</th><th>Severity</th><th>Action</th></tr></thead>
             <tbody>${rows}</tbody>
@@ -397,24 +515,27 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
             api.injectFaultAndView(Number(b.dataset.injectCid), b.dataset.injectMode);
           });
         });
+      } catch (err) {
+        document.getElementById('fmea-host').innerHTML = `<div style="color:var(--crimson)">${escapeHtml(err)}</div>`;
       } finally {
         btn.disabled = false;
         btn.textContent = '▶ Run FMEA Sweep';
       }
     };
     document.getElementById('btn-run-fmea').addEventListener('click', execFmea);
-    await execFmea();
+    if (compCount <= 14) await execFmea();
     return;
   }
 
-  // 7. REAL SPICE E24 GOAL-SEEK OPTIMIZER
+  // 8. REAL SPICE E24 GOAL-SEEK OPTIMIZER (allows 0 V target, any net, any metric!)
   if (kind === 'opt') {
     const passives = (state.schematic ? state.schematic.components : []).filter(
-      (c) => c.reference.startsWith('R') || c.reference.startsWith('C') || c.reference.startsWith('L')
+      (c) => !c.reference.startsWith('#') && !c.exclude_from_sim && /^[RCL]/i.test(c.reference) && !/^LED|^LD/i.test(c.reference)
     );
     const optsHtml = passives
       .map((c) => `<option value="${escapeHtml(c.reference)}">${escapeHtml(c.reference)} (now ${escapeHtml(c.value)})</option>`)
       .join('');
+    const netOpts = netSelectOptions(state, defNet);
     rootEl.innerHTML = `
       <div class="inst-card">
         <h3>
@@ -424,31 +545,44 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
         <div class="inst-grid-2">
           <div class="field-group">
             <label class="field-label"><span>Tunable Component</span></label>
-            <select id="opt-comp-sel" class="pill-select" style="height:28px">${optsHtml}</select>
+            <select id="opt-comp-sel" class="pill-select" style="height:28px">${optsHtml || '<option value="">(no passives)</option>'}</select>
           </div>
           <div class="field-group">
-            <label class="field-label"><span>Target V(out) RMS (Volts)</span></label>
-            <input id="opt-target-v" class="eng-input" value="2.80" />
+            <label class="field-label"><span>Target Net &amp; Metric</span></label>
+            <div style="display:flex;gap:6px">
+              <select id="opt-net-sel" class="pill-select" style="height:28px;flex:1">${netOpts}</select>
+              <select id="opt-metric-sel" class="pill-select" style="height:28px">${metricSelectOptions('rms')}</select>
+            </div>
           </div>
         </div>
-        <div id="opt-host"><div style="color:var(--ink-3);padding:8px">Choose a component and target voltage, then click <strong>▶ Optimize in SPICE</strong>.</div></div>
+        <div class="field-group" style="max-width:260px">
+          <label class="field-label"><span>Target Value (Volts — 0 allowed)</span></label>
+          <input id="opt-target-v" class="eng-input mono" value="2.50" />
+        </div>
+        <div id="opt-host"><div style="color:var(--ink-3);padding:8px">Choose a component, target net/metric, and desired value, then click <strong>▶ Optimize in SPICE</strong>.</div></div>
       </div>`;
 
     document.getElementById('btn-run-opt').addEventListener('click', async () => {
       const btn = document.getElementById('btn-run-opt');
       const ref = document.getElementById('opt-comp-sel').value;
-      const targetV = parseFloat(document.getElementById('opt-target-v').value) || 2.5;
+      const targetNet = document.getElementById('opt-net-sel').value || null;
+      const metric = document.getElementById('opt-metric-sel').value;
+      const parsedTarget = parseEngNumber(document.getElementById('opt-target-v').value, NaN);
+      if (!Number.isFinite(parsedTarget)) {
+        document.getElementById('opt-host').innerHTML = `<div style="color:var(--crimson)">Enter a valid numeric target voltage (e.g. 0, 1.8, 3.3).</div>`;
+        return;
+      }
       btn.disabled = true;
       btn.textContent = 'Optimizing in SPICE…';
       try {
-        const res = await api.runGoalSeek(ref, targetV);
+        const res = await api.runGoalSeek({ reference: ref, targetNet, metric, targetV: parsedTarget, stopS: state.stopS });
         document.getElementById('opt-host').innerHTML = `
           <div class="inst-grid-2">
             <div class="knob-box mono">
               <div class="knob-row"><span>Continuous Optimum</span><strong>${escapeHtml(res.best_formatted)}</strong></div>
               <div class="knob-row"><span>Snapped E24 Value</span><strong style="color:var(--emerald-bright)">${escapeHtml(res.snapped_formatted)}</strong></div>
-              <div class="knob-row"><span>Achieved V(${escapeHtml(res.target_trace)}) RMS</span><strong>${res.achieved_v.toFixed(3)} V (err ${(res.error_v * 1000).toFixed(1)} mV)</strong></div>
-              <div class="knob-row"><span>SPICE Runtime</span><span>${res.elapsed_ms.toFixed(0)} ms (${res.history.length} iterations)</span></div>
+              <div class="knob-row"><span>Achieved ${escapeHtml(res.metric_label)}</span><strong>${formatEngUnit(res.achieved_v, 'V')} (err ${formatEngUnit(res.error_v, 'V')})</strong></div>
+              <div class="knob-row"><span>SPICE Runtime</span><span>${res.elapsed_ms.toFixed(0)} ms (${res.history.length} iters)</span></div>
               <button id="btn-apply-e24" class="btn-run" style="margin-top:6px;justify-content:center">Apply E24 (${escapeHtml(res.snapped_formatted)}) to ${escapeHtml(res.reference)}</button>
             </div>
             <canvas id="opt-conv-cv" class="inst-canvas"></canvas>
@@ -474,16 +608,16 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
     return;
   }
 
-  // 8. REAL SPICE KIRCHHOFF SOA STRESS & FOSTER RC ELECTRO-THERMAL Tj(t) IN libngspice
+  // 9. REAL SPICE KIRCHHOFF SOA STRESS & FOOTPRINT-AWARE FOSTER RC ELECTRO-THERMAL Tj(t)
   if (kind === 'soa') {
     const soa = (sim && sim.soa) || [];
-    const compOpts = soa.map((r) => `<option value="${escapeHtml(r.reference)}">${escapeHtml(r.reference)} (${(r.peak_p_w * 1000).toFixed(1)} mW)</option>`).join('');
+    const compOpts = soa.map((r) => `<option value="${escapeHtml(r.reference)}">${escapeHtml(r.reference)} (${formatEngUnit(r.peak_p_w, 'W')})</option>`).join('');
     const rows = soa
       .map((r) => `<tr>
         <td class="mono" style="font-weight:700">${escapeHtml(r.reference)}</td>
-        <td class="mono">${r.peak_v.toFixed(2)} V</td>
-        <td class="mono">${(r.peak_i * 1000).toFixed(2)} mA</td>
-        <td class="mono">${(r.peak_p_w * 1000).toFixed(1)} mW</td>
+        <td class="mono">${formatEngUnit(r.peak_v, 'V')}</td>
+        <td class="mono">${formatEngUnit(r.peak_i, 'A')}</td>
+        <td class="mono">${formatEngUnit(r.peak_p_w, 'W')}</td>
         <td class="mono">${r.max_stress_pct.toFixed(1)}%</td>
         <td><span class="step-badge ${r.status === 'SAFE' ? 'ok' : r.status === 'OVER-STRESS' ? 'err' : 'warn'}">${escapeHtml(r.status)}</span></td>
       </tr>`)
@@ -503,9 +637,20 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
             <span id="tj-peak-badge" class="step-badge ok mono">—</span>
           </h3>
           <div style="display:flex;gap:6px;flex-wrap:wrap">
-            <select id="tj-comp-sel" class="pill-select" style="height:24px;flex:1">${compOpts || '<option value="R2">R2</option>'}</select>
-            <select id="tj-pkg-sel" class="pill-select" style="height:24px"><option value="SOT-23">SOT-23</option><option value="TO-220">TO-220</option></select>
-            <select id="tj-amb-sel" class="pill-select" style="height:24px"><option value="25">25 °C</option><option value="55">55 °C</option><option value="85">85 °C</option></select>
+            <select id="tj-comp-sel" class="pill-select" style="height:24px;flex:1">${compOpts || '<option value="">(run TRAN first)</option>'}</select>
+            <select id="tj-pkg-sel" class="pill-select" style="height:24px" title="Auto-detects KiCad Footprint or pick package">
+              <option value="auto" selected>Auto (Footprint)</option>
+              <option value="0402">0402 SMD</option>
+              <option value="0603">0603 SMD</option>
+              <option value="0805">0805 SMD</option>
+              <option value="1206">1206 SMD</option>
+              <option value="SOT-23">SOT-23</option>
+              <option value="SOIC-8">SOIC-8</option>
+              <option value="DPAK">DPAK / TO-252</option>
+              <option value="TO-220">TO-220</option>
+              <option value="TO-247">TO-247</option>
+            </select>
+            <input id="tj-amb-in" class="eng-input mono" style="width:54px;height:24px;padding:0 5px" value="25" title="Ambient °C" />
             <button id="btn-run-tj" class="btn-run" style="height:24px">▶ Solve Tj(t)</button>
           </div>
           <canvas id="tj-canvas" class="inst-canvas"></canvas>
@@ -513,18 +658,19 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
       </div>`;
 
     const execTj = async () => {
-      const btn = document.getElementById('btn-run-tj');
       const ref = document.getElementById('tj-comp-sel').value;
+      if (!ref) return;
+      const btn = document.getElementById('btn-run-tj');
       const pkg = document.getElementById('tj-pkg-sel').value;
-      const amb = parseFloat(document.getElementById('tj-amb-sel').value) || 25;
+      const amb = parseFloat(document.getElementById('tj-amb-in').value);
       btn.disabled = true;
       btn.textContent = 'Solving…';
       try {
-        const res = await api.runElectroThermal(ref, pkg, amb);
+        const res = await api.runElectroThermal({ reference: ref, package: pkg, tAmbientC: Number.isFinite(amb) ? amb : 25 });
         const badge = document.getElementById('tj-peak-badge');
-        badge.textContent = `Peak ${res.trajectory.peak_tj_c.toFixed(2)} °C (${res.elapsed_ms.toFixed(0)} ms SPICE)`;
+        badge.textContent = `Peak ${res.trajectory.peak_tj_c.toFixed(2)} °C (${res.package} · ${res.elapsed_ms.toFixed(0)} ms)`;
         badge.className = `step-badge ${res.trajectory.thermal_runaway ? 'err' : 'ok'} mono`;
-        drawLineCanvas('tj-canvas', res.time_s.map((t) => t * 1000), res.trajectory.tj_c, '#FB923C', 'ms', '°C');
+        drawLineCanvas('tj-canvas', res.time_s, res.trajectory.tj_c, '#FB923C', 's', '°C', { xEng: true });
       } catch (err) {
         document.getElementById('tj-peak-badge').textContent = `Err: ${err}`;
       } finally {
@@ -537,16 +683,28 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
     return;
   }
 
-  // 9. REAL SPICE NONLINEAR MAGNETIC CORE B–H LOOP (.tran in libngspice!)
+  // 10. REAL SPICE NONLINEAR MAGNETIC CORE B–H LOOP (linked to schematic inductors OR custom params!)
   if (kind === 'bh') {
+    const inductors = (state.schematic ? state.schematic.components : []).filter(
+      (c) => /^L[0-9_]/i.test(c.reference) && !c.exclude_from_sim
+    );
+    const lOpts = inductors.map((c) => `<option value="${escapeHtml(c.reference)}">Drive from ${escapeHtml(c.reference)} (${escapeHtml(c.value)})</option>`).join('')
+      + `<option value="manual" ${inductors.length ? '' : 'selected'}>Manual Core Excitation</option>`;
     rootEl.innerHTML = `
       <div class="inst-card">
         <h3><span>Nonlinear Magnetic Core B–H Hysteresis (Real libngspice .tran)</span><span id="bh-loss-badge" class="step-badge ok mono">—</span></h3>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+          <select id="bh-ind-sel" class="pill-select" style="height:24px">${lOpts}</select>
+          <input id="bh-hpeak" class="eng-input mono" style="width:66px;height:24px;padding:0 5px" value="260" title="H_peak (A/m)" />
+          <input id="bh-freq" class="eng-input mono" style="width:68px;height:24px;padding:0 5px" value="100k" title="Frequency (Hz)" />
+          <input id="bh-bs" class="eng-input mono" style="width:52px;height:24px;padding:0 5px" value="0.42" title="Bs (T)" />
+          <button id="btn-run-bh" class="btn-run" style="height:24px">▶ Solve B–H</button>
+        </div>
         <div class="knob-box">
-          <div class="knob-row"><span>Core Air Gap (lg)</span><strong id="bh-gap-val" class="mono">0.20 mm</strong></div>
+          <div class="knob-row"><span>Core Air Gap (lg — physical permeability shear)</span><strong id="bh-gap-val" class="mono">0.20 mm</strong></div>
           <input id="bh-gap-slider" class="knob-slider" type="range" min="0" max="200" value="20" />
         </div>
-        <canvas id="bh-canvas" class="inst-canvas" style="height:280px"></canvas>
+        <canvas id="bh-canvas" class="inst-canvas" style="height:270px"></canvas>
       </div>`;
     let bhBusy = false;
     const updateBh = async () => {
@@ -554,16 +712,30 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
       bhBusy = true;
       try {
         const gapMm = Number(document.getElementById('bh-gap-slider').value) / 100;
+        const indRef = document.getElementById('bh-ind-sel').value;
+        const hPeak = parseEngNumber(document.getElementById('bh-hpeak').value, 260);
+        const freqHz = parseEngNumber(document.getElementById('bh-freq').value, 100e3);
+        const bsTesla = parseFloat(document.getElementById('bh-bs').value) || 0.42;
         document.getElementById('bh-gap-val').textContent = `${gapMm.toFixed(2)} mm`;
-        const res = await api.computeBhLoop(260, gapMm);
+        const res = await api.computeBhLoop({
+          hPeak,
+          airGapMm: gapMm,
+          freqHz,
+          bsTesla,
+          inductorRef: indRef === 'manual' ? null : indRef,
+        });
         const loop = res.loop_data;
-        document.getElementById('bh-loss-badge').textContent = `P_core = ${loop.core_loss_w.toFixed(3)} W @ 100 kHz · ${res.elapsed_ms.toFixed(0)} ms libngspice`;
+        const srcTxt = res.derived_from_inductor ? `from ${res.derived_from_inductor} (${res.h_peak_used.toFixed(0)} A/m)` : `${res.h_peak_used.toFixed(0)} A/m`;
+        document.getElementById('bh-loss-badge').textContent = `P_core = ${formatEngUnit(loop.core_loss_w, 'W')} @ ${formatEngUnit(res.freq_hz_used, 'Hz')} · ${srcTxt} · ${res.elapsed_ms.toFixed(0)} ms`;
         drawXYCanvas('bh-canvas', loop.h_a_per_m, loop.b_tesla, '#2CF296', 'H (A/m)', 'B (T)');
+      } catch (err) {
+        document.getElementById('bh-loss-badge').textContent = `Err: ${err}`;
       } finally {
         bhBusy = false;
       }
     };
     document.getElementById('bh-gap-slider').addEventListener('change', updateBh);
+    document.getElementById('btn-run-bh').addEventListener('click', updateBh);
     await updateBh();
     return;
   }
@@ -578,26 +750,37 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
   }
 
   if (kind === 'notes') {
-    const saved = localStorage.getItem('probio-notes-md') || `# Lab Notebook — ${state.projectTitle}\n\n- Design goal: verify switching edges, peak ripple, and SOA margin.\n- Live libngspice metrics: V(vout) max={{vout.max}}, rms={{vout.rms}}, vpp={{vout.vpp}}\n`;
+    const nb = await api.readLabNotebook().catch(() => ({ content: `# Lab Notebook — ${state.projectTitle}\n`, backing_path: null }));
     const interpolate = (txt) => {
       const traces = (state.simSummary && state.simSummary.traces) || [];
-      return txt.replace(/\{\{([a-zA-Z0-9_#-]+)\.(max|min|rms|vpp)\}\}/g, (match, net, stat) => {
-        const tr = traces.find((t) => t.name.toLowerCase() === net.toLowerCase());
+      return txt.replace(/\{\{([^}.]+)\.(max|min|rms|vpp)\}\}/g, (match, net, stat) => {
+        const clean = net.trim().toLowerCase();
+        const tr = traces.find((t) => t.name.toLowerCase() === clean);
         if (!tr) return match;
         return tr[`${stat}_formatted`] || match;
       });
     };
     rootEl.innerHTML = `
       <div class="inst-card" style="flex:1">
-        <h3><span>Living Lab Notebook (probio-notes.md)</span><span class="step-badge ok mono">Live SPICE Interpolation</span></h3>
-        <textarea id="notes-editor" class="mono" style="flex:1;min-height:190px;background:var(--p0-canvas);color:var(--ink-1);border:1px solid var(--seam-strong);border-radius:6px;padding:12px;font-size:12px;resize:vertical">${escapeHtml(saved)}</textarea>
+        <h3>
+          <span>Living Lab Notebook (${escapeHtml(nb.backing_path || 'Session Memory')})</span>
+          <span id="notes-save-badge" class="step-badge ok mono">Live SPICE Interpolation</span>
+        </h3>
+        <textarea id="notes-editor" class="mono" style="flex:1;min-height:190px;background:var(--p0-canvas);color:var(--ink-1);border:1px solid var(--seam-strong);border-radius:6px;padding:12px;font-size:12px;resize:vertical">${escapeHtml(nb.content)}</textarea>
         <div style="font-size:10.5px;color:var(--ink-3);margin-top:6px">Live Resolved Preview (from latest libngspice run)</div>
-        <pre id="notes-preview" class="mono" style="background:var(--p0-canvas);border:1px solid var(--seam);border-radius:6px;padding:10px;white-space:pre-wrap;color:var(--emerald-bright);font-size:11.5px;margin:0">${escapeHtml(interpolate(saved))}</pre>
+        <pre id="notes-preview" class="mono" style="background:var(--p0-canvas);border:1px solid var(--seam);border-radius:6px;padding:10px;white-space:pre-wrap;color:var(--emerald-bright);font-size:11.5px;margin:0">${escapeHtml(interpolate(nb.content))}</pre>
       </div>`;
+    let saveTimer = null;
     document.getElementById('notes-editor').addEventListener('input', (e) => {
-      localStorage.setItem('probio-notes-md', e.target.value);
+      const val = e.target.value;
       const pv = document.getElementById('notes-preview');
-      if (pv) pv.textContent = interpolate(e.target.value);
+      if (pv) pv.textContent = interpolate(val);
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(async () => {
+        const msg = await api.writeLabNotebook(val).catch((err) => `Save failed: ${err}`);
+        const b = document.getElementById('notes-save-badge');
+        if (b) b.textContent = msg;
+      }, 350);
     });
   }
 }
@@ -613,21 +796,27 @@ function setupCanvas(id, defaultH = 220) {
   cv.height = Math.round(h * dpr);
   const ctx = cv.getContext('2d');
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.fillStyle = '#070908';
+  const bg = getComputedStyle(document.documentElement).getPropertyValue('--p0-canvas').trim() || '#070908';
+  ctx.fillStyle = bg;
   ctx.fillRect(0, 0, w, h);
   return { ctx, w, h };
 }
 
-function drawLineCanvas(id, xs, ys, color, xUnit, yUnit) {
+function drawLineCanvas(id, xs, ys, color, xUnit, yUnit, opts = {}) {
   if (!xs.length || !ys.length) return;
   const s = setupCanvas(id);
   if (!s) return;
   const { ctx, w, h } = s;
-  const pad = { l: 48, r: 14, t: 14, b: 24 };
+  const pad = { l: 58, r: 16, t: 14, b: 24 };
   const pw = w - pad.l - pad.r, ph = h - pad.t - pad.b;
-  const xMin = xs[0], xMax = xs[xs.length - 1] || xMin + 1;
-  let yMin = Math.min(...ys), yMax = Math.max(...ys);
-  if (Math.abs(yMax - yMin) < 1e-6) { yMin -= 1; yMax += 1; }
+  const [xMin, xMaxRaw] = arrayMinMax(xs);
+  const xMax = xMaxRaw > xMin ? xMaxRaw : xMin + 1;
+  let [yMin, yMax] = arrayMinMax(ys);
+  if (opts.refLineY != null && Number.isFinite(opts.refLineY)) {
+    yMin = Math.min(yMin, opts.refLineY);
+    yMax = Math.max(yMax, opts.refLineY);
+  }
+  if (Math.abs(yMax - yMin) < 1e-9) { yMin -= 1; yMax += 1; }
 
   ctx.strokeStyle = '#18211C';
   for (let i = 0; i <= 4; i++) {
@@ -636,6 +825,25 @@ function drawLineCanvas(id, xs, ys, color, xUnit, yUnit) {
   }
   ctx.strokeStyle = '#24322B';
   ctx.strokeRect(pad.l + 0.5, pad.t + 0.5, pw, ph);
+
+  // Optional dashed target reference line (e.g. PDN Z_target mask)
+  if (opts.refLineY != null && Number.isFinite(opts.refLineY)) {
+    const ry = pad.t + ph - ((opts.refLineY - yMin) / (yMax - yMin)) * ph;
+    ctx.save();
+    ctx.strokeStyle = '#EF4444';
+    ctx.setLineDash([5, 4]);
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(pad.l, ry);
+    ctx.lineTo(pad.l + pw, ry);
+    ctx.stroke();
+    if (opts.refLineLabel) {
+      ctx.fillStyle = '#EF4444';
+      ctx.font = '700 9.5px "SF Mono", monospace';
+      ctx.fillText(opts.refLineLabel, pad.l + 6, ry - 4);
+    }
+    ctx.restore();
+  }
 
   ctx.strokeStyle = color;
   ctx.lineWidth = 1.9;
@@ -647,11 +855,16 @@ function drawLineCanvas(id, xs, ys, color, xUnit, yUnit) {
   }
   ctx.stroke();
 
+  const fmtY = (v) => opts.yLog10 ? formatEngUnit(Math.pow(10, v), yUnit) : `${v.toFixed(1)} ${yUnit}`;
+  const fmtX = (v) => opts.xLog10 ? formatEngUnit(Math.pow(10, v), xUnit) : opts.xEng ? formatEngUnit(v, xUnit) : `${v.toFixed(1)} ${xUnit}`;
   ctx.fillStyle = '#7A8B82';
   ctx.font = '10px "SF Mono", monospace';
-  ctx.fillText(`${yMax.toFixed(1)} ${yUnit}`, 4, pad.t + 8);
-  ctx.fillText(`${yMin.toFixed(1)} ${yUnit}`, 4, pad.t + ph);
-  ctx.fillText(`${xMax.toFixed(1)} ${xUnit}`, w - 68, h - 6);
+  ctx.fillText(fmtY(yMax), 4, pad.t + 8);
+  ctx.fillText(fmtY(yMin), 4, pad.t + ph);
+  ctx.fillText(fmtX(xMin), pad.l, h - 6);
+  ctx.textAlign = 'right';
+  ctx.fillText(fmtX(xMax), w - pad.r, h - 6);
+  ctx.textAlign = 'left';
 }
 
 function drawSpaghettiCanvas(id, xs, runs, color) {
@@ -659,14 +872,19 @@ function drawSpaghettiCanvas(id, xs, runs, color) {
   const s = setupCanvas(id);
   if (!s) return;
   const { ctx, w, h } = s;
-  const pad = { l: 44, r: 12, t: 12, b: 20 };
+  const pad = { l: 52, r: 12, t: 12, b: 20 };
   const pw = w - pad.l - pad.r, ph = h - pad.t - pad.b;
-  const xMin = xs[0], xMax = xs[xs.length - 1] || 1;
+  const [xMin, xMaxRaw] = arrayMinMax(xs);
+  const xMax = xMaxRaw > xMin ? xMaxRaw : xMin + 1;
   let yMin = Infinity, yMax = -Infinity;
   for (const r of runs) {
-    for (const v of r) { if (v < yMin) yMin = v; if (v > yMax) yMax = v; }
+    for (let i = 0; i < r.length; i++) {
+      const v = r[i];
+      if (v < yMin) yMin = v;
+      if (v > yMax) yMax = v;
+    }
   }
-  if (!Number.isFinite(yMin) || Math.abs(yMax - yMin) < 1e-6) { yMin = 0; yMax = 5; }
+  if (!Number.isFinite(yMin) || Math.abs(yMax - yMin) < 1e-9) { yMin = 0; yMax = 5; }
 
   ctx.strokeStyle = '#24322B';
   ctx.strokeRect(pad.l + 0.5, pad.t + 0.5, pw, ph);
@@ -686,8 +904,8 @@ function drawSpaghettiCanvas(id, xs, runs, color) {
   ctx.globalAlpha = 1;
   ctx.fillStyle = '#7A8B82';
   ctx.font = '10px "SF Mono", monospace';
-  ctx.fillText(`${yMax.toFixed(2)} V`, 4, pad.t + 8);
-  ctx.fillText(`${yMin.toFixed(2)} V`, 4, pad.t + ph);
+  ctx.fillText(formatEngUnit(yMax, 'V'), 4, pad.t + 8);
+  ctx.fillText(formatEngUnit(yMin, 'V'), 4, pad.t + ph);
 }
 
 function drawMultiCurveCanvas(id, curves, xLabel, yLabel) {
@@ -699,8 +917,8 @@ function drawMultiCurveCanvas(id, curves, xLabel, yLabel) {
   const pw = w - pad.l - pad.r, ph = h - pad.t - pad.b;
   let xMin = Infinity, xMax = -Infinity, yMin = Infinity, yMax = -Infinity;
   for (const c of curves) {
-    for (const v of c.xs) { if (v < xMin) xMin = v; if (v > xMax) xMax = v; }
-    for (const v of c.ys) { if (v < yMin) yMin = v; if (v > yMax) yMax = v; }
+    for (let i = 0; i < c.xs.length; i++) { if (c.xs[i] < xMin) xMin = c.xs[i]; if (c.xs[i] > xMax) xMax = c.xs[i]; }
+    for (let i = 0; i < c.ys.length; i++) { if (c.ys[i] < yMin) yMin = c.ys[i]; if (c.ys[i] > yMax) yMax = c.ys[i]; }
   }
   if (!Number.isFinite(yMin) || !Number.isFinite(yMax) || Math.abs(yMax - yMin) < 1e-9) {
     yMin = 0; yMax = 10;
@@ -713,7 +931,6 @@ function drawMultiCurveCanvas(id, curves, xLabel, yLabel) {
     const py = Math.round(pad.t + (i / 5) * ph) + 0.5;
     ctx.beginPath(); ctx.moveTo(pad.l, py); ctx.lineTo(pad.l + pw, py); ctx.stroke();
   }
-  // Draw explicit zero axes when the sweep spans negative values (e.g., Zener reverse breakdown)
   ctx.strokeStyle = '#2F4238';
   if (xMin < 0 && xMax > 0) {
     const zx = Math.round(pad.l + ((0 - xMin) / (xMax - xMin)) * pw) + 0.5;
@@ -743,7 +960,7 @@ function drawMultiCurveCanvas(id, curves, xLabel, yLabel) {
   ctx.fillText(`${yMax.toFixed(1)} ${yLabel}`, 4, pad.t + 8);
   ctx.fillText(`${yMin.toFixed(1)}`, 4, pad.t + ph);
   ctx.fillText(`${xMin.toFixed(1)}`, pad.l, h - 8);
-  ctx.fillText(`${xMax.toFixed(1)} ${xLabel}`, w - 76, h - 8);
+  ctx.fillText(`${xMax.toFixed(1)} ${xLabel}`, w - 82, h - 8);
 }
 
 function drawHistogramCanvas(id, samples, color) {
@@ -752,35 +969,38 @@ function drawHistogramCanvas(id, samples, color) {
   if (!s) return;
   const { ctx, w, h } = s;
   const bins = 20;
-  const lo = Math.min(...samples), hi = Math.max(...samples);
+  const [lo, hi] = arrayMinMax(samples);
   const counts = new Array(bins).fill(0);
-  for (const v of samples) {
-    const idx = Math.min(bins - 1, Math.floor(((v - lo) / Math.max(1e-12, hi - lo)) * bins));
+  for (let i = 0; i < samples.length; i++) {
+    const idx = Math.min(bins - 1, Math.floor(((samples[i] - lo) / Math.max(1e-12, hi - lo)) * bins));
     counts[idx]++;
   }
-  const maxC = Math.max(...counts, 1);
+  const [, maxC] = arrayMinMax(counts);
+  const denom = Math.max(1, maxC);
   const pad = 22;
   const bw = (w - pad * 2) / bins;
   ctx.fillStyle = color;
   for (let i = 0; i < bins; i++) {
-    const bh = (counts[i] / maxC) * (h - pad * 2);
+    const bh = (counts[i] / denom) * (h - pad * 2);
     ctx.fillRect(pad + i * bw + 1, h - pad - bh, Math.max(2, bw - 3), bh);
   }
   ctx.fillStyle = '#7A8B82';
   ctx.font = '10px "SF Mono", monospace';
   ctx.fillText(lo.toFixed(3), pad, h - 6);
-  ctx.fillText(hi.toFixed(3), w - pad - 34, h - 6);
+  ctx.fillText(hi.toFixed(3), w - pad - 38, h - 6);
 }
 
 function drawXYCanvas(id, xs, ys, color, xLabel, yLabel) {
-  if (!xs.length) return;
-  const s = setupCanvas(id, 280);
+  if (!xs.length || !ys.length) return;
+  const s = setupCanvas(id, 270);
   if (!s) return;
   const { ctx, w, h } = s;
   const pad = 34;
   const pw = w - pad * 2, ph = h - pad * 2;
-  const xMin = Math.min(...xs), xMax = Math.max(...xs);
-  const yMin = Math.min(...ys), yMax = Math.max(...ys);
+  const [xMin, xMax] = arrayMinMax(xs);
+  const [yMin, yMax] = arrayMinMax(ys);
+  const xSpan = Math.max(1e-9, xMax - xMin);
+  const ySpan = Math.max(1e-9, yMax - yMin);
 
   ctx.strokeStyle = '#24322B';
   ctx.beginPath();
@@ -793,8 +1013,8 @@ function drawXYCanvas(id, xs, ys, color, xLabel, yLabel) {
   ctx.beginPath();
   for (let i = 0; i <= xs.length; i++) {
     const k = i % xs.length;
-    const px = pad + ((xs[k] - xMin) / Math.max(1e-9, xMax - xMin)) * pw;
-    const py = pad + ph - ((ys[k] - yMin) / (yMax - yMin)) * ph;
+    const px = pad + ((xs[k] - xMin) / xSpan) * pw;
+    const py = pad + ph - ((ys[k] - yMin) / ySpan) * ph;
     if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
   }
   ctx.stroke();
