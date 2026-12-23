@@ -242,6 +242,9 @@ impl WarmWorkerClient {
         if let Some(lib) = &self.libngspice_path {
             cmd.env("PROBIO_LIBNGSPICE", lib);
         }
+        if let Some(xspice_dir) = crate::discover_environment().xspice_codemodels_dir {
+            cmd.env("PROBIO_XSPICE_DIR", xspice_dir);
+        }
 
         let mut child = cmd.spawn()?;
         let stdin = child.stdin.take();

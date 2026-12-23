@@ -360,3 +360,118 @@ fn live_bench_ic_state_preservation_and_non_destructive_bypass_verified_in_libng
         "OPEN bypass on R1 must keep vgate near 0 V, got {vgate_open_max:.3} V"
     );
 }
+
+#[test]
+fn tier1_xspice_codemodels_poly2_and_analog_power_ics_verified_in_libngspice() {
+    use probio_kicad::find_curated_model;
+
+    let Some(mut worker) = spawn_live_worker() else {
+        return;
+    };
+
+    // 1. Verify KiCad's bundled `spice2poly.cm` executes a real vendor-style POLY(2) behavioral IC!
+    let poly_deck = "\
+* Tier 1 POLY(2) XSPICE spice2poly.cm verification
+Va a 0 dc 2.0
+Vb b 0 dc 3.0
+Eprod out 0 poly(2) a 0 b 0 0 0 0 0 1
+Rload out 0 1k
+.op
+.end
+";
+    let (db_poly, log_poly, _) = worker
+        .run_deck(poly_deck, "tier1_poly2")
+        .expect("POLY(2) must run via preloaded spice2poly.cm");
+    let v_prod = db_poly.plots[0]
+        .find_trace("out")
+        .expect("out trace")
+        .values
+        .magnitude()[0];
+    assert!(
+        (v_prod - 6.0).abs() < 0.05,
+        "POLY(2) multiplier 2V*3V must equal 6.0 V, got {v_prod:.3} V\nLog:\n{log_poly}"
+    );
+
+    // 2. Verify LM317 adjustable regulator regulates to ~5.0 V (Vref=1.25V * (1 + 720/240) = 5.0V)
+    let lm317 = find_curated_model("LM317").expect("LM317 curated model");
+    let lm317_deck = format!(
+        "\
+* LM317 5V test
+Vin vin 0 dc 12
+X1 vin adj vout LM317
+R1 vout adj 240
+R2 adj 0 720
+Rload vout 0 100
+{}
+.op
+.end
+",
+        lm317.spice_card
+    );
+    let (db_317, _, _) = worker.run_deck(&lm317_deck, "tier1_lm317").expect("LM317");
+    let v_317 = db_317.plots[0]
+        .find_trace("vout")
+        .expect("vout")
+        .values
+        .magnitude()[0];
+    assert!(
+        (v_317 - 5.0).abs() < 0.15,
+        "LM317 with 240/720 divider must regulate near 5.0 V, got {v_317:.3} V"
+    );
+
+    // 3. Verify TL431 shunt reference clamps to ~2.495 V when REF tied to CATHODE
+    let tl431 = find_curated_model("TL431").expect("TL431 curated model");
+    let tl431_deck = format!(
+        "\
+* TL431 2.495V shunt test
+Vsup sup 0 dc 10
+Rbias sup k 1k
+X1 k 0 k TL431
+{}
+.op
+.end
+",
+        tl431.spice_card
+    );
+    let (db_431, _, _) = worker.run_deck(&tl431_deck, "tier1_tl431").expect("TL431");
+    let v_431 = db_431.plots[0]
+        .find_trace("k")
+        .expect("k")
+        .values
+        .magnitude()[0];
+    assert!(
+        (v_431 - 2.495).abs() < 0.08,
+        "TL431 must regulate cathode to ~2.495 V, got {v_431:.3} V"
+    );
+
+    // 4. Verify NE555 astable oscillator actually oscillates in transient SPICE!
+    let ne555 = find_curated_model("NE555").expect("NE555 curated model");
+    let ne555_deck = format!(
+        "\
+* NE555 astable test (~1.44 / ((1k + 2*4.7k)*100n) = ~1.38 kHz)
+Vcc vcc 0 dc 9
+Ra vcc disch 1k
+Rb disch cap 4.7k
+Ctiming cap 0 100n ic=1
+Cctrl ctrl 0 10n
+X555 0 cap out vcc ctrl cap disch vcc NE555
+Rload out 0 1k
+{}
+.tran 5u 3m uic
+.end
+",
+        ne555.spice_card
+    );
+    let (db_555, _, _) = worker.run_deck(&ne555_deck, "tier1_ne555").expect("NE555");
+    let out_555 = db_555.plots[0]
+        .find_trace("out")
+        .expect("out")
+        .values
+        .magnitude();
+    let v_min = out_555.iter().copied().fold(f64::INFINITY, f64::min);
+    let v_max = out_555.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    assert!(
+        v_max - v_min > 5.0,
+        "NE555 astable must oscillate > 5 Vpp, got min={v_min:.2} V max={v_max:.2} V"
+    );
+}

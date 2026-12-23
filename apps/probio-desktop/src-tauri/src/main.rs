@@ -35,19 +35,19 @@ use probio_kicad::schema::CURATED_MODELS;
 use probio_kicad::{
     apply_symbol_patches_in_memory, audit_component_parameters, compute_contextual_diff,
     find_curated_model, harvest_ratings, load_hierarchical_schematic, parse_kicad_sch_str,
-    search_curated_models, write_symbol_patches_atomic, ComponentClass, CuratedModel, DiffLine,
-    ParameterIssue, SchematicDocument, SymbolPatch,
+    parse_vendor_lib, search_curated_models, write_symbol_patches_atomic, ComponentClass, DiffLine,
+    ImportedSpiceModel, ParameterIssue, SchematicDocument, SymbolPatch,
 };
 use probio_sim::{
     audit_soa_stress, build_spice_deck, discover_environment, extract_real_component_vi,
     harvest_toleranced_parts, lint_circuit_operating_point, pin_voltage_at_idx,
     pinpoint_convergence_root_cause, resolve_ordered_pin_ids, run_bh_core_spice_with_config,
     run_device_curve_tracer_with_card, run_electro_thermal_spice, run_pdn_impedance_spice_range,
-    sanitize_node_name, suggest_tran_step, AcSweepKind, AnalysisConfig, BhCoreConfig, BhLoopResult,
-    CircuitLintFinding, ConvergenceDiagnosis, DeckOptions, DeterministicRng, EnvironmentReport,
-    FaultMode, MonteCarloReport, MultiDeviceCurveResult, PdnSpiceResult, PvtCornerResult,
-    SanitizePolicy, SoaComponentReport, ThermalPackageModel, ThermalTrajectory, TornadoBar,
-    VirtualBenchElement, WarmWorkerClient,
+    sanitize_node_name, sanitize_spice_deck, suggest_tran_step, AcSweepKind, AnalysisConfig,
+    BhCoreConfig, BhLoopResult, CircuitLintFinding, ConvergenceDiagnosis, DeckOptions,
+    DeterministicRng, EnvironmentReport, FaultMode, MonteCarloReport, MultiDeviceCurveResult,
+    PdnSpiceResult, PvtCornerResult, SanitizePolicy, SoaComponentReport, ThermalPackageModel,
+    ThermalTrajectory, TornadoBar, VirtualBenchElement, WarmWorkerClient,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{ipc::Response, AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
@@ -73,6 +73,8 @@ struct DesktopRuntime {
     worker: Option<WarmWorkerClient>,
     engine_version: Option<String>,
     demo_notes: HashMap<String, String>,
+    imported_models: Vec<ImportedSpiceModel>,
+    extra_models: Vec<String>,
 }
 
 struct AppRuntimeState(Arc<Mutex<DesktopRuntime>>);
@@ -948,6 +950,7 @@ fn run_simulation(
         gshunt: args.gshunt,
         inject_ammeters: true,
         ac_source_ref: args.ac_source_ref,
+        extra_models: rt.extra_models.clone(),
         sanitize_policy: policy,
         initial_node_voltages: args.initial_node_voltages,
         initial_inductor_currents: args.initial_inductor_currents,
@@ -1385,6 +1388,7 @@ fn step_live_chunk(
     let mut opts = DeckOptions {
         gshunt: args.gshunt,
         inject_ammeters: true,
+        extra_models: rt.extra_models.clone(),
         sanitize_policy: policy,
         initial_node_voltages,
         initial_inductor_currents,
@@ -1833,9 +1837,143 @@ fn format_spice_safe_eng(val: f64) -> String {
     .replace(".000", "")
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct ModelSearchItem {
+    name: String,
+    summary: String,
+    pins: Vec<String>,
+    from_vendor_lib: bool,
+}
+
 #[tauri::command]
-fn search_models(query: String) -> Vec<&'static CuratedModel> {
-    search_curated_models(&query)
+fn search_models(
+    query: String,
+    state: State<'_, AppRuntimeState>,
+) -> Result<Vec<ModelSearchItem>, String> {
+    let q_low = query.trim().to_ascii_lowercase();
+    let mut out = Vec::new();
+    {
+        let rt = state
+            .0
+            .lock()
+            .map_err(|_| "state lock poisoned".to_string())?;
+        for m in &rt.imported_models {
+            let hay = format!(
+                "{} {} {}",
+                m.name.to_ascii_lowercase(),
+                m.pins.join(" ").to_ascii_lowercase(),
+                m.header_comments.to_ascii_lowercase()
+            );
+            if q_low.is_empty() || q_low.split_whitespace().all(|tok| hay.contains(tok)) {
+                out.push(ModelSearchItem {
+                    name: m.name.clone(),
+                    summary: format!(
+                        "Vendor {} ({})",
+                        if m.is_subckt { ".subckt" } else { ".model" },
+                        if m.pins.is_empty() {
+                            "device".to_string()
+                        } else {
+                            format!("pins: {}", m.pins.join(" "))
+                        }
+                    ),
+                    pins: m.pins.clone(),
+                    from_vendor_lib: true,
+                });
+            }
+        }
+    }
+    for m in search_curated_models(&query) {
+        out.push(ModelSearchItem {
+            name: m.name.to_string(),
+            summary: m.summary.to_string(),
+            pins: m.pins.iter().map(|s| (*s).to_string()).collect(),
+            from_vendor_lib: false,
+        });
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+async fn pick_spice_lib_file() -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        #[cfg(target_os = "macos")]
+        {
+            let script = r#"POSIX path of (choose file with prompt "Import Vendor SPICE Library (.lib / .mod / .cir / .sub)")"#;
+            let out = StdCommand::new("osascript")
+                .args(["-e", script])
+                .output()
+                .map_err(|e| format!("failed to launch native file dialog: {e}"))?;
+            if !out.status.success() {
+                return Ok(None);
+            }
+            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if p.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(p))
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Ok(None)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Import & sanitize a real vendor `.lib` / `.mod` / `.cir` / `.sub` SPICE model library into the
+/// current session so any parsed `.subckt` / `.model` can be assigned to ICs & simulated immediately.
+#[tauri::command]
+fn import_vendor_library(
+    path: String,
+    state: State<'_, AppRuntimeState>,
+) -> Result<Vec<ImportedSpiceModel>, String> {
+    let p = PathBuf::from(&path);
+    let raw = fs::read_to_string(&p)
+        .map_err(|e| format!("failed to read SPICE library `{}`: {e}", p.display()))?;
+    let parsed = parse_vendor_lib(&raw);
+    if parsed.is_empty() {
+        return Err(format!(
+            "no `.subckt` or `.model` cards found in `{}`",
+            p.display()
+        ));
+    }
+    let policy = SanitizePolicy::default();
+    let mut sanitized_blocks = Vec::with_capacity(parsed.len());
+    for m in &parsed {
+        let probe_deck = format!("* vendor import\n{}\n.end\n", m.raw_block);
+        let clean = sanitize_spice_deck(&probe_deck, &policy)
+            .map_err(|e| format!("vendor model `{}` rejected by sanitizer: {e}", m.name))?;
+        let body: String = clean
+            .lines()
+            .skip(1)
+            .take_while(|l| !l.trim().eq_ignore_ascii_case(".end"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        sanitized_blocks.push(body);
+    }
+
+    let mut rt = state
+        .0
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?;
+    for (m, block) in parsed.iter().zip(sanitized_blocks) {
+        if let Some(pos) = rt
+            .imported_models
+            .iter()
+            .position(|e| e.name.eq_ignore_ascii_case(&m.name))
+        {
+            rt.imported_models[pos] = m.clone();
+            if pos < rt.extra_models.len() {
+                rt.extra_models[pos] = block;
+            }
+        } else {
+            rt.imported_models.push(m.clone());
+            rt.extra_models.push(block);
+        }
+    }
+    Ok(parsed)
 }
 
 /// List curve-traceable semiconductors from the currently open KiCad schematic FIRST, followed by
@@ -3484,6 +3622,8 @@ fn main() {
             sample_cursor_readout,
             step_e24_value,
             search_models,
+            pick_spice_lib_file,
+            import_vendor_library,
             run_design_calculator,
             list_curve_tracer_devices,
             run_bode_spice,

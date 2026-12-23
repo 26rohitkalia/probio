@@ -2305,8 +2305,11 @@ function renderInspector(comp) {
       if (badge) badge.textContent = String(models.length);
       document.getElementById('model-search-results').innerHTML = models
         .map((m) => `<div class="hrow" data-pick-model="${escapeHtml(m.name)}">
-          <div style="min-width:0">
-            <strong class="mono">${escapeHtml(m.name)}</strong>
+          <div style="min-width:0;flex:1">
+            <div style="display:flex;align-items:center;gap:6px">
+              <strong class="mono">${escapeHtml(m.name)}</strong>
+              ${m.from_vendor_lib ? '<span class="tag-flat ok">Vendor</span>' : ''}
+            </div>
             <div style="font-size:11px;color:var(--ink-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(m.summary)}</div>
           </div>
         </div>`)
@@ -2589,8 +2592,28 @@ document.querySelectorAll('#instruments-dropdown [data-inst]').forEach((btn) => 
   btn.addEventListener('click', () => openInstrument(btn.dataset.inst, btn.firstChild.textContent));
 });
 
+async function pickAndImportVendorLib() {
+  try {
+    const chosen = await invoke('pick_spice_lib_file');
+    if (chosen) await importVendorLibPath(chosen);
+  } catch (err) {
+    setStatus(`Library picker error: ${err}`);
+  }
+}
+
+async function importVendorLibPath(path) {
+  try {
+    const models = await invoke('import_vendor_library', { path });
+    setStatus(`Imported ${models.length} vendor SPICE model(s): ${models.slice(0, 4).map((m) => m.name).join(', ')}`);
+    if (state.selectedComp) renderInspector(state.selectedComp);
+  } catch (err) {
+    setStatus(`Library import failed: ${err}`);
+  }
+}
+
 const MENU_ACTIONS = {
   'open-kicad': () => pickAndOpenKicad(),
+  'import-lib': () => pickAndImportVendorLib(),
   'diff-sync': () => openDiffGate(),
   'save-snap': () => saveDesignSnapshot(),
   'export-svg': () => exportSchematicSvg(),
@@ -2643,7 +2666,9 @@ listenEvent('tauri://drag-drop', (ev) => {
   elDropScrim.classList.add('hidden');
   const paths = (ev.payload && ev.payload.paths) || [];
   const kicad = paths.find((p) => /\.(kicad_sch|kicad_pro)$/i.test(p));
+  const lib = paths.find((p) => /\.(lib|mod|cir|sub|sp)$/i.test(p));
   if (kicad) loadLocalProject(kicad);
+  else if (lib) importVendorLibPath(lib);
 });
 window.addEventListener('dragover', (e) => { e.preventDefault(); elDropScrim.classList.remove('hidden'); });
 window.addEventListener('dragleave', (e) => { if (e.relatedTarget == null) elDropScrim.classList.add('hidden'); });
@@ -2653,6 +2678,8 @@ window.addEventListener('drop', (e) => {
   const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
   if (file && file.path && /\.(kicad_sch|kicad_pro)$/i.test(file.path)) {
     loadLocalProject(file.path);
+  } else if (file && file.path && /\.(lib|mod|cir|sub|sp)$/i.test(file.path)) {
+    importVendorLibPath(file.path);
   }
 });
 

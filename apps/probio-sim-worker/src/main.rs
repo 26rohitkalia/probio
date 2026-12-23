@@ -262,6 +262,29 @@ mod ngspice_ffi {
                 has_loaded_circuit: false,
                 version_str: String::new(),
             };
+            // Pre-load trusted standard XSPICE codemodels (`spice2poly`, `analog`, `digital`,
+            // `table`, `xtradev`, `xtraevt`) from KiCad / system install so vendor `.subckt` ICs
+            // (`POLY(...)`) and mixed-signal XSPICE digital logic gates work out of the box while
+            // user decks remain strictly sandboxed against untrusted `codemodel` directives!
+            let xspice_dir = std::env::var_os("PROBIO_XSPICE_DIR")
+                .map(std::path::PathBuf::from)
+                .or_else(|| probio_sim::discover_environment().xspice_codemodels_dir);
+            if let Some(dir) = xspice_dir {
+                for cm in [
+                    "spice2poly.cm",
+                    "analog.cm",
+                    "digital.cm",
+                    "table.cm",
+                    "xtradev.cm",
+                    "xtraevt.cm",
+                ] {
+                    let path = dir.join(cm);
+                    if path.is_file() {
+                        // ngspice's `codemodel` command expects the raw path (no surrounding quotes!)
+                        let _ = eng.command(&format!("codemodel {}", path.display()));
+                    }
+                }
+            }
             // Query real ngspice version banner dynamically!
             eng.clear_log();
             let _ = eng.command("version -s");
