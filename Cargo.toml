@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/probio-core",
     "crates/probio-kicad",
+    "crates/probio-mcu",
     "crates/probio-sim",
     "crates/probio-app-core",
     "apps/probio-sim-worker",
