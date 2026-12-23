@@ -12,6 +12,7 @@ description = "Pure-Cargo Tauri v2 desktop workbench for Probio (Probium UI)."
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+notify = "6.1"
 probio-app-core = { path = "../../../crates/probio-app-core" }
 probio-core = { path = "../../../crates/probio-core" }
 probio-kicad = { path = "../../../crates/probio-kicad" }

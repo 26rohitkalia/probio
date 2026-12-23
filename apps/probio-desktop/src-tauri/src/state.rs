@@ -81,7 +81,7 @@ pub struct PendingTune {
 }
 
 /// Top-level Tauri managed state with decoupled runtime state, primary warm worker, lock-free
-/// cancellation token, and latest-wins live-tune queue.
+/// cancellation token, latest-wins live-tune queue, and live `.kicad_sch` file watcher.
 pub struct AppRuntimeState {
     pub rt: Arc<Mutex<DesktopRuntime>>,
     pub primary_worker: Arc<Mutex<Option<WarmWorkerClient>>>,
@@ -89,6 +89,7 @@ pub struct AppRuntimeState {
     pub tune_seq: Arc<AtomicU64>,
     pub latest_tune: Arc<Mutex<Option<PendingTune>>>,
     pub tune_worker_gate: Arc<Mutex<()>>,
+    pub watcher: Arc<Mutex<Option<notify::RecommendedWatcher>>>,
 }
 
 impl Default for AppRuntimeState {
@@ -100,6 +101,7 @@ impl Default for AppRuntimeState {
             tune_seq: Arc::new(AtomicU64::new(0)),
             latest_tune: Arc::new(Mutex::new(None)),
             tune_worker_gate: Arc::new(Mutex::new(())),
+            watcher: Arc::new(Mutex::new(None)),
         }
     }
 }

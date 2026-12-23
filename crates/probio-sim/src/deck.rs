@@ -402,9 +402,25 @@ pub fn build_spice_deck(
         }
     }
 
+    let mut used_elem_refs: BTreeSet<String> = BTreeSet::new();
     for comp in &doc.components {
         let class = ComponentClass::classify(comp);
         if class == ComponentClass::DnpMechanical {
+            continue;
+        }
+        // Skip pure power-only units of multi-unit OpAmp/Comparator symbols (their V+/V- pins
+        // are already merged into every active unit via `merge_opamp_5_nodes`!).
+        if matches!(class, ComponentClass::OpAmp | ComponentClass::Comparator)
+            && !comp.pins.is_empty()
+            && comp.pins.iter().all(|pid| {
+                doc.pins.get(pid.0 as usize).is_some_and(|p| {
+                    matches!(
+                        p.name.trim().to_ascii_uppercase().as_str(),
+                        "V+" | "V-" | "VCC" | "VEE" | "VDD" | "VSS" | "VS+" | "VS-" | "GND"
+                    )
+                })
+            })
+        {
             continue;
         }
         let fault = faults.get(&comp.id).copied().unwrap_or(FaultMode::Normal);
@@ -418,7 +434,18 @@ pub fn build_spice_deck(
             .get(&comp.id)
             .map_or(comp.value.as_str(), String::as_str);
         let safe_val = sanitize_spice_token(raw_val)?;
-        let safe_ref = sanitize_node_name(&comp.reference);
+        let base_ref = sanitize_node_name(&comp.reference);
+        let safe_ref = if used_elem_refs.insert(base_ref.to_ascii_lowercase()) {
+            base_ref
+        } else {
+            let mut candidate = format!("{base_ref}_u{}", comp.unit);
+            let mut salt = 2_u32;
+            while !used_elem_refs.insert(candidate.to_ascii_lowercase()) {
+                candidate = format!("{base_ref}_u{}_{salt}", comp.unit);
+                salt += 1;
+            }
+            candidate
+        };
         let ratings = harvest_ratings(comp);
 
         match fault {
@@ -472,13 +499,73 @@ pub fn build_spice_deck(
                 };
                 let elem_name = ensure_prefix(&safe_ref, prefix);
                 let parsed =
-                    parse_kicad_component_value(&safe_val, class == ComponentClass::Resistor)
-                        .map_err(|e| DeckError::InvalidComponentValue {
-                            reference: comp.reference.clone(),
-                            value: safe_val.clone(),
-                            reason: e.to_string(),
-                        })?;
-                let num_val = parsed.value;
+                    match parse_kicad_component_value(&safe_val, class == ComponentClass::Resistor) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            // Real-world PCB schematics often place ferrite beads (`FB*`, `BLM*`),
+                            // jumpers (`0R`, `SOLDERJUMPER`), or manufacturer part codes on `L`/`R`/`C`
+                            // symbols without an explicit numeric prefix; emit realistic physical defaults
+                            // rather than aborting netlisting of the entire board!
+                            let v_up = safe_val.to_ascii_uppercase();
+                            let l_up = comp.lib_id.to_ascii_uppercase();
+                            if class == ComponentClass::Inductor
+                                && (v_up.contains("FB")
+                                    || v_up.contains("FERRITE")
+                                    || v_up.contains("BLM")
+                                    || l_up.contains("FERRITE")
+                                    || safe_ref.to_ascii_uppercase().starts_with("FB"))
+                            {
+                                probio_core::value::ParsedValue {
+                                    value: 1.0e-6,
+                                    unit: Some(probio_core::Unit::Henry),
+                                    spice_milli_mega_hazard: false,
+                                    suggested_fix: None,
+                                    source_formula: None,
+                                }
+                            } else if v_up.contains("DNP")
+                                || v_up.contains("NA(")
+                                || v_up.contains("NC")
+                                || v_up.contains("NM")
+                                || v_up.contains("OPEN")
+                            {
+                                continue;
+                            } else if v_up.contains("SHORT")
+                                || v_up.contains("JUMPER")
+                                || v_up == "0"
+                            {
+                                probio_core::value::ParsedValue {
+                                    value: 1e-3,
+                                    unit: Some(probio_core::Unit::Ohm),
+                                    spice_milli_mega_hazard: false,
+                                    suggested_fix: None,
+                                    source_formula: None,
+                                }
+                            } else if class == ComponentClass::Resistor
+                                && (comp.lib_id.to_ascii_uppercase().contains("POT")
+                                    || comp.reference.to_ascii_uppercase().starts_with("RV"))
+                            {
+                                // Functional pot labels (e.g. "Bass", "Volume", "Gain") -> default 10k pot
+                                probio_core::value::ParsedValue {
+                                    value: 10_000.0,
+                                    unit: Some(probio_core::Unit::Ohm),
+                                    spice_milli_mega_hazard: false,
+                                    suggested_fix: None,
+                                    source_formula: None,
+                                }
+                            } else {
+                                return Err(DeckError::InvalidComponentValue {
+                                    reference: comp.reference.clone(),
+                                    value: safe_val.clone(),
+                                    reason: e.to_string(),
+                                });
+                            }
+                        }
+                    };
+                let num_val = if parsed.value <= 0.0 && class == ComponentClass::Resistor {
+                    1e-3 // 0 Ohm jumper resistor -> 1 mOhm for non-singular SPICE matrix
+                } else {
+                    parsed.value.max(1e-15)
+                };
                 let p_name = format!("p_{}", safe_ref.to_ascii_lowercase());
                 let _ = writeln!(param_lines, ".param {p_name} = {num_val:e}");
                 param_bindings.insert(comp.reference.clone(), p_name.clone());
@@ -609,10 +696,11 @@ pub fn build_spice_deck(
             }
             ComponentClass::Diode | ComponentClass::Zener | ComponentClass::Led => {
                 let elem = ensure_prefix(&safe_ref, 'D');
-                let model = resolve_model_name(
+                let (model, _) = resolve_model_name(
                     comp,
                     class,
                     &user_defined_models,
+                    &opts.sanitize_policy,
                     &mut models_needed,
                     &mut includes_needed,
                 )?;
@@ -621,10 +709,11 @@ pub fn build_spice_deck(
             ComponentClass::Bjt => {
                 if nodes.len() >= 3 {
                     let elem = ensure_prefix(&safe_ref, 'Q');
-                    let model = resolve_model_name(
+                    let (model, _) = resolve_model_name(
                         comp,
                         class,
                         &user_defined_models,
+                        &opts.sanitize_policy,
                         &mut models_needed,
                         &mut includes_needed,
                     )?;
@@ -638,10 +727,11 @@ pub fn build_spice_deck(
             ComponentClass::Mosfet => {
                 if nodes.len() >= 3 {
                     let elem = ensure_prefix(&safe_ref, 'M');
-                    let model = resolve_model_name(
+                    let (model, _) = resolve_model_name(
                         comp,
                         class,
                         &user_defined_models,
+                        &opts.sanitize_policy,
                         &mut models_needed,
                         &mut includes_needed,
                     )?;
@@ -657,10 +747,11 @@ pub fn build_spice_deck(
             ComponentClass::Jfet => {
                 if nodes.len() >= 3 {
                     let elem = ensure_prefix(&safe_ref, 'J');
-                    let model = resolve_model_name(
+                    let (model, _) = resolve_model_name(
                         comp,
                         class,
                         &user_defined_models,
+                        &opts.sanitize_policy,
                         &mut models_needed,
                         &mut includes_needed,
                     )?;
@@ -676,14 +767,52 @@ pub fn build_spice_deck(
             | ComponentClass::Regulator
             | ComponentClass::Subcircuit => {
                 let elem = ensure_prefix(&safe_ref, 'X');
-                let model = resolve_model_name(
+                let (model, has_known_def) = resolve_model_name(
                     comp,
                     class,
                     &user_defined_models,
+                    &opts.sanitize_policy,
                     &mut models_needed,
                     &mut includes_needed,
                 )?;
-                let _ = writeln!(body_lines, "{elem} {} {model}", nodes.join(" "));
+                if !has_known_def {
+                    // Arbitrary unmodeled board IC (e.g. USB hub, Ethernet PHY, ESD array) with no
+                    // vendor `.lib` imported yet: emit high-Z pin stubs so the rest of the schematic
+                    // simulates cleanly without ngspice aborting on `unknown subckt`!
+                    let _ = writeln!(
+                        body_lines,
+                        "* Unmodeled IC {} ({}) — import vendor .lib to simulate internally",
+                        comp.reference, model
+                    );
+                    for (pi, n) in nodes.iter().enumerate() {
+                        if n != "0" {
+                            let _ = writeln!(body_lines, "R_STUB_{safe_ref}_{pi} {n} 0 10Meg");
+                        }
+                    }
+                } else if matches!(class, ComponentClass::OpAmp | ComponentClass::Comparator)
+                    && model == "LM358"
+                    && nodes.len() != 5
+                {
+                    // Multi-unit or 3-pin op-amp mapped to 5-pin behavioral `LM358 (in+ in- vcc vee out)`:
+                    // merge sibling power-unit pins if present, otherwise supply default rails!
+                    let mut merged = merge_opamp_5_nodes(doc, comp, &net_map, &nodes);
+                    if merged.len() == 5 {
+                        let _ = writeln!(body_lines, "{elem} {} {model}", merged.join(" "));
+                    } else {
+                        merged.resize(5, "0".to_string());
+                        let _ = writeln!(body_lines, "{elem} {} {model}", merged.join(" "));
+                    }
+                } else if class == ComponentClass::Regulator
+                    && (model == "LM7805" || model == "AMS1117_3V3")
+                    && nodes.len() != 3
+                {
+                    let n0 = nodes.first().cloned().unwrap_or_else(|| "0".to_string());
+                    let n1 = nodes.get(1).cloned().unwrap_or_else(|| "0".to_string());
+                    let n2 = nodes.get(2).cloned().unwrap_or_else(|| "0".to_string());
+                    let _ = writeln!(body_lines, "{elem} {n0} {n1} {n2} {model}");
+                } else {
+                    let _ = writeln!(body_lines, "{elem} {} {model}", nodes.join(" "));
+                }
             }
             ComponentClass::Switch => {
                 // Respect interactive live switch state first, then `Sim.Params` / `Value`
@@ -1347,21 +1476,104 @@ fn parse_power_rail_voltage(name: &str) -> Option<f64> {
     None
 }
 
+fn merge_opamp_5_nodes(
+    doc: &SchematicDocument,
+    comp: &SchematicComponent,
+    net_map: &HashMap<String, String>,
+    unit_nodes: &[String],
+) -> Vec<String> {
+    let mut in_p = unit_nodes.first().cloned();
+    let mut in_n = unit_nodes.get(1).cloned();
+    let mut out = unit_nodes.get(2).cloned();
+    let mut v_pos: Option<String> = None;
+    let mut v_neg: Option<String> = None;
+
+    // Inspect all units sharing `(reference, sheet_path)` for explicit `IN+`/`IN-`/`V+`/`V-`/`OUT` pins!
+    for sib in &doc.components {
+        if sib.reference == comp.reference && sib.sheet_path == comp.sheet_path {
+            for &pid in &sib.pins {
+                let Some(pin) = doc.pins.get(pid.0 as usize) else {
+                    continue;
+                };
+                let sp = pin
+                    .net
+                    .and_then(|nid| doc.nets.get(nid.0 as usize))
+                    .and_then(|n| net_map.get(&n.name))
+                    .cloned();
+                let Some(sp_node) = sp else { continue };
+                match pin.name.trim().to_ascii_uppercase().as_str() {
+                    "+" | "IN+" | "INP" | "NONINV" => in_p = Some(sp_node),
+                    "-" | "IN-" | "INN" | "INV" => in_n = Some(sp_node),
+                    "V+" | "VCC" | "VDD" | "VS+" => v_pos = Some(sp_node),
+                    "V-" | "VEE" | "VSS" | "VS-" => v_neg = Some(sp_node),
+                    "OUT" | "O" | "VO" | "VOUT" => out = Some(sp_node),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    vec![
+        in_p.unwrap_or_else(|| "0".to_string()),
+        in_n.unwrap_or_else(|| "0".to_string()),
+        v_pos.unwrap_or_else(|| {
+            net_map
+                .get("VDD")
+                .or_else(|| net_map.get("VCC"))
+                .cloned()
+                .unwrap_or_else(|| "0".to_string())
+        }),
+        v_neg.unwrap_or_else(|| {
+            net_map
+                .get("VSS")
+                .or_else(|| net_map.get("VEE"))
+                .cloned()
+                .unwrap_or_else(|| "0".to_string())
+        }),
+        out.unwrap_or_else(|| "0".to_string()),
+    ]
+}
+
 fn resolve_model_name(
     comp: &SchematicComponent,
     class: ComponentClass,
     user_defined_models: &BTreeSet<String>,
+    policy: &SanitizePolicy,
     models_needed: &mut BTreeSet<String>,
     includes_needed: &mut BTreeSet<String>,
-) -> Result<String, DeckError> {
-    // Emit `.include` for KiCad `Sim.Library` when specified
+) -> Result<(String, bool), DeckError> {
+    // Emit `.include` for KiCad `Sim.Library` ONLY when the referenced file actually exists inside
+    // authorized roots; otherwise gracefully fall back to curated/behavioral models!
+    let mut external_lib_found = false;
     if let Some(lib_path) = comp
         .prop("Sim.Library")
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
         let safe_lib = sanitize_spice_token(lib_path)?;
-        includes_needed.insert(format!(".include \"{safe_lib}\""));
+        let expanded = policy.project_dir.as_ref().map_or_else(
+            || std::path::PathBuf::from(&safe_lib),
+            |pd| {
+                let p = std::path::Path::new(&safe_lib);
+                if p.is_absolute() {
+                    p.to_path_buf()
+                } else {
+                    pd.join(p)
+                }
+            },
+        );
+        let allowed_hit = expanded.is_file()
+            && (policy.allowed_roots.is_empty()
+                || std::fs::canonicalize(&expanded).is_ok_and(|c| {
+                    policy
+                        .allowed_roots
+                        .iter()
+                        .any(|r| std::fs::canonicalize(r).is_ok_and(|rc| c.starts_with(rc)))
+                }));
+        if allowed_hit {
+            includes_needed.insert(format!(".include \"{safe_lib}\""));
+            external_lib_found = true;
+        }
     }
 
     let candidate = comp
@@ -1370,22 +1582,18 @@ fn resolve_model_name(
         .unwrap_or(&comp.value);
     let cand_clean = sanitize_node_name(candidate);
 
-    // 1. If the model is explicitly defined in schematic text directives, `extra_models`, or `Sim.Library`, use it verbatim!
-    if user_defined_models.contains(&cand_clean.to_ascii_uppercase())
-        || comp
-            .prop("Sim.Library")
-            .is_some_and(|s| !s.trim().is_empty())
-    {
-        return Ok(cand_clean);
+    // 1. Explicitly defined in schematic directives, `extra_models`, or verified local `Sim.Library`
+    if user_defined_models.contains(&cand_clean.to_ascii_uppercase()) || external_lib_found {
+        return Ok((cand_clean, true));
     }
 
     // 2. Curated library match
     if let Some(curated) = find_curated_model(candidate) {
         models_needed.insert(curated.spice_card.to_string());
-        return Ok(curated.name.to_string());
+        return Ok((curated.name.to_string(), true));
     }
 
-    // 3. Polarity-aware fallback ONLY for generic placeholder names (`NMOS`, `PMOS`, `NPN`, `PNP`, `D`, `LED`, `OpAmp`)
+    // 3. Polarity-aware fallback for standard active/semiconductor classes
     let lib_up = comp.lib_id.to_ascii_uppercase();
     let val_up = candidate.to_ascii_uppercase();
     let is_pmos = lib_up.contains("PMOS") || val_up.contains("PMOS");
@@ -1399,15 +1607,15 @@ fn resolve_model_name(
         ComponentClass::Zener => Some("BZX84C5V1"),
         ComponentClass::Led => Some("LED_GREEN"),
         ComponentClass::Jfet => Some("2N5457"),
-        ComponentClass::OpAmp => Some("LM358"),
+        ComponentClass::OpAmp | ComponentClass::Comparator => Some("LM358"),
         ComponentClass::Regulator => Some(if is_3v3_reg { "AMS1117_3V3" } else { "LM7805" }),
         _ => None,
     };
     if let Some(fb) = fallback_name.and_then(find_curated_model) {
         models_needed.insert(fb.spice_card.to_string());
-        return Ok(fb.name.to_string());
+        return Ok((fb.name.to_string(), true));
     }
-    Ok(cand_clean)
+    Ok((cand_clean, false))
 }
 
 /// Resolve a component's `PinId`s in exact SPICE node order (`[D, G, S]` for MOSFET, `[C, B, E]`
@@ -1912,6 +2120,9 @@ fn parse_kicad_source_sim_params(sim_params: &str, needs_ac_stimulus: bool) -> O
                     }
                     return Some(format!("dc {:e}", p.value));
                 }
+            }
+            if let Some(ac) = ac_mag {
+                return Some(format!("dc 0 ac {ac:e}"));
             }
             None
         }

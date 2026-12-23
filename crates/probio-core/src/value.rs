@@ -121,6 +121,80 @@ pub fn parse_kicad_component_value(
 }
 
 fn extract_kicad_primary_token(norm: &str) -> String {
+    // 0. Normalize European comma decimals (`4,7K` -> `4.7K`, `2,2uF` -> `2.2uF`)
+    let mut eu_norm = String::with_capacity(norm.len());
+    let chars: Vec<char> = norm.chars().collect();
+    for (idx, &ch) in chars.iter().enumerate() {
+        if ch == ','
+            && idx > 0
+            && idx + 1 < chars.len()
+            && chars[idx - 1].is_ascii_digit()
+            && chars[idx + 1].is_ascii_digit()
+        {
+            eu_norm.push('.');
+        } else {
+            eu_norm.push(ch);
+        }
+    }
+    let norm = eu_norm.as_str();
+
+    // 1. Handle slash-separated production BOM strings (`1.0uH/4.2A/DCR=35mR/...`, `220k/R0402`, `10uF/16V`, `4.99k/1%`)
+    if norm.contains('/') {
+        let parts: Vec<&str> = norm.split('/').collect();
+        if let Some(first) = parts.first().map(|s| s.trim()) {
+            let second = parts.get(1).map_or("", |s| s.trim());
+            let second_up = second.to_ascii_uppercase();
+            let second_is_bom_meta = second_up.ends_with('V')
+                || second_up.ends_with("WV")
+                || second_up.ends_with('W')
+                || second_up.ends_with('A')
+                || second_up.ends_with('%')
+                || second_up.contains('=')
+                || second_up.contains('X')
+                || second_up.starts_with("R0")
+                || second_up.starts_with("C0")
+                || second_up.starts_with("L0")
+                || second_up.starts_with("R1")
+                || second_up.starts_with("C1")
+                || matches!(
+                    second_up.as_str(),
+                    "X7R" | "X5R" | "C0G" | "NP0" | "Y5V" | "0402" | "0603" | "0805" | "1206"
+                )
+                || parts.len() >= 3
+                || parse_single_literal(second).is_err();
+            // Do not break genuine math division expressions with whitespace like `5V / 20mA`
+            let is_math_div = norm.contains(" / ");
+            if !is_math_div && second_is_bom_meta && parse_single_literal(first).is_ok() {
+                return first.to_string();
+            }
+        }
+    }
+
+    // 2. Handle underscore-delimited manufacturer part strings (`CTEB_2.2UF_35V_10%`, `R1206_10K_1%_0.25W_100PPM`)
+    if norm.contains('_') && parse_single_literal(norm).is_err() {
+        let mut fallback_tok: Option<String> = None;
+        for tok in norm.split(['_', '/', ' ']) {
+            let t = tok.trim();
+            if t.is_empty() {
+                continue;
+            }
+            if let Ok(p) = parse_single_literal(t) {
+                if matches!(p.unit, Some(Unit::Ohm | Unit::Farad | Unit::Henry)) {
+                    return t.to_string();
+                }
+                if p.unit.is_none()
+                    && fallback_tok.is_none()
+                    && !matches!(t, "0201" | "0402" | "0603" | "0805" | "1206" | "2512")
+                {
+                    fallback_tok = Some(t.to_string());
+                }
+            }
+        }
+        if let Some(fb) = fallback_tok {
+            return fb;
+        }
+    }
+
     // Take first whitespace-delimited token if trailing tokens are BOM specs (e.g. `100nF 50V X7R`, `10k 1%`)
     let tokens: Vec<&str> = norm.split_whitespace().collect();
     let head = if tokens.len() >= 2 {
@@ -149,6 +223,7 @@ fn extract_kicad_primary_token(norm: &str) -> String {
         let rhs_is_rating = rhs_up.ends_with('V')
             || rhs_up.ends_with("WV")
             || rhs_up.ends_with('W')
+            || rhs_up.ends_with('A')
             || rhs_up.ends_with('%')
             || matches!(
                 rhs_up.as_str(),

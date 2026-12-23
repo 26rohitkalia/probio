@@ -1,11 +1,14 @@
 //! KiCad project loading, environment discovery, vendor SPICE library import, Lab Notebook,
 //! lossless CST diff/sync, file exports, and popout windows.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
+use notify::{RecursiveMode, Watcher};
 use probio_kicad::{
     apply_symbol_patches_in_memory, audit_component_parameters, compute_contextual_diff,
     load_hierarchical_schematic, parse_kicad_sch_str, parse_vendor_lib, search_curated_models,
@@ -13,7 +16,7 @@ use probio_kicad::{
 };
 use probio_sim::{discover_environment, sanitize_spice_deck, SanitizePolicy};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
 use crate::demos::{demo_schematic_source, DemoMetadata, DEMOS};
 use crate::state::{
@@ -204,6 +207,10 @@ pub fn load_demo(
     rt.last_scope_probe_nets.clear();
     rt.virtual_stimuli.clear();
 
+    if let Ok(mut w) = state.watcher.lock() {
+        *w = None;
+    }
+
     Ok(LoadedProjectPayload {
         title: meta.name.to_string(),
         path: None,
@@ -217,8 +224,112 @@ pub fn load_demo(
     })
 }
 
+/// Start a debounced `notify` file watcher on the root `.kicad_sch` and every referenced
+/// hierarchical sub-sheet so hitting `⌘S` in KiCad automatically reloads & re-runs `< 200 ms`!
+fn start_schematic_watcher(
+    app: AppHandle,
+    state: &AppRuntimeState,
+    root_sch: &Path,
+    sub_sheets: &[PathBuf],
+) {
+    let mut watched_files: HashSet<PathBuf> = HashSet::new();
+    let mut watch_dirs: HashSet<PathBuf> = HashSet::new();
+    let canon = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let root_c = canon(root_sch);
+    if let Some(dir) = root_c.parent() {
+        watch_dirs.insert(dir.to_path_buf());
+    }
+    watched_files.insert(root_c.clone());
+    for sub in sub_sheets {
+        let sc = canon(sub);
+        if let Some(dir) = sc.parent() {
+            watch_dirs.insert(dir.to_path_buf());
+        }
+        watched_files.insert(sc);
+    }
+
+    let rt_arc = Arc::clone(&state.rt);
+    let last_fire: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
+
+    let watcher_res = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+        let Ok(ev) = res else { return };
+        let matches = ev.paths.iter().any(|p| {
+            let p_canon = fs::canonicalize(p).unwrap_or_else(|_| p.clone());
+            watched_files.contains(&p_canon)
+                || p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("kicad_sch"))
+                    && watched_files
+                        .iter()
+                        .any(|w| w.file_name() == p.file_name())
+        });
+        if !matches {
+            return;
+        }
+        if let Ok(mut ts) = last_fire.lock() {
+            if ts.is_some_and(|prev| prev.elapsed() < Duration::from_millis(90)) {
+                return;
+            }
+            *ts = Some(Instant::now());
+        }
+        // Small settle delay for KiCad's atomic write-rename cycle
+        std::thread::sleep(Duration::from_millis(35));
+        let Ok(raw_src) = fs::read_to_string(&root_c) else {
+            return;
+        };
+        let Ok(new_doc) = load_hierarchical_schematic(&root_c) else {
+            return;
+        };
+        let issues = audit_component_parameters(&new_doc.components);
+        let readiness = compute_readiness_summary(&new_doc, &issues);
+        let payload_opt = if let Ok(mut rt) = rt_arc.lock() {
+            let old_hash = rt.doc.as_ref().map_or(0, |d| d.source_hash);
+            if new_doc.source_hash == old_hash && rt.current_source == raw_src {
+                None
+            } else {
+                rt.current_source = raw_src;
+                rt.doc = Some(new_doc.clone());
+                Some(LoadedProjectPayload {
+                    title: rt.project_title.clone(),
+                    path: Some(root_c.display().to_string()),
+                    is_demo: false,
+                    schematic: new_doc,
+                    issues,
+                    readiness,
+                    default_analysis: if rt.default_analysis.is_empty() {
+                        "tran".to_string()
+                    } else {
+                        rt.default_analysis.clone()
+                    },
+                    default_stop_s: if rt.last_stop_s > 0.0 {
+                        rt.last_stop_s
+                    } else {
+                        rt.default_stop_s.max(1e-6)
+                    },
+                    default_probes: rt.default_probes.clone(),
+                })
+            }
+        } else {
+            None
+        };
+        if let Some(payload) = payload_opt {
+            let _ = app.emit("kicad-schematic-reloaded", payload);
+        }
+    });
+
+    if let Ok(mut w) = watcher_res {
+        for dir in watch_dirs {
+            let _ = w.watch(&dir, RecursiveMode::NonRecursive);
+        }
+        if let Ok(mut slot) = state.watcher.lock() {
+            *slot = Some(w);
+        }
+    }
+}
+
 #[tauri::command]
 pub fn load_project(
+    app: AppHandle,
     path: String,
     state: State<'_, AppRuntimeState>,
 ) -> Result<LoadedProjectPayload, String> {
@@ -260,31 +371,36 @@ pub fn load_project(
     }
     let inferred_stop = infer_default_stop_s(&doc);
 
-    let mut rt = state
-        .rt
-        .lock()
-        .map_err(|_| "state lock poisoned".to_string())?;
-    rt.project_title.clone_from(&title);
-    rt.is_demo = false;
-    rt.current_path = Some(sch_path.clone());
-    rt.current_source = raw_src;
-    rt.doc = Some(doc.clone());
-    rt.default_analysis = "tran".to_string();
-    rt.default_stop_s = inferred_stop;
-    rt.last_stop_s = inferred_stop;
-    rt.default_probes.clone_from(&default_probes);
-    rt.last_plot = None;
-    rt.mcu_firmware_overrides.clear();
-    rt.mcu_uart_rx.clear();
-    rt.mcu_symbols.clear();
-    rt.mcu_firmware_watch.clear();
-    rt.pot_wipers.clear();
-    rt.switch_states.clear();
-    rt.last_mcu_telemetry.clear();
-    rt.last_value_overrides.clear();
-    rt.last_faults.clear();
-    rt.last_scope_probe_nets.clear();
-    rt.virtual_stimuli.clear();
+    let sub_paths: Vec<PathBuf> = doc.sheets.iter().map(|s| s.file_path.clone()).collect();
+    {
+        let mut rt = state
+            .rt
+            .lock()
+            .map_err(|_| "state lock poisoned".to_string())?;
+        rt.project_title.clone_from(&title);
+        rt.is_demo = false;
+        rt.current_path = Some(sch_path.clone());
+        rt.current_source = raw_src;
+        rt.doc = Some(doc.clone());
+        rt.default_analysis = "tran".to_string();
+        rt.default_stop_s = inferred_stop;
+        rt.last_stop_s = inferred_stop;
+        rt.default_probes.clone_from(&default_probes);
+        rt.last_plot = None;
+        rt.mcu_firmware_overrides.clear();
+        rt.mcu_uart_rx.clear();
+        rt.mcu_symbols.clear();
+        rt.mcu_firmware_watch.clear();
+        rt.pot_wipers.clear();
+        rt.switch_states.clear();
+        rt.last_mcu_telemetry.clear();
+        rt.last_value_overrides.clear();
+        rt.last_faults.clear();
+        rt.last_scope_probe_nets.clear();
+        rt.virtual_stimuli.clear();
+    }
+
+    start_schematic_watcher(app, &state, &sch_path, &sub_paths);
 
     Ok(LoadedProjectPayload {
         title,
@@ -426,6 +542,51 @@ pub fn import_vendor_library(
         }
     }
     Ok(parsed)
+}
+
+/// Bind a vendor `.SUBCKT`/`.MODEL` and verified `Sim.Pins` pin-mapping onto a schematic component
+/// in memory (ready for immediate `libngspice` execution & lossless KiCad CST diff sync).
+#[tauri::command]
+pub fn apply_component_spice_mapping(
+    component_id: u32,
+    model_name: String,
+    sim_pins: String,
+    is_subckt: bool,
+    state: State<'_, AppRuntimeState>,
+) -> Result<String, String> {
+    let mut rt = state
+        .rt
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?;
+    let doc = rt
+        .doc
+        .as_mut()
+        .ok_or_else(|| "no schematic loaded".to_string())?;
+    let comp = doc
+        .components
+        .iter_mut()
+        .find(|c| c.id.0 == component_id)
+        .ok_or_else(|| format!("component #{component_id} not found"))?;
+    comp.properties
+        .insert("Sim.Name".to_string(), model_name.clone());
+    if !sim_pins.trim().is_empty() {
+        comp.properties
+            .insert("Sim.Pins".to_string(), sim_pins.trim().to_string());
+    }
+    if is_subckt {
+        comp.properties
+            .insert("Sim.Device".to_string(), "SUBCKT".to_string());
+    }
+    Ok(format!(
+        "Mapped {} → {} (Sim.Pins: {})",
+        comp.reference,
+        model_name,
+        if sim_pins.trim().is_empty() {
+            "default"
+        } else {
+            sim_pins.trim()
+        }
+    ))
 }
 
 #[tauri::command]

@@ -45,6 +45,7 @@ const state = {
   probedNets: new Set(),
   pinnedCallouts: [],
   valueOverrides: new Map(),
+  propertyPatches: new Map(), // cid -> Map<propName, value> (e.g. Sim.Name, Sim.Pins from Pin Mapper)
   faults: new Map(),
   mcuFirmwareNames: new Map(),
   potWipers: new Map(),
@@ -321,6 +322,36 @@ function syncRunBeacon(progressFrac = 0) {
   document.getElementById('scope-batch-scrub')?.classList.toggle('hidden', liveOn || state.analysis === 'op');
   syncMenuCheckmarks();
 }
+
+listenEvent('kicad-schematic-reloaded', async (ev) => {
+  const payload = ev.payload;
+  if (!payload || !payload.schematic) return;
+  // Preserve active probes, diff probes, scope zoom/lanes, virtual stimuli, camera & cursor position!
+  const savedXMin = scopeCanvas.xMin;
+  const savedXMax = scopeCanvas.xMax;
+  const savedUserZoom = scopeCanvas.userZoomedX;
+  const savedPlayFrac = state.playFrac;
+  state.schematic = payload.schematic;
+  state.issues = payload.issues || [];
+  state.readiness = payload.readiness || null;
+  schCanvas.doc = payload.schematic;
+  schCanvas.invalidateStaticCache();
+  schCanvas.renderStatic();
+  schCanvas.renderOverlay();
+  renderPhysicsReview();
+  renderProbePanel();
+  setStatus(`Live KiCad reload (${payload.title}) · preserving probes, zoom & stimuli…`);
+  await runSimulation({ silentHistory: true });
+  if (savedUserZoom && savedXMax > savedXMin) {
+    scopeCanvas.xMin = savedXMin;
+    scopeCanvas.xMax = savedXMax;
+    scopeCanvas.userZoomedX = true;
+    scopeCanvas._projectFromActiveData();
+    scopeCanvas.renderStatic();
+    scopeCanvas.renderOverlay();
+  }
+  if (Number.isFinite(savedPlayFrac)) applyTimeFrame(savedPlayFrac, true);
+});
 
 listenEvent('sim-progress', (ev) => {
   const p = ev.payload || {};
@@ -987,6 +1018,7 @@ function applyLoadedProject(payload) {
   state.probedNets = new Set(payload.default_probes || []);
   state.pinnedCallouts = [];
   state.valueOverrides.clear();
+  state.propertyPatches.clear();
   state.faults.clear();
   state.mcuFirmwareNames.clear();
   state.potWipers.clear();
@@ -1287,7 +1319,9 @@ function togglePinCallout(comp) {
 }
 
 function updateUnsyncedBadge() {
-  const n = state.valueOverrides.size;
+  let propCount = 0;
+  for (const m of state.propertyPatches.values()) propCount += m.size;
+  const n = state.valueOverrides.size + propCount;
   elUnsyncedCount.textContent = String(n);
   elBtnDiff.classList.toggle('warn-btn', n > 0);
   // Don't clutter the top bar with `Sync 0` on built-in demos that have no disk file yet
@@ -2921,6 +2955,13 @@ async function openDiffGate() {
       const comp = compById(cid);
       if (comp) patches.push({ symbol_uuid: comp.uuid, property_name: 'Value', new_value: newVal });
     }
+    for (const [cid, pmap] of state.propertyPatches.entries()) {
+      const comp = compById(cid);
+      if (!comp) continue;
+      for (const [propName, newVal] of pmap.entries()) {
+        patches.push({ symbol_uuid: comp.uuid, property_name: propName, new_value: newVal });
+      }
+    }
   }
   if (!patches.length) {
     openModal('diff', 'KiCad Lossless CST Diff & Sync Gate', `
@@ -2943,6 +2984,7 @@ async function openDiffGate() {
   document.getElementById('diff-apply').addEventListener('click', async () => {
     const msg = await invoke('apply_kicad_diff', { patches });
     state.valueOverrides.clear();
+    state.propertyPatches.clear();
     updateUnsyncedBadge();
     syncTraceColors();
     schCanvas.renderStatic();
@@ -3178,9 +3220,162 @@ async function importVendorLibPath(path) {
     const models = await invoke('import_vendor_library', { path });
     setStatus(`Imported ${models.length} vendor SPICE model(s): ${models.slice(0, 4).map((m) => m.name).join(', ')}`);
     if (state.selectedComp) renderInspector(state.selectedComp);
+    if (models.length && state.schematic) {
+      openLibPinMapperModal(models);
+    }
   } catch (err) {
     setStatus(`Library import failed: ${err}`);
   }
+}
+
+/** Visual KiCad Symbol Pin <-> `.SUBCKT` Node Mapper Modal (prevents silent GDS/DGS pinout swaps!). */
+function openLibPinMapperModal(models) {
+  const comps = (state.schematic?.components || []).filter(
+    (c) => !c.reference.startsWith('#') && !c.exclude_from_sim && (c.pins || []).length >= 2
+  );
+  if (!comps.length || !models.length) return;
+  const initComp = (state.selectedComp && comps.some((c) => c.id === state.selectedComp.id))
+    ? state.selectedComp
+    : comps.find((c) => /^[MQDU]/i.test(c.reference)) || comps[0];
+
+  const compOpts = comps
+    .map((c) => `<option value="${c.id}" ${c.id === initComp.id ? 'selected' : ''}>${escapeHtml(c.reference)} · ${escapeHtml(c.value)} (${(c.pins || []).length} pins)</option>`)
+    .join('');
+  const modelOpts = models
+    .map((m, idx) => `<option value="${idx}">${escapeHtml(m.name)} (${m.is_subckt ? '.SUBCKT' : '.MODEL'}${m.pins?.length ? ': ' + escapeHtml(m.pins.join(' ')) : ''})</option>`)
+    .join('');
+
+  openModal('pinmap', 'Visual SPICE .lib Pin-Mapper (KiCad Symbol ↔ .SUBCKT)', `
+    <div style="font-size:12px;color:var(--ink-2)">Auto-matched by electrical role. Use <strong>↑ / ↓</strong> or <strong>Swap</strong> so MOSFET <span class="mono">D/G/S</span> or op-amp pinouts never wire backward.</div>
+    <div class="funcgen-grid">
+      <div class="funcgen-field"><label>KiCad Component</label><select id="pm-comp-sel" class="select-flat" style="height:26px">${compOpts}</select></div>
+      <div class="funcgen-field"><label>Imported .lib Model</label><select id="pm-mod-sel" class="select-flat" style="height:26px">${modelOpts}</select></div>
+    </div>
+    <div id="pm-table-host" style="margin-top:6px"></div>
+    <div class="kv-row mono" style="margin-top:8px;padding:6px 8px;background:var(--ground);border:1px solid var(--rule)">
+      <span style="color:var(--ink-3)">KiCad Sim.Pins Preview</span>
+      <strong id="pm-sim-pins-preview" style="color:var(--accent-text)">—</strong>
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px">
+      <button id="pm-cancel" class="btn-flat">Cancel</button>
+      <button id="pm-apply" class="btn-flat accent">Bind Model &amp; Re-Simulate</button>
+    </div>`);
+
+  let currentOrder = []; // array of KiCad pin numbers aligned to .subckt node index 0..N-1
+
+  const pinRoleScore = (kicadName, spiceNode) => {
+    const k = String(kicadName || '').toUpperCase().replace(/[^A-Z0-9+-]/g, '');
+    const s = String(spiceNode || '').toUpperCase().replace(/[^A-Z0-9+-]/g, '');
+    if (!k || !s) return 0;
+    if (k === s) return 100;
+    const groups = [
+      ['D', 'DRAIN'], ['G', 'GATE'], ['S', 'SOURCE'],
+      ['C', 'COL', 'COLLECTOR'], ['B', 'BASE'], ['E', 'EMIT', 'EMITTER'],
+      ['A', 'ANODE', 'P', 'POS'], ['K', 'CATHODE', 'N', 'NEG'],
+      ['+', 'IN+', 'INP', 'NONINV', 'VIP'], ['-', 'IN-', 'INN', 'INV', 'VIN'],
+      ['OUT', 'VO', 'VOUT', 'O'],
+      ['V+', 'VCC', 'VDD', 'VS+', 'VP'], ['V-', 'VEE', 'VSS', 'GND', 'VS-', 'VN'],
+    ];
+    for (const grp of groups) {
+      if (grp.includes(k) && grp.includes(s)) return 80;
+    }
+    return 0;
+  };
+
+  const rebuildMapping = () => {
+    const cid = Number(document.getElementById('pm-comp-sel').value);
+    const comp = compById(cid);
+    const mod = models[Number(document.getElementById('pm-mod-sel').value) || 0];
+    if (!comp || !mod) return;
+    const symPins = (comp.pins || [])
+      .map((pid) => state.schematic.pins[pid])
+      .filter(Boolean);
+    const subNodes = (mod.pins && mod.pins.length) ? mod.pins : symPins.map((_, i) => `N${i + 1}`);
+
+    // Auto-match KiCad pins to .SUBCKT node order greedily by electrical role!
+    const remaining = [...symPins];
+    currentOrder = subNodes.map((sn) => {
+      let bestIdx = 0, bestScore = -1;
+      for (let i = 0; i < remaining.length; i++) {
+        const sc = pinRoleScore(remaining[i].name || remaining[i].number, sn);
+        if (sc > bestScore) { bestScore = sc; bestIdx = i; }
+      }
+      return remaining.length ? remaining.splice(bestIdx, 1)[0] : null;
+    });
+    renderPinTable(subNodes);
+  };
+
+  const renderPinTable = (subNodes) => {
+    const host = document.getElementById('pm-table-host');
+    const previewEl = document.getElementById('pm-sim-pins-preview');
+    const rows = subNodes.map((sn, i) => {
+      const kp = currentOrder[i];
+      const kpLabel = kp ? `Pin ${escapeHtml(kp.number)} (${escapeHtml(kp.name || '~')})` : '(unmapped)';
+      return `<tr>
+        <td class="mono" style="color:var(--accent-text);font-weight:700">#${i + 1} ${escapeHtml(sn)}</td>
+        <td style="text-align:center;color:var(--ink-3)">↔</td>
+        <td class="mono">${kpLabel}</td>
+        <td style="text-align:right">
+          <button class="sc-btn" data-pm-up="${i}" ${i === 0 ? 'disabled' : ''} title="Swap with previous pin">↑</button>
+          <button class="sc-btn" data-pm-dn="${i}" ${i === subNodes.length - 1 ? 'disabled' : ''} title="Swap with next pin">↓</button>
+        </td>
+      </tr>`;
+    }).join('');
+    host.innerHTML = `<table class="data-table"><thead><tr><th>.SUBCKT Node</th><th></th><th>KiCad Symbol Pin</th><th style="text-align:right">Order</th></tr></thead><tbody>${rows}</tbody></table>`;
+
+    const simPinsStr = currentOrder
+      .map((kp, i) => (kp ? `${i + 1}=${kp.number}` : null))
+      .filter(Boolean)
+      .join(' ');
+    if (previewEl) previewEl.textContent = simPinsStr || '(default)';
+
+    host.querySelectorAll('[data-pm-up]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const idx = Number(b.dataset.pmUp);
+        if (idx > 0) {
+          [currentOrder[idx - 1], currentOrder[idx]] = [currentOrder[idx], currentOrder[idx - 1]];
+          renderPinTable(subNodes);
+        }
+      });
+    });
+    host.querySelectorAll('[data-pm-dn]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const idx = Number(b.dataset.pmDn);
+        if (idx + 1 < currentOrder.length) {
+          [currentOrder[idx], currentOrder[idx + 1]] = [currentOrder[idx + 1], currentOrder[idx]];
+          renderPinTable(subNodes);
+        }
+      });
+    });
+  };
+
+  document.getElementById('pm-comp-sel').addEventListener('change', rebuildMapping);
+  document.getElementById('pm-mod-sel').addEventListener('change', rebuildMapping);
+  document.getElementById('pm-cancel').addEventListener('click', closeModal);
+  document.getElementById('pm-apply').addEventListener('click', async () => {
+    const cid = Number(document.getElementById('pm-comp-sel').value);
+    const mod = models[Number(document.getElementById('pm-mod-sel').value) || 0];
+    const simPins = document.getElementById('pm-sim-pins-preview')?.textContent?.trim() || '';
+    if (!mod) return;
+    try {
+      const msg = await invoke('apply_component_spice_mapping', {
+        componentId: cid,
+        modelName: mod.name,
+        simPins: simPins === '(default)' ? '' : simPins,
+        isSubckt: !!mod.is_subckt,
+      });
+      if (!state.propertyPatches.has(cid)) state.propertyPatches.set(cid, new Map());
+      state.propertyPatches.get(cid).set('Sim.Name', mod.name);
+      if (simPins && simPins !== '(default)') state.propertyPatches.get(cid).set('Sim.Pins', simPins);
+      updateUnsyncedBadge();
+      closeModal();
+      setStatus(msg);
+      await runSimulation();
+    } catch (err) {
+      setStatus(`Pin mapping failed: ${err}`);
+    }
+  });
+  rebuildMapping();
 }
 
 const MENU_ACTIONS = {

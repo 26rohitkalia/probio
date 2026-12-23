@@ -50,7 +50,22 @@ impl ComponentClass {
         let lib = comp.lib_id.to_ascii_uppercase();
         let rf = comp.reference.to_ascii_uppercase();
         let val = comp.value.to_ascii_uppercase();
-        if val == "DNP" || val == "NM" || val == "DO NOT POPULATE" {
+        if val == "DNP"
+            || val == "NM"
+            || val == "NF"
+            || val == "NC"
+            || val == "NA"
+            || val == "DO NOT POPULATE"
+            || val.starts_with("NA(")
+            || val.starts_with("NA/")
+            || val.starts_with("NA ")
+            || val.starts_with("DNP(")
+            || val.starts_with("DNP/")
+            || val.starts_with("DNP ")
+            || val.starts_with("NM(")
+            || val.starts_with("NM/")
+            || val.starts_with("NC/")
+        {
             return Self::DnpMechanical;
         }
 
@@ -88,9 +103,12 @@ impl ComponentClass {
                 "MCU" | "AVR" => Self::Mcu,
                 "SUBCKT" | "X" => {
                     if lib.contains("AMPLIFIER")
+                        || lib.contains("OPAMP")
                         || val.contains("LM358")
                         || val.contains("TL07")
                         || val.contains("OPA")
+                        || val.contains("AD80")
+                        || val.contains("AD82")
                     {
                         Self::OpAmp
                     } else if lib.contains("COMPARATOR")
@@ -171,7 +189,17 @@ impl ComponentClass {
         if lib.contains("TRANSF") {
             return Self::Transformer;
         }
-        if lib.contains("SWITCH") || rf.starts_with("SW") {
+        if lib.contains("SWITCH")
+            || lib.contains("BUTTON")
+            || lib.contains("TACT")
+            || lib.contains("JUMPER")
+            || rf.starts_with("SW")
+            || rf.starts_with("RST")
+            || rf.starts_with("BTN")
+            || rf.starts_with("BUT")
+            || rf.starts_with("SJ")
+            || matches!(val.as_str(), "CLOSED" | "OPEN" | "OPENED" | "SOLDERJUMPER")
+        {
             return Self::Switch;
         }
         if rf.starts_with("IC") {
