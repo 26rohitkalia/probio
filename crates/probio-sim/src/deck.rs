@@ -230,6 +230,15 @@ pub struct DeckOptions {
     /// Optional explicit source reference to receive AC stimulus (`ac 1`) during `.ac` analysis.
     /// When `None`, Probio prefers signal sources (`PULSE`/`SIN`/`AC`/`VIN`) over DC supply rails.
     pub ac_source_ref: Option<String>,
+    /// Optional initial node voltages (`net_name -> volts`) emitted as SPICE `.ic v(node)=val`
+    /// cards so Live Interactive Bench mode (`FR-SIM-14`) preserves real capacitor charge across tweaks!
+    pub initial_node_voltages: HashMap<String, f64>,
+    /// Optional initial inductor currents (`RefDes -> amps`) emitted as `ic=val` on `L*` cards.
+    pub initial_inductor_currents: HashMap<String, f64>,
+    /// Optional absolute simulation time offset (`s`) for continuous rolling live SPICE chunks.
+    /// When `> 0`, periodic/time-varying sources (`SIN`, `PULSE`, `PWL`) are phase-shifted so the
+    /// waveform continues seamlessly across consecutive `libngspice` runs without resetting to `t=0`.
+    pub sim_time_offset_s: f64,
 }
 
 /// Generated SPICE netlist deck along with warm-worker parameter bindings, ammeter branch map, & net map.
@@ -369,6 +378,9 @@ pub fn build_spice_deck(
             FaultMode::Normal => {}
         }
 
+        // Preserve pre-ammeter electrical node names for capacitor `ic=` state continuity
+        let orig_nodes = nodes.clone();
+
         // Inject exact 0V Kirchhoff SPICE ammeter in series with resolved primary terminal (`nodes[0]`,
         // which is guaranteed to be Drain for MOSFET, Collector for BJT, Anode for Diode, Pin 1 for Passives!)
         if opts.inject_ammeters
@@ -410,14 +422,50 @@ pub fn build_spice_deck(
                     ComponentClass::Inductor => ratings.dcr_ohm.or(ratings.rser_ohm),
                     _ => None,
                 };
+                let ic_suffix = if class == ComponentClass::Inductor {
+                    opts.initial_inductor_currents
+                        .get(&comp.reference)
+                        .copied()
+                        .filter(|v| v.is_finite())
+                        .map_or_else(String::new, |ic| format!(" ic={ic:e}"))
+                } else if class == ComponentClass::Capacitor
+                    && !opts.initial_node_voltages.is_empty()
+                {
+                    let lookup_v = |sp_node: &str| -> Option<f64> {
+                        if sp_node == "0" {
+                            return Some(0.0);
+                        }
+                        opts.initial_node_voltages
+                            .iter()
+                            .find(|(k, _)| {
+                                let mapped = net_map
+                                    .get(*k)
+                                    .cloned()
+                                    .unwrap_or_else(|| sanitize_node_name(k));
+                                mapped.eq_ignore_ascii_case(sp_node)
+                            })
+                            .map(|(_, &v)| v)
+                            .filter(|v| v.is_finite())
+                    };
+                    match (lookup_v(&orig_nodes[0]), lookup_v(&orig_nodes[1])) {
+                        (Some(v0), Some(v1)) => format!(" ic={:e}", v0 - v1),
+                        _ => String::new(),
+                    }
+                } else {
+                    String::new()
+                };
                 if let Some(r_ser) = series_r.filter(|&r| r > 0.0) {
                     let mid = format!("int_{safe_ref}_ser");
-                    let _ = writeln!(body_lines, "{elem_name} {} {mid} {{{p_name}}}", nodes[0]);
+                    let _ = writeln!(
+                        body_lines,
+                        "{elem_name} {} {mid} {{{p_name}}}{ic_suffix}",
+                        nodes[0]
+                    );
                     let _ = writeln!(body_lines, "R_SER_{safe_ref} {mid} {} {r_ser:e}", nodes[1]);
                 } else {
                     let _ = writeln!(
                         body_lines,
-                        "{elem_name} {} {} {{{p_name}}}",
+                        "{elem_name} {} {} {{{p_name}}}{ic_suffix}",
                         nodes[0], nodes[1]
                     );
                 }
@@ -436,12 +484,21 @@ pub fn build_spice_deck(
                     );
                 }
                 let sim_params = comp.prop("Sim.Params").unwrap_or("");
-                let spec = build_source_spec(
+                let mut spec = build_source_spec(
                     &safe_val,
                     sim_params,
                     comp.prop("Sim.Type"),
                     chosen_ac_source == Some(comp.id),
                 );
+                if opts.sim_time_offset_s > 0.0 && opts.sim_time_offset_s.is_finite() {
+                    if let AnalysisConfig::Transient { stop_s, .. } = analysis {
+                        spec = shift_source_spec_for_time_offset(
+                            &spec,
+                            opts.sim_time_offset_s,
+                            *stop_s,
+                        );
+                    }
+                }
                 let _ = writeln!(body_lines, "{elem} {} {} {spec}", nodes[0], nodes[1]);
             }
             ComponentClass::Diode | ComponentClass::Zener | ComponentClass::Led => {
@@ -705,6 +762,32 @@ pub fn build_spice_deck(
     for extra in &opts.extra_models {
         deck.push_str(extra);
         deck.push('\n');
+    }
+
+    // Emit state-preserving initial node voltages (`.ic v(node)=val`) for Manual-Armed Live Bench (`FR-SIM-14`)
+    if !opts.initial_node_voltages.is_empty() {
+        let mut ic_entries: Vec<(String, f64)> = opts
+            .initial_node_voltages
+            .iter()
+            .filter_map(|(net, &v)| {
+                if !v.is_finite() {
+                    return None;
+                }
+                let sp = net_map
+                    .get(net)
+                    .cloned()
+                    .unwrap_or_else(|| sanitize_node_name(net));
+                if sp == "0" || sp.starts_with("am_") || sp.contains("#branch") {
+                    return None;
+                }
+                Some((sp, v))
+            })
+            .collect();
+        ic_entries.sort_by(|a, b| a.0.cmp(&b.0));
+        ic_entries.dedup_by(|a, b| a.0 == b.0);
+        for (sp, v) in ic_entries {
+            let _ = writeln!(deck, ".ic v({sp})={v:e}");
+        }
     }
 
     deck.push_str(&analysis.to_spice_card());
@@ -1149,6 +1232,159 @@ fn build_source_spec(
     }
 }
 
+/// Phase-shift `SIN`, `PULSE`, or `PWL` source specs by `t_off` seconds so consecutive rolling
+/// live `libngspice` chunks continue seamlessly forward in time without repeating `t = 0`.
+/// Handles transient functions embedded after `DC <v> AC <m>` prefixes (KiCad `VPULSE` values).
+fn shift_source_spec_for_time_offset(spec: &str, t_off: f64, chunk_stop_s: f64) -> String {
+    let up = spec.to_ascii_uppercase();
+    let Some(start) = ["PULSE(", "SIN(", "PWL("]
+        .iter()
+        .filter_map(|kw| up.find(kw))
+        .min()
+    else {
+        return spec.to_string();
+    };
+    let Some(close_rel) = spec[start..].find(')') else {
+        return spec.to_string();
+    };
+    let end = start + close_rel + 1;
+    let shifted = shift_transient_function(&spec[start..end], t_off, chunk_stop_s);
+    format!("{}{}{}", &spec[..start], shifted, &spec[end..])
+}
+
+fn shift_transient_function(spec: &str, t_off: f64, chunk_stop_s: f64) -> String {
+    let up = spec.trim().to_ascii_uppercase();
+    let Some(inner) = spec.split('(').nth(1).and_then(|s| s.split(')').next()) else {
+        return spec.to_string();
+    };
+    let nums: Vec<f64> = inner
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|s| !s.is_empty())
+        .filter_map(|t| parse_engineering_value(t).ok().map(|p| p.value))
+        .collect();
+
+    if up.starts_with("SIN") && nums.len() >= 3 {
+        let vo = nums[0];
+        let va = nums[1];
+        let freq = nums[2];
+        let td = nums.get(3).copied().unwrap_or(0.0);
+        let theta = nums.get(4).copied().unwrap_or(0.0);
+        let phase_deg = nums.get(5).copied().unwrap_or(0.0);
+        if t_off < td {
+            let td_rem = (td - t_off).max(0.0);
+            return format!("SIN({vo:e} {va:e} {freq:e} {td_rem:e} {theta:e} {phase_deg:.6})");
+        }
+        let dt = t_off - td;
+        let phase_new = (phase_deg + 360.0 * freq * dt).rem_euclid(360.0);
+        let va_new = if theta > 0.0 {
+            va * (-theta * dt).exp()
+        } else {
+            va
+        };
+        return format!("SIN({vo:e} {va_new:e} {freq:e} 0 {theta:e} {phase_new:.6})");
+    }
+
+    if up.starts_with("PULSE") && nums.len() >= 2 {
+        let v1 = nums[0];
+        let v2 = nums[1];
+        let td = nums.get(2).copied().unwrap_or(0.0);
+        let tr = nums.get(3).copied().unwrap_or(1e-9).max(1e-12);
+        let tf = nums.get(4).copied().unwrap_or(1e-9).max(1e-12);
+        let pw = nums.get(5).copied().unwrap_or(1e9).max(0.0);
+        let per = nums
+            .get(6)
+            .copied()
+            .unwrap_or(1e12)
+            .max(tr + pw + tf + 1e-12);
+
+        let eval_pulse = |t: f64| -> f64 {
+            if t < td {
+                return v1;
+            }
+            let u = (t - td).rem_euclid(per);
+            if u < tr {
+                v1 + (v2 - v1) * (u / tr)
+            } else if u < tr + pw {
+                v2
+            } else if u < tr + pw + tf {
+                v2 + (v1 - v2) * ((u - tr - pw) / tf)
+            } else {
+                v1
+            }
+        };
+
+        let span = chunk_stop_s.max(1e-9) * 1.05;
+        let t_end = t_off + span;
+        let mut pts: Vec<(f64, f64)> = vec![(0.0, eval_pulse(t_off))];
+        let k_start = if t_off > td {
+            ((t_off - td) / per).floor().max(0.0)
+        } else {
+            0.0
+        };
+        for step_k in 0..80_u32 {
+            let base = td + (k_start + f64::from(step_k)) * per;
+            if base > t_end {
+                break;
+            }
+            for c in [base, base + tr, base + tr + pw, base + tr + pw + tf] {
+                if c > t_off + 1e-15 && c < t_end - 1e-15 {
+                    let rel = c - t_off;
+                    if pts.last().map_or(true, |(lt, _)| rel > *lt + 1e-15) {
+                        pts.push((rel, eval_pulse(c)));
+                    }
+                }
+            }
+        }
+        pts.push((span, eval_pulse(t_end)));
+        let mut pwl = String::from("PWL(");
+        for (i, (t, v)) in pts.iter().enumerate() {
+            if i > 0 {
+                pwl.push(' ');
+            }
+            let _ = write!(pwl, "{t:e} {v:e}");
+        }
+        pwl.push(')');
+        return pwl;
+    }
+
+    if up.starts_with("PWL") && nums.len() >= 4 {
+        let pairs: Vec<(f64, f64)> = nums.chunks_exact(2).map(|c| (c[0], c[1])).collect();
+        let eval_pwl = |t: f64| -> f64 {
+            if t <= pairs[0].0 {
+                return pairs[0].1;
+            }
+            for w in pairs.windows(2) {
+                if t <= w[1].0 {
+                    let dt = (w[1].0 - w[0].0).max(1e-15);
+                    let f = ((t - w[0].0) / dt).clamp(0.0, 1.0);
+                    return w[0].1 + (w[1].1 - w[0].1) * f;
+                }
+            }
+            pairs.last().map_or(0.0, |p| p.1)
+        };
+        let mut pts = vec![(0.0, eval_pwl(t_off))];
+        for &(t, v) in &pairs {
+            if t > t_off + 1e-15 {
+                pts.push((t - t_off, v));
+            }
+        }
+        if pts.len() == 1 {
+            pts.push((chunk_stop_s.max(1e-9), pts[0].1));
+        }
+        let mut pwl = String::from("PWL(");
+        for (i, (t, v)) in pts.iter().enumerate() {
+            if i > 0 {
+                pwl.push(' ');
+            }
+            let _ = write!(pwl, "{t:e} {v:e}");
+        }
+        pwl.push(')');
+        return pwl;
+    }
+
+    spec.to_string()
+}
+
 fn parse_kicad_source_sim_params(sim_params: &str, needs_ac_stimulus: bool) -> Option<String> {
     let mut kv: HashMap<String, String> = HashMap::new();
     for tok in sim_params.split_whitespace() {
@@ -1296,5 +1532,66 @@ pub fn sanitize_node_name(raw: &str) -> String {
         "n_unnamed".to_string()
     } else {
         out
+    }
+}
+
+#[cfg(test)]
+mod rolling_offset_tests {
+    use super::shift_source_spec_for_time_offset;
+
+    fn pwl_value_at(spec: &str, t: f64) -> f64 {
+        let inner = spec
+            .split("PWL(")
+            .nth(1)
+            .and_then(|s| s.split(')').next())
+            .expect("PWL body");
+        let nums: Vec<f64> = inner
+            .split_whitespace()
+            .map(|s| s.parse::<f64>().expect("numeric"))
+            .collect();
+        let pts: Vec<(f64, f64)> = nums.chunks_exact(2).map(|c| (c[0], c[1])).collect();
+        for w in pts.windows(2) {
+            if t <= w[1].0 {
+                let f = (t - w[0].0) / (w[1].0 - w[0].0).max(1e-18);
+                return w[0].1 + (w[1].1 - w[0].1) * f.clamp(0.0, 1.0);
+            }
+        }
+        pts.last().map_or(0.0, |p| p.1)
+    }
+
+    #[test]
+    fn pulse_with_dc_ac_prefix_continues_forward_instead_of_restarting() {
+        let spec = "DC 2.5 AC 1 PULSE(0 5 100u 10u 10u 1.5m 3m)";
+        // At t_off = 1.0 ms the pulse is HIGH (100u + 10u rise .. 1.61 ms); chunk-local t=0 must be 5 V.
+        let shifted = shift_source_spec_for_time_offset(spec, 1.0e-3, 0.5e-3);
+        assert!(shifted.starts_with("DC 2.5 AC 1 PWL("), "got {shifted}");
+        assert!((pwl_value_at(&shifted, 0.0) - 5.0).abs() < 1e-9);
+        // Falling edge at absolute 1.61 ms .. 1.62 ms -> local 0.61 ms is beyond 0.5 ms chunk; still HIGH at end
+        assert!((pwl_value_at(&shifted, 0.5e-3) - 5.0).abs() < 1e-9);
+
+        // At t_off = 2.0 ms the pulse is LOW (after falling edge at 1.62 ms, next rise at 3.1 ms)
+        let low = shift_source_spec_for_time_offset(spec, 2.0e-3, 0.5e-3);
+        assert!(pwl_value_at(&low, 0.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn sine_phase_is_advanced_by_offset() {
+        let shifted = shift_source_spec_for_time_offset("SIN(0 1 1k)", 0.25e-3, 1e-3);
+        // 1 kHz * 0.25 ms = 90 degrees of phase
+        let phase: f64 = shifted
+            .trim_end_matches(')')
+            .split_whitespace()
+            .last()
+            .and_then(|s| s.parse().ok())
+            .expect("phase");
+        assert!((phase - 90.0).abs() < 1e-6, "got {shifted}");
+    }
+
+    #[test]
+    fn dc_only_source_is_untouched() {
+        assert_eq!(
+            shift_source_spec_for_time_offset("dc 5", 1e-3, 1e-3),
+            "dc 5"
+        );
     }
 }

@@ -266,3 +266,97 @@ fn pdn_impedance_bode_and_multi_device_curve_tracer_verified_in_live_libngspice(
     let led = run_multi_device_curve_tracer_spice(&mut worker, "LED_GREEN").expect("LED trace");
     assert!(led.curves[0].y_ma.iter().copied().fold(0.0_f64, f64::max) > 10.0);
 }
+
+#[test]
+fn live_bench_ic_state_preservation_and_non_destructive_bypass_verified_in_libngspice() {
+    use probio_sim::{FaultMode, VirtualBenchElement};
+    use std::collections::HashMap;
+
+    let Some(mut worker) = spawn_live_worker() else {
+        return;
+    };
+    let sch_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/rc-mosfet-test/rc-mosfet-test.kicad_sch");
+    let doc = load_hierarchical_schematic(&sch_path).expect("load KiCad 9 example");
+
+    // 1. State-preserving `.ic` test (`FR-SIM-14`):
+    //    Seed `vgate = 4.2 V` with `uic: true` -> `t=0` MUST begin at ~4.2 V (proving capacitor charge persists!)
+    let mut ic_map = HashMap::new();
+    ic_map.insert("vgate".to_string(), 4.2);
+    let ic_opts = DeckOptions {
+        inject_ammeters: true,
+        initial_node_voltages: ic_map,
+        ..DeckOptions::default()
+    };
+    let ic_gen = build_spice_deck(
+        &doc,
+        &AnalysisConfig::Transient {
+            step_s: 2e-6,
+            stop_s: 200e-6,
+            start_s: 0.0,
+            max_step_s: None,
+            uic: true,
+        },
+        &ic_opts,
+    )
+    .expect("build .ic deck");
+    assert!(
+        ic_gen.spice_deck.contains(".ic v(vgate)="),
+        "deck must emit real SPICE .ic directive"
+    );
+    let (ic_db, _, _) = worker
+        .run_deck(&ic_gen.spice_deck, "live_ic_test")
+        .expect("run .ic transient");
+    let vgate_ic = ic_db.plots[0]
+        .find_trace("vgate")
+        .expect("vgate trace")
+        .values
+        .magnitude();
+    assert!(
+        (vgate_ic[0] - 4.2).abs() < 0.25,
+        "expected .ic v(vgate)=4.2 V at t=0, got {:.3} V",
+        vgate_ic[0]
+    );
+
+    // 2. Non-destructive Component Bypass (`⌘⇧D`, `FR-SIM-15`):
+    //    Bypass R1 -> OPEN must collapse vgate well below normal drive!
+    let r1 = doc
+        .components
+        .iter()
+        .find(|c| c.reference == "R1")
+        .expect("R1 exists");
+    let byp_opts = DeckOptions {
+        inject_ammeters: true,
+        virtual_bench: vec![VirtualBenchElement::Fault {
+            component: r1.id,
+            mode: FaultMode::Open,
+        }],
+        ..DeckOptions::default()
+    };
+    let byp_gen = build_spice_deck(
+        &doc,
+        &AnalysisConfig::Transient {
+            step_s: 5e-6,
+            stop_s: 500e-6,
+            start_s: 0.0,
+            max_step_s: None,
+            uic: false,
+        },
+        &byp_opts,
+    )
+    .expect("build OPEN bypass deck");
+    let (byp_db, _, _) = worker
+        .run_deck(&byp_gen.spice_deck, "bypass_open_test")
+        .expect("run OPEN bypass transient");
+    let vgate_open_max = byp_db.plots[0]
+        .find_trace("vgate")
+        .expect("vgate trace")
+        .values
+        .magnitude()
+        .into_iter()
+        .fold(0.0_f64, f64::max);
+    assert!(
+        vgate_open_max < 0.1,
+        "OPEN bypass on R1 must keep vgate near 0 V, got {vgate_open_max:.3} V"
+    );
+}

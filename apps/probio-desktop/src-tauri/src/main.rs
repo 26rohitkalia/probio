@@ -19,6 +19,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use probio_app_core::select_decimated_vertices_f32;
+use probio_core::calculators::{
+    calc_buck_converter, calc_opamp_gain, calc_pcb_trace, calc_rc_filter, calc_voltage_divider,
+};
 use probio_core::dsp::{
     analyze_bode_stability, compute_fft, compute_yield_cpk, measure_waveform, BodeStability,
     FftResult, WaveformMeasurements, WindowKind,
@@ -91,12 +94,22 @@ struct SimProgressEvent {
 }
 
 #[derive(Debug, Clone, Serialize)]
+struct SimulationReadinessSummary {
+    total_sim_components: usize,
+    mapped_components: usize,
+    missing_required: usize,
+    missing_optional: usize,
+    headline: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
 struct LoadedProjectPayload {
     title: String,
     path: Option<String>,
     is_demo: bool,
     schematic: SchematicDocument,
     issues: Vec<ParameterIssue>,
+    readiness: SimulationReadinessSummary,
     default_analysis: String,
     default_stop_s: f64,
     default_probes: Vec<String>,
@@ -122,6 +135,14 @@ struct ComponentFrameState {
     i_amps: f64,
     power_w: f64,
     state_tag: String,
+    /// Primary current-entry pin world coordinates `(x, y)` (Drain/Collector/Anode/Pin 1)
+    pin_pos: Option<[f64; 2]>,
+    /// Return pin world coordinates `(x, y)` (Source/Emitter/Cathode/Pin 2)
+    pin_neg: Option<[f64; 2]>,
+    /// Connected net name at primary pin (for real Kirchhoff wire-direction chevrons)
+    net_pos: Option<String>,
+    /// Connected net name at return pin
+    net_neg: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -172,6 +193,10 @@ struct SimRunArgs {
     faults: HashMap<u32, String>,
     scope_probe_nets: Vec<String>,
     gshunt: Option<f64>,
+    #[serde(default)]
+    initial_node_voltages: HashMap<String, f64>,
+    #[serde(default)]
+    initial_inductor_currents: HashMap<String, f64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -631,6 +656,57 @@ fn list_demos() -> Vec<DemoMetadata> {
     DEMOS.to_vec()
 }
 
+fn compute_readiness_summary(
+    doc: &SchematicDocument,
+    issues: &[ParameterIssue],
+) -> SimulationReadinessSummary {
+    let mut total_sim_components = 0_usize;
+    let mut blocking_comp_ids = std::collections::BTreeSet::new();
+    let mut missing_required = 0_usize;
+    let mut missing_optional = 0_usize;
+
+    for iss in issues {
+        match iss.severity {
+            probio_kicad::ParameterSeverity::RequiredBeforeRun => {
+                missing_required += 1;
+                blocking_comp_ids.insert(iss.component);
+            }
+            probio_kicad::ParameterSeverity::RequiredForMcSoa
+            | probio_kicad::ParameterSeverity::OptionalParasitic => {
+                missing_optional += 1;
+            }
+        }
+    }
+
+    for comp in &doc.components {
+        if comp.is_power_symbol()
+            || comp.is_pwr_flag()
+            || ComponentClass::classify(comp) == ComponentClass::DnpMechanical
+        {
+            continue;
+        }
+        total_sim_components += 1;
+    }
+
+    let mapped_components = total_sim_components.saturating_sub(blocking_comp_ids.len());
+    let headline = if missing_required == 0 {
+        format!(
+            "{mapped_components}/{total_sim_components} parts ready · real SPICE models verified"
+        )
+    } else {
+        format!(
+            "{mapped_components}/{total_sim_components} mapped · {missing_required} blocking item(s)"
+        )
+    };
+    SimulationReadinessSummary {
+        total_sim_components,
+        mapped_components,
+        missing_required,
+        missing_optional,
+        headline,
+    }
+}
+
 /// Return the currently loaded project (without overwriting it) for `?popout=` child windows!
 #[tauri::command]
 fn get_current_project(
@@ -644,12 +720,14 @@ fn get_current_project(
         return Ok(None);
     };
     let issues = audit_component_parameters(&doc.components);
+    let readiness = compute_readiness_summary(&doc, &issues);
     Ok(Some(LoadedProjectPayload {
         title: rt.project_title.clone(),
         path: rt.current_path.as_ref().map(|p| p.display().to_string()),
         is_demo: rt.is_demo,
         schematic: doc,
         issues,
+        readiness,
         default_analysis: if rt.default_analysis.is_empty() {
             "tran".to_string()
         } else {
@@ -708,6 +786,7 @@ fn load_demo(
     let fake_path = PathBuf::from(format!("{demo_id}.kicad_sch"));
     let doc = parse_kicad_sch_str(src, &fake_path).map_err(|e| e.to_string())?;
     let issues = audit_component_parameters(&doc.components);
+    let readiness = compute_readiness_summary(&doc, &issues);
     let default_probes: Vec<String> = meta
         .default_probes
         .iter()
@@ -735,6 +814,7 @@ fn load_demo(
         is_demo: true,
         schematic: doc,
         issues,
+        readiness,
         default_analysis: meta.default_analysis.to_string(),
         default_stop_s: meta.default_stop_s,
         default_probes,
@@ -760,6 +840,7 @@ fn load_project(
         .map_err(|e| format!("failed to read `{}`: {e}", sch_path.display()))?;
     let doc = load_hierarchical_schematic(&sch_path).map_err(|e| e.to_string())?;
     let issues = audit_component_parameters(&doc.components);
+    let readiness = compute_readiness_summary(&doc, &issues);
     let title = sch_path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -804,6 +885,7 @@ fn load_project(
         is_demo: false,
         schematic: doc,
         issues,
+        readiness,
         default_analysis: "tran".to_string(),
         default_stop_s: inferred_stop,
         default_probes,
@@ -867,6 +949,8 @@ fn run_simulation(
         inject_ammeters: true,
         ac_source_ref: args.ac_source_ref,
         sanitize_policy: policy,
+        initial_node_voltages: args.initial_node_voltages,
+        initial_inductor_currents: args.initial_inductor_currents,
         ..DeckOptions::default()
     };
     for (id, val) in args.value_overrides {
@@ -981,22 +1065,45 @@ fn warm_tune_component(
     Ok(summary)
 }
 
+#[derive(Debug, Deserialize)]
+struct LiveChunkArgs {
+    dt_s: f64,
+    t_start_s: f64,
+    window_s: f64,
+    #[serde(default)]
+    value_overrides: HashMap<u32, String>,
+    #[serde(default)]
+    faults: HashMap<u32, String>,
+    #[serde(default)]
+    scope_probe_nets: Vec<String>,
+    gshunt: Option<f64>,
+    uic: Option<bool>,
+}
+
+#[derive(Debug, Serialize)]
+struct LiveChunkPayload {
+    summary: SimulationSummaryPayload,
+    latest_frame: TimeFramePayload,
+    t_end_s: f64,
+    chunk_x: Vec<f64>,
+    chunk_traces: HashMap<String, Vec<f64>>,
+}
+
+#[derive(Debug, Serialize)]
+struct RawPlotTracesPayload {
+    x: Vec<f64>,
+    is_complex: bool,
+    traces: HashMap<String, Vec<f64>>,
+}
+
 /// Sample 100% REAL `libngspice` net voltages AND exact Kirchhoff ammeter branch currents
 /// (`V_AM_<REF>#branch`) using KiCad `Sim.Pins`/pin-name pinouts + polarity-aware PMOS/NMOS state!
-#[tauri::command]
-fn sample_time_frame(
+fn build_time_frame(
+    doc: &SchematicDocument,
+    plot: &PlotData,
+    ammeter_branches: &HashMap<String, String>,
     frac: f64,
-    state: State<'_, AppRuntimeState>,
 ) -> Result<TimeFramePayload, String> {
-    let rt = state
-        .0
-        .lock()
-        .map_err(|_| "state lock poisoned".to_string())?;
-    let doc = rt.doc.as_ref().ok_or_else(|| "no schematic".to_string())?;
-    let plot = rt
-        .last_plot
-        .as_ref()
-        .ok_or_else(|| "no simulation data".to_string())?;
     let n = plot.x.len();
     if n == 0 {
         return Err("empty plot".to_string());
@@ -1048,8 +1155,7 @@ fn sample_time_frame(
                 "v_am_{}#branch",
                 sanitize_node_name(&comp.reference).to_ascii_lowercase()
             );
-            let b_key = rt
-                .ammeter_branches
+            let b_key = ammeter_branches
                 .get(&comp.reference)
                 .map_or(fallback_key.as_str(), String::as_str);
             let i = plot
@@ -1133,12 +1239,40 @@ fn sample_time_frame(
             }
             _ => "ACTIVE",
         };
+        let pin_pos = doc.pins.get(ordered[0].0 as usize).map(|p| [p.x, p.y]);
+        let neg_pin_id = if matches!(
+            class,
+            ComponentClass::Mosfet | ComponentClass::Bjt | ComponentClass::Jfet
+        ) && ordered.len() >= 3
+        {
+            ordered[2]
+        } else {
+            ordered[1]
+        };
+        let pin_neg = doc.pins.get(neg_pin_id.0 as usize).map(|p| [p.x, p.y]);
+        let net_pos = doc
+            .pins
+            .get(ordered[0].0 as usize)
+            .and_then(|p| p.net)
+            .and_then(|nid| doc.nets.get(nid.0 as usize))
+            .map(|n| n.name.clone());
+        let net_neg = doc
+            .pins
+            .get(neg_pin_id.0 as usize)
+            .and_then(|p| p.net)
+            .and_then(|nid| doc.nets.get(nid.0 as usize))
+            .map(|n| n.name.clone());
+
         components.push(ComponentFrameState {
             reference: comp.reference.clone(),
             v_across,
             i_amps,
             power_w,
             state_tag: state_tag.to_string(),
+            pin_pos,
+            pin_neg,
+            net_pos,
+            net_neg,
         });
     }
 
@@ -1150,6 +1284,419 @@ fn sample_time_frame(
         net_voltages,
         components,
     })
+}
+
+#[tauri::command]
+fn sample_time_frame(
+    frac: f64,
+    state: State<'_, AppRuntimeState>,
+) -> Result<TimeFramePayload, String> {
+    let rt = state
+        .0
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?;
+    let doc = rt.doc.as_ref().ok_or_else(|| "no schematic".to_string())?;
+    let plot = rt
+        .last_plot
+        .as_ref()
+        .ok_or_else(|| "no simulation data".to_string())?;
+    build_time_frame(doc, plot, &rt.ammeter_branches, frac)
+}
+
+/// True continuous rolling `libngspice` chunk advance (`FR-SIM-14`):
+/// seeds exact end-of-previous-chunk capacitor voltages & inductor currents + phase-shifts periodic
+/// sources (`SIN`/`PULSE`/`PWL`) by `t_start_s`, appends into a bounded rolling ring buffer so the
+/// live oscilloscope advances forward in time continuously instead of repeating `[0, T]`!
+#[tauri::command]
+fn step_live_chunk(
+    args: LiveChunkArgs,
+    state: State<'_, AppRuntimeState>,
+) -> Result<LiveChunkPayload, String> {
+    let mut rt = state
+        .0
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?;
+    let doc = rt
+        .doc
+        .clone()
+        .ok_or_else(|| "no schematic loaded".to_string())?;
+    let (_, _, policy) = project_policy_for_path(rt.current_path.as_deref());
+
+    let dt = args.dt_s.clamp(1e-8, 2.0);
+    let t_start = args.t_start_s.max(0.0);
+    let window = args.window_s.max(dt * 2.0);
+
+    let mut initial_node_voltages: HashMap<String, f64> = HashMap::new();
+    let mut initial_inductor_currents: HashMap<String, f64> = HashMap::new();
+    let is_continuation = t_start > 0.0 && rt.last_plot.as_ref().is_some_and(|p| !p.x.is_empty());
+
+    if is_continuation {
+        if let Some(prev) = rt.last_plot.as_ref() {
+            let last_idx = prev.x.len() - 1;
+            for tr in &prev.traces {
+                if tr.name.starts_with("am_")
+                    || tr.name.starts_with("int_")
+                    || tr.name.starts_with("pcb_")
+                    || tr.name.contains("#branch")
+                {
+                    continue;
+                }
+                if let TraceValues::Real(vec) = &tr.values {
+                    if let Some(&v) = vec.get(last_idx) {
+                        if v.is_finite() {
+                            initial_node_voltages.insert(tr.name.clone(), v);
+                        }
+                    }
+                }
+            }
+            for comp in &doc.components {
+                if ComponentClass::classify(comp) == ComponentClass::Inductor {
+                    let fallback = format!(
+                        "v_am_{}#branch",
+                        sanitize_node_name(&comp.reference).to_ascii_lowercase()
+                    );
+                    let b_key = rt
+                        .ammeter_branches
+                        .get(&comp.reference)
+                        .map_or(fallback.as_str(), String::as_str);
+                    if let Some(tr) = prev.find_trace(b_key) {
+                        if let TraceValues::Real(vec) = &tr.values {
+                            if let Some(&i) = vec.get(last_idx) {
+                                if i.is_finite() {
+                                    initial_inductor_currents.insert(comp.reference.clone(), i);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let step = (dt / 140.0).max(1e-12);
+    let analysis = AnalysisConfig::Transient {
+        step_s: step,
+        stop_s: dt,
+        start_s: 0.0,
+        max_step_s: Some((dt / 80.0).max(1e-12)),
+        uic: is_continuation || args.uic.unwrap_or(false),
+    };
+
+    let mut opts = DeckOptions {
+        gshunt: args.gshunt,
+        inject_ammeters: true,
+        sanitize_policy: policy,
+        initial_node_voltages,
+        initial_inductor_currents,
+        sim_time_offset_s: if is_continuation { t_start } else { 0.0 },
+        ..DeckOptions::default()
+    };
+    for (id, val) in args.value_overrides {
+        opts.value_overrides.insert(ComponentId(id), val);
+    }
+    for (id, mode_s) in args.faults {
+        let mode = match mode_s.as_str() {
+            "OPEN" => FaultMode::Open,
+            "SHORT" => FaultMode::Short,
+            _ => FaultMode::Normal,
+        };
+        if mode != FaultMode::Normal {
+            opts.virtual_bench.push(VirtualBenchElement::Fault {
+                component: ComponentId(id),
+                mode,
+            });
+        }
+    }
+    for net in args.scope_probe_nets {
+        opts.virtual_bench
+            .push(VirtualBenchElement::ScopeProbeLoad { net_name: net });
+    }
+
+    let gen = build_spice_deck(&doc, &analysis, &opts).map_err(|e| e.to_string())?;
+    rt.param_bindings = gen.param_bindings;
+    rt.ammeter_branches.clone_from(&gen.ammeter_branches);
+    rt.last_deck.clone_from(&gen.spice_deck);
+
+    let worker = ensure_worker(&mut rt)?;
+    let (db, log, elapsed_ms) = worker
+        .run_deck(&gen.spice_deck, "live_chunk")
+        .map_err(|e| {
+            let diag: ConvergenceDiagnosis = pinpoint_convergence_root_cause(&doc, &e.to_string());
+            format!("{e} | Rescue: {}", diag.rescue_hint)
+        })?;
+
+    let mut chunk_plot = db
+        .plots
+        .into_iter()
+        .next()
+        .ok_or_else(|| "worker returned empty live chunk".to_string())?;
+
+    // Offset chunk timestamps by `+t_start` so time advances monotonically forever!
+    for x in &mut chunk_plot.x {
+        *x += t_start;
+    }
+
+    // Extract newly solved chunk arrays BEFORE merging so frontend appends smoothly in ONE IPC call!
+    let mut chunk_traces: HashMap<String, Vec<f64>> = HashMap::new();
+    let chunk_x_out = chunk_plot.x.clone();
+    for tr in &chunk_plot.traces {
+        if tr.name.starts_with("am_") || tr.name.starts_with("int_") || tr.name.starts_with("pcb_")
+        {
+            continue;
+        }
+        if let TraceValues::Real(vec) = &tr.values {
+            chunk_traces.insert(tr.name.clone(), vec.clone());
+        }
+    }
+
+    let retain_window = (window * 3.0).max(dt * 4.0);
+    let merged_plot = if is_continuation {
+        if let Some(mut prev) = rt.last_plot.take() {
+            let last_t = prev.x.last().copied().unwrap_or(t_start);
+            let skip = chunk_plot
+                .x
+                .iter()
+                .position(|&x| x > last_t + 1e-15)
+                .unwrap_or(chunk_plot.x.len());
+            if skip < chunk_plot.x.len() {
+                prev.x.extend_from_slice(&chunk_plot.x[skip..]);
+                let new_len = prev.x.len();
+                for tr in &mut prev.traces {
+                    if let Some(ctr) = chunk_plot.find_trace(&tr.name) {
+                        if let (TraceValues::Real(dst), TraceValues::Real(src)) =
+                            (&mut tr.values, &ctr.values)
+                        {
+                            if src.len() >= chunk_plot.x.len() {
+                                dst.extend_from_slice(&src[skip..]);
+                            }
+                        }
+                    }
+                    if let TraceValues::Real(dst) = &mut tr.values {
+                        let fill = dst.last().copied().unwrap_or(0.0);
+                        dst.resize(new_len, fill);
+                    }
+                }
+            }
+            // Keep a deep 3× rolling ring buffer so frontend glides smoothly & trigger-locks cleanly
+            let t_end = prev.x.last().copied().unwrap_or(t_start + dt);
+            let cutoff = t_end - retain_window;
+            if let Some(first_keep) = prev.x.iter().position(|&x| x >= cutoff) {
+                if first_keep > 0 {
+                    prev.x.drain(0..first_keep);
+                    for tr in &mut prev.traces {
+                        if let TraceValues::Real(vec) = &mut tr.values {
+                            let drop_n = first_keep.min(vec.len());
+                            vec.drain(0..drop_n);
+                        }
+                    }
+                }
+            }
+            prev
+        } else {
+            chunk_plot
+        }
+    } else {
+        chunk_plot
+    };
+
+    let t_end_s = merged_plot.x.last().copied().unwrap_or(t_start + dt);
+    let latest_frame = build_time_frame(&doc, &merged_plot, &gen.ammeter_branches, 1.0)?;
+    let summary = summarize_plot(
+        &doc,
+        &merged_plot,
+        &gen.ammeter_branches,
+        elapsed_ms,
+        gen.spice_deck,
+        log.clone(),
+    );
+    rt.last_plot = Some(merged_plot);
+    rt.last_log = log;
+
+    Ok(LiveChunkPayload {
+        summary,
+        latest_frame,
+        t_end_s,
+        chunk_x: chunk_x_out,
+        chunk_traces,
+    })
+}
+
+/// Return real `libngspice` numeric arrays for the Oscilloscope (supports `[x_min, x_max]` window
+/// slicing at full native solver resolution when deeply zoomed!), Live Waveform Math, & CSV export.
+#[tauri::command]
+fn get_plot_raw_traces(
+    max_points: Option<usize>,
+    x_min: Option<f64>,
+    x_max: Option<f64>,
+    state: State<'_, AppRuntimeState>,
+) -> Result<RawPlotTracesPayload, String> {
+    let rt = state
+        .0
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?;
+    let plot = rt
+        .last_plot
+        .as_ref()
+        .ok_or_else(|| "no simulation data".to_string())?;
+    let n = plot.x.len();
+    if n == 0 {
+        return Ok(RawPlotTracesPayload {
+            x: Vec::new(),
+            is_complex: false,
+            traces: HashMap::new(),
+        });
+    }
+
+    let (start_i, end_i) = match (x_min, x_max) {
+        (Some(lo), Some(hi)) if lo.is_finite() && hi.is_finite() && hi > lo => {
+            let s = plot.x.partition_point(|&v| v < lo).saturating_sub(1);
+            let e = (plot.x.partition_point(|&v| v <= hi) + 1).min(n);
+            if e > s {
+                (s, e)
+            } else {
+                (0, n)
+            }
+        }
+        _ => (0, n),
+    };
+    let slice_len = end_i - start_i;
+    let cap = max_points.unwrap_or(1800).clamp(64, 6000);
+    let stride = if slice_len > cap {
+        slice_len.div_ceil(cap)
+    } else {
+        1
+    };
+    let mut indices: Vec<usize> = (start_i..end_i).step_by(stride).collect();
+    if indices.last().copied() != Some(end_i - 1) {
+        indices.push(end_i - 1);
+    }
+    let x: Vec<f64> = indices.iter().map(|&i| plot.x[i]).collect();
+    let is_complex = plot
+        .traces
+        .first()
+        .is_some_and(|t| matches!(t.values, TraceValues::Complex(_)));
+    let mut traces = HashMap::new();
+    for tr in &plot.traces {
+        if tr.name.starts_with("am_") || tr.name.starts_with("int_") || tr.name.starts_with("pcb_")
+        {
+            continue;
+        }
+        let vals: Vec<f64> = match &tr.values {
+            TraceValues::Real(v) => indices
+                .iter()
+                .map(|&i| v.get(i).copied().unwrap_or(0.0))
+                .collect(),
+            TraceValues::Complex(_) => {
+                let mag = tr.values.magnitude();
+                indices
+                    .iter()
+                    .map(|&i| {
+                        let m = mag.get(i).copied().unwrap_or(0.0);
+                        if m > 1e-15 {
+                            20.0 * m.log10()
+                        } else {
+                            -140.0
+                        }
+                    })
+                    .collect()
+            }
+        };
+        traces.insert(tr.name.clone(), vals);
+    }
+    Ok(RawPlotTracesPayload {
+        x,
+        is_complex,
+        traces,
+    })
+}
+
+/// Native save dialog export for Schematic SVG / Scope CSV / PNG (`File > Export`).
+#[tauri::command]
+async fn save_export_file(
+    default_name: String,
+    content: String,
+    is_base64: Option<bool>,
+) -> Result<Option<String>, String> {
+    let safe_name = default_name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        .collect::<String>();
+    let target_name = if safe_name.is_empty() {
+        "probio_export.txt".to_string()
+    } else {
+        safe_name
+    };
+    let chosen: Option<PathBuf> = tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "macos")]
+        {
+            let script = format!(
+                "POSIX path of (choose file name with prompt \"Export from Probio\" default name \"{target_name}\")"
+            );
+            let out = std::process::Command::new("osascript")
+                .args(["-e", &script])
+                .output()
+                .map_err(|e| e.to_string())?;
+            if !out.status.success() {
+                return Ok::<Option<PathBuf>, String>(None);
+            }
+            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if p.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(PathBuf::from(p)))
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Ok::<Option<PathBuf>, String>(Some(std::env::temp_dir().join(target_name)))
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    let Some(path) = chosen else {
+        return Ok(None);
+    };
+    if is_base64.unwrap_or(false) {
+        let bytes = decode_base64_str(&content)?;
+        fs::write(&path, bytes).map_err(|e| format!("failed to write {}: {e}", path.display()))?;
+    } else {
+        fs::write(&path, content.as_bytes())
+            .map_err(|e| format!("failed to write {}: {e}", path.display()))?;
+    }
+    Ok(Some(path.display().to_string()))
+}
+
+fn decode_base64_str(input: &str) -> Result<Vec<u8>, String> {
+    let clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    let val = |b: u8| -> Result<u8, String> {
+        match b {
+            b'A'..=b'Z' => Ok(b - b'A'),
+            b'a'..=b'z' => Ok(b - b'a' + 26),
+            b'0'..=b'9' => Ok(b - b'0' + 52),
+            b'+' => Ok(62),
+            b'/' => Ok(63),
+            _ => Err(format!("invalid base64 byte {b}")),
+        }
+    };
+    let mut out = Vec::with_capacity(clean.len() * 3 / 4);
+    for chunk in clean.chunks(4) {
+        if chunk.len() < 2 {
+            break;
+        }
+        let a = val(chunk[0])?;
+        let b = val(chunk[1])?;
+        out.push((a << 2) | (b >> 4));
+        if chunk.len() > 2 && chunk[2] != b'=' {
+            let c = val(chunk[2])?;
+            out.push((b << 4) | (c >> 2));
+            if chunk.len() > 3 && chunk[3] != b'=' {
+                let d = val(chunk[3])?;
+                out.push((c << 6) | d);
+            }
+        }
+    }
+    Ok(out)
 }
 
 #[tauri::command]
@@ -2819,6 +3366,101 @@ fn downsample_uniform(x: &[f64], y: &[f64], max_pts: usize) -> (Vec<f64>, Vec<f6
     (ox, oy)
 }
 
+/// Immediately halt an active simulation or Live Bench worker (`⌘.` / `■ Stop`)
+/// and cleanly reset the warm worker slot (`SRS §3.5`, `FR-SIM-14`).
+#[tauri::command]
+fn stop_simulation(app: AppHandle, state: State<'_, AppRuntimeState>) -> Result<String, String> {
+    let mut rt = state
+        .0
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?;
+    if let Some(ref mut w) = rt.worker {
+        w.kill_and_reset();
+    }
+    emit_progress(&app, "Stopped", 1, 1, "Halted by user (0% CPU)", true);
+    Ok("Simulation halted cleanly (0% CPU)".to_string())
+}
+
+/// Offline pure-Rust engineering design calculators (`FR-SIM-16`, zero duplicated JS math).
+#[tauri::command]
+fn run_design_calculator(
+    kind: String,
+    params: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let num = |k: &str, default: f64| -> f64 {
+        params
+            .get(k)
+            .and_then(|v| {
+                v.as_f64().or_else(|| {
+                    v.as_str()
+                        .and_then(|s| parse_engineering_value(s).ok().map(|p| p.value))
+                })
+            })
+            .unwrap_or(default)
+    };
+    let series = match params.get("series").and_then(|v| v.as_str()) {
+        Some("E96" | "e96") => ESeries::E96,
+        Some("E12" | "e12") => ESeries::E12,
+        _ => ESeries::E24,
+    };
+
+    let out = match kind.as_str() {
+        "rc_filter" => {
+            let r = num("r_ohm", 0.0);
+            let c = num("c_farad", 0.0);
+            let fc = params
+                .get("target_fc_hz")
+                .and_then(|v| {
+                    v.as_f64().or_else(|| {
+                        v.as_str()
+                            .and_then(|s| parse_engineering_value(s).ok().map(|p| p.value))
+                    })
+                })
+                .filter(|&v| v > 0.0);
+            serde_json::to_value(calc_rc_filter(r, c, fc)?).map_err(|e| e.to_string())?
+        }
+        "voltage_divider" => {
+            let vin = num("v_in", 12.0);
+            let vout = num("v_out", 3.3);
+            let rtot = num("r_total", 20_000.0);
+            serde_json::to_value(calc_voltage_divider(vin, vout, rtot, series)?)
+                .map_err(|e| e.to_string())?
+        }
+        "buck_converter" => {
+            let vin = num("v_in", 12.0);
+            let vout = num("v_out", 3.3);
+            let iout = num("i_out", 2.0);
+            let fsw = num("f_sw_hz", 500_000.0);
+            let rr = num("ripple_ratio", 0.30);
+            let dv = num("v_ripple", 0.02);
+            serde_json::to_value(calc_buck_converter(vin, vout, iout, fsw, rr, dv)?)
+                .map_err(|e| e.to_string())?
+        }
+        "opamp_gain" => {
+            let gain = num("target_gain", 10.0);
+            let inv = params
+                .get("inverting")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            let rin = num("r_in", 10_000.0);
+            serde_json::to_value(calc_opamp_gain(gain, inv, rin, series)?)
+                .map_err(|e| e.to_string())?
+        }
+        "pcb_trace" => {
+            let i = num("current_a", 2.0);
+            let dt = num("temp_rise_c", 10.0);
+            let oz = num("copper_oz", 1.0);
+            let ext = params
+                .get("external")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(true);
+            serde_json::to_value(calc_pcb_trace(i, dt, oz, ext)?).map_err(|e| e.to_string())?
+        }
+        other => return Err(format!("unknown calculator kind `{other}`")),
+    };
+    Ok(out)
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(AppRuntimeState(Arc::new(Mutex::new(
@@ -2832,12 +3474,17 @@ fn main() {
             load_demo,
             load_project,
             run_simulation,
+            stop_simulation,
             warm_tune_component,
             sample_time_frame,
+            step_live_chunk,
+            get_plot_raw_traces,
+            save_export_file,
             get_trace_vertices_bin,
             sample_cursor_readout,
             step_e24_value,
             search_models,
+            run_design_calculator,
             list_curve_tracer_devices,
             run_bode_spice,
             run_fft_spice,

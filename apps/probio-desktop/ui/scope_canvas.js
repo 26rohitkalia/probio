@@ -1,14 +1,31 @@
 /**
- * Two-Layer Viewport-Sized GPU Canvas2D Multi-Pane Oscilloscope (`ADR-0002`, `SRS §3.4`).
- * - Preserves `probedSet` across resize, box-zoom, and pop-zoom!
- * - True `1-2-5` crisp DPR-snapped gridlines, auto-scaled AC magnitude (never clipped at [-60,10]),
- *   unit-aware Y-axis labels, A/B cursor ΔX + ΔY readouts, and REAL Baseline Wipe Curtain (`W`)!
+ * Real Bench Oscilloscope Engine — Two-Layer GPU Canvas2D (`ADR-0002`, `SRS §3.4`).
+ * - True Hardware Acquisition Modes:
+ *     • `trig`: Edge-Triggered (Rising/Falling + draggable Level + Auto fallback) — locks periodic signals rock-solid!
+ *     • `roll`: Phase-locked 60/120fps Strip-Chart Glide over deep ring buffer — silky smooth, ZERO 25% snapping!
+ * - True World-Space `1-2-5` Gridlines on BOTH X and Y (no flickering fractional axis labels!)
+ * - Proper Oscilloscope Interactions:
+ *     • Left-Drag = Smooth Pan X & Y | Shift+Drag = Box-Zoom X & Y
+ *     • Wheel = Zoom X (Time/div) around cursor | Shift+Wheel or Y-Gutter Wheel = Zoom Y (V/div)
+ *     • Cmd/Ctrl+Wheel (pinch) = Zoom Both X & Y | Double-Click = Clean Auto-Fit
+ *     • Deep Zoom automatically re-queries full-resolution libngspice points in `[xMin, xMax]`
+ * - Zero Clutter Over Waveforms: Cursors OFF by default, zero floating pills covering traces,
+ *   100% local in-memory 120fps hover interpolation (ZERO IPC spam & ZERO schematic redraws on hover!)
  */
 
 export const JEWEL_PALETTE = [
-  '#38BDF8', '#A78BFA', '#F472B6', '#FACC15',
+  '#38BDF8', '#FFE14D', '#F472B6', '#A78BFA',
   '#2DD4BF', '#FB923C', '#60A5FA', '#C084FC',
 ];
+
+export const JEWEL_PALETTE_LIGHT = [
+  '#0284C7', '#B45309', '#BE185D', '#6D28D9',
+  '#0F766E', '#C2410C', '#1D4ED8', '#7E22CE',
+];
+
+export function activeTracePalette() {
+  return document.documentElement.dataset.theme === 'light' ? JEWEL_PALETTE_LIGHT : JEWEL_PALETTE;
+}
 
 export class ScopeCanvas {
   constructor(wrapEl, staticCanvas, overlayCanvas, callbacks) {
@@ -20,34 +37,75 @@ export class ScopeCanvas {
     this.cb = callbacks;
 
     this.width = 640;
-    this.height = 420;
+    this.height = 300;
     this.dpr = window.devicePixelRatio || 1;
-    this.pad = { left: 62, right: 16, top: 18, bottom: 30 };
+    this.pad = { left: 64, right: 20, top: 12, bottom: 26 };
 
     this.summary = null;
+    this.rawPlot = null; // { x: Float64Array, is_complex: bool, traces: Map<string, Float64Array> }
     this.probedSet = new Set();
+
+    // Viewport state (world units)
     this.xMin = 0;
-    this.xMax = 1e-3;
+    this.xMax = 2e-3;
     this.yMin = -1;
     this.yMax = 6;
+    this.xOriginOffset = 0; // Subtracted from X tick labels in Triggered mode (0 s at trigger!)
+    this.userZoomedX = false;
     this.zoomStack = [];
 
-    this.visibleTraces = []; // [{ name, color, verts: Float32Array, summary }]
-    this.baselineTraces = null; // Pinned snapshot for REAL Baseline Wipe Curtain (`W`)!
+    // Live Acquisition State (`trig` = rock-solid edge lock, `roll` = smooth 60/120fps strip-chart)
+    this.liveActive = false;
+    this.liveModeKind = 'trig'; // 'trig' | 'roll'
+    this.liveWindowSpan = 2e-3;
+    this.ring = { x: [], traces: new Map() };
+    this.rollCursorT = 0;
+    this.rollBaseRate = 1e-3; // sim seconds per real second (~1 window every 2.0 real seconds)
+    this._rollRaf = null;
+    this._rollLastTs = 0;
+
+    // Hardware Edge Trigger state
+    this.triggerSource = null; // null = auto first visible trace
+    this.triggerSlope = 'rising'; // 'rising' | 'falling'
+    this.triggerLevel = null; // null = auto midpoint
+    this.triggerPosFrac = 0.20;
+    this.triggerLocked = false;
+    this._showTriggerLineUntil = 0;
+
+    // Multi-pane & per-trace customization
+    this.tracePanes = new Map();
+    this.traceCustomColors = new Map();
+    this.paneYRanges = new Map(); // paneIdx -> { yMin, yMax, locked }
+    this.mathDefs = [];
+    this.mathTraces = [];
+
+    this.sigDigits = 4;
+    this.showStatsStrip = false;
+    this.visibleTraces = [];
+    this.baselineTraces = null;
+    this.ghostTrailTraces = null;
+    this.ghostAlpha = 0.45;
+    this._ghostFadeTimer = null;
+    this._ghostRaf = null;
     this.muted = new Set();
     this.solo = null;
     this.preSoloMask = null;
 
+    // Overlay interaction state (A/B cursors OFF by default for zero clutter!)
     this.hoverX = null;
+    this.hoverY = null;
     this.playheadFrac = null;
-    this.cursorsEnabled = true;
+    this.cursorsEnabled = false;
     this.cursorAFrac = 0.25;
     this.cursorBFrac = 0.72;
     this._dragTarget = null;
+    this._dragPaneIdx = 0;
+    this._panStart = null;
     this._boxStart = null;
     this._boxCur = null;
     this.wipeEnabled = false;
     this.wipeFrac = 0.5;
+    this._deepZoomTimer = null;
 
     this._bindEvents();
     this.resize();
@@ -56,14 +114,16 @@ export class ScopeCanvas {
   _tokens() {
     const cs = getComputedStyle(document.documentElement);
     return {
-      bg: cs.getPropertyValue('--p0-canvas').trim() || '#070908',
-      well: cs.getPropertyValue('--p1-surface').trim() || '#0A0E0C',
-      grid: cs.getPropertyValue('--seam').trim() || '#18211C',
-      border: cs.getPropertyValue('--seam-strong').trim() || '#24322B',
-      ink1: cs.getPropertyValue('--ink-1').trim() || '#F7F4EC',
-      ink3: cs.getPropertyValue('--ink-3').trim() || '#7A8B82',
-      emerald: cs.getPropertyValue('--emerald').trim() || '#00E676',
-      emeraldBright: cs.getPropertyValue('--emerald-bright').trim() || '#2CF296',
+      bg: cs.getPropertyValue('--scope-bg').trim() || '#0D0D0D',
+      well: cs.getPropertyValue('--scope-bg').trim() || '#0D0D0D',
+      surface: cs.getPropertyValue('--surface').trim() || '#161616',
+      grid: cs.getPropertyValue('--scope-grid').trim() || '#1F1F1F',
+      border: cs.getPropertyValue('--rule').trim() || '#2A2A2A',
+      ink1: cs.getPropertyValue('--ink-1').trim() || '#F5F5F5',
+      ink2: cs.getPropertyValue('--ink-2').trim() || '#B3B3B3',
+      ink3: cs.getPropertyValue('--ink-3').trim() || '#808080',
+      emerald: cs.getPropertyValue('--accent').trim() || '#00E676',
+      emeraldBright: cs.getPropertyValue('--accent-text').trim() || '#00E676',
       amber: cs.getPropertyValue('--amber').trim() || '#F59E0B',
     };
   }
@@ -77,16 +137,528 @@ export class ScopeCanvas {
     };
   }
 
+  paneLayout() {
+    const pr = this.plotRect();
+    const used = new Set();
+    for (const tr of this.visibleTraces) {
+      if (this.isTraceVisible(tr.name)) used.add(this.getTracePane(tr.name));
+    }
+    for (const mt of this.mathTraces) {
+      if (this.isTraceVisible(mt.name)) used.add(mt.pane ?? 0);
+    }
+    const ids = used.size ? Array.from(used).sort((a, b) => a - b) : [0];
+    const gap = ids.length > 1 ? 8 : 0;
+    const totalGap = gap * (ids.length - 1);
+    const eachH = Math.max(36, Math.floor((pr.h - totalGap) / ids.length));
+    return ids.map((paneId, i) => {
+      const y = pr.y + i * (eachH + gap);
+      const h = i === ids.length - 1 ? Math.max(36, pr.y + pr.h - y) : eachH;
+      return { paneId, x: pr.x, y, w: pr.w, h };
+    });
+  }
+
+  _paneAtY(sy) {
+    const panes = this.paneLayout();
+    for (const p of panes) {
+      if (sy >= p.y - 4 && sy <= p.y + p.h + 4) return p;
+    }
+    return panes[0];
+  }
+
+  // ==========================================================================
+  // Live Acquisition: Deep Ring Buffer + Edge Trigger + Smooth 120fps Roll
+  // ==========================================================================
+  beginLiveSession(windowSpanS) {
+    this.stopRollClock();
+    this.liveActive = true;
+    this.liveWindowSpan = Math.max(1e-7, windowSpanS || 2e-3);
+    this.rollBaseRate = this.liveWindowSpan / 2.2; // 1 full screen every ~2.2 real seconds (readable!)
+    this.ring = { x: [], traces: new Map() };
+    this.rollCursorT = 0;
+    this.userZoomedX = false;
+    this.xOriginOffset = 0;
+    this.playheadFrac = null;
+    this.triggerLocked = false;
+  }
+
+  pauseLiveClock() {
+    this.stopRollClock();
+  }
+
+  resumeLiveClock() {
+    if (this.liveActive && this.liveModeKind === 'roll') {
+      this._startRollClock();
+    }
+  }
+
+  endLiveSession() {
+    this.stopRollClock();
+    this.liveActive = false;
+    this.xOriginOffset = 0;
+    this.triggerLocked = false;
+    this.emitReadout();
+  }
+
+  setLiveModeKind(kind) {
+    this.liveModeKind = kind === 'roll' ? 'roll' : 'trig';
+    this.stopRollClock();
+    if (this.liveActive && this.ring.x.length >= 2) {
+      if (this.liveModeKind === 'roll') {
+        this.xOriginOffset = 0;
+        const tEnd = this.ring.x[this.ring.x.length - 1];
+        this.rollCursorT = Math.max(this.ring.x[0] + this.liveWindowSpan, tEnd - this.liveWindowSpan * 0.35);
+        this._startRollClock();
+      } else {
+        this._applyTriggeredView();
+        this._projectFromActiveData();
+        this.renderStatic();
+        this.renderOverlay();
+      }
+    }
+    this.emitReadout();
+  }
+
+  setTriggerConfig({ source, slope, level } = {}) {
+    if (source !== undefined) this.triggerSource = source || null;
+    if (slope !== undefined) this.triggerSlope = slope === 'falling' ? 'falling' : 'rising';
+    if (level !== undefined) this.triggerLevel = level;
+    this._showTriggerLineUntil = performance.now() + 1800;
+    if (this.liveActive && this.liveModeKind === 'trig') {
+      this._applyTriggeredView();
+      this._projectFromActiveData();
+      this.renderStatic();
+      this.renderOverlay();
+    }
+    this.emitReadout();
+  }
+
+  /** Append newly solved `libngspice` chunk into the client ring buffer (ZERO double-IPC flash!). */
+  appendLiveChunk(chunkX, chunkTracesObj, summary, probedSet) {
+    if (probedSet) this.probedSet = new Set(probedSet);
+    this.summary = summary;
+    const isFirstChunk = this.ring.x.length === 0;
+
+    if (chunkX && chunkX.length) {
+      const lastT = this.ring.x.length ? this.ring.x[this.ring.x.length - 1] : -Infinity;
+      let startIdx = 0;
+      while (startIdx < chunkX.length && chunkX[startIdx] <= lastT + 1e-15) startIdx++;
+
+      if (startIdx < chunkX.length) {
+        const added = chunkX.length - startIdx;
+        for (let i = startIdx; i < chunkX.length; i++) this.ring.x.push(chunkX[i]);
+        const totalLen = this.ring.x.length;
+        for (const [name, vals] of Object.entries(chunkTracesObj || {})) {
+          let dst = this.ring.traces.get(name);
+          if (!dst) {
+            dst = new Array(totalLen - added).fill(vals[startIdx] ?? 0);
+            this.ring.traces.set(name, dst);
+          }
+          for (let i = startIdx; i < chunkX.length; i++) dst.push(vals[i] ?? 0);
+        }
+        // Keep all existing traces aligned in length
+        for (const dst of this.ring.traces.values()) {
+          while (dst.length < totalLen) dst.push(dst.length ? dst[dst.length - 1] : 0);
+        }
+
+        // Trim older than 4× windowSpan to keep memory flat
+        const tEnd = this.ring.x[this.ring.x.length - 1];
+        const retainCutoff = tEnd - this.liveWindowSpan * 4.2;
+        let drop = 0;
+        while (drop < this.ring.x.length - 4 && this.ring.x[drop] < retainCutoff) drop++;
+        if (drop > 64) {
+          this.ring.x.splice(0, drop);
+          for (const dst of this.ring.traces.values()) dst.splice(0, drop);
+        }
+      }
+    }
+
+    // Sync rawPlot view to the ring buffer (zero-copy wrapper for math & hover!)
+    const mapView = new Map();
+    for (const [k, arr] of this.ring.traces.entries()) mapView.set(k, arr);
+    this.rawPlot = { x: this.ring.x, is_complex: false, traces: mapView };
+    this._recomputeMathTraces();
+
+    if (isFirstChunk) {
+      // Lock clean initial 1-2-5 Y bounds ONCE; expand-only during live run so Y NEVER bounces!
+      this.paneYRanges.clear();
+      this._autoScaleUnlockedPanes({ expandOnly: false });
+      const tEnd = this.ring.x.length ? this.ring.x[this.ring.x.length - 1] : this.liveWindowSpan;
+      this.rollCursorT = tEnd;
+    } else {
+      this._autoScaleUnlockedPanes({ expandOnly: true });
+    }
+
+    if (this.liveModeKind === 'trig') {
+      this._applyTriggeredView();
+      this._projectFromActiveData();
+      this.renderStatic();
+      this.renderOverlay();
+    } else {
+      // Roll mode: smoothly glide rollCursorT via vsync clock!
+      if (isFirstChunk) {
+        const tEnd = this.ring.x.length ? this.ring.x[this.ring.x.length - 1] : this.liveWindowSpan;
+        this.rollCursorT = tEnd;
+        this.xMax = this.rollCursorT;
+        this.xMin = this.xMax - this.liveWindowSpan;
+        this._projectFromActiveData();
+        this.renderStatic();
+        this.renderOverlay();
+      }
+      this._startRollClock();
+    }
+    this.emitReadout();
+  }
+
+  _startRollClock() {
+    if (this._rollRaf != null || !this.liveActive || this.liveModeKind !== 'roll') return;
+    this._rollLastTs = performance.now();
+    const tick = (now) => {
+      this._rollRaf = null;
+      if (!this.liveActive || this.liveModeKind !== 'roll') return;
+      const dtReal = Math.min(0.05, Math.max(0.001, (now - this._rollLastTs) / 1000));
+      this._rollLastTs = now;
+
+      const xArr = this.ring.x;
+      if (xArr.length >= 2) {
+        const tBufEnd = xArr[xArr.length - 1];
+        const span = Math.max(1e-7, this.liveWindowSpan);
+        const lead = tBufEnd - this.rollCursorT;
+        const targetLead = span * 0.45;
+        // Phase-locked velocity controller: silky smooth constant scroll, gently adapts to buffer depth
+        const baseSpeed = span / 2.2;
+        const speed = Math.max(baseSpeed * 0.25, Math.min(baseSpeed * 2.2, baseSpeed + (lead - targetLead) * 1.4));
+        const nextT = Math.min(tBufEnd, this.rollCursorT + speed * dtReal);
+        if (nextT > this.rollCursorT) {
+          this.rollCursorT = nextT;
+          if (!this.userZoomedX) {
+            this.xMax = this.rollCursorT;
+            this.xMin = this.xMax - span;
+            this.xOriginOffset = 0;
+            this._projectFromActiveData();
+            this.renderStatic();
+            this.renderOverlay();
+          }
+        }
+        // Ask backend asynchronously for next chunk BEFORE our runway drops below 0.85× window!
+        if (tBufEnd - this.rollCursorT < span * 0.85) {
+          this.cb.onNeedMoreLiveData?.();
+        }
+      }
+      this._rollRaf = requestAnimationFrame(tick);
+    };
+    this._rollRaf = requestAnimationFrame(tick);
+  }
+
+  stopRollClock() {
+    if (this._rollRaf != null) {
+      cancelAnimationFrame(this._rollRaf);
+      this._rollRaf = null;
+    }
+  }
+
+  _activeTriggerTraceName() {
+    if (this.triggerSource && this.ring.traces.has(this.triggerSource)) return this.triggerSource;
+    const vis = this._activeTraceList();
+    if (vis.length) return vis[0].name;
+    const first = this.ring.traces.keys().next();
+    return first.done ? null : first.value;
+  }
+
+  _applyTriggeredView() {
+    const xArr = this.ring.x;
+    if (xArr.length < 4) return;
+    const span = Math.max(1e-7, this.userZoomedX ? (this.xMax - this.xMin) : this.liveWindowSpan);
+    const tFirst = xArr[0];
+    const tLast = xArr[xArr.length - 1];
+    const trigName = this._activeTriggerTraceName();
+    const yArr = trigName ? this.ring.traces.get(trigName) : null;
+
+    if (yArr && yArr.length === xArr.length) {
+      // Auto-compute midpoint trigger level if not manually set
+      let lo = Infinity, hi = -Infinity;
+      const scanStart = Math.max(0, yArr.length - 600);
+      for (let i = scanStart; i < yArr.length; i++) {
+        const v = yArr[i];
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
+      }
+      const amp = hi - lo;
+      const level = this.triggerLevel != null ? this.triggerLevel : (lo + hi) * 0.5;
+      const hyst = Math.max(1e-6, amp * 0.03);
+      const preSpan = span * this.triggerPosFrac;
+      const postSpan = span * (1 - this.triggerPosFrac);
+
+      if (amp > 1e-4) {
+        // Scan backwards for the most recent crossing that gives a full screen `[t_trig - pre, t_trig + post]`
+        let foundT = null;
+        for (let i = xArr.length - 2; i >= 1; i--) {
+          const t0 = xArr[i];
+          const t1 = xArr[i + 1];
+          if (t1 > tLast - postSpan) continue;
+          if (t0 < tFirst + preSpan) break;
+          const y0 = yArr[i];
+          const y1 = yArr[i + 1];
+          const risingHit = this.triggerSlope === 'rising' && y0 < level - hyst * 0.25 && y1 >= level;
+          const fallingHit = this.triggerSlope === 'falling' && y0 > level + hyst * 0.25 && y1 <= level;
+          if (risingHit || fallingHit) {
+            const dy = y1 - y0;
+            const frac = Math.abs(dy) > 1e-15 ? Math.max(0, Math.min(1, (level - y0) / dy)) : 0.5;
+            foundT = t0 + frac * (t1 - t0);
+            break;
+          }
+        }
+        if (foundT != null) {
+          this.triggerLocked = true;
+          this.xOriginOffset = foundT;
+          this.xMin = foundT - preSpan;
+          this.xMax = foundT + postSpan;
+          return;
+        }
+      }
+    }
+
+    // AUTO fallback (no edge found — e.g. DC signal): show latest clean window without jumping
+    this.triggerLocked = false;
+    this.xOriginOffset = tLast - span;
+    this.xMax = tLast;
+    this.xMin = tLast - span;
+  }
+
+  // ==========================================================================
+  // Multi-Pane, Trace Customization & Math
+  // ==========================================================================
+  getTracePane(name) {
+    return this.tracePanes.get(name) ?? 0;
+  }
+
+  setTracePane(name, paneIdx) {
+    const clamped = Math.max(0, Math.min(2, Number(paneIdx) || 0));
+    this.tracePanes.set(name, clamped);
+    for (const m of this.mathDefs) {
+      if (m.label === name) m.pane = clamped;
+    }
+    this._autoScaleUnlockedPanes({ expandOnly: false });
+    this.refreshVertices();
+  }
+
+  setTraceColor(name, hex) {
+    if (hex) this.traceCustomColors.set(name, hex);
+    else this.traceCustomColors.delete(name);
+    for (const m of this.mathDefs) {
+      if (m.label === name && hex) m.color = hex;
+    }
+    this.refreshVertices();
+  }
+
+  setPaneYRange(paneId, yMin, yMax) {
+    if (!Number.isFinite(yMin) || !Number.isFinite(yMax) || yMax <= yMin) return;
+    this.paneYRanges.set(paneId, { yMin, yMax, locked: true });
+    if (paneId === 0) { this.yMin = yMin; this.yMax = yMax; }
+    this.refreshVertices();
+  }
+
+  resetPaneYRange(paneId) {
+    if (paneId == null) this.paneYRanges.clear();
+    else this.paneYRanges.delete(paneId);
+    this._autoScaleUnlockedPanes({ expandOnly: false });
+    this.refreshVertices();
+  }
+
+  setSigDigits(d) {
+    this.sigDigits = Math.max(3, Math.min(9, Number(d) || 4));
+    this.renderStatic();
+    this.renderOverlay();
+  }
+
+  setStatsStripVisible(v) {
+    this.showStatsStrip = !!v;
+    this.renderOverlay();
+  }
+
+  /** Zoom X (`Time/div`) around viewport center (for hardware scope −/+ buttons!). */
+  zoomX(factor) {
+    if (!this.summary) return;
+    this._pushZoomSnapshot();
+    if (this.liveActive) {
+      this.liveWindowSpan = Math.max(1e-7, Math.min(2.0, this.liveWindowSpan * factor));
+      if (this.liveModeKind === 'trig') {
+        this.userZoomedX = false;
+        this._applyTriggeredView();
+      } else {
+        this.xMax = this.rollCursorT || this.xMax;
+        this.xMin = this.xMax - this.liveWindowSpan;
+      }
+      this._projectFromActiveData();
+      this.renderStatic();
+      this.renderOverlay();
+      this.emitReadout();
+      return;
+    }
+    if (this.summary.is_complex) {
+      const l0 = Math.log10(Math.max(1e-12, this.xMin));
+      const l1 = Math.log10(Math.max(1e-12, this.xMax));
+      const mid = (l0 + l1) * 0.5;
+      const half = Math.max(0.05, Math.min(8, (l1 - l0) * factor * 0.5));
+      this.xMin = Math.pow(10, mid - half);
+      this.xMax = Math.pow(10, mid + half);
+    } else {
+      const mid = (this.xMin + this.xMax) * 0.5;
+      const half = Math.max(1e-11, (this.xMax - this.xMin) * factor * 0.5);
+      this.xMin = mid - half;
+      this.xMax = mid + half;
+    }
+    this.userZoomedX = true;
+    this._refreshAfterZoomOrPan();
+  }
+
+  /** Zoom Y (`V/div`) on a pane around its vertical midpoint (for hardware scope −/+ buttons!). */
+  zoomY(factor, paneId = 0) {
+    if (!this.summary) return;
+    this._pushZoomSnapshot();
+    const yr = this._paneYRange(paneId);
+    const mid = (yr.yMin + yr.yMax) * 0.5;
+    const half = Math.max(1e-9, (yr.yMax - yr.yMin) * factor * 0.5);
+    this.paneYRanges.set(paneId, { yMin: mid - half, yMax: mid + half, locked: true });
+    if (paneId === 0) { this.yMin = mid - half; this.yMax = mid + half; }
+    this._projectFromActiveData();
+    this.renderStatic();
+    this.renderOverlay();
+    this.emitReadout();
+  }
+
+  setRawPlot(raw) {
+    if (!raw || !raw.x || !raw.x.length) {
+      this.rawPlot = null;
+      return;
+    }
+    const tracesMap = new Map();
+    for (const [k, arr] of Object.entries(raw.traces || {})) {
+      tracesMap.set(k, Float64Array.from(arr));
+    }
+    this.rawPlot = {
+      x: Float64Array.from(raw.x),
+      is_complex: !!raw.is_complex,
+      traces: tracesMap,
+    };
+    this._recomputeMathTraces();
+    this._projectFromActiveData();
+    this.renderStatic();
+    this.renderOverlay();
+    this.emitReadout();
+  }
+
+  addMathExpression(expr, pane = 0) {
+    const clean = String(expr || '').trim();
+    if (!clean) return { ok: false, error: 'Enter an expression like V(vout)-V(vin)' };
+    const id = `math_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const pal = activeTracePalette();
+    const color = pal[(this.visibleTraces.length + this.mathDefs.length) % pal.length];
+    const def = { id, expr: clean, label: `ƒ: ${clean}`, color, pane };
+    if (this.rawPlot) {
+      const test = evalWaveformExpr(clean, this.rawPlot);
+      if (!test.ok) return test;
+    }
+    this.mathDefs.push(def);
+    this._recomputeMathTraces();
+    this._autoScaleUnlockedPanes({ expandOnly: false });
+    this._projectFromActiveData();
+    this.renderStatic();
+    this.renderOverlay();
+    return { ok: true, def };
+  }
+
+  removeMathExpression(idOrLabel) {
+    this.mathDefs = this.mathDefs.filter((m) => m.id !== idOrLabel && m.label !== idOrLabel);
+    this._recomputeMathTraces();
+    this._autoScaleUnlockedPanes({ expandOnly: false });
+    this.renderStatic();
+    this.renderOverlay();
+  }
+
+  _recomputeMathTraces() {
+    this.mathTraces = [];
+    if (!this.rawPlot || !this.mathDefs.length) return;
+    for (const m of this.mathDefs) {
+      const res = evalWaveformExpr(m.expr, this.rawPlot);
+      if (!res.ok) continue;
+      this.mathTraces.push({
+        id: m.id,
+        name: m.label,
+        expr: m.expr,
+        color: this.traceCustomColors.get(m.label) || m.color,
+        pane: this.tracePanes.get(m.label) ?? m.pane ?? 0,
+        x: this.rawPlot.x,
+        y: res.values,
+        verts: new Float32Array(0),
+      });
+    }
+  }
+
   pinBaseline() {
-    if (!this.visibleTraces.length) return false;
-    this.baselineTraces = this.visibleTraces.map((t) => ({
+    const all = [...this.visibleTraces, ...this.mathTraces];
+    if (!all.length) return false;
+    this.baselineTraces = all.map((t) => ({
       name: t.name,
       color: t.color,
+      pane: t.pane ?? 0,
       verts: new Float32Array(t.verts),
     }));
     this.renderStatic();
     this.renderOverlay();
     return true;
+  }
+
+  captureGhostTrail(holdMs = 1100) {
+    if (!this.visibleTraces.length) return;
+    if (this._ghostRaf != null) { cancelAnimationFrame(this._ghostRaf); this._ghostRaf = null; }
+    clearTimeout(this._ghostFadeTimer);
+    this.ghostTrailTraces = this.visibleTraces.map((t) => ({
+      name: t.name,
+      color: t.color,
+      pane: t.pane ?? 0,
+      verts: new Float32Array(t.verts),
+    }));
+    this.ghostAlpha = 0.45;
+    if (holdMs > 0) {
+      this._ghostFadeTimer = setTimeout(() => {
+        if (document.body.classList.contains('reduced-motion')) {
+          this.ghostTrailTraces = null;
+          this.renderStatic();
+          return;
+        }
+        const t0 = performance.now();
+        const fade = (now) => {
+          const p = Math.min(1, (now - t0) / 380);
+          this.ghostAlpha = 0.45 * (1 - p);
+          this.renderStatic();
+          if (p < 1 && this.ghostTrailTraces) {
+            this._ghostRaf = requestAnimationFrame(fade);
+          } else {
+            this._ghostRaf = null;
+            this.ghostTrailTraces = null;
+            this.renderStatic();
+          }
+        };
+        this._ghostRaf = requestAnimationFrame(fade);
+      }, holdMs);
+    }
+  }
+
+  setPreviewGhost(snapshot) {
+    if (this._ghostRaf != null) { cancelAnimationFrame(this._ghostRaf); this._ghostRaf = null; }
+    clearTimeout(this._ghostFadeTimer);
+    this.ghostAlpha = 0.45;
+    this.ghostTrailTraces = snapshot && snapshot.length ? snapshot : null;
+    this.renderStatic();
+  }
+
+  clearPreviewGhost() {
+    if (this._ghostRaf != null) { cancelAnimationFrame(this._ghostRaf); this._ghostRaf = null; }
+    clearTimeout(this._ghostFadeTimer);
+    if (this.ghostTrailTraces) {
+      this.ghostTrailTraces = null;
+      this.renderStatic();
+    }
   }
 
   resize() {
@@ -102,56 +674,205 @@ export class ScopeCanvas {
     this.refreshVertices();
   }
 
-  async setSummary(summary, probedSet) {
-    // Auto-capture previous traces as baseline before replacing if user hasn't pinned one yet
+  async setSummary(summary, probedSet, { rawPlot = null } = {}) {
     if (this.visibleTraces.length && !this.baselineTraces) {
       this.baselineTraces = this.visibleTraces.map((t) => ({
         name: t.name,
         color: t.color,
+        pane: t.pane ?? 0,
         verts: new Float32Array(t.verts),
       }));
     }
     this.summary = summary;
     if (probedSet) this.probedSet = new Set(probedSet);
+    if (rawPlot && rawPlot.x && rawPlot.x.length) {
+      const tracesMap = new Map();
+      for (const [k, arr] of Object.entries(rawPlot.traces || {})) {
+        tracesMap.set(k, Float64Array.from(arr));
+      }
+      this.rawPlot = { x: Float64Array.from(rawPlot.x), is_complex: !!rawPlot.is_complex, traces: tracesMap };
+      this._recomputeMathTraces();
+    }
     this.zoomStack = [];
+    this.userZoomedX = false;
+    this.xOriginOffset = 0;
     this.xMin = summary.x_min;
     this.xMax = summary.x_max > summary.x_min ? summary.x_max : summary.x_min + 1e-3;
+    for (const [k, v] of this.paneYRanges.entries()) {
+      if (!v.locked) this.paneYRanges.delete(k);
+    }
+    this._autoScaleUnlockedPanes({ expandOnly: false });
+    await this.refreshVertices();
+    this.emitReadout();
+  }
 
-    const active = summary.traces.filter((t) => this.probedSet.size === 0 || this.probedSet.has(t.name));
-    const list = active.length ? active : summary.traces.slice(0, 4);
+  _activeTraceList() {
+    if (!this.summary) return [];
+    const candidates = this.probedSet && this.probedSet.size > 0
+      ? this.summary.traces.filter((t) => this.probedSet.has(t.name))
+      : this.summary.traces.slice(0, 4);
+    return candidates.length ? candidates : this.summary.traces.slice(0, 4);
+  }
 
-    let lo = Infinity;
-    let hi = -Infinity;
-    for (const tr of list) {
-      if (summary.is_complex) {
-        // Compute genuine dB bounds from real linear magnitude measurements (never clip at [-60, 10]!)
-        if (tr.measurements) {
-          const minDb = tr.measurements.min > 1e-12 ? 20 * Math.log10(tr.measurements.min) : -120;
-          const maxDb = tr.measurements.max > 1e-12 ? 20 * Math.log10(tr.measurements.max) : 0;
-          lo = Math.min(lo, Math.max(-140, minDb));
-          hi = Math.max(hi, maxDb);
-        }
+  _autoScaleUnlockedPanes({ expandOnly = false } = {}) {
+    if (!this.summary) return;
+    const active = this._activeTraceList();
+    const byPane = new Map();
+    const pushBounds = (paneId, lo, hi) => {
+      if (!Number.isFinite(lo) || !Number.isFinite(hi)) return;
+      const cur = byPane.get(paneId) || { lo: Infinity, hi: -Infinity };
+      cur.lo = Math.min(cur.lo, lo);
+      cur.hi = Math.max(cur.hi, hi);
+      byPane.set(paneId, cur);
+    };
+
+    for (const tr of active) {
+      if (!this.isTraceVisible(tr.name)) continue;
+      const paneId = this.getTracePane(tr.name);
+      if (this.summary.is_complex && tr.measurements) {
+        const minDb = tr.measurements.min > 1e-12 ? 20 * Math.log10(tr.measurements.min) : -120;
+        const maxDb = tr.measurements.max > 1e-12 ? 20 * Math.log10(tr.measurements.max) : 0;
+        pushBounds(paneId, Math.max(-140, minDb), maxDb);
       } else if (tr.measurements) {
-        lo = Math.min(lo, tr.measurements.min);
-        hi = Math.max(hi, tr.measurements.max);
+        pushBounds(paneId, tr.measurements.min, tr.measurements.max);
       }
     }
-    if (!Number.isFinite(lo) || !Number.isFinite(hi)) {
-      lo = summary.is_complex ? -80 : -1;
-      hi = summary.is_complex ? 20 : 5;
+
+    for (const mt of this.mathTraces) {
+      if (!this.isTraceVisible(mt.name)) continue;
+      let lo = Infinity, hi = -Infinity;
+      for (let i = 0; i < mt.y.length; i++) {
+        const v = mt.y[i];
+        if (Number.isFinite(v)) { if (v < lo) lo = v; if (v > hi) hi = v; }
+      }
+      pushBounds(mt.pane ?? 0, lo, hi);
     }
-    if (Math.abs(hi - lo) < 1e-9) {
-      const margin = Math.max(Math.abs(hi) * 0.1, summary.is_complex ? 10 : 0.25);
-      lo -= margin;
-      hi += margin;
-    } else {
-      const pad = (hi - lo) * 0.1;
-      lo -= pad;
-      hi += pad;
+
+    if (!byPane.size) byPane.set(0, { lo: -1, hi: 5 });
+
+    for (const [paneId, b] of byPane.entries()) {
+      const existing = this.paneYRanges.get(paneId);
+      if (existing && existing.locked) continue;
+      let lo = Number.isFinite(b.lo) ? b.lo : (this.summary.is_complex ? -80 : -1);
+      let hi = Number.isFinite(b.hi) ? b.hi : (this.summary.is_complex ? 20 : 5);
+      if (Math.abs(hi - lo) < 1e-9) {
+        const margin = Math.max(Math.abs(hi) * 0.1, this.summary.is_complex ? 10 : 0.5);
+        lo -= margin;
+        hi += margin;
+      } else {
+        const pad = (hi - lo) * 0.12;
+        lo -= pad;
+        hi += pad;
+      }
+      if (expandOnly && existing) {
+        // Never shrink/bounce during continuous Live mode; only expand cleanly if signal clips!
+        const nextLo = Math.min(existing.yMin, lo);
+        const nextHi = Math.max(existing.yMax, hi);
+        if (nextLo !== existing.yMin || nextHi !== existing.yMax) {
+          this.paneYRanges.set(paneId, { yMin: nextLo, yMax: nextHi, locked: false });
+          if (paneId === 0) { this.yMin = nextLo; this.yMax = nextHi; }
+        }
+        continue;
+      }
+      // Snap initial bounds cleanly around 1-2-5 nice divisions
+      this.paneYRanges.set(paneId, { yMin: lo, yMax: hi, locked: false });
+      if (paneId === 0) { this.yMin = lo; this.yMax = hi; }
     }
-    this.yMin = lo;
-    this.yMax = hi;
-    return this.refreshVertices();
+  }
+
+  _paneYRange(paneId) {
+    const r = this.paneYRanges.get(paneId);
+    if (r) return r;
+    return { yMin: this.yMin, yMax: this.yMax, locked: false };
+  }
+
+  _projectRawToVerts(xArr, yArr, paneRect, yRange) {
+    const n = Math.min(xArr.length, yArr.length);
+    if (n < 2) return new Float32Array(0);
+    const isLogX = !!(this.summary && this.summary.is_complex);
+    const l0 = isLogX ? Math.log10(Math.max(1e-12, this.xMin)) : this.xMin;
+    const l1 = isLogX ? Math.log10(Math.max(1e-12, this.xMax)) : this.xMax;
+    const dx = Math.max(1e-15, l1 - l0);
+    const dy = Math.max(1e-15, yRange.yMax - yRange.yMin);
+
+    // Binary search window `[iStart, iEnd]` in O(log N) for instant 120fps panning & rolling!
+    let iStart = lowerBound(xArr, this.xMin);
+    if (iStart > 0) iStart--;
+    let iEnd = lowerBound(xArr, this.xMax);
+    if (iEnd < n - 1) iEnd++;
+    if (iEnd <= iStart) return new Float32Array(0);
+
+    const visibleCount = iEnd - iStart + 1;
+    const maxCols = Math.max(240, Math.floor(paneRect.w * 1.5));
+
+    if (visibleCount <= maxCols * 2) {
+      const out = new Float32Array(visibleCount * 2);
+      let k = 0;
+      for (let i = iStart; i <= iEnd; i++) {
+        const xv = xArr[i];
+        const yv = yArr[i];
+        if (!Number.isFinite(xv) || !Number.isFinite(yv)) continue;
+        out[k++] = (((isLogX ? Math.log10(Math.max(1e-12, xv)) : xv) - l0) / dx) * paneRect.w;
+        out[k++] = ((yRange.yMax - yv) / dy) * paneRect.h;
+      }
+      return k === out.length ? out : out.subarray(0, k);
+    }
+
+    // Min/max envelope decimation per pixel column so sharp spikes NEVER alias away!
+    const out = [];
+    const buckets = maxCols;
+    const step = visibleCount / buckets;
+    for (let b = 0; b < buckets; b++) {
+      const b0 = iStart + Math.floor(b * step);
+      const b1 = Math.min(iEnd, iStart + Math.floor((b + 1) * step));
+      let minV = Infinity, maxV = -Infinity, minIdx = b0, maxIdx = b0;
+      for (let i = b0; i <= b1; i++) {
+        const yv = yArr[i];
+        if (yv < minV) { minV = yv; minIdx = i; }
+        if (yv > maxV) { maxV = yv; maxIdx = i; }
+      }
+      const firstIdx = Math.min(minIdx, maxIdx);
+      const secondIdx = Math.max(minIdx, maxIdx);
+      for (const idx of firstIdx === secondIdx ? [firstIdx] : [firstIdx, secondIdx]) {
+        const xv = xArr[idx];
+        const yv = yArr[idx];
+        out.push(
+          (((isLogX ? Math.log10(Math.max(1e-12, xv)) : xv) - l0) / dx) * paneRect.w,
+          ((yRange.yMax - yv) / dy) * paneRect.h
+        );
+      }
+    }
+    return Float32Array.from(out);
+  }
+
+  _projectFromActiveData() {
+    if (!this.rawPlot || !this.summary) return false;
+    const panes = this.paneLayout();
+    const paneMap = new Map(panes.map((p) => [p.paneId, p]));
+    const pal = activeTracePalette();
+    const active = this._activeTraceList();
+
+    let allMatched = true;
+    const nextTraces = [];
+    for (let i = 0; i < active.length; i++) {
+      const tr = active[i];
+      const rawY = this.rawPlot.traces.get(tr.name);
+      if (!rawY) { allMatched = false; break; }
+      const paneId = this.getTracePane(tr.name);
+      const pr = paneMap.get(paneId) || panes[0];
+      const yr = this._paneYRange(paneId);
+      const color = this.traceCustomColors.get(tr.name) || pal[i % pal.length];
+      const verts = this._projectRawToVerts(this.rawPlot.x, rawY, pr, yr);
+      nextTraces.push({ name: tr.name, color, pane: paneId, verts, summary: tr, rawY });
+    }
+    if (allMatched) this.visibleTraces = nextTraces;
+    for (const mt of this.mathTraces) {
+      const paneId = this.getTracePane(mt.name);
+      mt.pane = paneId;
+      const pr = paneMap.get(paneId) || panes[0];
+      mt.verts = this._projectRawToVerts(mt.x, mt.y, pr, this._paneYRange(paneId));
+    }
+    return allMatched;
   }
 
   async refreshVertices(overrideProbed) {
@@ -161,34 +882,31 @@ export class ScopeCanvas {
       this.renderOverlay();
       return;
     }
-    const pr = this.plotRect();
-    const candidates = this.probedSet && this.probedSet.size > 0
-      ? this.summary.traces.filter((t) => this.probedSet.has(t.name))
-      : this.summary.traces.slice(0, 5);
-    const active = candidates.length ? candidates : this.summary.traces.slice(0, 4);
-
+    if (this.rawPlot && this._projectFromActiveData()) {
+      this.renderStatic();
+      this.renderOverlay();
+      return;
+    }
+    const panes = this.paneLayout();
+    const paneMap = new Map(panes.map((p) => [p.paneId, p]));
+    const active = this._activeTraceList();
     const mode = this.summary.is_complex ? 'db' : 'real';
+    const pal = activeTracePalette();
     const nextTraces = [];
     for (let i = 0; i < active.length; i++) {
       const tr = active[i];
-      const color = JEWEL_PALETTE[i % JEWEL_PALETTE.length];
+      const paneId = this.getTracePane(tr.name);
+      const pr = paneMap.get(paneId) || panes[0];
+      const yr = this._paneYRange(paneId);
+      const color = this.traceCustomColors.get(tr.name) || pal[i % pal.length];
       let verts = new Float32Array(0);
       try {
         verts = await this.cb.fetchVerticesBin(
-          tr.name,
-          mode,
-          this.xMin,
-          this.xMax,
-          this.yMin,
-          this.yMax,
-          pr.w,
-          pr.h,
-          Math.min(1200, Math.max(240, Math.floor(pr.w * 1.5)))
+          tr.name, mode, this.xMin, this.xMax, yr.yMin, yr.yMax,
+          pr.w, pr.h, Math.min(1200, Math.max(240, Math.floor(pr.w * 1.5)))
         );
-      } catch (_err) {
-        verts = new Float32Array(0);
-      }
-      nextTraces.push({ name: tr.name, color, verts, summary: tr });
+      } catch (_) {}
+      nextTraces.push({ name: tr.name, color, pane: paneId, verts, summary: tr });
     }
     this.visibleTraces = nextTraces;
     this.renderStatic();
@@ -203,262 +921,474 @@ export class ScopeCanvas {
   toggleMute(name) {
     if (this.muted.has(name)) this.muted.delete(name);
     else this.muted.add(name);
-    this.renderStatic();
+    this._autoScaleUnlockedPanes({ expandOnly: false });
+    this.refreshVertices();
   }
 
   toggleSolo(name) {
     if (this.solo === name) {
       this.solo = null;
-      if (this.preSoloMask) {
-        this.muted = new Set(this.preSoloMask);
-        this.preSoloMask = null;
-      }
+      if (this.preSoloMask) { this.muted = new Set(this.preSoloMask); this.preSoloMask = null; }
     } else {
       if (!this.solo) this.preSoloMask = new Set(this.muted);
       this.solo = name;
     }
-    this.renderStatic();
+    this._autoScaleUnlockedPanes({ expandOnly: false });
+    this.refreshVertices();
+  }
+
+  _pushZoomSnapshot() {
+    const paneCopy = new Map();
+    for (const [k, v] of this.paneYRanges.entries()) paneCopy.set(k, { ...v });
+    this.zoomStack.push({
+      xMin: this.xMin, xMax: this.xMax, yMin: this.yMin, yMax: this.yMax,
+      userZoomedX: this.userZoomedX, liveWindowSpan: this.liveWindowSpan, paneYRanges: paneCopy,
+    });
+    if (this.zoomStack.length > 32) this.zoomStack.shift();
   }
 
   popZoom() {
     const prev = this.zoomStack.pop();
     if (!prev) return;
-    this.xMin = prev.xMin;
-    this.xMax = prev.xMax;
-    this.yMin = prev.yMin;
-    this.yMax = prev.yMax;
-    this.refreshVertices();
+    this.xMin = prev.xMin; this.xMax = prev.xMax;
+    this.yMin = prev.yMin; this.yMax = prev.yMax;
+    this.userZoomedX = prev.userZoomedX;
+    this.liveWindowSpan = prev.liveWindowSpan || this.liveWindowSpan;
+    this.paneYRanges = prev.paneYRanges;
+    this._refreshAfterZoomOrPan();
   }
 
-  _yAxisUnit() {
-    if (this.summary && this.summary.is_complex) return 'dB';
-    const vis = this.visibleTraces.find((t) => this.isTraceVisible(t.name));
-    return (vis && vis.summary && vis.summary.unit_symbol) || 'V';
-  }
-
-  _samplePrimaryYAtFrac(frac) {
-    const tr = this.visibleTraces.find((t) => this.isTraceVisible(t.name) && t.verts && t.verts.length >= 4);
-    if (!tr) return null;
-    const pr = this.plotRect();
-    const targetSx = frac * pr.w;
-    let bestSy = null;
-    let bestDx = Infinity;
-    for (let i = 0; i < tr.verts.length; i += 2) {
-      const sx = tr.verts[i];
-      const sy = tr.verts[i + 1];
-      if (!Number.isFinite(sx) || !Number.isFinite(sy)) continue;
-      const d = Math.abs(sx - targetSx);
-      if (d < bestDx) {
-        bestDx = d;
-        bestSy = sy;
+  resetZoomAll() {
+    if (!this.summary) return;
+    this.zoomStack = [];
+    this.userZoomedX = false;
+    this.paneYRanges.clear();
+    if (this.liveActive) {
+      this._autoScaleUnlockedPanes({ expandOnly: false });
+      if (this.liveModeKind === 'trig') this._applyTriggeredView();
+      else {
+        this.xMax = this.rollCursorT || (this.ring.x[this.ring.x.length - 1] ?? this.liveWindowSpan);
+        this.xMin = this.xMax - this.liveWindowSpan;
       }
+      this._projectFromActiveData();
+      this.renderStatic();
+      this.renderOverlay();
+      this.emitReadout();
+      return;
     }
-    if (bestSy == null) return null;
-    return this.yMax - (bestSy / pr.h) * (this.yMax - this.yMin);
+    this.xOriginOffset = 0;
+    this.xMin = this.summary.x_min;
+    this.xMax = this.summary.x_max > this.summary.x_min ? this.summary.x_max : this.summary.x_min + 1e-3;
+    this._autoScaleUnlockedPanes({ expandOnly: false });
+    this._refreshAfterZoomOrPan(true);
   }
 
+  exportPngDataUrl() {
+    const out = document.createElement('canvas');
+    out.width = this.staticCanvas.width;
+    out.height = this.staticCanvas.height;
+    const ctx = out.getContext('2d');
+    ctx.drawImage(this.staticCanvas, 0, 0);
+    ctx.drawImage(this.overlayCanvas, 0, 0);
+    return out.toDataURL('image/png');
+  }
+
+  _paneUnit(paneId) {
+    if (this.summary && this.summary.is_complex) return 'dB';
+    const tr = this.visibleTraces.find((t) => this.isTraceVisible(t.name) && (t.pane ?? 0) === paneId);
+    return (tr && tr.summary && tr.summary.unit_symbol) || 'V';
+  }
+
+  /** Fast local linear interpolation of any trace at world X (ZERO IPC!). */
+  _interpAtX(xArr, yArr, xVal) {
+    const n = Math.min(xArr.length, yArr.length);
+    if (n === 0) return null;
+    if (xVal <= xArr[0]) return yArr[0];
+    if (xVal >= xArr[n - 1]) return yArr[n - 1];
+    const hi = lowerBound(xArr, xVal);
+    if (hi <= 0) return yArr[0];
+    const lo = hi - 1;
+    const dt = xArr[hi] - xArr[lo];
+    const f = dt > 1e-18 ? (xVal - xArr[lo]) / dt : 0;
+    return yArr[lo] + (yArr[hi] - yArr[lo]) * f;
+  }
+
+  /** Emit clean instrument readouts (`T/div`, `V/div`, `Trig`, `Δt/ΔY`, hover values) to the Scope bar — NEVER cluttering the plot! */
+  emitReadout() {
+    if (!this.cb.onScopeReadout || !this.summary) return;
+    const pr = this.plotRect();
+    const xUnit = this.summary.x_unit || 's';
+    const xTicks = this.summary.is_complex
+      ? []
+      : compute125Ticks(this.xMin - this.xOriginOffset, this.xMax - this.xOriginOffset, Math.max(4, Math.floor(pr.w / 92)));
+    const xStep = xTicks.length >= 2 ? Math.abs(xTicks[1] - xTicks[0]) : (this.xMax - this.xMin) / 6;
+    const timePerDiv = this.summary.is_complex ? 'LOG f' : `${formatEngUnit(xStep, xUnit, 3)}/div`;
+
+    const panes = this.paneLayout();
+    const h0 = panes.length ? panes[0].h : pr.h;
+    const yr0 = this._paneYRange(0);
+    const yTicks0 = compute125Ticks(yr0.yMin, yr0.yMax, Math.max(3, Math.min(6, Math.floor(h0 / 34))));
+    const yStep0 = yTicks0.length >= 2 ? Math.abs(yTicks0[1] - yTicks0[0]) : (yr0.yMax - yr0.yMin) / 4;
+    const yUnit0 = this._paneUnit(0);
+    const yPerDiv = yUnit0 === 'dB' ? `${yStep0.toFixed(0)} dB/div` : `${formatEngUnit(yStep0, yUnit0, 3)}/div`;
+
+    let deltaText = '';
+    if (this.cursorsEnabled) {
+      const xA = this._fracToX(this.cursorAFrac);
+      const xB = this._fracToX(this.cursorBFrac);
+      const dx = Math.abs(xB - xA);
+      let dyTxt = '';
+      if (this.rawPlot && this.visibleTraces.length) {
+        const primary = this.visibleTraces.find((t) => this.isTraceVisible(t.name));
+        const arr = primary && this.rawPlot.traces.get(primary.name);
+        if (arr) {
+          const yA = this._interpAtX(this.rawPlot.x, arr, xA);
+          const yB = this._interpAtX(this.rawPlot.x, arr, xB);
+          if (yA != null && yB != null) {
+            dyTxt = ` · ΔY ${yUnit0 === 'dB' ? (yB - yA).toFixed(1) + ' dB' : formatEngUnit(yB - yA, yUnit0, this.sigDigits)}`;
+          }
+        }
+      }
+      deltaText = xUnit === 's' && dx > 1e-12
+        ? `Δt ${formatEngUnit(dx, 's', this.sigDigits)} (${formatEngUnit(1 / dx, 'Hz', this.sigDigits)})${dyTxt}`
+        : `ΔX ${formatEngUnit(dx, xUnit, this.sigDigits)}${dyTxt}`;
+    }
+
+    let hoverText = '';
+    if (this.hoverX != null && this.hoverX >= pr.x && this.hoverX <= pr.x + pr.w && this.rawPlot) {
+      const frac = (this.hoverX - pr.x) / pr.w;
+      const xVal = this._fracToX(frac);
+      const xDisp = xVal - this.xOriginOffset;
+      const vals = [];
+      for (const tr of this.visibleTraces) {
+        if (!this.isTraceVisible(tr.name)) continue;
+        const arr = this.rawPlot.traces.get(tr.name);
+        if (!arr) continue;
+        const yv = this._interpAtX(this.rawPlot.x, arr, xVal);
+        if (yv != null) {
+          const u = this.summary.is_complex ? 'dB' : (tr.summary?.unit_symbol || 'V');
+          vals.push(`${tr.name} ${u === 'dB' ? yv.toFixed(1) + ' dB' : formatEngUnit(yv, u, this.sigDigits)}`);
+        }
+        if (vals.length >= 3) break;
+      }
+      hoverText = `${formatEngUnit(xDisp, xUnit, this.sigDigits)} · ${vals.join(' · ')}`;
+    }
+
+    const trigName = this._activeTriggerTraceName();
+    this.cb.onScopeReadout({
+      timePerDiv,
+      yPerDiv,
+      yLocked: !!yr0.locked,
+      liveActive: this.liveActive,
+      liveModeKind: this.liveModeKind,
+      triggerLocked: this.triggerLocked,
+      triggerSource: trigName,
+      triggerSlope: this.triggerSlope,
+      deltaText,
+      hoverText,
+    });
+  }
+
+  // ==========================================================================
+  // Crisp DPR-Snapped Rendering (TRUE World-Space 1-2-5 X & Y Gridlines!)
+  // ==========================================================================
   renderStatic() {
     const ctx = this.sCtx;
     const tok = this._tokens();
-    const pr = this.plotRect();
+    const prAll = this.plotRect();
+    const panes = this.paneLayout();
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.fillStyle = tok.bg;
     ctx.fillRect(0, 0, this.width, this.height);
 
-    ctx.fillStyle = tok.well;
-    ctx.fillRect(pr.x, pr.y, pr.w, pr.h);
-
-    // True `1-2-5` DPR-snapped gridlines!
-    ctx.strokeStyle = tok.grid;
-    ctx.lineWidth = 1;
-    ctx.font = '10px "SF Mono", Menlo, monospace';
-    ctx.fillStyle = tok.ink3;
-
-    const yUnit = this._yAxisUnit();
-    const yTicks = compute125Ticks(this.yMin, this.yMax, 6);
-    for (const val of yTicks) {
-      const frac = (this.yMax - val) / Math.max(1e-15, this.yMax - this.yMin);
-      const py = Math.round(pr.y + frac * pr.h) + 0.5;
-      if (py < pr.y - 1 || py > pr.y + pr.h + 1) continue;
-      ctx.beginPath();
-      ctx.moveTo(pr.x, py);
-      ctx.lineTo(pr.x + pr.w, py);
-      ctx.stroke();
-
-      ctx.textAlign = 'right';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(yUnit === 'dB' ? `${val.toFixed(0)} dB` : formatEngUnit(val, yUnit), pr.x - 6, py);
-    }
-
     const xUnit = this.summary ? this.summary.x_unit : 's';
-    const xDivs = Math.max(3, Math.min(6, Math.floor(pr.w / 82)));
-    for (let i = 0; i <= xDivs; i++) {
-      const frac = i / xDivs;
-      const px = Math.round(pr.x + frac * pr.w) + 0.5;
-      ctx.beginPath();
-      ctx.moveTo(px, pr.y);
-      ctx.lineTo(px, pr.y + pr.h);
-      ctx.stroke();
+    const isComplex = !!(this.summary && this.summary.is_complex);
+    const relXMin = this.xMin - this.xOriginOffset;
+    const relXMax = this.xMax - this.xOriginOffset;
+    const targetXDivs = Math.max(4, Math.min(9, Math.floor(prAll.w / 92)));
+    const xTicks = isComplex
+      ? computeLogTicks(this.xMin, this.xMax)
+      : compute125Ticks(relXMin, relXMax, targetXDivs);
 
-      let xVal;
-      if (this.summary && this.summary.is_complex) {
-        const l0 = Math.log10(Math.max(1e-12, this.xMin));
-        const l1 = Math.log10(Math.max(1e-12, this.xMax));
-        xVal = Math.pow(10, l0 + frac * (l1 - l0));
-      } else {
-        xVal = this.xMin + frac * (this.xMax - this.xMin);
-      }
-      ctx.textAlign = i === 0 ? 'left' : i === xDivs ? 'right' : 'center';
-      ctx.textBaseline = 'top';
-      ctx.fillText(formatEngUnit(xVal, xUnit), px, pr.y + pr.h + 6);
-    }
+    const allTraces = [...this.visibleTraces, ...this.mathTraces];
 
-    ctx.strokeStyle = tok.border;
-    ctx.strokeRect(pr.x + 0.5, pr.y + 0.5, pr.w, pr.h);
+    for (let pi = 0; pi < panes.length; pi++) {
+      const pr = panes[pi];
+      const yr = this._paneYRange(pr.paneId);
+      const yUnit = this._paneUnit(pr.paneId);
 
-    const drawTraceList = (traces, clipRect, dashed, alpha) => {
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(clipRect.x, clipRect.y, clipRect.w, clipRect.h);
-      ctx.clip();
-      ctx.globalAlpha = alpha;
-      ctx.setLineDash(dashed ? [5, 4] : []);
-      for (const tr of traces) {
-        if (!this.isTraceVisible(tr.name)) continue;
-        const v = tr.verts;
-        if (!v || v.length < 4) continue;
-        ctx.strokeStyle = tr.color;
-        ctx.lineWidth = dashed ? 1.5 : 1.85;
-        ctx.lineJoin = 'round';
+      ctx.fillStyle = tok.well;
+      ctx.fillRect(pr.x, pr.y, pr.w, pr.h);
+
+      // 1. World-space `1-2-5` Y Gridlines
+      ctx.strokeStyle = tok.grid;
+      ctx.lineWidth = 1;
+      ctx.font = '10px "SF Mono", Menlo, monospace';
+      ctx.fillStyle = tok.ink3;
+
+      const targetYTicks = Math.max(3, Math.min(6, Math.floor(pr.h / 34)));
+      const yTicks = compute125Ticks(yr.yMin, yr.yMax, targetYTicks);
+      for (const val of yTicks) {
+        const frac = (yr.yMax - val) / Math.max(1e-15, yr.yMax - yr.yMin);
+        const py = Math.round(pr.y + frac * pr.h) + 0.5;
+        if (py < pr.y + 1 || py > pr.y + pr.h - 1) continue;
+        ctx.strokeStyle = Math.abs(val) < 1e-12 ? 'rgba(255,255,255,0.12)' : tok.grid;
         ctx.beginPath();
-        let started = false;
-        for (let i = 0; i < v.length; i += 2) {
-          const sx = v[i];
-          const sy = v[i + 1];
-          if (!Number.isFinite(sx) || !Number.isFinite(sy)) {
-            started = false;
-            continue;
-          }
-          const px = pr.x + sx;
-          const py = pr.y + sy;
-          if (!started) {
-            ctx.moveTo(px, py);
-            started = true;
-          } else {
-            ctx.lineTo(px, py);
-          }
-        }
+        ctx.moveTo(pr.x, py);
+        ctx.lineTo(pr.x + pr.w, py);
         ctx.stroke();
-      }
-      ctx.restore();
-    };
 
-    if (this.wipeEnabled && this.baselineTraces && this.baselineTraces.length) {
-      const splitX = pr.x + this.wipeFrac * pr.w;
-      // Left of curtain: pinned BASELINE traces (dashed); Right of curtain: LIVE traces!
-      drawTraceList(this.baselineTraces, { x: pr.x, y: pr.y, w: Math.max(0, splitX - pr.x), h: pr.h }, true, 0.78);
-      drawTraceList(this.visibleTraces, { x: splitX, y: pr.y, w: Math.max(0, pr.x + pr.w - splitX), h: pr.h }, false, 1.0);
-    } else {
-      drawTraceList(this.visibleTraces, pr, false, 1.0);
+        ctx.fillStyle = tok.ink3;
+        ctx.textAlign = 'right';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(yUnit === 'dB' ? `${val.toFixed(0)} dB` : formatEngUnit(val, yUnit, 3), pr.x - 6, py);
+      }
+
+      // 2. World-space `1-2-5` X Gridlines (move cleanly with the waveform — ZERO flickering labels!)
+      const l0 = isComplex ? Math.log10(Math.max(1e-12, this.xMin)) : relXMin;
+      const l1 = isComplex ? Math.log10(Math.max(1e-12, this.xMax)) : relXMax;
+      const dxSpan = Math.max(1e-15, l1 - l0);
+
+      for (const xVal of xTicks) {
+        const frac = ((isComplex ? Math.log10(Math.max(1e-12, xVal)) : xVal) - l0) / dxSpan;
+        if (frac < -0.001 || frac > 1.001) continue;
+        const px = Math.round(pr.x + frac * pr.w) + 0.5;
+        const isTriggerOrigin = !isComplex && this.liveActive && this.liveModeKind === 'trig' && Math.abs(xVal) < dxSpan * 1e-4;
+        ctx.strokeStyle = isTriggerOrigin ? 'rgba(245, 158, 11, 0.35)' : tok.grid;
+        ctx.beginPath();
+        ctx.moveTo(px, pr.y);
+        ctx.lineTo(px, pr.y + pr.h);
+        ctx.stroke();
+
+        if (pi === panes.length - 1 && px > pr.x + 18 && px < pr.x + pr.w - 18) {
+          ctx.fillStyle = isTriggerOrigin ? tok.amber : tok.ink3;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'top';
+          const lbl = isTriggerOrigin ? '0 s (T)' : formatEngUnit(xVal, xUnit, 3);
+          ctx.fillText(lbl, px, pr.y + pr.h + 6);
+        }
+      }
+
+      ctx.strokeStyle = tok.border;
+      ctx.strokeRect(pr.x + 0.5, pr.y + 0.5, pr.w, pr.h);
+
+      // 3. Crisp Hardware Traces
+      const paneTraces = allTraces.filter((t) => (t.pane ?? 0) === pr.paneId);
+      const drawList = (traces, clipRect, dashed, alpha) => {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(clipRect.x, clipRect.y, clipRect.w, clipRect.h);
+        ctx.clip();
+        ctx.globalAlpha = alpha;
+        ctx.setLineDash(dashed ? [5, 4] : []);
+        for (const tr of traces) {
+          if (!this.isTraceVisible(tr.name)) continue;
+          const v = tr.verts;
+          if (!v || v.length < 4) continue;
+          ctx.strokeStyle = tr.color;
+          ctx.lineWidth = dashed ? 1.45 : 1.9;
+          ctx.lineJoin = 'round';
+          ctx.beginPath();
+          let started = false;
+          for (let i = 0; i < v.length; i += 2) {
+            const sx = v[i];
+            const sy = v[i + 1];
+            if (!Number.isFinite(sx) || !Number.isFinite(sy)) { started = false; continue; }
+            const px = pr.x + sx;
+            const py = pr.y + sy;
+            if (!started) { ctx.moveTo(px, py); started = true; }
+            else ctx.lineTo(px, py);
+          }
+          ctx.stroke();
+        }
+        ctx.restore();
+      };
+
+      if (this.wipeEnabled && this.baselineTraces && this.baselineTraces.length) {
+        const splitX = pr.x + this.wipeFrac * pr.w;
+        const basePane = this.baselineTraces.filter((t) => (t.pane ?? 0) === pr.paneId);
+        drawList(basePane, { x: pr.x, y: pr.y, w: Math.max(0, splitX - pr.x), h: pr.h }, true, 0.72);
+        drawList(paneTraces, { x: splitX, y: pr.y, w: Math.max(0, pr.x + pr.w - splitX), h: pr.h }, false, 1.0);
+      } else {
+        if (this.ghostTrailTraces && this.ghostTrailTraces.length && this.ghostAlpha > 0.01) {
+          const ghostPane = this.ghostTrailTraces.filter((t) => (t.pane ?? 0) === pr.paneId);
+          drawList(ghostPane, pr, true, this.ghostAlpha);
+        }
+        drawList(paneTraces, pr, false, 1.0);
+      }
+
+      // Subtle pane index tag only when multi-pane is active (top-left inside margin, zero trace overlap)
+      if (panes.length > 1) {
+        ctx.save();
+        ctx.fillStyle = tok.ink3;
+        ctx.font = '600 9px "SF Mono", Menlo, monospace';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+        ctx.fillText(`P${pr.paneId + 1}`, pr.x + 5, pr.y + 4);
+        ctx.restore();
+      }
     }
   }
 
   renderOverlay() {
     const ctx = this.oCtx;
     const tok = this._tokens();
-    const pr = this.plotRect();
+    const prAll = this.plotRect();
+    const panes = this.paneLayout();
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.clearRect(0, 0, this.width, this.height);
 
-    // Track 2: Stationary A/B Measurement Cursors with ΔX AND ΔY (`SRS §3.4`)
-    if (this.cursorsEnabled && this.summary) {
-      const xa = Math.round(pr.x + this.cursorAFrac * pr.w) + 0.5;
-      const xb = Math.round(pr.x + this.cursorBFrac * pr.w) + 0.5;
-      this._drawCursorRail(ctx, xa, pr, 'A', tok.emerald);
-      this._drawCursorRail(ctx, xb, pr, 'B', '#38BDF8');
-
-      const xA = this._fracToX(this.cursorAFrac);
-      const xB = this._fracToX(this.cursorBFrac);
-      const dx = Math.abs(xB - xA);
-      const xUnit = this.summary.x_unit || 's';
-      const yA = this._samplePrimaryYAtFrac(this.cursorAFrac);
-      const yB = this._samplePrimaryYAtFrac(this.cursorBFrac);
-      const yUnit = this._yAxisUnit();
-      const dyTxt = (yA != null && yB != null)
-        ? ` · ΔY=${yUnit === 'dB' ? (yB - yA).toFixed(1) + ' dB' : formatEngUnit(yB - yA, yUnit)}`
-        : '';
-      const label = xUnit === 's' && dx > 1e-12
-        ? `Δt=${formatEngUnit(dx, 's')} (${formatEngUnit(1 / dx, 'Hz')})${dyTxt}`
-        : `ΔX=${formatEngUnit(dx, xUnit)}${dyTxt}`;
-      const midX = Math.max(pr.x + 80, Math.min(pr.x + pr.w - 80, (xa + xb) * 0.5));
-      ctx.save();
-      ctx.font = '700 10px "SF Mono", Menlo, monospace';
-      const tw = ctx.measureText(label).width;
-      ctx.fillStyle = 'rgba(18, 24, 21, 0.94)';
-      ctx.strokeStyle = 'rgba(0, 230, 118, 0.45)';
-      drawRoundRect(ctx, midX - tw * 0.5 - 6, pr.y + 6, tw + 12, 16, 4);
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = tok.ink1;
-      ctx.textAlign = 'center';
-      ctx.fillText(label, midX, pr.y + 17);
-      ctx.restore();
+    // 1. Hardware Trigger Level Marker on Right Edge (only in Live Trig mode — draggable!)
+    if (this.liveActive && this.liveModeKind === 'trig' && panes.length) {
+      const trigName = this._activeTriggerTraceName();
+      const paneId = trigName ? this.getTracePane(trigName) : 0;
+      const pane = panes.find((p) => p.paneId === paneId) || panes[0];
+      const yr = this._paneYRange(pane.paneId);
+      let lvl = this.triggerLevel;
+      if (lvl == null && trigName && this.ring.traces.has(trigName)) {
+        const arr = this.ring.traces.get(trigName);
+        let lo = Infinity, hi = -Infinity;
+        for (let i = Math.max(0, arr.length - 400); i < arr.length; i++) {
+          if (arr[i] < lo) lo = arr[i];
+          if (arr[i] > hi) hi = arr[i];
+        }
+        if (Number.isFinite(lo) && Number.isFinite(hi)) lvl = (lo + hi) * 0.5;
+      }
+      if (lvl != null && Number.isFinite(lvl)) {
+        const fy = Math.max(0, Math.min(1, (yr.yMax - lvl) / Math.max(1e-15, yr.yMax - yr.yMin)));
+        const ty = Math.round(pane.y + fy * pane.h) + 0.5;
+        ctx.save();
+        // Right-edge amber trigger caret
+        const rx = pane.x + pane.w;
+        ctx.fillStyle = this.triggerLocked ? tok.amber : tok.ink3;
+        ctx.beginPath();
+        ctx.moveTo(rx + 1, ty);
+        ctx.lineTo(rx + 11, ty - 5);
+        ctx.lineTo(rx + 11, ty + 5);
+        ctx.closePath();
+        ctx.fill();
+        if (this._dragTarget === 'trig-level' || performance.now() < this._showTriggerLineUntil) {
+          ctx.strokeStyle = tok.amber;
+          ctx.lineWidth = 1;
+          ctx.setLineDash([4, 4]);
+          ctx.beginPath();
+          ctx.moveTo(pane.x, ty);
+          ctx.lineTo(rx, ty);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
     }
 
-    // Track 1: Live Synchronized Playhead Spine
-    if (this.playheadFrac != null && this.summary) {
-      const px = Math.round(pr.x + this.playheadFrac * pr.w) + 0.5;
+    // 2. Stationary A/B Cursors (OFF by default; readout lives cleanly in the Scope bar, NOT over traces!)
+    if (this.cursorsEnabled && this.summary) {
+      const xa = Math.round(prAll.x + this.cursorAFrac * prAll.w) + 0.5;
+      const xb = Math.round(prAll.x + this.cursorBFrac * prAll.w) + 0.5;
+      this._drawCursorRail(ctx, xa, prAll, 'A', tok.emerald);
+      this._drawCursorRail(ctx, xb, prAll, 'B', '#38BDF8');
+    }
+
+    // 3. Synchronized Playhead Spine (only shown in batch scrub/playback mode, NEVER in Live mode!)
+    if (this.playheadFrac != null && !this.liveActive && this.summary) {
+      const px = Math.round(prAll.x + this.playheadFrac * prAll.w) + 0.5;
       ctx.save();
-      ctx.strokeStyle = tok.emeraldBright;
-      ctx.lineWidth = 2;
+      ctx.strokeStyle = 'rgba(0, 230, 118, 0.55)';
+      ctx.lineWidth = 1.25;
       ctx.beginPath();
-      ctx.moveTo(px, pr.y);
-      ctx.lineTo(px, pr.y + pr.h);
+      ctx.moveTo(px, prAll.y);
+      ctx.lineTo(px, prAll.y + prAll.h);
       ctx.stroke();
       ctx.fillStyle = tok.emeraldBright;
       ctx.beginPath();
-      ctx.moveTo(px - 5, pr.y);
-      ctx.lineTo(px + 5, pr.y);
-      ctx.lineTo(px, pr.y + 7);
+      ctx.moveTo(px - 4, prAll.y);
+      ctx.lineTo(px + 4, prAll.y);
+      ctx.lineTo(px, prAll.y + 6);
       ctx.closePath();
       ctx.fill();
       ctx.restore();
     }
 
-    // Live Hover Crosshair
-    if (this.hoverX != null && this.hoverX >= pr.x && this.hoverX <= pr.x + pr.w) {
+    // 4. Live Hover Crosshair + Curve-Tracking Dots (100% local in-memory, 120fps, ZERO IPC!)
+    const allTraces = [...this.visibleTraces, ...this.mathTraces];
+    if (this.hoverX != null && this.hoverX >= prAll.x && this.hoverX <= prAll.x + prAll.w && this.rawPlot) {
       const px = Math.round(this.hoverX) + 0.5;
+      const frac = (this.hoverX - prAll.x) / prAll.w;
+      const xVal = this._fracToX(frac);
       ctx.save();
-      ctx.strokeStyle = 'rgba(247, 244, 236, 0.35)';
+      ctx.strokeStyle = 'rgba(245, 245, 245, 0.24)';
       ctx.setLineDash([3, 3]);
       ctx.beginPath();
-      ctx.moveTo(px, pr.y);
-      ctx.lineTo(px, pr.y + pr.h);
+      ctx.moveTo(px, prAll.y);
+      ctx.lineTo(px, prAll.y + prAll.h);
       ctx.stroke();
+      ctx.setLineDash([]);
+
+      for (const pane of panes) {
+        const yr = this._paneYRange(pane.paneId);
+        const dy = Math.max(1e-15, yr.yMax - yr.yMin);
+        for (const tr of allTraces) {
+          if (!this.isTraceVisible(tr.name) || (tr.pane ?? 0) !== pane.paneId) continue;
+          const yArr = tr.rawY || tr.y || this.rawPlot.traces.get(tr.name);
+          if (!yArr) continue;
+          const yv = this._interpAtX(this.rawPlot.x, yArr, xVal);
+          if (yv == null || !Number.isFinite(yv)) continue;
+          const sy = ((yr.yMax - yv) / dy) * pane.h;
+          if (sy >= -2 && sy <= pane.h + 2) {
+            ctx.fillStyle = tok.bg;
+            ctx.strokeStyle = tr.color;
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.arc(px, pane.y + sy, 3.6, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+          }
+        }
+      }
       ctx.restore();
     }
 
-    // REAL Baseline Wipe Curtain (`W`)
+    // 5. Optional Min/Max/Vpp/RMS Stats Strip (opt-in via right-click menu)
+    if (this.showStatsStrip && this.visibleTraces.length) {
+      const tr = this.visibleTraces.find((t) => this.isTraceVisible(t.name) && t.summary?.measurements);
+      if (tr) {
+        const m = tr.summary.measurements;
+        const u = tr.summary.unit_symbol || 'V';
+        const line = `${tr.name}: Min ${formatEngUnit(m.min, u, 3)} · Max ${formatEngUnit(m.max, u, 3)} · Vpp ${formatEngUnit(m.max - m.min, u, 3)} · RMS ${formatEngUnit(m.rms, u, 3)}`;
+        ctx.save();
+        ctx.font = '500 9.5px "SF Mono", Menlo, monospace';
+        const tw = ctx.measureText(line).width + 12;
+        ctx.fillStyle = tok.surface;
+        ctx.strokeStyle = tok.border;
+        ctx.fillRect(prAll.x + 6.5, prAll.y + prAll.h - 21.5, Math.ceil(tw), 16);
+        ctx.strokeRect(prAll.x + 6.5, prAll.y + prAll.h - 21.5, Math.ceil(tw), 16);
+        ctx.fillStyle = tok.ink2;
+        ctx.textAlign = 'left';
+        ctx.fillText(line, prAll.x + 12, prAll.y + prAll.h - 10.5);
+        ctx.restore();
+      }
+    }
+
+    // 6. Baseline Wipe Curtain Knife-Edge (`W`)
     if (this.wipeEnabled) {
-      const wx = Math.round(pr.x + this.wipeFrac * pr.w) + 0.5;
+      const wx = Math.round(prAll.x + this.wipeFrac * prAll.w) + 0.5;
+      const midY = prAll.y + prAll.h * 0.5;
       ctx.save();
-      ctx.strokeStyle = tok.amber;
-      ctx.lineWidth = 2;
+      ctx.strokeStyle = tok.emerald;
+      ctx.lineWidth = 1.5;
       ctx.beginPath();
-      ctx.moveTo(wx, pr.y);
-      ctx.lineTo(wx, pr.y + pr.h);
+      ctx.moveTo(wx, prAll.y);
+      ctx.lineTo(wx, prAll.y + prAll.h);
       ctx.stroke();
-      ctx.font = '800 9px "SF Mono", monospace';
-      ctx.fillStyle = tok.amber;
-      ctx.textAlign = 'right';
-      ctx.fillText('BASELINE', wx - 6, pr.y + pr.h - 6);
-      ctx.fillStyle = tok.emeraldBright;
-      ctx.textAlign = 'left';
-      ctx.fillText('LIVE', wx + 6, pr.y + pr.h - 6);
+      ctx.fillStyle = tok.bg;
+      ctx.strokeStyle = tok.emerald;
+      ctx.lineWidth = 1.5;
+      drawRoundRect(ctx, wx - 4, midY - 12, 8, 24, 4);
+      ctx.fill();
+      ctx.stroke();
       ctx.restore();
     }
 
-    // Box Zoom Rectangle
+    // 7. Shift+Drag Box-Zoom Rectangle
     if (this._dragTarget === 'box' && this._boxStart && this._boxCur) {
       const x = Math.min(this._boxStart.x, this._boxCur.x);
       const y = Math.min(this._boxStart.y, this._boxCur.y);
@@ -477,20 +1407,19 @@ export class ScopeCanvas {
   _drawCursorRail(ctx, x, pr, tag, color) {
     ctx.save();
     ctx.strokeStyle = color;
-    ctx.lineWidth = 1.25;
-    ctx.setLineDash([5, 3]);
+    ctx.lineWidth = 1.2;
+    ctx.setLineDash([4, 3]);
     ctx.beginPath();
     ctx.moveTo(x, pr.y);
     ctx.lineTo(x, pr.y + pr.h);
     ctx.stroke();
     ctx.setLineDash([]);
     ctx.fillStyle = color;
-    drawRoundRect(ctx, x - 8, pr.y - 14, 16, 14, 3);
-    ctx.fill();
-    ctx.fillStyle = '#070908';
-    ctx.font = '800 9.5px "SF Mono", monospace';
+    ctx.fillRect(Math.round(x - 7), Math.round(pr.y), 14, 13);
+    ctx.fillStyle = '#0D0D0D';
+    ctx.font = '800 9px "SF Mono", monospace';
     ctx.textAlign = 'center';
-    ctx.fillText(tag, x, pr.y - 4);
+    ctx.fillText(tag, x, pr.y + 9.5);
     ctx.restore();
   }
 
@@ -503,27 +1432,84 @@ export class ScopeCanvas {
     return this.xMin + frac * (this.xMax - this.xMin);
   }
 
+  _refreshAfterZoomOrPan(forceFullFetch = false) {
+    if (this.rawPlot) {
+      this._projectFromActiveData();
+      this.renderStatic();
+      this.renderOverlay();
+      this.emitReadout();
+      // Deep Zoom Full-Resolution Refetch (when not in continuous live ring buffer)
+      if (!this.liveActive && this.cb.fetchRawWindow) {
+        const xArr = this.rawPlot.x;
+        const visSamples = lowerBound(xArr, this.xMax) - lowerBound(xArr, this.xMin);
+        const needFull = forceFullFetch || visSamples < 240 || this.xMin < xArr[0] || this.xMax > xArr[xArr.length - 1];
+        if (needFull) {
+          clearTimeout(this._deepZoomTimer);
+          this._deepZoomTimer = setTimeout(async () => {
+            try {
+              const raw = await this.cb.fetchRawWindow(
+                forceFullFetch ? null : this.xMin,
+                forceFullFetch ? null : this.xMax
+              );
+              if (raw && raw.x && raw.x.length) this.setRawPlot(raw);
+            } catch (_) {}
+          }, 55);
+        }
+      }
+      return;
+    }
+    this.refreshVertices();
+    this.emitReadout();
+  }
+
+  // ==========================================================================
+  // Real Hardware Oscilloscope Mouse / Trackpad Ergonomics
+  // ==========================================================================
   _bindEvents() {
     const cv = this.staticCanvas;
     cv.addEventListener('pointerdown', (e) => {
+      if (e.button === 2) return;
       const rect = cv.getBoundingClientRect();
       const sx = e.clientX - rect.left;
       const sy = e.clientY - rect.top;
       const pr = this.plotRect();
+      const pane = this._paneAtY(sy);
       const xa = pr.x + this.cursorAFrac * pr.w;
       const xb = pr.x + this.cursorBFrac * pr.w;
       const wx = pr.x + this.wipeFrac * pr.w;
 
-      if (this.wipeEnabled && Math.abs(sx - wx) < 10) {
+      if (this.liveActive && this.liveModeKind === 'trig' && sx >= pr.x + pr.w - 4) {
+        // Drag hardware trigger level triangle on right Y edge!
+        this._dragTarget = 'trig-level';
+        this._dragPaneIdx = pane.paneId;
+        this._showTriggerLineUntil = performance.now() + 2000;
+      } else if (this.wipeEnabled && Math.abs(sx - wx) < 10) {
         this._dragTarget = 'wipe';
       } else if (this.cursorsEnabled && Math.abs(sx - xa) < 10) {
         this._dragTarget = 'A';
       } else if (this.cursorsEnabled && Math.abs(sx - xb) < 10) {
         this._dragTarget = 'B';
-      } else if (sx >= pr.x && sx <= pr.x + pr.w && sy >= pr.y && sy <= pr.y + pr.h) {
+      } else if (sx < pr.x && sy >= pane.y && sy <= pane.y + pane.h) {
+        const yr = this._paneYRange(pane.paneId);
+        this._dragTarget = 'pan-y';
+        this._dragPaneIdx = pane.paneId;
+        this._panStart = { sx, sy, xMin: this.xMin, xMax: this.xMax, yMin: yr.yMin, yMax: yr.yMax, pane };
+      } else if (sy > pr.y + pr.h && sx >= pr.x && sx <= pr.x + pr.w) {
+        this._dragTarget = 'pan-x';
+        this._panStart = { sx, sy, xMin: this.xMin, xMax: this.xMax, pane };
+      } else if (e.shiftKey && sx >= pr.x && sx <= pr.x + pr.w && sy >= pr.y && sy <= pr.y + pr.h) {
+        // Shift+Drag = Box-Zoom X & Y
         this._dragTarget = 'box';
+        this._dragPaneIdx = pane.paneId;
         this._boxStart = { x: sx, y: sy };
         this._boxCur = { x: sx, y: sy };
+      } else if (sx >= pr.x && sx <= pr.x + pr.w && sy >= pr.y && sy <= pr.y + pr.h) {
+        // Plain Left-Drag inside plot = SMOOTH PAN X & Y (like a real scope!)
+        const yr = this._paneYRange(pane.paneId);
+        this._dragTarget = 'pan-xy';
+        this._dragPaneIdx = pane.paneId;
+        this._panStart = { sx, sy, xMin: this.xMin, xMax: this.xMax, yMin: yr.yMin, yMax: yr.yMax, pane };
+        cv.style.cursor = 'grabbing';
       }
       if (this._dragTarget) cv.setPointerCapture(e.pointerId);
     });
@@ -535,68 +1521,353 @@ export class ScopeCanvas {
       const pr = this.plotRect();
       const frac = Math.max(0, Math.min(1, (sx - pr.x) / pr.w));
 
-      if (this._dragTarget === 'A') {
-        this.cursorAFrac = frac;
-        this.renderOverlay();
-        return;
-      }
-      if (this._dragTarget === 'B') {
-        this.cursorBFrac = frac;
-        this.renderOverlay();
-        return;
-      }
-      if (this._dragTarget === 'wipe') {
-        this.wipeFrac = frac;
+      if (this._dragTarget === 'trig-level') {
+        const pane = this._paneAtY(sy);
+        const yr = this._paneYRange(pane.paneId);
+        const fy = Math.max(0.02, Math.min(0.98, (sy - pane.y) / Math.max(20, pane.h)));
+        this.triggerLevel = yr.yMax - fy * (yr.yMax - yr.yMin);
+        this._showTriggerLineUntil = performance.now() + 1800;
+        this._applyTriggeredView();
+        this._projectFromActiveData();
         this.renderStatic();
         this.renderOverlay();
+        this.emitReadout();
         return;
       }
-      if (this._dragTarget === 'box') {
-        this._boxCur = { x: sx, y: sy };
-        this.renderOverlay();
+      if (this._dragTarget === 'A') { this.cursorAFrac = frac; this.renderOverlay(); this.emitReadout(); return; }
+      if (this._dragTarget === 'B') { this.cursorBFrac = frac; this.renderOverlay(); this.emitReadout(); return; }
+      if (this._dragTarget === 'wipe') { this.wipeFrac = frac; this.renderStatic(); this.renderOverlay(); return; }
+      if (this._dragTarget === 'box') { this._boxCur = { x: sx, y: sy }; this.renderOverlay(); return; }
+
+      if ((this._dragTarget === 'pan-x' || this._dragTarget === 'pan-xy') && this._panStart) {
+        const dxFrac = (sx - this._panStart.sx) / pr.w;
+        if (this.summary && this.summary.is_complex) {
+          const l0 = Math.log10(Math.max(1e-12, this._panStart.xMin));
+          const l1 = Math.log10(Math.max(1e-12, this._panStart.xMax));
+          const shift = dxFrac * (l1 - l0);
+          this.xMin = Math.pow(10, l0 - shift);
+          this.xMax = Math.pow(10, l1 - shift);
+        } else {
+          const span = this._panStart.xMax - this._panStart.xMin;
+          this.xMin = this._panStart.xMin - dxFrac * span;
+          this.xMax = this._panStart.xMax - dxFrac * span;
+        }
+        this.userZoomedX = true;
+      }
+      if ((this._dragTarget === 'pan-y' || this._dragTarget === 'pan-xy') && this._panStart) {
+        const dyFrac = (sy - this._panStart.sy) / Math.max(20, this._panStart.pane.h);
+        const ySpan = this._panStart.yMax - this._panStart.yMin;
+        const nyMin = this._panStart.yMin + dyFrac * ySpan;
+        const nyMax = this._panStart.yMax + dyFrac * ySpan;
+        this.paneYRanges.set(this._dragPaneIdx, { yMin: nyMin, yMax: nyMax, locked: true });
+        if (this._dragPaneIdx === 0) { this.yMin = nyMin; this.yMax = nyMax; }
+      }
+      if (this._dragTarget && this._dragTarget.startsWith('pan-')) {
+        this._refreshAfterZoomOrPan();
         return;
       }
 
+      // Contextual cursor affordances
+      if (this.liveActive && this.liveModeKind === 'trig' && sx >= pr.x + pr.w - 4) cv.style.cursor = 'ns-resize';
+      else if (sx < pr.x) cv.style.cursor = 'ns-resize';
+      else if (sy > pr.y + pr.h) cv.style.cursor = 'ew-resize';
+      else cv.style.cursor = e.shiftKey ? 'crosshair' : 'grab';
+
       this.hoverX = sx;
+      this.hoverY = sy;
       this.renderOverlay();
-      if (this.summary && sx >= pr.x && sx <= pr.x + pr.w) {
-        this.cb.onHoverX(this._fracToX(frac), frac);
-      }
+      this.emitReadout();
     });
 
     cv.addEventListener('pointerup', () => {
       if (this._dragTarget === 'box' && this._boxStart && this._boxCur) {
         const dx = Math.abs(this._boxCur.x - this._boxStart.x);
         const dy = Math.abs(this._boxCur.y - this._boxStart.y);
-        if (dx > 14 && dy > 14) {
-          const pr = this.plotRect();
-          this.zoomStack.push({ xMin: this.xMin, xMax: this.xMax, yMin: this.yMin, yMax: this.yMax });
-          const f0 = Math.max(0, Math.min(1, (Math.min(this._boxStart.x, this._boxCur.x) - pr.x) / pr.w));
-          const f1 = Math.max(0, Math.min(1, (Math.max(this._boxStart.x, this._boxCur.x) - pr.x) / pr.w));
-          const g0 = Math.max(0, Math.min(1, (Math.min(this._boxStart.y, this._boxCur.y) - pr.y) / pr.h));
-          const g1 = Math.max(0, Math.min(1, (Math.max(this._boxStart.y, this._boxCur.y) - pr.y) / pr.h));
+        if (dx > 12 && dy > 12) {
+          const pane = this._paneAtY(this._boxStart.y);
+          const yr = this._paneYRange(pane.paneId);
+          this._pushZoomSnapshot();
+          const f0 = Math.max(0, Math.min(1, (Math.min(this._boxStart.x, this._boxCur.x) - pane.x) / pane.w));
+          const f1 = Math.max(0, Math.min(1, (Math.max(this._boxStart.x, this._boxCur.x) - pane.x) / pane.w));
+          const g0 = Math.max(0, Math.min(1, (Math.min(this._boxStart.y, this._boxCur.y) - pane.y) / pane.h));
+          const g1 = Math.max(0, Math.min(1, (Math.max(this._boxStart.y, this._boxCur.y) - pane.y) / pane.h));
           const nx0 = this._fracToX(f0);
           const nx1 = this._fracToX(f1);
-          const nyMax = this.yMax - g0 * (this.yMax - this.yMin);
-          const nyMin = this.yMax - g1 * (this.yMax - this.yMin);
-          this.xMin = nx0;
-          this.xMax = nx1;
-          this.yMin = nyMin;
-          this.yMax = nyMax;
-          this.refreshVertices();
+          const nyMax = yr.yMax - g0 * (yr.yMax - yr.yMin);
+          const nyMin = yr.yMax - g1 * (yr.yMax - yr.yMin);
+          if (nx1 > nx0) { this.xMin = nx0; this.xMax = nx1; this.userZoomedX = true; }
+          if (nyMax > nyMin) {
+            this.paneYRanges.set(pane.paneId, { yMin: nyMin, yMax: nyMax, locked: true });
+            if (pane.paneId === 0) { this.yMin = nyMin; this.yMax = nyMax; }
+          }
+          this._refreshAfterZoomOrPan();
         }
       }
       this._dragTarget = null;
+      this._panStart = null;
       this._boxStart = null;
       this._boxCur = null;
+      cv.style.cursor = 'grab';
       this.renderOverlay();
     });
 
     cv.addEventListener('pointerleave', () => {
       this.hoverX = null;
+      this.hoverY = null;
       this.renderOverlay();
+      this.emitReadout();
     });
+
+    cv.addEventListener('dblclick', () => this.resetZoomAll());
+
+    cv.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      const rect = cv.getBoundingClientRect();
+      const pane = this._paneAtY(e.clientY - rect.top);
+      this.cb.onContextMenu?.(e.clientX, e.clientY, pane.paneId);
+    });
+
+    // Smooth Hardware-Scope Wheel Zoom: X (plain), Y (Shift or Y-gutter), Both (Cmd/Ctrl pinch)
+    cv.addEventListener('wheel', (e) => {
+      if (!this.summary) return;
+      e.preventDefault();
+      const rect = cv.getBoundingClientRect();
+      const sx = e.clientX - rect.left;
+      const sy = e.clientY - rect.top;
+      const pr = this.plotRect();
+      const pane = this._paneAtY(sy);
+
+      // Smooth proportional zoom factor for both trackpad gestures and stepped mouse wheels
+      const normDelta = Math.max(-120, Math.min(120, e.deltaY));
+      const factor = Math.pow(1.0022, normDelta);
+      const onYGutter = sx < pr.x;
+      const zoomY = onYGutter || e.shiftKey || e.ctrlKey || e.metaKey;
+      const zoomX = !onYGutter && (!e.shiftKey || e.ctrlKey || e.metaKey);
+
+      if (zoomX) {
+        if (this.liveActive && !this.userZoomedX) {
+          this.liveWindowSpan = Math.max(1e-7, Math.min(2.0, this.liveWindowSpan * factor));
+          if (this.liveModeKind === 'trig') this._applyTriggeredView();
+          else {
+            this.xMax = this.rollCursorT || this.xMax;
+            this.xMin = this.xMax - this.liveWindowSpan;
+          }
+        } else {
+          const fx = Math.max(0, Math.min(1, (sx - pr.x) / pr.w));
+          if (this.summary.is_complex) {
+            const l0 = Math.log10(Math.max(1e-12, this.xMin));
+            const l1 = Math.log10(Math.max(1e-12, this.xMax));
+            const lc = l0 + fx * (l1 - l0);
+            const span = Math.max(0.05, Math.min(8, (l1 - l0) * factor));
+            this.xMin = Math.pow(10, lc - fx * span);
+            this.xMax = Math.pow(10, lc + (1 - fx) * span);
+          } else {
+            const xc = this.xMin + fx * (this.xMax - this.xMin);
+            const span = Math.max(1e-11, (this.xMax - this.xMin) * factor);
+            this.xMin = xc - fx * span;
+            this.xMax = xc + (1 - fx) * span;
+          }
+          this.userZoomedX = true;
+        }
+      }
+
+      if (zoomY) {
+        const yr = this._paneYRange(pane.paneId);
+        const fy = Math.max(0, Math.min(1, (sy - pane.y) / Math.max(20, pane.h)));
+        const yc = yr.yMax - fy * (yr.yMax - yr.yMin);
+        const span = Math.max(1e-9, (yr.yMax - yr.yMin) * factor);
+        const nyMax = yc + fy * span;
+        const nyMin = yc - (1 - fy) * span;
+        this.paneYRanges.set(pane.paneId, { yMin: nyMin, yMax: nyMax, locked: true });
+        if (pane.paneId === 0) { this.yMin = nyMin; this.yMax = nyMax; }
+      }
+
+      this._refreshAfterZoomOrPan();
+    }, { passive: false });
   }
+}
+
+/** Safe zero-eval Live Waveform Math Expression Parser & Evaluator. */
+export function evalWaveformExpr(expr, rawPlot) {
+  const n = rawPlot.x.length;
+  if (n === 0) return { ok: false, error: 'No simulation data loaded' };
+
+  const src = String(expr).replace(/\bd\s*\/\s*dt\s*\(/gi, 'deriv(');
+  const tokens = [];
+  let i = 0;
+  while (i < src.length) {
+    const ch = src[i];
+    if (/\s/.test(ch)) { i++; continue; }
+    if ('+-*/^(),'.includes(ch)) { tokens.push({ t: ch, v: ch }); i++; continue; }
+    if (/[0-9.]/.test(ch)) {
+      let j = i;
+      while (j < src.length && /[0-9.eE+\-]/.test(src[j])) {
+        if ((src[j] === '+' || src[j] === '-') && j > i && !/[eE]/.test(src[j - 1])) break;
+        j++;
+      }
+      const num = parseFloat(src.slice(i, j));
+      if (!Number.isFinite(num)) return { ok: false, error: `Invalid number "${src.slice(i, j)}"` };
+      tokens.push({ t: 'num', v: num });
+      i = j;
+      continue;
+    }
+    if (/[A-Za-z_#]/.test(ch)) {
+      let j = i;
+      while (j < src.length && /[A-Za-z0-9_#+\-.]/.test(src[j])) {
+        if ((src[j] === '+' || src[j] === '-') && j > i) break;
+        j++;
+      }
+      tokens.push({ t: 'id', v: src.slice(i, j) });
+      i = j;
+      continue;
+    }
+    return { ok: false, error: `Unexpected character "${ch}"` };
+  }
+
+  let pos = 0;
+  const peek = () => tokens[pos];
+  const eat = (expected) => {
+    const tok = tokens[pos];
+    if (expected && (!tok || tok.t !== expected)) throw new Error(`Expected "${expected}"`);
+    pos++;
+    return tok;
+  };
+
+  const lookupTrace = (rawName, kind) => {
+    const low = rawName.toLowerCase();
+    for (const [k, arr] of rawPlot.traces.entries()) {
+      const kl = k.toLowerCase();
+      if (kind === 'I') {
+        if (kl === `v_am_${low}#branch` || kl === `${low}#branch` || kl === low) return arr;
+      } else if (kl === low || kl === `v(${low})`) {
+        return arr;
+      }
+    }
+    throw new Error(`Unknown signal "${kind ? `${kind}(${rawName})` : rawName}"`);
+  };
+
+  const broadcast = (val) => {
+    if (Array.isArray(val) || ArrayBuffer.isView(val)) return val;
+    const arr = new Float64Array(n);
+    arr.fill(val);
+    return arr;
+  };
+
+  const binOp = (a, b, fn) => {
+    const A = broadcast(a);
+    const B = broadcast(b);
+    const out = new Float64Array(n);
+    for (let k = 0; k < n; k++) out[k] = fn(A[k], B[k]);
+    return out;
+  };
+
+  const parseExpr = () => {
+    let left = parseTerm();
+    while (peek() && (peek().t === '+' || peek().t === '-')) {
+      const op = eat().t;
+      const right = parseTerm();
+      left = binOp(left, right, op === '+' ? (a, b) => a + b : (a, b) => a - b);
+    }
+    return left;
+  };
+
+  const parseTerm = () => {
+    let left = parsePow();
+    while (peek() && (peek().t === '*' || peek().t === '/')) {
+      const op = eat().t;
+      const right = parsePow();
+      left = binOp(left, right, op === '*' ? (a, b) => a * b : (a, b) => (Math.abs(b) < 1e-30 ? 0 : a / b));
+    }
+    return left;
+  };
+
+  const parsePow = () => {
+    let left = parseUnary();
+    if (peek() && peek().t === '^') {
+      eat('^');
+      return binOp(left, parsePow(), (a, b) => Math.pow(a, b));
+    }
+    return left;
+  };
+
+  const parseUnary = () => {
+    if (peek() && peek().t === '-') { eat('-'); return binOp(0, parseUnary(), (a, b) => a - b); }
+    if (peek() && peek().t === '+') { eat('+'); return parseUnary(); }
+    return parsePrimary();
+  };
+
+  const parsePrimary = () => {
+    const tok = peek();
+    if (!tok) throw new Error('Unexpected end of expression');
+    if (tok.t === 'num') { eat(); return tok.v; }
+    if (tok.t === '(') { eat('('); const inner = parseExpr(); eat(')'); return inner; }
+    if (tok.t === 'id') {
+      const name = eat().v;
+      const up = name.toUpperCase();
+      if (peek() && peek().t === '(') {
+        eat('(');
+        if ((up === 'V' || up === 'I') && peek() && peek().t === 'id') {
+          const sig = eat().v;
+          eat(')');
+          return lookupTrace(sig, up);
+        }
+        const args = [parseExpr()];
+        while (peek() && peek().t === ',') { eat(','); args.push(parseExpr()); }
+        eat(')');
+        const fn = name.toLowerCase();
+        const a0 = broadcast(args[0]);
+        const out = new Float64Array(n);
+        if (fn === 'abs') { for (let k = 0; k < n; k++) out[k] = Math.abs(a0[k]); return out; }
+        if (fn === 'sqrt') { for (let k = 0; k < n; k++) out[k] = Math.sqrt(Math.max(0, a0[k])); return out; }
+        if (fn === 'log10') { for (let k = 0; k < n; k++) out[k] = Math.log10(Math.max(1e-15, Math.abs(a0[k]))); return out; }
+        if (fn === 'ln' || fn === 'log') { for (let k = 0; k < n; k++) out[k] = Math.log(Math.max(1e-15, Math.abs(a0[k]))); return out; }
+        if (fn === 'sin') { for (let k = 0; k < n; k++) out[k] = Math.sin(a0[k]); return out; }
+        if (fn === 'cos') { for (let k = 0; k < n; k++) out[k] = Math.cos(a0[k]); return out; }
+        if (fn === 'min' && args[1] != null) return binOp(a0, args[1], Math.min);
+        if (fn === 'max' && args[1] != null) return binOp(a0, args[1], Math.max);
+        if (fn === 'deriv' || fn === 'ddt') {
+          for (let k = 0; k < n; k++) {
+            const k0 = Math.max(0, k - 1);
+            const k1 = Math.min(n - 1, k + 1);
+            const dt = rawPlot.x[k1] - rawPlot.x[k0];
+            out[k] = Math.abs(dt) > 1e-20 ? (a0[k1] - a0[k0]) / dt : 0;
+          }
+          return out;
+        }
+        if (fn === 'integ') {
+          let acc = 0;
+          for (let k = 1; k < n; k++) {
+            acc += 0.5 * (a0[k] + a0[k - 1]) * (rawPlot.x[k] - rawPlot.x[k - 1]);
+            out[k] = acc;
+          }
+          return out;
+        }
+        throw new Error(`Unknown function "${name}()"`);
+      }
+      if (up === 'PI') return Math.PI;
+      return lookupTrace(name, null);
+    }
+    throw new Error(`Unexpected token "${tok.v}"`);
+  };
+
+  try {
+    const res = broadcast(parseExpr());
+    if (pos < tokens.length) return { ok: false, error: `Unexpected token "${tokens[pos].v}"` };
+    return { ok: true, values: res instanceof Float64Array ? res : Float64Array.from(res) };
+  } catch (err) {
+    return { ok: false, error: err.message || String(err) };
+  }
+}
+
+function lowerBound(arr, target) {
+  let lo = 0;
+  let hi = arr.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (arr[mid] < target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
 }
 
 function compute125Ticks(min, max, target) {
@@ -609,8 +1880,19 @@ function compute125Ticks(min, max, target) {
   const step = mult * mag;
   const first = Math.ceil(min / step) * step;
   const ticks = [];
-  for (let v = first; v <= max + step * 1e-6 && ticks.length < 32; v += step) {
+  for (let v = first; v <= max + step * 1e-6 && ticks.length < 36; v += step) {
     ticks.push(Math.abs(v) < step * 1e-9 ? 0 : v);
+  }
+  return ticks;
+}
+
+function computeLogTicks(min, max) {
+  const lo = Math.floor(Math.log10(Math.max(1e-12, min)));
+  const hi = Math.ceil(Math.log10(Math.max(1e-12, max)));
+  const ticks = [];
+  for (let e = lo; e <= hi && ticks.length < 24; e++) {
+    const v = Math.pow(10, e);
+    if (v >= min * 0.999 && v <= max * 1.001) ticks.push(v);
   }
   return ticks;
 }
@@ -626,7 +1908,7 @@ function drawRoundRect(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
-export function formatEngUnit(v, unit) {
+export function formatEngUnit(v, unit, sigDigits = 3) {
   const abs = Math.abs(v);
   if (abs === 0) return `0${unit ? ' ' + unit : ''}`;
   const table = [
@@ -635,8 +1917,8 @@ export function formatEngUnit(v, unit) {
   ];
   for (const [scale, pfx] of table) {
     if (abs >= scale) {
-      return `${Number((v / scale).toPrecision(3))} ${pfx}${unit}`.trim();
+      return `${Number((v / scale).toPrecision(sigDigits))} ${pfx}${unit}`.trim();
     }
   }
-  return `${v.toExponential(2)} ${unit}`.trim();
+  return `${v.toExponential(Math.max(1, sigDigits - 1))} ${unit}`.trim();
 }

@@ -1,16 +1,14 @@
 /**
- * Probium UI Main Controller — Zero-Build Native ES Module (`ADR-0002`).
- * 100% Project-Agnostic:
- * - Dynamic demo list + local KiCad project indicator, safe `?popout=` child window mode
- * - Real dynamic `libngspice` version & live activity indicator (zero static version strings)
- * - User-configurable transient Stop Time / UIC & AC Start..Stop range
- * - SPICE-safe Bench Knob parsing/formatting (handles `1meg`, `4k7`, `1e-6` without corruption)
- * - Full Undo/Redo preservation, draggable Split Divider, collapsible dashboard cards,
- *   clickable Run History baseline pinning for REAL Wipe Curtain comparisons!
+ * Probium Studio Hardware Workbench Controller — Zero-Build Native ES Module.
+ * - Canonical native-style top menus (`File | View | Simulate | Instruments`) with hover-switch & checkmarks
+ * - Grouped consistent-icon instrument toolbar + 16px live benchtop telemetry readouts
+ * - Class-aware foldable Studio Inspector with integrated logarithmic live slider & 3-col V | I | P strip
+ * - Ultra-clean inline Scope TraceChips (Click=Mute, DblClick/Alt=Solo, Hover=×) + live curve tracking dots
+ * - 120Hz self-terminating on-demand animations (damped zoom/camera, Spotlight dim, gliding selection, chevrons) -> 0.0% idle CPU
  */
 
 import { SchematicCanvas } from './schematic_canvas.js';
-import { ScopeCanvas, JEWEL_PALETTE, formatEngUnit } from './scope_canvas.js';
+import { ScopeCanvas, activeTracePalette, formatEngUnit } from './scope_canvas.js';
 import { renderInstrumentView, escapeHtml, parseEngNumber } from './instruments.js';
 
 const invoke = (cmd, args = {}) => {
@@ -26,13 +24,18 @@ const listenEvent = (name, handler) => {
   }
 };
 
+const THEMES = ['obsidian', 'graphite', 'light'];
+
 const state = {
   demos: [],
+  themeIdx: 0,
+  openMenuName: null,
   projectTitle: '',
   projectPath: null,
   isDemo: true,
   schematic: null,
   issues: [],
+  readiness: null,
   analysis: 'tran',
   stopS: 2.0e-3,
   acStartHz: 10.0,
@@ -40,102 +43,334 @@ const state = {
   uic: false,
   showUnnamedNets: false,
   probedNets: new Set(),
+  pinnedCallouts: [],
   valueOverrides: new Map(),
   faults: new Map(),
   selectedComp: null,
-  knobComp: null,
+  focusLockedComp: null,
   knobBaseVal: 1000,
+  inspOpen: { params: true, bypass: true, meta: true, model: null }, // model null = auto by component class
   simSummary: null,
   history: [],
-  splitView: true,
-  activeTab: 'schematic',
+  pinnedCandidateId: null,
+  viewMode: 'bench', // 'bench' | 'split' | 'analysis'
+  dockTab: 'scope',  // 'scope' | 'instrument' | 'linter' | 'console'
   activeInstrument: null,
-  drawerTab: 'console',
-  drawerOpen: false,
+  activeRail: 'review',
   modalKind: null,
   undoStack: [],
   redoStack: [],
+  simRunning: false,
+  liveMode: false,
+  liveState: 'stopped', // 'stopped' | 'running' | 'frozen'
+  liveSimTimeS: 0,
+  liveLoopToken: 0,
+  liveNodeVoltages: {},
+  liveTimer: null,
+  gshunt: null,
+  energyLedgerOpen: false,
+  loadRefs: new Set(),
+  uiScale: 1,
   playing: false,
   playFrac: 0.35,
   playTimer: null,
+  calcKind: 'rc_filter',
 };
 
 // DOM references
 const elDemoSelect = document.getElementById('demo-select');
 const elSimRange = document.getElementById('sim-range-input');
 const elBtnUic = document.getElementById('btn-uic-toggle');
+const elBtnLiveMode = document.getElementById('btn-live-mode');
+const elBtnLiveFreeze = document.getElementById('btn-live-freeze');
 const elBtnRun = document.getElementById('btn-run');
-const elBtnSplit = document.getElementById('btn-split');
+const elBtnRunLabel = document.getElementById('btn-run-label');
+const elBtnRunKbd = document.getElementById('btn-run-kbd');
+const elRunProgFill = document.getElementById('run-progress-fill');
 const elBtnDiff = document.getElementById('btn-diff-sync');
 const elUnsyncedCount = document.getElementById('unsynced-count');
+const elCenterCol = document.getElementById('center-col');
 const elPaneSch = document.getElementById('pane-schematic');
 const elPaneScope = document.getElementById('pane-waveforms');
-const elPaneInst = document.getElementById('pane-instrument');
 const elSplitDiv = document.getElementById('split-divider');
 const elFocusCard = document.getElementById('focus-card');
 const elCursorHud = document.getElementById('cursor-hud');
 const elScopeLegend = document.getElementById('scope-legend');
+const elScopeControls = document.getElementById('scope-controls');
 const elInspector = document.getElementById('inspector-body');
 const elStatusMsg = document.getElementById('status-msg');
 const elStatusStats = document.getElementById('status-stats');
 const elStatusActivity = document.getElementById('status-activity');
-const elDrawer = document.getElementById('bottom-drawer');
-const elDrawerContent = document.getElementById('drawer-content');
+const elStatusDot = document.getElementById('status-dot');
+const elReadTimeLabel = document.getElementById('read-time-label');
+const elReadTimeVal = document.getElementById('read-time-val');
+const elReadSolveVal = document.getElementById('read-solve-val');
 const elModalScrim = document.getElementById('modal-scrim');
 const elModalTitle = document.getElementById('modal-title');
 const elModalBody = document.getElementById('modal-body');
-const elInstDropdown = document.getElementById('instruments-dropdown');
-const elProgRail = document.getElementById('progress-rail');
-const elProgTask = document.getElementById('progress-task');
-const elProgFill = document.getElementById('progress-fill');
-const elProgDetail = document.getElementById('progress-detail');
+const elPlayBar = document.getElementById('playback-bar');
 const elPlayBtn = document.getElementById('btn-play-time');
 const elPlaySlider = document.getElementById('playback-slider');
-const elPlayTime = document.getElementById('playback-time');
 const elPlayPills = document.getElementById('playback-state-pills');
+const elCtxMenu = document.getElementById('ctx-menu');
+const elInlineEditor = document.getElementById('inline-val-editor');
+const elInlineInput = document.getElementById('ive-input');
+const elEnergyLedger = document.getElementById('energy-ledger');
+const elSpiceErrBanner = document.getElementById('spice-err-banner');
+const elStatusCoords = document.getElementById('status-coords');
+const elDropScrim = document.getElementById('drop-scrim');
+
+function restoreCanvasFocus() {
+  if (document.activeElement && document.activeElement !== document.body && typeof document.activeElement.blur === 'function') {
+    document.activeElement.blur();
+  }
+}
+
+function hideContextMenu() {
+  elCtxMenu.classList.add('hidden');
+  elCtxMenu.innerHTML = '';
+}
+
+function showContextMenu(x, y, html, wireFn) {
+  closeTopMenus();
+  elCtxMenu.innerHTML = html;
+  elCtxMenu.classList.remove('hidden');
+  elCtxMenu.style.left = `${Math.max(8, Math.min(window.innerWidth - 224, x))}px`;
+  elCtxMenu.style.top = `${Math.max(8, Math.min(window.innerHeight - 260, y))}px`;
+  if (wireFn) wireFn(elCtxMenu);
+  const r = elCtxMenu.getBoundingClientRect();
+  if (r.right > window.innerWidth - 8) elCtxMenu.style.left = `${Math.max(8, window.innerWidth - r.width - 8)}px`;
+  if (r.bottom > window.innerHeight - 8) elCtxMenu.style.top = `${Math.max(8, window.innerHeight - r.height - 8)}px`;
+}
+
+function applyUiScale(scale) {
+  state.uiScale = scale;
+  document.documentElement.style.zoom = String(scale);
+  syncMenuCheckmarks();
+  queueMicrotask(() => { schCanvas.resize(); scopeCanvas.resize(); });
+}
+
+/** Smart 1-2-5 numeric nudge with Shift (10×) and Alt (0.1×) modifiers & seamless unit rollover! */
+function nudge125Value(val, dir, { shift = false, alt = false } = {}) {
+  const v = Math.abs(val) > 1e-18 ? val : 1e-6;
+  const sign = v < 0 ? -1 : 1;
+  const abs = Math.abs(v);
+  const exp = Math.floor(Math.log10(abs));
+  const base = Math.pow(10, exp);
+  const mant = abs / base;
+  if (shift) {
+    return sign * (dir > 0 ? abs * 10 : abs / 10);
+  }
+  if (alt) {
+    const step = base * 0.1;
+    return sign * Math.max(1e-15, Number((abs + dir * step).toPrecision(4)));
+  }
+  const ladder = [1, 2, 5, 10];
+  let idx = 0;
+  for (let i = 0; i < ladder.length; i++) {
+    if (mant >= ladder[i] * 0.999) idx = i;
+  }
+  if (dir > 0) {
+    const nextIdx = idx + 1;
+    return sign * (nextIdx >= ladder.length ? 2 * base * 10 : ladder[nextIdx] * base);
+  }
+  if (mant > ladder[idx] * 1.01) return sign * ladder[idx] * base;
+  return sign * (idx === 0 ? 5 * base * 0.1 : ladder[idx - 1] * base);
+}
+
+function attachNumericNudge(inputEl, { onCommit, useE24 = false } = {}) {
+  if (!inputEl) return;
+  const stepHandler = async (dir, ev) => {
+    const raw = inputEl.value.trim();
+    if (!raw || raw.includes('..')) return;
+    if (useE24) {
+      const steps = ev.shiftKey ? dir * 12 : dir;
+      const next = await invoke('step_e24_value', { current: raw, steps }).catch(() => null);
+      if (next) {
+        inputEl.value = next;
+        if (onCommit) onCommit(next);
+      }
+      return;
+    }
+    const cur = parseEngNumber(raw, NaN);
+    if (!Number.isFinite(cur) || cur <= 0) return;
+    const nextNum = nudge125Value(cur, dir, { shift: ev.shiftKey, alt: ev.altKey });
+    const formatted = formatSpiceSafeVal(nextNum);
+    inputEl.value = formatted;
+    if (onCommit) onCommit(formatted);
+  };
+  inputEl.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      stepHandler(e.key === 'ArrowUp' ? 1 : -1, e);
+    }
+  });
+  inputEl.addEventListener('wheel', (e) => {
+    if (document.activeElement !== inputEl) return;
+    e.preventDefault();
+    stepHandler(e.deltaY < 0 ? 1 : -1, e);
+  }, { passive: false });
+}
 
 function setActivity(text, busy) {
   elStatusActivity.textContent = text;
-  elStatusActivity.style.color = busy ? 'var(--amber)' : 'var(--emerald-bright)';
+  elStatusActivity.style.color = busy ? 'var(--amber)' : 'var(--accent-text)';
+  elStatusDot.className = `st-dot ${busy ? 'warn' : ''}`;
 }
 
-// Live SPICE progress event listener
-let _progHideTimer = null;
+function setStatus(msg) {
+  elStatusMsg.textContent = msg;
+}
+
+function closeTopMenus() {
+  state.openMenuName = null;
+  document.querySelectorAll('#top-menus .dropdown-menu').forEach((m) => m.classList.remove('open'));
+  document.querySelectorAll('#top-menus [data-menu]').forEach((b) => b.classList.remove('on'));
+}
+
+function openTopMenu(name) {
+  closeTopMenus();
+  if (!name) return;
+  const menuId = name === 'instruments' ? 'instruments-dropdown' : `menu-${name}`;
+  const el = document.getElementById(menuId);
+  if (el) {
+    state.openMenuName = name;
+    el.classList.add('open');
+    const trigger = document.querySelector(`#top-menus [data-menu="${name}"]`);
+    if (trigger) trigger.classList.add('on');
+  }
+}
+
+function syncMenuCheckmarks() {
+  const curTheme = THEMES[state.themeIdx];
+  document.querySelectorAll('[data-ck-theme]').forEach((el) => {
+    el.textContent = el.dataset.ckTheme === curTheme ? '✓' : '';
+  });
+  const leftOpen = !document.getElementById('dock-left').classList.contains('collapsed');
+  const rightOpen = !document.getElementById('dock-right').classList.contains('collapsed');
+  document.getElementById('ck-bias').textContent = schCanvas.biasMap ? '✓' : '';
+  document.getElementById('ck-flow').textContent = schCanvas.signalFlow ? '✓' : '';
+  document.getElementById('ck-legend').textContent = schCanvas.showVoltageLegend ? '✓' : '';
+  document.getElementById('ck-energy').textContent = state.energyLedgerOpen ? '✓' : '';
+  document.getElementById('ck-minimap').textContent = schCanvas.minimapMode === 'on' ? '✓' : '';
+  document.getElementById('ck-left').textContent = leftOpen ? '✓' : '';
+  document.getElementById('ck-right').textContent = rightOpen ? '✓' : '';
+  document.getElementById('ck-live').textContent = state.liveMode ? '✓' : '';
+  document.querySelectorAll('[data-ck-scale]').forEach((el) => {
+    el.textContent = Number(el.dataset.ckScale) === state.uiScale ? '✓' : '';
+  });
+  document.getElementById('btn-toggle-left').classList.toggle('on', leftOpen);
+  document.getElementById('btn-toggle-right').classList.toggle('on', rightOpen);
+}
+
+function applyTheme(name) {
+  const idx = THEMES.indexOf(name);
+  state.themeIdx = idx >= 0 ? idx : 0;
+  document.documentElement.dataset.theme = THEMES[state.themeIdx];
+  syncMenuCheckmarks();
+  syncTraceColors();
+  schCanvas.renderStatic();
+  schCanvas.renderOverlay();
+  if (state.simSummary) {
+    scopeCanvas.refreshVertices(state.probedNets).then(renderScopeLegend);
+  } else {
+    scopeCanvas.renderStatic();
+    scopeCanvas.renderOverlay();
+  }
+}
+
+function syncRunBeacon(progressFrac = 0) {
+  elBtnRun.classList.remove('running', 'live-frozen');
+  const liveOn = state.liveState !== 'stopped';
+  elBtnLiveMode.classList.toggle('on', liveOn);
+  elBtnLiveMode.classList.toggle('btn-live-active', state.liveState === 'running');
+  const liveLbl = document.getElementById('btn-live-label');
+  if (liveLbl) liveLbl.textContent = liveOn ? 'Stop Live' : 'Live';
+
+  if (state.liveState === 'running') {
+    elBtnLiveFreeze.classList.remove('hidden');
+    elBtnLiveFreeze.textContent = '⏸ Pause';
+    elBtnLiveFreeze.classList.remove('on');
+  } else if (state.liveState === 'frozen') {
+    elBtnLiveFreeze.classList.remove('hidden');
+    elBtnLiveFreeze.textContent = '▶ Resume';
+    elBtnLiveFreeze.classList.add('on');
+  } else {
+    elBtnLiveFreeze.classList.add('hidden');
+  }
+
+  if (state.simRunning) {
+    elBtnRun.classList.add('running');
+    elBtnRunLabel.textContent = '■ Stop';
+    elBtnRunKbd.textContent = '⌘.';
+    elRunProgFill.style.transform = `scaleX(${Math.max(0.15, Math.min(1, progressFrac))})`;
+  } else {
+    elBtnRunLabel.textContent = '▶ Run';
+    elBtnRunKbd.textContent = '⌘↵';
+    elRunProgFill.style.transform = 'scaleX(0)';
+  }
+
+  // Show Trigger/Roll controls during Live, and compact batch scrub bar during batch TRAN
+  document.getElementById('scope-trig-grp')?.classList.toggle('hidden', !liveOn);
+  document.getElementById('scope-batch-scrub')?.classList.toggle('hidden', liveOn || state.analysis === 'op');
+  syncMenuCheckmarks();
+}
+
 listenEvent('sim-progress', (ev) => {
   const p = ev.payload || {};
-  clearTimeout(_progHideTimer);
-  elProgRail.classList.add('active');
-  elProgTask.textContent = p.task || 'SPICE';
-  const pct = p.total > 0 ? Math.min(100, Math.round((p.current / p.total) * 100)) : 50;
-  elProgFill.style.width = `${pct}%`;
-  elProgDetail.textContent = `${p.detail || ''} (${pct}%)`;
-  setStatus(`${p.task}: ${p.detail}`);
+  const frac = p.total > 0 ? Math.min(1, p.current / p.total) : 0.5;
+  const pct = Math.round(frac * 100);
+  if (state.simRunning) elRunProgFill.style.transform = `scaleX(${Math.max(0.15, frac)})`;
+  setStatus(`${p.task || 'SPICE'}: ${p.detail || ''}`);
   setActivity(p.done ? 'Idle (0% CPU)' : `Solving (${pct}%)`, !p.done);
-  if (p.done) {
-    _progHideTimer = setTimeout(() => {
-      elProgRail.classList.remove('active');
-    }, 900);
-  }
 });
 
-// Initialize Two-Layer GPU Canvas2D surfaces
 const schCanvas = new SchematicCanvas(
   document.getElementById('sch-canvas-wrap'),
   document.getElementById('sch-static'),
   document.getElementById('sch-overlay'),
   {
-    onSelectComponent: (comp) => selectComponent(comp),
-    onHoverComponent: (comp, sx, sy) => updateFocusCard(comp, sx, sy),
-    onToggleProbe: (netName) => toggleProbe(netName),
-    onDoubleClickComponent: (comp) => {
+    onSelectComponent: (comp, sx, sy) => {
       selectComponent(comp);
-      const inp = document.getElementById('insp-val-input');
-      if (inp) { inp.focus(); inp.select(); }
+      if (comp) {
+        state.focusLockedComp = comp;
+        updateFocusCard(comp, sx, sy, true);
+      } else {
+        state.focusLockedComp = null;
+        elFocusCard.classList.remove('visible', 'locked');
+      }
+      document.getElementById('btn-clear-spotlight').classList.toggle('hidden', schCanvas.spotlightCompId == null);
+    },
+    onHoverComponent: (comp, sx, sy) => {
+      if (state.focusLockedComp) return;
+      updateFocusCard(comp, sx, sy, false);
+    },
+    onToggleProbe: (netName) => toggleProbe(netName),
+    onDoubleClickComponent: (comp, screenX, screenY) => {
+      selectComponent(comp);
+      openInlineValueEditor(comp, screenX, screenY);
+    },
+    onUnpinCard: (cid) => {
+      state.pinnedCallouts = state.pinnedCallouts.filter((x) => x !== cid);
+      renderPinnedCalloutsPanel();
+      if (state.selectedComp && state.selectedComp.id === cid) renderInspector(state.selectedComp);
+    },
+    onCursorMove: (wx, wy, netName, voltage) => {
+      if (wx == null || wy == null) {
+        elStatusCoords.textContent = '';
+        return;
+      }
+      const vTxt = voltage != null && Number.isFinite(voltage) ? ` · ${netName} (${formatEngUnit(voltage, 'V')})` : (netName ? ` · ${netName}` : '');
+      elStatusCoords.textContent = `${wx.toFixed(1)}, ${wy.toFixed(1)} mm${vTxt}`;
+    },
+    onContextMenu: (comp, netName, clientX, clientY) => {
+      openSchematicContextMenu(comp, netName, clientX, clientY);
     },
     onAltScrollTune: async (comp, steps) => {
       const cur = state.valueOverrides.get(comp.id) ?? comp.value;
       try {
         const nextVal = await invoke('step_e24_value', { current: cur, steps });
+        scopeCanvas.captureGhostTrail(1100);
         await applyLocalEdit(comp, nextVal, true);
       } catch (_) {}
     },
@@ -153,57 +388,102 @@ const scopeCanvas = new ScopeCanvas(
       });
       return new Float32Array(buf);
     },
-    onHoverX: async (xVal, frac) => {
-      try {
-        const ro = await invoke('sample_cursor_readout', { x: xVal });
-        renderCursorHud(ro);
-        if (state.simSummary && !state.playing && state.analysis !== 'op') {
-          await applyTimeFrame(frac, false);
-        }
-      } catch (_) {}
+    fetchRawWindow: async (xMin, xMax) => {
+      return invoke('get_plot_raw_traces', {
+        maxPoints: 2200,
+        xMin: xMin ?? null,
+        xMax: xMax ?? null,
+      });
+    },
+    onNeedMoreLiveData: () => {
+      requestNextLiveChunk();
+    },
+    onScopeReadout: (ro) => {
+      const tEl = document.getElementById('scope-tdiv-val');
+      const vEl = document.getElementById('scope-vdiv-val');
+      const dEl = document.getElementById('scope-delta-badge');
+      const trigB = document.getElementById('scope-trig-badge');
+      if (tEl && ro.timePerDiv) tEl.textContent = ro.timePerDiv;
+      if (vEl && ro.yPerDiv) vEl.textContent = ro.yLocked ? `${ro.yPerDiv}*` : ro.yPerDiv;
+      if (dEl) {
+        dEl.classList.toggle('hidden', !ro.deltaText);
+        if (ro.deltaText) dEl.textContent = ro.deltaText;
+      }
+      if (trigB && ro.liveActive) {
+        const isTrig = ro.liveModeKind === 'trig';
+        trigB.textContent = isTrig ? (ro.triggerLocked ? `TRIG ${ro.triggerSource || ''}`.trim() : 'AUTO') : 'ROLL';
+        trigB.className = `tag-flat ${isTrig && ro.triggerLocked ? 'ok' : ''}`;
+      }
+      if (ro.hoverText) {
+        elCursorHud.textContent = ro.hoverText;
+        elCursorHud.style.color = 'var(--ink-1)';
+      } else {
+        elCursorHud.textContent = 'Drag: Pan · Wheel: Zoom X · ⇧+Wheel: Zoom Y · ⇧+Drag: Box';
+        elCursorHud.style.color = 'var(--ink-3)';
+      }
+    },
+    onContextMenu: (clientX, clientY, paneId) => {
+      openScopePlotContextMenu(clientX, clientY, paneId);
     },
   }
 );
 
-function setStatus(msg) {
-  elStatusMsg.textContent = msg;
-}
-
 function compById(cid) {
-  if (!state.schematic) return null;
+  if (!state.schematic || cid == null) return null;
   const direct = state.schematic.components[cid];
   if (direct && direct.id === cid) return direct;
   return state.schematic.components.find((c) => c.id === cid) || null;
 }
 
+function isPassiveTunable(comp) {
+  if (!comp) return false;
+  const ref = comp.reference || '';
+  return /^[RCL]\d/i.test(ref) && !/^LED|^LD/i.test(ref);
+}
+
+function defaultModelQueryFor(comp) {
+  if (!comp) return '';
+  const ref = (comp.reference || '').toUpperCase();
+  const lib = (comp.lib_id || '').toUpperCase();
+  if (lib.includes('PMOS')) return 'pmos';
+  if (lib.includes('NMOS') || ref.startsWith('M')) return 'nmos';
+  if (lib.includes('PNP')) return 'pnp';
+  if (lib.includes('NPN') || ref.startsWith('Q')) return 'npn';
+  if (lib.includes('ZENER')) return 'zener';
+  if (lib.includes('LED') || ref.startsWith('LED')) return 'led';
+  if (ref.startsWith('D')) return 'diode';
+  if (lib.includes('LM78') || lib.includes('REG') || lib.includes('LDO')) return 'ldo';
+  if (ref.startsWith('U')) return 'opamp';
+  return '';
+}
+
 function formatSpiceSafeVal(val) {
   const abs = Math.abs(val);
-  let out;
-  if (abs >= 1e9) out = `${Number((val / 1e9).toPrecision(3))}G`;
-  else if (abs >= 1e6) out = `${Number((val / 1e6).toPrecision(3))}Meg`;
-  else if (abs >= 1e3) out = `${Number((val / 1e3).toPrecision(3))}k`;
-  else if (abs >= 1 || abs === 0) out = `${Number(val.toPrecision(3))}`;
-  else if (abs >= 1e-3) out = `${Number((val / 1e-3).toPrecision(3))}m`;
-  else if (abs >= 1e-6) out = `${Number((val / 1e-6).toPrecision(3))}u`;
-  else if (abs >= 1e-9) out = `${Number((val / 1e-9).toPrecision(3))}n`;
-  else out = `${Number((val / 1e-12).toPrecision(3))}p`;
-  return out;
+  if (abs >= 1e9) return `${Number((val / 1e9).toPrecision(3))}G`;
+  if (abs >= 1e6) return `${Number((val / 1e6).toPrecision(3))}Meg`;
+  if (abs >= 1e3) return `${Number((val / 1e3).toPrecision(3))}k`;
+  if (abs >= 1 || abs === 0) return `${Number(val.toPrecision(3))}`;
+  if (abs >= 1e-3) return `${Number((val / 1e-3).toPrecision(3))}m`;
+  if (abs >= 1e-6) return `${Number((val / 1e-6).toPrecision(3))}u`;
+  if (abs >= 1e-9) return `${Number((val / 1e-9).toPrecision(3))}n`;
+  return `${Number((val / 1e-12).toPrecision(3))}p`;
 }
 
 function syncRangeInputFromState() {
   if (state.analysis === 'ac') {
     elSimRange.value = `${formatSpiceSafeVal(state.acStartHz)}..${formatSpiceSafeVal(state.acStopHz)}`;
-    elSimRange.title = 'AC frequency range (start..stop Hz, e.g. 10..1Meg)';
-    elBtnUic.style.display = 'none';
+    elBtnUic.classList.add('hidden');
+    elReadTimeLabel.textContent = 'Freq';
   } else if (state.analysis === 'op') {
     elSimRange.value = 'DC .op';
     elSimRange.disabled = true;
-    elBtnUic.style.display = 'none';
+    elBtnUic.classList.add('hidden');
+    elReadTimeLabel.textContent = 'Operating Pt';
     return;
   } else {
     elSimRange.value = formatSpiceSafeVal(state.stopS);
-    elSimRange.title = 'Transient stop time (s, e.g. 500u, 2m, 50m)';
-    elBtnUic.style.display = 'inline-flex';
+    elBtnUic.classList.remove('hidden');
+    elReadTimeLabel.textContent = 'Cursor Time';
   }
   elSimRange.disabled = false;
 }
@@ -227,47 +507,100 @@ function applyRangeInputToState() {
 }
 
 function syncTraceColors() {
+  const pal = activeTracePalette();
   schCanvas.traceColors.clear();
   const list = [...state.probedNets];
   list.forEach((name, idx) => {
-    schCanvas.traceColors.set(name, JEWEL_PALETTE[idx % JEWEL_PALETTE.length]);
+    schCanvas.traceColors.set(name, pal[idx % pal.length]);
   });
   schCanvas.probedNets = new Set(state.probedNets);
+  schCanvas.pinnedCallouts = new Set(state.pinnedCallouts);
   schCanvas.valueOverrides = new Map(state.valueOverrides);
   schCanvas.faults = new Map(state.faults);
 }
 
-function updateLayoutVisibility() {
-  const isInst = state.activeTab === 'instrument';
-  const showPlayback = !isInst && state.analysis !== 'op';
-  elPaneInst.classList.toggle('hidden', !isInst);
-  document.getElementById('playback-bar').style.display = showPlayback ? 'flex' : 'none';
-  if (isInst) {
-    elPaneSch.classList.add('hidden');
-    elPaneScope.classList.add('hidden');
-    elSplitDiv.classList.add('hidden');
-  } else if (state.splitView) {
-    elPaneSch.classList.remove('hidden');
-    elPaneScope.classList.remove('hidden');
-    elSplitDiv.classList.remove('hidden');
-  } else {
-    elPaneSch.classList.toggle('hidden', state.activeTab !== 'schematic');
-    elPaneScope.classList.toggle('hidden', state.activeTab !== 'waveforms');
-    elSplitDiv.classList.add('hidden');
+function setViewMode(mode) {
+  state.viewMode = mode;
+  elCenterCol.classList.toggle('mode-split', mode === 'split');
+  elCenterCol.classList.toggle('mode-analysis', mode === 'analysis');
+  if (mode !== 'split') {
+    elPaneSch.style.flex = '';
+    elPaneScope.style.flex = '';
   }
-  elBtnSplit.classList.toggle('active', state.splitView && !isInst);
-
-  document.querySelectorAll('#doc-tabs .doc-tab').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.tab === state.activeTab);
+  document.querySelectorAll('#view-switch button').forEach((b) => {
+    b.classList.toggle('on', b.dataset.view === mode);
   });
-
   queueMicrotask(() => {
     schCanvas.resize();
     scopeCanvas.resize();
   });
 }
 
-// Synchronized Sweep Playback & Live Schematic State Visualization
+function setDockTab(tab) {
+  state.dockTab = tab;
+  document.querySelectorAll('#dock-tabs button[data-dock]').forEach((b) => {
+    b.classList.toggle('on', b.dataset.dock === tab);
+  });
+  document.getElementById('dock-body-scope').classList.toggle('hidden', tab !== 'scope');
+  document.getElementById('dock-body-instrument').classList.toggle('hidden', tab !== 'instrument');
+  document.getElementById('dock-body-linter').classList.toggle('hidden', tab !== 'linter');
+  document.getElementById('dock-body-console').classList.toggle('hidden', tab !== 'console');
+  elScopeLegend.classList.toggle('hidden', tab !== 'scope');
+  elScopeControls.classList.toggle('hidden', tab !== 'scope');
+  queueMicrotask(() => {
+    schCanvas.resize();
+    scopeCanvas.resize();
+  });
+}
+
+function selectRailPanel(panel) {
+  state.activeRail = panel;
+  document.getElementById('dock-left').classList.remove('collapsed');
+  syncMenuCheckmarks();
+  document.querySelectorAll('#left-tabs .left-tab').forEach((b) => {
+    b.classList.toggle('on', b.dataset.rail === panel);
+  });
+  document.querySelectorAll('.rail-pane').forEach((p) => {
+    p.classList.toggle('active', p.id === `rail-pane-${panel}`);
+  });
+  if (panel === 'calc') renderCalculatorUI();
+  queueMicrotask(() => {
+    schCanvas.resize();
+    scopeCanvas.resize();
+  });
+}
+
+// ============================================================================
+// Synchronized Sweep Playback & TRUE Continuous Rolling Live Bench (120Hz Beads!)
+// ============================================================================
+function applyFramePayload(frame) {
+  if (!frame) return;
+  elReadTimeVal.textContent = frame.x_formatted;
+  schCanvas.nodeVoltages = new Map(Object.entries(frame.net_voltages || {}));
+  state.liveNodeVoltages = frame.net_voltages || {};
+  schCanvas.componentStates.clear();
+  const pills = [];
+  for (const c of frame.components || []) {
+    schCanvas.componentStates.set(c.reference, c);
+    if (
+      c.state_tag.startsWith('ON') || c.state_tag === 'CUTOFF' ||
+      c.state_tag === 'FWD·ON' || c.state_tag === 'ZENER·BRK' ||
+      c.state_tag === 'SAT' || c.state_tag === 'ACTIVE' ||
+      c.state_tag === 'CHRG' || c.state_tag === 'DISCH'
+    ) {
+      const isOn = c.state_tag.startsWith('ON') || c.state_tag === 'FWD·ON' ||
+        c.state_tag === 'ZENER·BRK' || c.state_tag === 'SAT' ||
+        c.state_tag === 'ACTIVE' || c.state_tag === 'CHRG';
+      pills.push(`<span class="tag-flat ${isOn ? 'ok' : ''}">${escapeHtml(c.reference)}: ${escapeHtml(c.state_tag)}</span>`);
+    }
+  }
+  elPlayPills.innerHTML = pills.slice(0, 3).join('');
+  schCanvas.renderStatic();
+  schCanvas.renderOverlay();
+  if (state.selectedComp) updateInspectorLiveStats(state.selectedComp);
+  if (state.energyLedgerOpen) renderEnergyLedger();
+}
+
 async function applyTimeFrame(frac, syncSlider = true) {
   state.playFrac = Math.max(0, Math.min(1, frac));
   if (syncSlider) elPlaySlider.value = String(Math.round(state.playFrac * 1000));
@@ -276,59 +609,197 @@ async function applyTimeFrame(frac, syncSlider = true) {
 
   try {
     const frame = await invoke('sample_time_frame', { frac: state.playFrac });
-    const axisSym = state.analysis === 'ac' ? 'f' : 't';
-    elPlayTime.textContent = `${axisSym} = ${frame.x_formatted}`;
-    schCanvas.nodeVoltages = new Map(Object.entries(frame.net_voltages || {}));
-    schCanvas.componentStates.clear();
-    const pills = [];
-    for (const c of frame.components || []) {
-      schCanvas.componentStates.set(c.reference, c);
-      if (c.state_tag.startsWith('ON') || c.state_tag === 'CUTOFF' || c.state_tag === 'FWD·ON' || c.state_tag === 'ZENER·BRK' || c.state_tag === 'SAT' || c.state_tag === 'ACTIVE' || c.state_tag === 'CHRG' || c.state_tag === 'DISCH') {
-        const isOn = c.state_tag.startsWith('ON') || c.state_tag === 'FWD·ON' || c.state_tag === 'ZENER·BRK' || c.state_tag === 'SAT' || c.state_tag === 'ACTIVE' || c.state_tag === 'CHRG';
-        pills.push(`<span class="state-pill" style="color:${isOn ? 'var(--emerald-bright)' : 'var(--ink-3)'};border-color:${isOn ? 'var(--seam-emerald)' : 'var(--seam)'}">${escapeHtml(c.reference)}: ${escapeHtml(c.state_tag)}</span>`);
-      }
-    }
-    elPlayPills.innerHTML = pills.slice(0, 5).join('');
-    schCanvas.renderOverlay();
+    applyFramePayload(frame);
   } catch (_) {}
+}
+
+function updateInspectorLiveStats(comp) {
+  const st = schCanvas.componentStates.get(comp.reference);
+  const elV = document.getElementById('insp-stat-v');
+  const elI = document.getElementById('insp-stat-i');
+  const elP = document.getElementById('insp-stat-p');
+  if (!elV || !elI || !elP) return;
+  if (!st) {
+    elV.textContent = '—'; elI.textContent = '—'; elP.textContent = '—';
+    return;
+  }
+  elV.textContent = formatEngUnit(st.v_across, 'V', 3);
+  elI.textContent = formatEngUnit(st.i_amps, 'A', 3);
+  elP.textContent = formatEngUnit(st.power_w, 'W', 3);
 }
 
 function stopPlayback() {
   state.playing = false;
   clearTimeout(state.playTimer);
   state.playTimer = null;
-  elPlayBtn.textContent = '▶ Play States';
-  elPlayBtn.classList.remove('active');
-  setActivity('Idle (0% CPU)', false);
+  schCanvas.setFlowActive(state.liveState === 'running');
+  elPlayBtn.textContent = '▶';
+  elPlayBtn.classList.remove('on');
+  if (state.liveState !== 'running' && !state.simRunning) setActivity('Idle (0% CPU)', false);
 }
 
 function togglePlayback() {
+  if (state.liveState !== 'stopped') {
+    toggleLiveFreeze();
+    return;
+  }
   if (!state.simSummary || state.analysis === 'op') return;
   if (state.playing) {
     stopPlayback();
     return;
   }
   state.playing = true;
-  elPlayBtn.textContent = '⏸ Pause';
-  elPlayBtn.classList.add('active');
-  setActivity('Playing', true);
+  schCanvas.setFlowActive(true);
+  elPlayBtn.textContent = '⏸';
+  elPlayBtn.classList.add('on');
+  setActivity('Playing States', true);
   const tick = async () => {
     if (!state.playing) return;
-    const next = (state.playFrac + 0.015) % 1.0;
+    const next = (state.playFrac + 0.012) % 1.0;
     await applyTimeFrame(next, true);
-    if (state.playing) {
-      state.playTimer = setTimeout(tick, 48);
-    }
+    if (state.playing) state.playTimer = setTimeout(tick, 42);
   };
   tick();
 }
 
+let _liveChunkInFlight = false;
+
+async function requestNextLiveChunk() {
+  if (_liveChunkInFlight || state.liveState !== 'running') return;
+  const token = state.liveLoopToken;
+  _liveChunkInFlight = true;
+
+  const windowS = Math.max(1e-6, scopeCanvas.liveWindowSpan || state.stopS || 2e-3);
+  const isFirst = state.liveSimTimeS === 0;
+  // First chunk fills 2× window so Trig mode immediately locks an edge & Roll mode has smooth runway!
+  const dtS = isFirst ? windowS * 2.0 : Math.max(1e-7, windowS * 0.5);
+
+  const overridesObj = {};
+  for (const [id, v] of state.valueOverrides.entries()) overridesObj[id] = v;
+  const faultsObj = {};
+  for (const [id, f] of state.faults.entries()) faultsObj[id] = f;
+
+  try {
+    const chunk = await invoke('step_live_chunk', {
+      args: {
+        dt_s: dtS,
+        t_start_s: state.liveSimTimeS,
+        window_s: windowS,
+        value_overrides: overridesObj,
+        faults: faultsObj,
+        scope_probe_nets: [],
+        gshunt: state.gshunt,
+        uic: state.uic,
+      },
+    });
+    if (state.liveState !== 'running' || state.liveLoopToken !== token) return;
+
+    state.liveSimTimeS = chunk.t_end_s;
+    state.simSummary = chunk.summary;
+    syncTraceColors();
+    scopeCanvas.appendLiveChunk(chunk.chunk_x, chunk.chunk_traces, chunk.summary, state.probedNets);
+    renderScopeLegend();
+    renderSuggestedProbes();
+    applyFramePayload(chunk.latest_frame);
+    elReadSolveVal.textContent = `${chunk.summary.elapsed_ms.toFixed(1)} ms`;
+    elStatusStats.textContent = `${chunk.summary.point_count} pts · t=${formatEngUnit(chunk.t_end_s, 's')}`;
+    const modeLabel = scopeCanvas.liveModeKind === 'trig'
+      ? (scopeCanvas.triggerLocked ? 'Triggered (LOCK)' : 'Triggered (AUTO)')
+      : 'Strip-Chart Roll';
+    setStatus(`Live ${modeLabel} · t = ${formatEngUnit(chunk.t_end_s, 's')} (${chunk.summary.elapsed_ms.toFixed(1)} ms)`);
+
+    // In Trig mode, pace fresh continuous updates smoothly (~140ms); in Roll mode, the 60/120fps rAF clock pulls on demand!
+    if (state.liveState === 'running' && state.liveLoopToken === token && scopeCanvas.liveModeKind === 'trig') {
+      clearTimeout(state.liveTimer);
+      state.liveTimer = setTimeout(() => requestNextLiveChunk(), 140);
+    }
+  } catch (err) {
+    if (state.liveLoopToken !== token) return;
+    state.liveState = 'stopped';
+    state.liveMode = false;
+    scopeCanvas.endLiveSession();
+    schCanvas.setFlowActive(false);
+    syncRunBeacon(0);
+    setActivity('Idle (0% CPU)', false);
+    showSpiceErrorBanner(err);
+  } finally {
+    _liveChunkInFlight = false;
+  }
+}
+
+/** One-Click Continuous Live Oscilloscope (Triggered Lock or Smooth 120fps Roll!) */
+async function startLiveBench(resumeFromFrozen = false) {
+  if (!state.schematic) return;
+  stopPlayback();
+  applyRangeInputToState();
+  hideSpiceErrorBanner();
+  if (state.analysis === 'op' || state.analysis === 'ac') {
+    state.analysis = 'tran';
+    document.querySelectorAll('#analysis-seg button').forEach((b) => b.classList.toggle('on', b.dataset.analysis === 'tran'));
+    syncRangeInputFromState();
+  }
+  state.liveMode = true;
+  state.liveState = 'running';
+  const token = ++state.liveLoopToken;
+  if (!resumeFromFrozen) {
+    state.liveSimTimeS = 0;
+    scopeCanvas.beginLiveSession(state.stopS || 2e-3);
+  } else {
+    scopeCanvas.resumeLiveClock();
+  }
+  schCanvas.setFlowActive(true);
+  syncRunBeacon(0.35);
+  setActivity('Live Scope', true);
+  setStatus('Live Oscilloscope running (Trig/Roll in Scope bar · Space Pause · ⌘. Stop)');
+  if (state.liveLoopToken === token) requestNextLiveChunk();
+}
+
+function toggleLiveFreeze() {
+  if (state.liveState === 'stopped') return;
+  if (state.liveState === 'running') {
+    state.liveState = 'frozen';
+    state.liveLoopToken++;
+    clearTimeout(state.liveTimer);
+    state.liveTimer = null;
+    scopeCanvas.pauseLiveClock();
+    schCanvas.setFlowActive(false);
+    syncRunBeacon(0);
+    setActivity('Paused (0% CPU)', false);
+    setStatus(`Live Scope paused at t = ${formatEngUnit(state.liveSimTimeS, 's')} (0% CPU) · Pan/Zoom freely or Space to resume`);
+  } else if (state.liveState === 'frozen') {
+    startLiveBench(true);
+  }
+}
+
+async function stopActiveSimOrLive() {
+  stopPlayback();
+  const wasLive = state.liveState !== 'stopped';
+  const wasRunning = state.simRunning;
+  state.liveState = 'stopped';
+  state.liveMode = false;
+  state.liveSimTimeS = 0;
+  state.liveLoopToken++;
+  clearTimeout(state.liveTimer);
+  state.liveTimer = null;
+  scopeCanvas.endLiveSession();
+  schCanvas.setFlowActive(false);
+  if (wasRunning || wasLive) await invoke('stop_simulation').catch(() => {});
+  state.simRunning = false;
+  syncRunBeacon(0);
+  setActivity('Idle (0% CPU)', false);
+  setStatus(wasLive ? 'Live Scope stopped (0% CPU)' : 'Simulation halted (0% CPU)');
+}
+
 elPlayBtn.addEventListener('click', () => { elPlayBtn.blur(); togglePlayback(); });
 elPlaySlider.addEventListener('input', (e) => {
-  stopPlayback();
+  if (state.playing) stopPlayback();
+  if (state.liveState === 'running') toggleLiveFreeze();
   applyTimeFrame(Number(e.target.value) / 1000, false);
 });
 
+// ============================================================================
+// Project Loading & Real Simulation
+// ============================================================================
 function populateProjectSelector(localLabel = null) {
   let html = state.demos
     .map((d) => `<option value="${escapeHtml(d.id)}">${escapeHtml(d.name)}</option>`)
@@ -337,27 +808,38 @@ function populateProjectSelector(localLabel = null) {
     html = `<option value="__local__" selected>📁 ${escapeHtml(localLabel)}</option>` + html;
   }
   elDemoSelect.innerHTML = html;
+
+  const menuDemos = document.getElementById('menu-demos-list');
+  if (menuDemos) {
+    menuDemos.innerHTML = state.demos
+      .map((d) => `<button class="dd-item" data-demo-load="${escapeHtml(d.id)}"><span><span class="dd-ck"></span>${escapeHtml(d.name)}</span></button>`)
+      .join('');
+    menuDemos.querySelectorAll('[data-demo-load]').forEach((b) => {
+      b.addEventListener('click', () => { closeTopMenus(); loadDemoById(b.dataset.demoLoad); });
+    });
+  }
 }
 
 async function loadDemoById(demoId) {
-  stopPlayback();
+  await stopActiveSimOrLive();
   setStatus(`Loading ${demoId}…`);
   const payload = await invoke('load_demo', { demoId });
   populateProjectSelector(null);
   elDemoSelect.value = demoId;
   applyLoadedProject(payload);
-  await runSimulation();
+  if (!state.liveMode) await runSimulation();
 }
 
 async function loadLocalProject(path) {
-  stopPlayback();
+  await stopActiveSimOrLive();
   setStatus(`Opening ${path}…`);
   try {
     const payload = await invoke('load_project', { path });
     populateProjectSelector(payload.title);
     elDemoSelect.value = '__local__';
     applyLoadedProject(payload);
-    await runSimulation();
+    if (!state.liveMode) await runSimulation();
+    else setStatus(`Loaded ${payload.title} · Click ⚡ Start Live (F5) when ready`);
   } catch (err) {
     setStatus(`Open failed: ${err}`);
   }
@@ -369,58 +851,47 @@ function applyLoadedProject(payload) {
   state.isDemo = payload.is_demo;
   state.schematic = payload.schematic;
   state.issues = payload.issues || [];
+  state.readiness = payload.readiness || null;
   state.analysis = payload.default_analysis || 'tran';
   state.stopS = payload.default_stop_s || 2e-3;
   state.probedNets = new Set(payload.default_probes || []);
+  state.pinnedCallouts = [];
   state.valueOverrides.clear();
   state.faults.clear();
   state.undoStack = [];
   state.redoStack = [];
   state.selectedComp = null;
+  state.focusLockedComp = null;
+  state.simSummary = null;
+  state.liveNodeVoltages = {};
   scopeCanvas.baselineTraces = null;
+  scopeCanvas.clearPreviewGhost();
+  elFocusCard.classList.remove('visible', 'locked');
   document.title = `Probio — ${payload.title}`;
 
-  document.querySelectorAll('#analysis-seg .seg-btn').forEach((b) => {
-    b.classList.toggle('active', b.dataset.analysis === state.analysis);
+  document.querySelectorAll('#analysis-seg button').forEach((b) => {
+    b.classList.toggle('on', b.dataset.analysis === state.analysis);
   });
   syncRangeInputFromState();
 
-  const tunable = state.schematic.components.find(
-    (c) => !c.reference.startsWith('#') && !c.exclude_from_sim && /^[RCL]/i.test(c.reference) && !/^LED|^LD/i.test(c.reference)
-  );
-  bindBenchKnob(tunable || null);
+  const firstPart = state.schematic.components.find(
+    (c) => !c.reference.startsWith('#') && !c.exclude_from_sim && isPassiveTunable(c)
+  ) || state.schematic.components.find((c) => !c.reference.startsWith('#') && !c.exclude_from_sim);
 
   syncTraceColors();
   schCanvas.setDocument(state.schematic);
-  document.getElementById('tool-bias').classList.toggle('active', schCanvas.biasMap);
-  document.getElementById('btn-bias-toggle').classList.toggle('active', schCanvas.biasMap);
-  renderAuditPanel();
+  document.getElementById('tool-bias').classList.toggle('on', schCanvas.biasMap);
+  renderPhysicsReview();
   renderProbePanel();
+  renderPinnedCalloutsPanel();
+  renderCandidateList();
   updateUnsyncedBadge();
-  updateLayoutVisibility();
-  if (tunable) selectComponent(tunable);
-}
-
-function bindBenchKnob(comp) {
-  state.knobComp = comp;
-  const lbl = document.getElementById('knob-target-label');
-  const ro = document.getElementById('knob-val-readout');
-  const slider = document.getElementById('bench-knob-slider');
-  if (!comp) {
-    lbl.textContent = 'None';
-    ro.textContent = '—';
-    return;
-  }
-  const cur = state.valueOverrides.get(comp.id) ?? comp.value;
-  lbl.textContent = comp.reference;
-  ro.textContent = cur;
-  slider.value = '0';
-  state.knobBaseVal = parseKnobValue(cur);
+  syncRunBeacon(0);
+  if (firstPart) selectComponent(firstPart);
 }
 
 function parseKnobValue(s) {
   const str = String(s || '').trim().replace(/µ|μ/g, 'u');
-  // RKM notation like 4k7, 2u2, 10R5, 1M5
   const rkm = str.match(/^(\d+)([rRkKmMuUnNpP])(\d+)/);
   if (rkm) {
     const base = parseFloat(`${rkm[1]}.${rkm[3]}`);
@@ -431,17 +902,22 @@ function parseKnobValue(s) {
   return v > 0 ? v : 1000;
 }
 
-async function runSimulation() {
+async function runSimulation(opts = {}) {
   if (!state.schematic) return;
-  stopPlayback();
+  if (!opts.keepLive) stopPlayback();
+  hideSpiceErrorBanner();
   applyRangeInputToState();
-  elBtnRun.disabled = true;
+  state.simRunning = true;
+  syncRunBeacon(0.25);
   setActivity('Solving…', true);
   setStatus('Simulating in isolated libngspice worker…');
+
   const overridesObj = {};
   for (const [id, v] of state.valueOverrides.entries()) overridesObj[id] = v;
   const faultsObj = {};
   for (const [id, f] of state.faults.entries()) faultsObj[id] = f;
+  const icVoltages = (opts.useLiveIc && state.analysis === 'tran') ? (state.liveNodeVoltages || {}) : {};
+  const uicFlag = state.uic || (opts.useLiveIc && Object.keys(icVoltages).length > 0);
 
   try {
     const summary = await invoke('run_simulation', {
@@ -450,25 +926,27 @@ async function runSimulation() {
         stop_s: state.stopS,
         start_s: 0.0,
         max_step_s: null,
-        uic: state.uic,
+        uic: uicFlag,
         f_start_hz: state.acStartHz,
         f_stop_hz: state.acStopHz,
         ac_source_ref: null,
         value_overrides: overridesObj,
         faults: faultsObj,
         scope_probe_nets: [],
-        gshunt: null,
+        gshunt: opts.gshunt ?? state.gshunt,
+        initial_node_voltages: icVoltages,
+        initial_inductor_currents: {},
       },
     });
-    await applySimulationSummary(summary, false);
+    await applySimulationSummary(summary, !!opts.silentHistory);
   } catch (err) {
     setStatus(`Simulation error: ${err}`);
-    elDrawer.classList.add('open');
-    state.drawerOpen = true;
-    elDrawerContent.textContent = `SIMULATION ERROR:\n${err}`;
+    document.getElementById('console-pre').textContent = `SIMULATION ERROR:\n${err}`;
+    showSpiceErrorBanner(err);
   } finally {
-    elBtnRun.disabled = false;
-    setActivity('Idle (0% CPU)', false);
+    state.simRunning = false;
+    syncRunBeacon(0);
+    if (state.liveState !== 'running') setActivity('Idle (0% CPU)', false);
   }
 }
 
@@ -477,35 +955,48 @@ async function applySimulationSummary(summary, isWarm) {
   schCanvas.nodeVoltages = new Map(Object.entries(summary.node_dc_voltages || {}));
   syncTraceColors();
   schCanvas.renderStatic();
-  await scopeCanvas.setSummary(summary, state.probedNets);
+  // Fetch raw plot FIRST so ScopeCanvas renders in ONE crisp pass with zero blank-frame flash!
+  const raw = await invoke('get_plot_raw_traces', { maxPoints: 1800, xMin: null, xMax: null }).catch(() => null);
+  await scopeCanvas.setSummary(summary, state.probedNets, { rawPlot: raw });
   renderScopeLegend();
-  renderWatchStrip();
-  renderDrawerContent();
+  renderSuggestedProbes();
+  renderMathPresets();
+  renderPhysicsReview();
+  renderConsoleAndLinter();
+  syncRunBeacon(0);
   await applyTimeFrame(state.playFrac, true);
 
-  document.getElementById('warm-ms-badge').textContent = `${summary.elapsed_ms.toFixed(1)} ms`;
-  document.getElementById('lint-count').textContent = `(${summary.lint_findings.length})`;
+  document.getElementById('lint-count').textContent = String(summary.lint_findings.length);
+  elReadSolveVal.textContent = `${summary.elapsed_ms.toFixed(1)} ms`;
   elStatusStats.textContent = `${summary.point_count} pts · ${summary.elapsed_ms.toFixed(1)} ms`;
-  setStatus(isWarm ? `Warm alterparam re-sim (${summary.elapsed_ms.toFixed(1)} ms)` : `Completed ${summary.plot_name} in ${summary.elapsed_ms.toFixed(1)} ms`);
+  setStatus(isWarm ? `Warm re-sim (${summary.elapsed_ms.toFixed(1)} ms)` : `Solved ${summary.plot_name} in ${summary.elapsed_ms.toFixed(1)} ms`);
 
   if (!isWarm) {
-    state.history.unshift({
-      id: state.history.length + 1,
+    const maxSoa = (summary.soa || []).reduce((m, r) => Math.max(m, r.max_stress_pct || 0), 0);
+    const hasSoaFail = (summary.soa || []).some((r) => r.status === 'FAIL');
+    const primary = scopeCanvas.visibleTraces[0];
+    const cand = {
+      id: Date.now(),
+      title: `Run #${state.history.length + 1}`,
+      starred: false,
       time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
       analysis: state.analysis.toUpperCase(),
       ms: summary.elapsed_ms.toFixed(1),
-      pts: summary.point_count,
+      maxSoaPct: maxSoa,
+      pass: !hasSoaFail && (summary.lint_findings || []).every((f) => f.severity !== 'ERROR'),
+      primarySummary: primary ? `${primary.name}: ${primary.summary.max_formatted}` : `${summary.traces.length} traces`,
       tracesSnapshot: scopeCanvas.visibleTraces.map((t) => ({
         name: t.name,
         color: t.color,
         verts: new Float32Array(t.verts),
       })),
-    });
-    if (state.history.length > 10) state.history.pop();
-    renderHistoryPanel();
+    };
+    state.history.unshift(cand);
+    if (state.history.length > 14) state.history.pop();
+    renderCandidateList();
   }
 
-  if (state.activeTab === 'instrument' && state.activeInstrument && ['soa', 'deck', 'notes'].includes(state.activeInstrument)) {
+  if (state.dockTab === 'instrument' && state.activeInstrument && ['soa', 'deck', 'notes'].includes(state.activeInstrument)) {
     renderInstrumentView(state.activeInstrument, document.getElementById('instrument-root'), state, instApi);
   }
 }
@@ -516,11 +1007,11 @@ async function applyLocalEdit(comp, newVal, tryWarm, opts = {}) {
   if (!opts.skipHistory) {
     const now = Date.now();
     const top = state.undoStack[state.undoStack.length - 1];
-    if (opts.coalesce && top && top.comp.id === comp.id && now - top.ts < 500) {
+    if (opts.coalesce && top && top.kind === 'value' && top.comp.id === comp.id && now - top.ts < 500) {
       top.next = newVal;
       top.ts = now;
     } else {
-      state.undoStack.push({ comp, prev, next: newVal, ts: now });
+      state.undoStack.push({ kind: 'value', comp, prev, next: newVal, ts: now });
     }
     state.redoStack = [];
   }
@@ -532,11 +1023,17 @@ async function applyLocalEdit(comp, newVal, tryWarm, opts = {}) {
   updateUnsyncedBadge();
   schCanvas.renderStatic();
   schCanvas.renderOverlay();
-  if (state.selectedComp && state.selectedComp.id === comp.id) selectComponent(comp);
-  if (state.knobComp && state.knobComp.id === comp.id) {
-    document.getElementById('knob-val-readout').textContent = newVal;
+  if (state.selectedComp && state.selectedComp.id === comp.id && !opts.fromSlider) {
+    renderInspector(comp);
+  } else if (opts.fromSlider) {
+    const inp = document.getElementById('insp-val-input');
+    if (inp) inp.value = newVal;
   }
 
+  if (state.liveMode && state.liveState === 'running') {
+    // Next continuous rolling live chunk picks up the override seamlessly while preserving .ic!
+    return;
+  }
   if (tryWarm && state.simSummary) {
     try {
       const summary = await invoke('warm_tune_component', { reference: comp.reference, newValue: newVal });
@@ -547,10 +1044,60 @@ async function applyLocalEdit(comp, newVal, tryWarm, opts = {}) {
   await runSimulation();
 }
 
+async function cycleComponentBypass(comp, explicitMode = null, opts = {}) {
+  if (!comp) return;
+  const prev = state.faults.get(comp.id) || 'NORMAL';
+  const next = explicitMode || (prev === 'NORMAL' ? 'OPEN' : prev === 'OPEN' ? 'SHORT' : 'NORMAL');
+  if (prev === next) return;
+
+  if (!opts.skipHistory) {
+    state.undoStack.push({ kind: 'bypass', comp, prev, next, ts: Date.now() });
+    state.redoStack = [];
+  }
+
+  if (next === 'NORMAL') state.faults.delete(comp.id);
+  else state.faults.set(comp.id, next);
+
+  syncTraceColors();
+  schCanvas.renderStatic();
+  schCanvas.renderOverlay();
+  renderPhysicsReview();
+  if (state.selectedComp && state.selectedComp.id === comp.id) renderInspector(comp);
+  setStatus(`Bypass ${comp.reference} → ${next} (non-destructive, ⌘Z to undo)`);
+  scopeCanvas.captureGhostTrail(1100);
+
+  if (state.liveMode && state.liveState === 'running') {
+    return;
+  }
+  await runSimulation();
+}
+
+function togglePinCallout(comp) {
+  if (!comp) return;
+  const idx = state.pinnedCallouts.indexOf(comp.id);
+  if (idx >= 0) {
+    state.pinnedCallouts.splice(idx, 1);
+    setStatus(`Unpinned tag for ${comp.reference}`);
+  } else {
+    if (state.pinnedCallouts.length >= 6) state.pinnedCallouts.shift();
+    state.pinnedCallouts.push(comp.id);
+    setStatus(`Pinned live tag for ${comp.reference} (${state.pinnedCallouts.length}/6)`);
+  }
+  syncTraceColors();
+  schCanvas.renderOverlay();
+  renderPinnedCalloutsPanel();
+  if (state.focusLockedComp && state.focusLockedComp.id === comp.id) {
+    document.getElementById('fc-btn-pin').classList.toggle('active', state.pinnedCallouts.includes(comp.id));
+  }
+  if (state.selectedComp && state.selectedComp.id === comp.id) renderInspector(comp);
+}
+
 function updateUnsyncedBadge() {
   const n = state.valueOverrides.size;
   elUnsyncedCount.textContent = String(n);
-  elBtnDiff.classList.toggle('btn-amber', n > 0);
+  elBtnDiff.classList.toggle('warn-btn', n > 0);
+  // Don't clutter the top bar with `Sync 0` on built-in demos that have no disk file yet
+  elBtnDiff.classList.toggle('hidden', state.isDemo && n === 0);
 }
 
 async function toggleProbe(netName) {
@@ -563,66 +1110,161 @@ async function toggleProbe(netName) {
   if (state.simSummary) {
     await scopeCanvas.setSummary(state.simSummary, state.probedNets);
     renderScopeLegend();
-    renderWatchStrip();
+    renderSuggestedProbes();
   }
 }
 
 function selectComponent(comp) {
   state.selectedComp = comp;
-  schCanvas.selectedCompId = comp ? comp.id : null;
-  schCanvas.renderOverlay();
-  if (comp && /^[RCL]/i.test(comp.reference) && !/^LED|^LD/i.test(comp.reference)) {
-    bindBenchKnob(comp);
+  schCanvas.setSelectedComponentId(comp ? comp.id : null);
+  if (comp && isPassiveTunable(comp)) {
+    state.knobBaseVal = parseKnobValue(state.valueOverrides.get(comp.id) ?? comp.value);
   }
   renderInspector(comp);
 }
 
-function updateFocusCard(comp, sx, sy) {
-  if (!comp) {
-    elFocusCard.classList.remove('visible');
+function spotlightComponent(comp) {
+  if (!comp) return;
+  if (state.viewMode === 'analysis') setViewMode('bench');
+  selectComponent(comp);
+  schCanvas.focusComponent(comp);
+  document.getElementById('btn-clear-spotlight').classList.remove('hidden');
+}
+
+function updateFocusCard(comp, sx, sy, locked = false) {
+  // Never duplicate the Right Inspector with a floating popup when the Inspector is already visible!
+  const inspectorOpen = !document.getElementById('dock-right').classList.contains('collapsed');
+  if (!comp || inspectorOpen) {
+    elFocusCard.classList.remove('visible', 'locked');
     return;
   }
   const val = state.valueOverrides.get(comp.id) ?? comp.value;
+  const fault = state.faults.get(comp.id);
   const live = schCanvas.componentStates.get(comp.reference);
-  document.getElementById('fc-ref').textContent = comp.reference;
+  document.getElementById('fc-ref').textContent = fault ? `${comp.reference} [${fault}]` : comp.reference;
   document.getElementById('fc-val').textContent = val;
-  const liveTxt = live
-    ? `${live.state_tag} · V=${formatEngUnit(live.v_across, 'V')} · I=${formatEngUnit(live.i_amps, 'A')} · P=${formatEngUnit(live.power_w, 'W')}`
+  document.getElementById('fc-meta').textContent = live
+    ? `${live.state_tag} · ${formatEngUnit(live.v_across, 'V')} · ${formatEngUnit(live.i_amps, 'A')} · ${formatEngUnit(live.power_w, 'W')}`
     : `${comp.lib_id}`;
-  document.getElementById('fc-meta').textContent = liveTxt;
+  document.getElementById('fc-btn-pin').classList.toggle('active', state.pinnedCallouts.includes(comp.id));
+  document.getElementById('fc-btn-bypass').classList.toggle('active', !!fault);
 
-  const wrapRect = document.getElementById('pane-schematic').getBoundingClientRect();
-  const left = Math.min(Math.max(12, sx + 18), Math.max(12, wrapRect.width - 250));
-  const top = Math.min(Math.max(44, sy - 14), Math.max(44, wrapRect.height - 96));
+  const wrapRect = elPaneSch.getBoundingClientRect();
+  const left = Math.min(Math.max(12, sx + 18), Math.max(12, wrapRect.width - 290));
+  const top = Math.min(Math.max(12, sy - 16), Math.max(12, wrapRect.height - 118));
   elFocusCard.style.left = `${left}px`;
   elFocusCard.style.top = `${top}px`;
   elFocusCard.classList.add('visible');
+  elFocusCard.classList.toggle('locked', !!locked);
 }
 
-function renderAuditPanel() {
-  const el = document.getElementById('step-audit-list');
-  const badge = document.getElementById('audit-badge');
-  if (!state.issues.length) {
-    badge.textContent = 'Ready';
-    badge.className = 'step-badge ok';
-    el.innerHTML = `<div style="color:var(--emerald-bright);font-size:11px">✓ All components pass 16-class schema check.</div>`;
-    return;
+document.getElementById('fc-btn-probe').addEventListener('click', () => {
+  const c = state.focusLockedComp || state.selectedComp;
+  if (!c || !state.schematic) return;
+  for (const pid of c.pins || []) {
+    const pin = state.schematic.pins[pid];
+    const net = pin && pin.net != null ? state.schematic.nets[pin.net] : null;
+    if (net && !net.is_ground) { toggleProbe(net.name); break; }
   }
+});
+document.getElementById('fc-btn-bypass').addEventListener('click', () => cycleComponentBypass(state.focusLockedComp || state.selectedComp));
+document.getElementById('fc-btn-pin').addEventListener('click', () => togglePinCallout(state.focusLockedComp || state.selectedComp));
+document.getElementById('fc-btn-inspect').addEventListener('click', () => {
+  document.getElementById('dock-right').classList.remove('collapsed');
+  syncMenuCheckmarks();
+  const inp = document.getElementById('insp-val-input');
+  if (inp) { inp.focus(); inp.select(); }
+});
+
+// ============================================================================
+// Left Panels: Physics Review, Probes, Candidates, Offline Calculators
+// ============================================================================
+function renderPhysicsReview() {
+  const rText = document.getElementById('readiness-text');
+  const rDot = document.getElementById('readiness-dot');
+  const badge = document.getElementById('audit-badge');
+
   const blocking = state.issues.filter((i) => i.severity === 'RequiredBeforeRun').length;
-  badge.textContent = blocking ? `${blocking} Blocking` : `${state.issues.length} Info`;
-  badge.className = `step-badge ${blocking ? 'err' : 'warn'}`;
-  // Show ALL issues in a scrollable list (zero silent `.slice(0, 6)` truncation!)
-  el.innerHTML = state.issues
-    .map((iss) => `
-      <div class="list-row" data-jump-comp="${iss.component}" title="${escapeHtml(iss.message)}">
-        <span class="mono" style="font-weight:700;color:${iss.severity === 'RequiredBeforeRun' ? 'var(--crimson)' : 'var(--amber)'}">${escapeHtml(iss.reference)}</span>
-        <span style="color:var(--ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1">${escapeHtml(iss.field)}</span>
-      </div>`)
-    .join('');
-  el.querySelectorAll('[data-jump-comp]').forEach((row) => {
+  if (state.readiness) {
+    rText.textContent = state.readiness.headline;
+    rDot.className = `st-dot ${blocking ? 'err' : state.readiness.missing_optional ? 'warn' : ''}`;
+  } else {
+    rText.textContent = 'No project loaded';
+    rDot.className = 'st-dot muted';
+  }
+
+  const auditEl = document.getElementById('step-audit-list');
+  document.getElementById('review-param-count').textContent = `${state.issues.length} item${state.issues.length === 1 ? '' : 's'}`;
+  auditEl.innerHTML = state.issues.length
+    ? state.issues
+        .map((iss) => `<div class="hrow" data-spot-comp="${iss.component}" title="${escapeHtml(iss.message)}">
+          <strong class="mono" style="color:${iss.severity === 'RequiredBeforeRun' ? 'var(--crimson)' : 'var(--amber)'}">${escapeHtml(iss.reference)}</strong>
+          <span style="color:var(--ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1">${escapeHtml(iss.field)}</span>
+        </div>`)
+        .join('')
+    : `<div style="color:var(--accent-text);font-size:12px">✓ All components satisfy 16-class SPICE schema</div>`;
+
+  const physEl = document.getElementById('review-physics-list');
+  const physRows = [];
+  if (state.simSummary) {
+    for (const s of state.simSummary.soa || []) {
+      // Only flag genuine warnings/failures — NEVER list SAFE components as advisories!
+      if (s.status !== 'PASS' && s.status !== 'SAFE') {
+        const comp = state.schematic && state.schematic.components.find((c) => c.reference === s.reference);
+        physRows.push({
+          cid: comp ? comp.id : null,
+          ref: s.reference,
+          color: s.status === 'FAIL' ? 'var(--crimson)' : 'var(--amber)',
+          detail: `SOA ${s.max_stress_pct.toFixed(0)}% (${s.status})`,
+        });
+      }
+    }
+    for (const f of state.simSummary.lint_findings || []) {
+      // Keep pure INFO notes (like DC cutoff on a pulsed switch) in the Linter tab; only escalate WARN/ERROR here!
+      if (f.severity === 'INFO') continue;
+      const comp = state.schematic && state.schematic.components.find((c) => c.reference === f.reference);
+      physRows.push({
+        cid: comp ? comp.id : null,
+        ref: f.reference,
+        color: f.severity === 'ERROR' ? 'var(--crimson)' : 'var(--amber)',
+        detail: f.headline,
+      });
+    }
+  }
+  document.getElementById('review-phys-count').textContent = String(physRows.length);
+  physEl.innerHTML = physRows.length
+    ? physRows
+        .map((r) => `<div class="hrow" ${r.cid != null ? `data-spot-comp="${r.cid}"` : ''}>
+          <strong class="mono" style="color:${r.color}">${escapeHtml(r.ref)}</strong>
+          <span style="color:var(--ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1">${escapeHtml(r.detail)}</span>
+        </div>`)
+        .join('')
+    : `<div style="color:var(--ink-3);font-size:12px">No SOA over-stress or DC anomalies.</div>`;
+
+  const bypEl = document.getElementById('review-bypass-list');
+  const bypEntries = [...state.faults.entries()];
+  document.getElementById('review-bypass-count').textContent = String(bypEntries.length);
+  bypEl.innerHTML = bypEntries.length
+    ? bypEntries
+        .map(([cid, mode]) => {
+          const c = compById(cid);
+          return `<div class="hrow" data-spot-comp="${cid}">
+            <strong class="mono">${escapeHtml(c ? c.reference : `#${cid}`)}</strong>
+            <span class="tag-flat ${mode === 'OPEN' ? 'warn' : 'err'}">${escapeHtml(mode)}</span>
+          </div>`;
+        })
+        .join('')
+    : `<div style="color:var(--ink-3);font-size:12px">None active (⌘⇧D to bypass selected).</div>`;
+
+  const hasErr = blocking > 0 || physRows.some((r) => r.color === 'var(--crimson)');
+  const hasWarn = !hasErr && (state.issues.length > 0 || physRows.length > 0 || bypEntries.length > 0);
+  badge.textContent = hasErr ? `${blocking || physRows.length} Critical` : hasWarn ? 'Advisory' : 'Ready';
+  badge.className = `tag-flat ${hasErr ? 'err' : hasWarn ? 'warn' : 'ok'}`;
+
+  document.querySelectorAll('#rail-pane-review [data-spot-comp]').forEach((row) => {
     row.addEventListener('click', () => {
-      const comp = compById(Number(row.dataset.jumpComp));
-      if (comp) selectComponent(comp);
+      const comp = compById(Number(row.dataset.spotComp));
+      if (comp) spotlightComponent(comp);
     });
   });
 }
@@ -632,95 +1274,686 @@ function renderProbePanel() {
   const allNonGnd = (state.schematic ? state.schematic.nets : []).filter((n) => !n.is_ground);
   const named = allNonGnd.filter((n) => !n.name.startsWith('Net_'));
   const nets = (state.showUnnamedNets || named.length === 0) ? allNonGnd : named;
-  document.getElementById('probe-count-badge').textContent = String(state.probedNets.size);
+  document.getElementById('probe-count-badge').textContent = `${state.probedNets.size} active`;
   el.innerHTML = nets
     .map((n) => {
       const active = state.probedNets.has(n.name);
-      const col = schCanvas.traceColors.get(n.name) || '#4F6057';
-      return `<div class="list-row ${active ? 'selected' : ''}" data-probe-net="${escapeHtml(n.name)}">
-        <span style="display:flex;align-items:center;gap:7px">
-          <span class="swatch" style="background:${col}"></span>
+      const col = schCanvas.traceColors.get(n.name) || 'var(--ink-4)';
+      return `<div class="hrow ${active ? 'on' : ''}" data-probe-net="${escapeHtml(n.name)}">
+        <span style="display:flex;align-items:center;gap:8px">
+          <span class="swatch-dot" style="background:${col}"></span>
           <span class="mono">V(${escapeHtml(n.name)})</span>
         </span>
-        <span style="font-size:10px;color:${active ? 'var(--emerald-bright)' : 'var(--ink-4)'}">${active ? 'ON' : 'OFF'}</span>
+        <span class="mono" style="font-size:11px;color:${active ? 'var(--accent-text)' : 'var(--ink-4)'}">${active ? 'ON' : 'OFF'}</span>
       </div>`;
     })
-    .join('') || '<div style="color:var(--ink-3);font-size:11px">No non-ground nets found.</div>';
+    .join('') || '<div style="color:var(--ink-3);font-size:12px">No non-ground nets found.</div>';
   el.querySelectorAll('[data-probe-net]').forEach((row) => {
     row.addEventListener('click', () => toggleProbe(row.dataset.probeNet));
   });
 }
 
-function renderHistoryPanel() {
+function renderPinnedCalloutsPanel() {
+  const el = document.getElementById('pinned-callout-list');
+  document.getElementById('pinned-callout-count').textContent = `${state.pinnedCallouts.length}/6`;
+  el.innerHTML = state.pinnedCallouts.length
+    ? state.pinnedCallouts
+        .map((cid) => {
+          const c = compById(cid);
+          return `<div class="hrow" data-unpin="${cid}">
+            <strong class="mono" style="color:var(--accent-text)">${escapeHtml(c ? c.reference : `#${cid}`)}</strong>
+            <span style="font-size:11px;color:var(--ink-3)">Remove ✕</span>
+          </div>`;
+        })
+        .join('')
+    : `<div style="color:var(--ink-3);font-size:12px">Click any component → [Pin] to anchor live tags.</div>`;
+  el.querySelectorAll('[data-unpin]').forEach((row) => {
+    row.addEventListener('click', () => {
+      const c = compById(Number(row.dataset.unpin));
+      if (c) togglePinCallout(c);
+    });
+  });
+}
+
+let _candHoverTimer = null;
+function renderCandidateList() {
   const el = document.getElementById('step-history-list');
   document.getElementById('history-badge').textContent = String(state.history.length);
+  if (!state.history.length) {
+    el.innerHTML = `<div style="color:var(--ink-3);font-size:12px">Run a simulation to collect candidates.</div>`;
+    return;
+  }
   el.innerHTML = state.history
-    .map((h, idx) => `<div class="list-row" data-hist-idx="${idx}" title="Click to pin as Wipe Curtain baseline">
-      <span class="mono" style="color:var(--ink-1)">#${h.id} ${h.analysis}</span>
-      <span class="mono" style="color:var(--ink-3)">${h.ms} ms · Pin</span>
-    </div>`)
+    .map((h, idx) => {
+      const isPinned = state.pinnedCandidateId === h.id;
+      const barPct = Math.min(100, Math.max(8, h.maxSoaPct || 14));
+      const barClass = !h.pass ? 'err' : h.maxSoaPct >= 80 ? 'warn' : '';
+      return `<div class="cand-row ${isPinned ? 'pinned' : ''}" data-cand-idx="${idx}">
+        <div class="cand-top">
+          <span style="display:flex;align-items:center;gap:7px">
+            <span class="st-dot ${h.pass ? '' : 'err'}"></span>
+            <strong class="mono">${h.starred ? '★ ' : ''}${escapeHtml(h.title)}</strong>
+          </span>
+          <span class="mono" style="color:var(--ink-3);font-size:11px">${escapeHtml(h.analysis)} · ${h.ms}ms</span>
+        </div>
+        <div class="cand-sub mono">
+          <span>${escapeHtml(h.primarySummary)}</span>
+          <span>SOA ${h.maxSoaPct.toFixed(0)}%</span>
+        </div>
+        <div class="cand-bar"><div class="cand-bar-fill ${barClass}" style="width:${barPct}%"></div></div>
+      </div>`;
+    })
     .join('');
-  el.querySelectorAll('[data-hist-idx]').forEach((row) => {
-    row.addEventListener('click', () => {
-      const item = state.history[Number(row.dataset.histIdx)];
+
+  el.querySelectorAll('[data-cand-idx]').forEach((card) => {
+    const idx = Number(card.dataset.candIdx);
+    card.addEventListener('pointerenter', () => {
+      clearTimeout(_candHoverTimer);
+      _candHoverTimer = setTimeout(() => {
+        const item = state.history[idx];
+        if (item && item.tracesSnapshot) scopeCanvas.setPreviewGhost(item.tracesSnapshot);
+      }, 100);
+    });
+    card.addEventListener('pointerleave', () => {
+      clearTimeout(_candHoverTimer);
+      scopeCanvas.clearPreviewGhost();
+    });
+    card.addEventListener('click', () => {
+      const item = state.history[idx];
       if (item && item.tracesSnapshot) {
+        state.pinnedCandidateId = item.id;
         scopeCanvas.baselineTraces = item.tracesSnapshot;
         scopeCanvas.wipeEnabled = true;
-        document.getElementById('scope-wipe-btn').classList.add('active');
+        document.getElementById('scope-wipe-btn').classList.add('on');
+        scopeCanvas.clearPreviewGhost();
         scopeCanvas.renderStatic();
         scopeCanvas.renderOverlay();
-        setStatus(`Pinned Run #${item.id} as Wipe Curtain baseline`);
+        renderCandidateList();
+        setStatus(`Pinned ${item.title} as Wipe Curtain baseline`);
       }
     });
   });
 }
 
-function renderScopeLegend() {
-  if (!state.simSummary) { elScopeLegend.innerHTML = ''; return; }
-  elScopeLegend.innerHTML = scopeCanvas.visibleTraces
-    .map((tr) => {
-      const isM = scopeCanvas.muted.has(tr.name);
-      const isS = scopeCanvas.solo === tr.name;
-      return `<div class="signal-chip ${isM ? 'muted' : ''} ${isS ? 'solo' : ''}" data-trace="${escapeHtml(tr.name)}">
-        <div class="sc-top">
-          <span class="sc-name"><span class="swatch" style="background:${tr.color}"></span><span class="mono">${escapeHtml(tr.name)}</span></span>
-          <span class="sc-actions">
-            <button class="sc-mini ${isS ? 'on-s' : ''}" data-solo="${escapeHtml(tr.name)}" title="DAW Solo">S</button>
-            <button class="sc-mini ${isM ? 'on-m' : ''}" data-mute="${escapeHtml(tr.name)}" title="Mute">M</button>
-          </span>
-        </div>
-        <div class="sc-stats mono">
-          <span>Max ${escapeHtml(tr.summary.max_formatted)}</span>
-          <span>Vpp ${escapeHtml(tr.summary.vpp_formatted)}</span>
-        </div>
-      </div>`;
-    })
-    .join('');
+function saveDesignSnapshot() {
+  if (!state.history.length) return;
+  const top = state.history[0];
+  top.starred = true;
+  top.title = `Snapshot ${top.time}`;
+  renderCandidateList();
+  setStatus(`Saved Design Snapshot (${top.time})`);
+}
 
-  elScopeLegend.querySelectorAll('[data-solo]').forEach((btn) => {
-    btn.addEventListener('click', (e) => { e.stopPropagation(); scopeCanvas.toggleSolo(btn.dataset.solo); renderScopeLegend(); });
+const CALC_SCHEMAS = {
+  rc_filter: [
+    { key: 'r_ohm', label: 'R (Ω, 0=solve)', def: '10k' },
+    { key: 'c_farad', label: 'C (F, 0=solve)', def: '10n' },
+    { key: 'target_fc_hz', label: 'Target fc (Hz, opt)', def: '' },
+  ],
+  voltage_divider: [
+    { key: 'v_in', label: 'Vin (V)', def: '12' },
+    { key: 'v_out', label: 'Vout target (V)', def: '3.3' },
+    { key: 'r_total', label: 'Rtotal approx (Ω)', def: '20k' },
+  ],
+  buck_converter: [
+    { key: 'v_in', label: 'Vin (V)', def: '12' },
+    { key: 'v_out', label: 'Vout (V)', def: '3.3' },
+    { key: 'i_out', label: 'Iout (A)', def: '2' },
+    { key: 'f_sw_hz', label: 'f_sw (Hz)', def: '500k' },
+  ],
+  opamp_gain: [
+    { key: 'target_gain', label: 'Target Gain (V/V)', def: '10' },
+    { key: 'r_in', label: 'Rin anchor (Ω)', def: '10k' },
+  ],
+  pcb_trace: [
+    { key: 'current_a', label: 'Current (A)', def: '2' },
+    { key: 'temp_rise_c', label: 'Temp Rise (°C)', def: '10' },
+    { key: 'copper_oz', label: 'Copper (oz)', def: '1' },
+  ],
+};
+
+function renderCalculatorUI() {
+  const fieldsEl = document.getElementById('calc-fields');
+  const schema = CALC_SCHEMAS[state.calcKind] || CALC_SCHEMAS.rc_filter;
+  fieldsEl.innerHTML = schema
+    .map((f) => `<div class="field">
+      <label class="field-head"><span>${escapeHtml(f.label)}</span></label>
+      <input class="eng-input calc-inp" data-calc-key="${f.key}" value="${escapeHtml(f.def)}" />
+    </div>`)
+    .join('');
+  fieldsEl.querySelectorAll('.calc-inp').forEach((inp) => {
+    inp.addEventListener('input', () => evaluateCalculator());
+    attachNumericNudge(inp, { onCommit: () => evaluateCalculator() });
   });
-  elScopeLegend.querySelectorAll('[data-mute]').forEach((btn) => {
-    btn.addEventListener('click', (e) => { e.stopPropagation(); scopeCanvas.toggleMute(btn.dataset.mute); renderScopeLegend(); });
+  evaluateCalculator();
+}
+
+async function evaluateCalculator() {
+  const outEl = document.getElementById('calc-output');
+  const params = {};
+  document.querySelectorAll('#calc-fields .calc-inp').forEach((inp) => {
+    if (inp.value.trim()) params[inp.dataset.calcKey] = inp.value.trim();
+  });
+  try {
+    const res = await invoke('run_design_calculator', { kind: state.calcKind, params });
+    let rows = [];
+    let applyVal = null;
+    if (state.calcKind === 'rc_filter') {
+      rows = [
+        ['Cutoff fc (E24)', res.cutoff_formatted],
+        ['R (E24)', res.r_formatted],
+        ['C (E24)', res.c_formatted],
+        ['τ = RC', formatEngUnit(res.tau_s, 's')],
+      ];
+      applyVal = formatSpiceSafeVal(res.r_snapped_e24);
+    } else if (state.calcKind === 'voltage_divider') {
+      rows = [
+        ['Rtop (E24)', res.r_top_formatted],
+        ['Rbot (E24)', res.r_bot_formatted],
+        ['Vout actual', `${res.v_out_actual.toFixed(3)} V (${res.error_pct >= 0 ? '+' : ''}${res.error_pct.toFixed(2)}%)`],
+        ['Iq / Ptot', `${formatEngUnit(res.quiescent_current_a, 'A')} · ${formatEngUnit(res.total_power_w, 'W')}`],
+      ];
+      applyVal = res.r_top_spice;
+    } else if (state.calcKind === 'buck_converter') {
+      rows = [
+        ['Duty Cycle', `${(res.duty_cycle * 100).toFixed(1)}%`],
+        ['L (E24)', res.l_formatted],
+        ['Ipeak / ΔIL', `${res.i_peak_a.toFixed(2)} A / ${res.i_ripple_a.toFixed(2)} A`],
+        ['Cout (E24)', res.c_out_formatted],
+      ];
+      applyVal = res.l_spice;
+    } else if (state.calcKind === 'opamp_gain') {
+      rows = [
+        ['Rin (E24)', res.r_in_formatted],
+        ['Rfb (E24)', res.r_fb_formatted],
+        ['Actual Gain', `${res.actual_gain.toFixed(3)}× (${res.gain_db.toFixed(1)} dB)`],
+        ['Error', `${res.error_pct >= 0 ? '+' : ''}${res.error_pct.toFixed(2)}%`],
+      ];
+      applyVal = res.r_fb_spice;
+    } else if (state.calcKind === 'pcb_trace') {
+      rows = [
+        ['Min Width', `${res.width_mm.toFixed(2)} mm (${res.width_mil.toFixed(1)} mil)`],
+        ['R / cm', formatEngUnit(res.resistance_ohm_per_cm, 'Ω')],
+        ['Drop / cm', formatEngUnit(res.voltage_drop_v_per_cm, 'V')],
+        ['Loss / cm', formatEngUnit(res.power_loss_w_per_cm, 'W')],
+      ];
+    }
+    const applyBtn = applyVal && state.selectedComp
+      ? `<button id="btn-calc-apply" class="btn-flat accent" style="margin-top:6px;width:100%">Apply ${escapeHtml(applyVal)} → ${escapeHtml(state.selectedComp.reference)}</button>`
+      : '';
+    outEl.innerHTML = rows
+      .map(([k, v]) => `<div class="kv-row mono"><span style="color:var(--ink-3)">${escapeHtml(k)}</span><strong style="color:var(--accent-text)">${escapeHtml(v)}</strong></div>`)
+      .join('') + applyBtn;
+    const btn = document.getElementById('btn-calc-apply');
+    if (btn && state.selectedComp && applyVal) {
+      btn.addEventListener('click', () => applyLocalEdit(state.selectedComp, applyVal, true));
+    }
+  } catch (err) {
+    outEl.innerHTML = `<span style="color:var(--amber);font-size:12px">${escapeHtml(String(err))}</span>`;
+  }
+}
+
+// ============================================================================
+// Energy & Power Loss Ledger, Inline Value Editor, Context Menus, Math & Rescue
+// ============================================================================
+function toggleEnergyLedger() {
+  state.energyLedgerOpen = !state.energyLedgerOpen;
+  elEnergyLedger.classList.toggle('hidden', !state.energyLedgerOpen);
+  syncMenuCheckmarks();
+  if (state.energyLedgerOpen) renderEnergyLedger();
+}
+
+function renderEnergyLedger() {
+  if (!state.energyLedgerOpen || !state.schematic) return;
+  let pIn = 0;
+  let pLoad = 0;
+  let pLoss = 0;
+  let storedJ = 0;
+  const rows = [];
+
+  for (const comp of state.schematic.components || []) {
+    if (comp.reference.startsWith('#') || comp.exclude_from_sim) continue;
+    const st = schCanvas.componentStates.get(comp.reference);
+    if (!st) continue;
+    const refUp = comp.reference.toUpperCase();
+    const isSource = refUp.startsWith('V') || refUp.startsWith('I');
+    const isCap = refUp.startsWith('C');
+    const isInd = refUp.startsWith('L') && !refUp.startsWith('LED') && !refUp.startsWith('LD');
+    const isRes = refUp.startsWith('R');
+    const valNum = parseEngNumber(state.valueOverrides.get(comp.id) ?? comp.value, 0);
+
+    if (isCap && valNum > 0) storedJ += 0.5 * valNum * st.v_across * st.v_across;
+    if (isInd && valNum > 0) storedJ += 0.5 * valNum * st.i_amps * st.i_amps;
+
+    if (isSource) {
+      // Source delivers positive power when V*I < 0 in passive sign convention; take |P| for net delivered
+      pIn += st.power_w;
+      rows.push({ ref: comp.reference, id: comp.id, role: 'source', p: st.power_w, canLoad: false, isLoad: false });
+    } else if (!isCap && !isInd) {
+      const autoLoad = /^RL\d*$/i.test(comp.reference) || /^LED|^LD/i.test(comp.reference);
+      const isLoad = state.loadRefs.has(comp.reference) || (state.loadRefs.size === 0 && autoLoad);
+      if (isLoad) pLoad += st.power_w;
+      else pLoss += st.power_w;
+      rows.push({ ref: comp.reference, id: comp.id, role: isLoad ? 'load' : 'heat', p: st.power_w, canLoad: isRes, isLoad });
+    }
+  }
+  rows.sort((a, b) => b.p - a.p);
+  const eff = pIn > 1e-12 && pLoad > 0 ? `${Math.min(100, (pLoad / pIn) * 100).toFixed(1)}%` : '—';
+  document.getElementById('el-eff').textContent = eff === '—' ? 'No load' : `η ${eff}`;
+  document.getElementById('el-summary').innerHTML = `
+    <div class="el-kv"><span>Input</span><b>${escapeHtml(formatEngUnit(pIn, 'W'))}</b></div>
+    <div class="el-kv"><span>Load</span><b style="color:var(--accent-text)">${escapeHtml(formatEngUnit(pLoad, 'W'))}</b></div>
+    <div class="el-kv"><span>Losses</span><b style="color:var(--amber)">${escapeHtml(formatEngUnit(pLoss, 'W'))}</b></div>
+    <div class="el-kv"><span>Stored</span><b>${escapeHtml(formatEngUnit(storedJ, 'J'))}</b></div>`;
+  document.getElementById('el-parts').innerHTML = rows.slice(0, 8)
+    .map((r) => `<div class="el-row" data-el-cid="${r.id}">
+      <strong class="mono" style="width:36px">${escapeHtml(r.ref)}</strong>
+      <span style="color:var(--ink-3);font-size:10.5px;flex:1">${escapeHtml(r.role)}</span>
+      <span class="mono">${escapeHtml(formatEngUnit(r.p, 'W'))}</span>
+      ${r.canLoad ? `<button class="el-load-btn ${r.isLoad ? 'on' : ''}" data-toggle-load="${escapeHtml(r.ref)}" title="Toggle whether this resistor counts as Output Load vs Heat Loss">Load</button>` : ''}
+    </div>`)
+    .join('') || '<div style="color:var(--ink-3);padding:4px">Run simulation to inspect power flow.</div>';
+
+  document.querySelectorAll('#el-parts [data-el-cid]').forEach((row) => {
+    row.addEventListener('click', (e) => {
+      if (e.target.dataset.toggleLoad) return;
+      const c = compById(Number(row.dataset.elCid));
+      if (c) spotlightComponent(c);
+    });
+  });
+  document.querySelectorAll('#el-parts [data-toggle-load]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const ref = btn.dataset.toggleLoad;
+      if (state.loadRefs.has(ref)) state.loadRefs.delete(ref);
+      else state.loadRefs.add(ref);
+      renderEnergyLedger();
+    });
   });
 }
 
-function renderWatchStrip() {
-  const strip = document.getElementById('watch-strip');
-  if (!state.simSummary || !scopeCanvas.visibleTraces.length) {
-    strip.classList.remove('has-items');
+let _inlineEditComp = null;
+function openInlineValueEditor(comp, screenX, screenY) {
+  if (!comp) return;
+  _inlineEditComp = comp;
+  const curVal = state.valueOverrides.get(comp.id) ?? comp.value;
+  document.getElementById('ive-ref').textContent = comp.reference;
+  elInlineInput.value = curVal;
+  elInlineEditor.style.left = `${Math.max(12, Math.min(window.innerWidth - 200, screenX - 60))}px`;
+  elInlineEditor.style.top = `${Math.max(48, Math.min(window.innerHeight - 60, screenY - 16))}px`;
+  elInlineEditor.classList.remove('hidden');
+  elInlineInput.focus();
+  elInlineInput.select();
+}
+
+function closeInlineValueEditor(commit = false) {
+  if (elInlineEditor.classList.contains('hidden')) return;
+  const comp = _inlineEditComp;
+  const next = elInlineInput.value.trim();
+  _inlineEditComp = null;
+  elInlineEditor.classList.add('hidden');
+  restoreCanvasFocus();
+  if (commit && comp && next) {
+    scopeCanvas.captureGhostTrail(1100);
+    applyLocalEdit(comp, next, true);
+  }
+}
+
+elInlineInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); closeInlineValueEditor(true); }
+  else if (e.key === 'Escape') { e.preventDefault(); closeInlineValueEditor(false); }
+});
+elInlineInput.addEventListener('blur', () => closeInlineValueEditor(false));
+
+function hideSpiceErrorBanner() {
+  elSpiceErrBanner.classList.add('hidden');
+}
+
+function showSpiceErrorBanner(err) {
+  const raw = String(err || 'Unknown simulation error');
+  const low = raw.toLowerCase();
+  let title = 'SPICE Solver Error';
+  let cause = raw;
+  const actions = [];
+
+  if (low.includes('timestep too small') || low.includes('convergence') || low.includes('no convergence')) {
+    title = 'Transient / DC Convergence Failed';
+    cause = 'Likely cause: sharp switching edge, uncharged reactive loop, or stiff nonlinear junction.';
+    actions.push({ label: 'Retry with UIC', run: () => { state.uic = true; elBtnUic.classList.add('on'); runSimulation(); } });
+    actions.push({ label: 'Retry + Gshunt (1e-9)', run: () => { state.gshunt = 1e-9; runSimulation({ gshunt: 1e-9 }); } });
+  } else if (low.includes('singular')) {
+    title = 'Singular Circuit Matrix (Floating Node)';
+    cause = 'Likely cause: a node has no DC path to ground (0), or two voltage sources/inductors form a short loop.';
+    actions.push({ label: 'Retry + Gshunt (1e-9)', run: () => { state.gshunt = 1e-9; runSimulation({ gshunt: 1e-9 }); } });
+  } else if (low.includes('ground')) {
+    title = 'Missing Ground Reference (0 / GND)';
+    cause = 'Every SPICE circuit needs a GND / 0 reference symbol so nodal voltages are defined.';
+  }
+  actions.push({ label: 'Open Console', run: () => { hideSpiceErrorBanner(); setDockTab('console'); } });
+  actions.push({ label: 'Dismiss', run: () => hideSpiceErrorBanner() });
+
+  document.getElementById('seb-title').textContent = title;
+  document.getElementById('seb-cause').textContent = cause;
+  const actEl = document.getElementById('seb-actions');
+  actEl.innerHTML = actions.map((a, i) => `<button class="btn-flat ${i === 0 ? 'accent' : ''}" data-seb-i="${i}">${escapeHtml(a.label)}</button>`).join('');
+  actEl.querySelectorAll('[data-seb-i]').forEach((b) => {
+    b.addEventListener('click', () => actions[Number(b.dataset.sebI)].run());
+  });
+  elSpiceErrBanner.classList.remove('hidden');
+}
+
+function openSchematicContextMenu(comp, netName, x, y) {
+  if (comp) {
+    const isPinned = state.pinnedCallouts.includes(comp.id);
+    const fault = state.faults.get(comp.id) || 'NORMAL';
+    const val = state.valueOverrides.get(comp.id) ?? comp.value;
+    showContextMenu(x, y, `
+      <div class="ctx-head">${escapeHtml(comp.reference)} · ${escapeHtml(val)}</div>
+      <button class="ctx-item" data-cx="inline"><span>Edit Value Inline…</span><span class="kbd">DblClick</span></button>
+      <button class="ctx-item" data-cx="pin"><span>${isPinned ? 'Unpin Live Card' : 'Pin Live Telemetry Card'}</span></button>
+      <button class="ctx-item" data-cx="bypass"><span>Cycle Bypass (${escapeHtml(fault)})</span><span class="kbd">⌘⇧D</span></button>
+      <button class="ctx-item" data-cx="zoom"><span>Zoom to Selection</span><span class="kbd">Z</span></button>
+      <hr class="ctx-hr" />
+      <button class="ctx-item" data-cx="copy"><span>Copy Value (${escapeHtml(val)})</span></button>`, (menu) => {
+      menu.querySelector('[data-cx="inline"]').addEventListener('click', () => { hideContextMenu(); selectComponent(comp); openInlineValueEditor(comp, x, y); });
+      menu.querySelector('[data-cx="pin"]').addEventListener('click', () => { hideContextMenu(); togglePinCallout(comp); });
+      menu.querySelector('[data-cx="bypass"]').addEventListener('click', () => { hideContextMenu(); cycleComponentBypass(comp); });
+      menu.querySelector('[data-cx="zoom"]').addEventListener('click', () => { hideContextMenu(); selectComponent(comp); schCanvas.zoomToSelected(); });
+      menu.querySelector('[data-cx="copy"]').addEventListener('click', () => { hideContextMenu(); navigator.clipboard?.writeText(val).catch(() => {}); setStatus(`Copied ${val}`); });
+    });
     return;
   }
-  strip.classList.add('has-items');
-  strip.innerHTML = scopeCanvas.visibleTraces
-    .slice(0, 5)
-    .map((tr) => `<span class="watch-chip mono">
-      <span class="swatch" style="background:${tr.color}"></span>
-      <strong>${escapeHtml(tr.name)}</strong>
-      <span style="color:var(--ink-3)">RMS</span> ${escapeHtml(tr.summary.rms_formatted)}
-      <span style="color:var(--ink-3)">Vpp</span> ${escapeHtml(tr.summary.vpp_formatted)}
-    </span>`)
+  if (netName) {
+    const isProbed = state.probedNets.has(netName);
+    showContextMenu(x, y, `
+      <div class="ctx-head">Net: ${escapeHtml(netName)}</div>
+      <button class="ctx-item" data-cx="probe"><span>${isProbed ? 'Remove Voltage Probe' : 'Probe Voltage V(' + escapeHtml(netName) + ')'}</span></button>
+      <button class="ctx-item" data-cx="math"><span>Add V(${escapeHtml(netName)}) to Scope Math…</span></button>
+      <button class="ctx-item" data-cx="fit"><span>Fit Whole Schematic</span><span class="kbd">F</span></button>`, (menu) => {
+      menu.querySelector('[data-cx="probe"]').addEventListener('click', () => { hideContextMenu(); toggleProbe(netName); });
+      menu.querySelector('[data-cx="math"]').addEventListener('click', () => {
+        hideContextMenu();
+        document.getElementById('scope-math-bar').classList.remove('hidden');
+        document.getElementById('scope-math-btn').classList.add('on');
+        const inp = document.getElementById('scope-math-input');
+        inp.value = inp.value ? `${inp.value} - V(${netName})` : `V(${netName})`;
+        inp.focus();
+      });
+      menu.querySelector('[data-cx="fit"]').addEventListener('click', () => { hideContextMenu(); schCanvas.fitToView(false); });
+    });
+    return;
+  }
+  showContextMenu(x, y, `
+    <div class="ctx-head">Schematic Canvas</div>
+    <button class="ctx-item" data-cx="fit"><span>Auto-Fit Schematic</span><span class="kbd">F</span></button>
+    <button class="ctx-item" data-cx="energy"><span>${state.energyLedgerOpen ? 'Hide' : 'Show'} Energy Ledger</span><span class="kbd">⌥E</span></button>
+    <button class="ctx-item" data-cx="svg"><span>Export Schematic SVG…</span></button>`, (menu) => {
+    menu.querySelector('[data-cx="fit"]').addEventListener('click', () => { hideContextMenu(); schCanvas.fitToView(false); });
+    menu.querySelector('[data-cx="energy"]').addEventListener('click', () => { hideContextMenu(); toggleEnergyLedger(); });
+    menu.querySelector('[data-cx="svg"]').addEventListener('click', () => { hideContextMenu(); exportSchematicSvg(); });
+  });
+}
+
+function openTraceChipContextMenu(traceName, x, y, isMath = false) {
+  const curPane = scopeCanvas.getTracePane(traceName);
+  const pal = activeTracePalette();
+  const swatches = pal.map((c) => `<button class="ctx-swatch" data-swatch="${c}" style="background:${c}" title="${c}"></button>`).join('');
+  showContextMenu(x, y, `
+    <div class="ctx-head">${escapeHtml(traceName)}</div>
+    <button class="ctx-item" data-cx="solo"><span>${scopeCanvas.solo === traceName ? 'Unsolo' : 'Solo Trace'}</span></button>
+    <button class="ctx-item" data-cx="mute"><span>${scopeCanvas.muted.has(traceName) ? 'Unmute' : 'Mute Trace'}</span></button>
+    <div class="ctx-swatches">${swatches}</div>
+    <hr class="ctx-hr" />
+    <button class="ctx-item" data-cx="p0"><span>${curPane === 0 ? '✓ ' : ''}Pane 1 (Top)</span></button>
+    <button class="ctx-item" data-cx="p1"><span>${curPane === 1 ? '✓ ' : ''}Pane 2 (Middle)</span></button>
+    <button class="ctx-item" data-cx="p2"><span>${curPane === 2 ? '✓ ' : ''}Pane 3 (Bottom)</span></button>
+    <hr class="ctx-hr" />
+    ${!isMath ? '<button class="ctx-item" data-cx="trig"><span>Set as Trigger Channel</span></button>' : ''}
+    ${!isMath ? '<button class="ctx-item" data-cx="fft"><span>Inspect in FFT Spectrum…</span></button>' : ''}
+    <button class="ctx-item" data-cx="rem" style="color:var(--crimson)"><span>Remove Trace</span></button>`, (menu) => {
+    menu.querySelector('[data-cx="solo"]').addEventListener('click', () => { hideContextMenu(); scopeCanvas.toggleSolo(traceName); renderScopeLegend(); });
+    menu.querySelector('[data-cx="mute"]').addEventListener('click', () => { hideContextMenu(); scopeCanvas.toggleMute(traceName); renderScopeLegend(); });
+    menu.querySelectorAll('[data-swatch]').forEach((b) => {
+      b.addEventListener('click', () => { hideContextMenu(); scopeCanvas.setTraceColor(traceName, b.dataset.swatch); renderScopeLegend(); });
+    });
+    for (const p of [0, 1, 2]) {
+      menu.querySelector(`[data-cx="p${p}"]`).addEventListener('click', () => { hideContextMenu(); scopeCanvas.setTracePane(traceName, p); renderScopeLegend(); });
+    }
+    const trigBtn = menu.querySelector('[data-cx="trig"]');
+    if (trigBtn) trigBtn.addEventListener('click', () => {
+      hideContextMenu();
+      scopeCanvas.setTriggerConfig({ source: traceName, level: null });
+      setStatus(`Trigger source set to ${traceName}`);
+    });
+    const fftBtn = menu.querySelector('[data-cx="fft"]');
+    if (fftBtn) fftBtn.addEventListener('click', () => { hideContextMenu(); openInstrument('fft', 'FFT Spectrum'); });
+    menu.querySelector('[data-cx="rem"]').addEventListener('click', () => {
+      hideContextMenu();
+      if (isMath) { scopeCanvas.removeMathExpression(traceName); renderScopeLegend(); renderMathChipList(); }
+      else toggleProbe(traceName);
+    });
+  });
+}
+
+function openScopePlotContextMenu(x, y, paneId) {
+  const yr = scopeCanvas._paneYRange(paneId);
+  showContextMenu(x, y, `
+    <div class="ctx-head">Scope Pane ${paneId + 1} · Wheel=X · Shift+Wheel=Y</div>
+    <button class="ctx-item" data-cx="fit"><span>Auto-Fit X &amp; Y</span><span class="kbd">DblClick</span></button>
+    <button class="ctx-item" data-cx="autoy"><span>Auto-Scale Pane ${paneId + 1} Y</span></button>
+    <button class="ctx-item" data-cx="many"><span>Set Manual Y Limits…</span></button>
+    <hr class="ctx-hr" />
+    <button class="ctx-item" data-cx="stats"><span>${scopeCanvas.showStatsStrip ? '✓ ' : ''}Show Min/Max/Vpp/RMS Strip</span></button>
+    <button class="ctx-item" data-cx="dig"><span>Readout Precision (${scopeCanvas.sigDigits} digits) → Cycle</span></button>
+    <hr class="ctx-hr" />
+    <button class="ctx-item" data-cx="csv"><span>Export Waveforms CSV…</span></button>
+    <button class="ctx-item" data-cx="png"><span>Export Scope PNG…</span></button>`, (menu) => {
+    menu.querySelector('[data-cx="fit"]').addEventListener('click', () => { hideContextMenu(); scopeCanvas.resetZoomAll(); });
+    menu.querySelector('[data-cx="autoy"]').addEventListener('click', () => { hideContextMenu(); scopeCanvas.resetPaneYRange(paneId); });
+    menu.querySelector('[data-cx="many"]').addEventListener('click', () => {
+      hideContextMenu();
+      openModal('manual-y', `Manual Y Limits — Scope Pane ${paneId + 1}`, `
+        <div class="funcgen-grid">
+          <div class="funcgen-field"><label>Y Min</label><input id="my-min" value="${yr.yMin.toPrecision(4)}" /></div>
+          <div class="funcgen-field"><label>Y Max</label><input id="my-max" value="${yr.yMax.toPrecision(4)}" /></div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px">
+          <button id="my-auto" class="btn-flat">Auto</button>
+          <button id="my-ok" class="btn-flat accent">Apply Y Range</button>
+        </div>`);
+      document.getElementById('my-auto').addEventListener('click', () => { scopeCanvas.resetPaneYRange(paneId); closeModal(); });
+      document.getElementById('my-ok').addEventListener('click', () => {
+        const lo = parseEngNumber(document.getElementById('my-min').value, yr.yMin);
+        const hi = parseEngNumber(document.getElementById('my-max').value, yr.yMax);
+        if (hi > lo) scopeCanvas.setPaneYRange(paneId, lo, hi);
+        closeModal();
+      });
+    });
+    menu.querySelector('[data-cx="stats"]').addEventListener('click', () => { hideContextMenu(); scopeCanvas.setStatsStripVisible(!scopeCanvas.showStatsStrip); });
+    menu.querySelector('[data-cx="dig"]').addEventListener('click', () => {
+      hideContextMenu();
+      const seq = [3, 4, 6, 8];
+      const next = seq[(seq.indexOf(scopeCanvas.sigDigits) + 1) % seq.length];
+      scopeCanvas.setSigDigits(next);
+      setStatus(`Scope precision set to ${next} significant digits`);
+    });
+    menu.querySelector('[data-cx="csv"]').addEventListener('click', () => { hideContextMenu(); exportScopeCsv(); });
+    menu.querySelector('[data-cx="png"]').addEventListener('click', () => { hideContextMenu(); exportScopePng(); });
+  });
+}
+
+function renderSuggestedProbes() {
+  const bar = document.getElementById('probe-suggest-bar');
+  if (!bar) return;
+  if (!state.schematic || state.probedNets.size > 0) {
+    bar.classList.add('hidden');
+    return;
+  }
+  const nets = (state.schematic.nets || []).filter((n) => !n.is_ground && !n.name.startsWith('Net_')).slice(0, 5);
+  if (!nets.length) { bar.classList.add('hidden'); return; }
+  bar.classList.remove('hidden');
+  bar.innerHTML = `<span class="eyebrow">Suggested Probes</span>` + nets
+    .map((n) => `<button class="sc-btn" data-sug-net="${escapeHtml(n.name)}">+ V(${escapeHtml(n.name)})</button>`)
     .join('');
+  bar.querySelectorAll('[data-sug-net]').forEach((b) => {
+    b.addEventListener('click', () => toggleProbe(b.dataset.sugNet));
+  });
+}
+
+function renderMathPresets() {
+  const el = document.getElementById('scope-math-presets');
+  if (!el || !state.simSummary) return;
+  const names = scopeCanvas.visibleTraces.map((t) => t.name).filter(Boolean);
+  const presets = [];
+  if (names.length >= 2) presets.push(`V(${names[0]}) - V(${names[1]})`);
+  if (names.length >= 1) presets.push(`deriv(V(${names[0]}))`);
+  const rComp = state.schematic && state.schematic.components.find((c) => /^R\d/i.test(c.reference));
+  if (names.length >= 1 && rComp) presets.push(`V(${names[0]}) * I(${rComp.reference})`);
+  el.innerHTML = presets.map((p) => `<button class="sc-btn mono" data-mp="${escapeHtml(p)}" style="font-size:10.5px">${escapeHtml(p)}</button>`).join('');
+  el.querySelectorAll('[data-mp]').forEach((b) => {
+    b.addEventListener('click', () => {
+      document.getElementById('scope-math-input').value = b.dataset.mp;
+      addScopeMathFromInput();
+    });
+  });
+}
+
+function renderMathChipList() {
+  const el = document.getElementById('scope-math-list');
+  if (!el) return;
+  el.innerHTML = scopeCanvas.mathDefs.map((m) =>
+    `<span class="tr-chip" style="border:1px solid var(--rule)"><i style="background:${m.color}"></i><strong class="mono">${escapeHtml(m.expr)}</strong><button class="tr-x" style="opacity:1" data-del-math="${escapeHtml(m.id)}">×</button></span>`
+  ).join('');
+  el.querySelectorAll('[data-del-math]').forEach((b) => {
+    b.addEventListener('click', () => {
+      scopeCanvas.removeMathExpression(b.dataset.delMath);
+      renderMathChipList();
+      renderScopeLegend();
+    });
+  });
+}
+
+function addScopeMathFromInput() {
+  const inp = document.getElementById('scope-math-input');
+  const paneSel = document.getElementById('scope-math-pane');
+  const expr = inp.value.trim();
+  if (!expr) return;
+  const res = scopeCanvas.addMathExpression(expr, Number(paneSel.value) || 0);
+  if (!res.ok) {
+    setStatus(`Math expression error: ${res.error}`);
+    return;
+  }
+  inp.value = '';
+  renderMathChipList();
+  renderScopeLegend();
+  setStatus(`Plotted math trace: ${expr}`);
+}
+
+async function exportSchematicSvg() {
+  if (!state.schematic) return;
+  const svg = schCanvas.exportSvg();
+  const base = (state.projectTitle || 'probio').replace(/[^A-Za-z0-9_-]+/g, '_');
+  try {
+    const saved = await invoke('save_export_file', { defaultName: `${base}_schematic.svg`, content: svg, isBase64: false });
+    if (saved) setStatus(`Exported schematic SVG → ${saved}`);
+  } catch (err) {
+    setStatus(`SVG export failed: ${err}`);
+  }
+}
+
+async function exportScopeCsv() {
+  const raw = scopeCanvas.rawPlot || await invoke('get_plot_raw_traces', { maxPoints: 2000 }).catch(() => null);
+  if (!raw || !raw.x || !raw.x.length) { setStatus('Run a simulation before exporting CSV'); return; }
+  const entries = raw.traces instanceof Map ? Array.from(raw.traces.entries()) : Object.entries(raw.traces || {});
+  const probedEntries = entries.filter(([k]) => state.probedNets.size === 0 || state.probedNets.has(k));
+  const cols = probedEntries.length ? probedEntries : entries.slice(0, 8);
+  const lines = [`x,${cols.map(([k]) => k).join(',')}`];
+  for (let i = 0; i < raw.x.length; i++) {
+    lines.push(`${raw.x[i]},${cols.map(([, arr]) => arr[i] ?? '').join(',')}`);
+  }
+  const base = (state.projectTitle || 'probio').replace(/[^A-Za-z0-9_-]+/g, '_');
+  try {
+    const saved = await invoke('save_export_file', { defaultName: `${base}_waveforms.csv`, content: lines.join('\n'), isBase64: false });
+    if (saved) setStatus(`Exported Scope CSV → ${saved}`);
+  } catch (err) {
+    setStatus(`CSV export failed: ${err}`);
+  }
+}
+
+async function exportScopePng() {
+  if (!state.simSummary) { setStatus('Run a simulation before exporting PNG'); return; }
+  const dataUrl = scopeCanvas.exportPngDataUrl();
+  const b64 = dataUrl.split(',')[1] || '';
+  const base = (state.projectTitle || 'probio').replace(/[^A-Za-z0-9_-]+/g, '_');
+  try {
+    const saved = await invoke('save_export_file', { defaultName: `${base}_scope.png`, content: b64, isBase64: true });
+    if (saved) setStatus(`Exported Scope PNG → ${saved}`);
+  } catch (err) {
+    setStatus(`PNG export failed: ${err}`);
+  }
+}
+
+// ============================================================================
+// Ultra-Clean Inline TraceChips, Cursor HUD & Class-Aware Foldable Inspector
+// ============================================================================
+function renderScopeLegend() {
+  if (!state.simSummary) { elScopeLegend.innerHTML = ''; return; }
+  const realChips = scopeCanvas.visibleTraces.map((tr) => {
+    const isM = scopeCanvas.muted.has(tr.name);
+    const isS = scopeCanvas.solo === tr.name;
+    const pIdx = scopeCanvas.getTracePane(tr.name);
+    const paneTag = pIdx > 0 ? `<span style="font-size:9.5px;color:var(--ink-3)">P${pIdx + 1}</span>` : '';
+    return `<span class="tr-chip ${isM ? 'muted' : ''} ${isS ? 'solo' : ''}" data-chip-trace="${escapeHtml(tr.name)}" title="Click: Mute · DblClick/Alt: Solo · Right-Click: Color/Pane/FFT">
+      <i style="background:${tr.color}"></i>
+      <strong class="mono">${escapeHtml(tr.name)}</strong>${paneTag}
+      <span class="tr-val">${escapeHtml(tr.summary.max_formatted)}</span>
+      <button class="tr-x" data-unprobe="${escapeHtml(tr.name)}" title="Remove probe">×</button>
+    </span>`;
+  });
+  const mathChips = scopeCanvas.mathTraces.map((mt) => {
+    const isM = scopeCanvas.muted.has(mt.name);
+    const isS = scopeCanvas.solo === mt.name;
+    return `<span class="tr-chip ${isM ? 'muted' : ''} ${isS ? 'solo' : ''}" data-chip-trace="${escapeHtml(mt.name)}" data-is-math="1" title="Math trace · Click: Mute · Right-Click: Color/Pane">
+      <i style="background:${mt.color}"></i>
+      <strong class="mono">${escapeHtml(mt.name)}</strong>
+      <button class="tr-x" data-unprobe-math="${escapeHtml(mt.name)}" title="Remove math trace">×</button>
+    </span>`;
+  });
+  elScopeLegend.innerHTML = [...realChips, ...mathChips].join('');
+
+  elScopeLegend.querySelectorAll('[data-chip-trace]').forEach((chip) => {
+    const name = chip.dataset.chipTrace;
+    const isMath = chip.dataset.isMath === '1';
+    chip.addEventListener('click', (e) => {
+      if (e.target.dataset.unprobe || e.target.dataset.unprobeMath) return;
+      if (e.altKey) scopeCanvas.toggleSolo(name);
+      else scopeCanvas.toggleMute(name);
+      renderScopeLegend();
+    });
+    chip.addEventListener('dblclick', (e) => {
+      e.preventDefault();
+      scopeCanvas.toggleSolo(name);
+      renderScopeLegend();
+    });
+    chip.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      openTraceChipContextMenu(name, e.clientX, e.clientY, isMath);
+    });
+  });
+  elScopeLegend.querySelectorAll('[data-unprobe]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleProbe(btn.dataset.unprobe);
+    });
+  });
+  elScopeLegend.querySelectorAll('[data-unprobe-math]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      scopeCanvas.removeMathExpression(btn.dataset.unprobeMath);
+      renderMathChipList();
+      renderScopeLegend();
+    });
+  });
 }
 
 function renderCursorHud(ro) {
@@ -729,70 +1962,251 @@ function renderCursorHud(ro) {
     .slice(0, 3)
     .map(([name, _v, fmt]) => `${escapeHtml(name)} ${escapeHtml(fmt)}`)
     .join(' · ');
-  elCursorHud.innerHTML = `<span style="color:var(--emerald-bright);font-weight:700">${escapeHtml(ro.x_formatted)}</span> · <span style="color:var(--ink-1)">${parts}</span>`;
+  elCursorHud.innerHTML = `<strong style="color:var(--accent-text)">${escapeHtml(ro.x_formatted)}</strong> · <span style="color:var(--ink-1)">${parts}</span>`;
+}
+
+function renderConsoleAndLinter() {
+  if (!state.simSummary) return;
+  document.getElementById('console-pre').textContent =
+    state.simSummary.console_log || 'libngspice completed cleanly with zero warnings.';
+  const f = state.simSummary.lint_findings || [];
+  document.getElementById('linter-pre').textContent = f.length
+    ? f.map((x) => `[${x.severity}] ${x.reference}: ${x.headline}\n    ${x.explanation}`).join('\n\n')
+    : '✓ Plain-English Circuit Linter: zero DC anomalies detected.';
+}
+
+const CHEV_SVG = `<svg class="insp-chev" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square"><path d="M3.5 2L6.5 5L3.5 8"/></svg>`;
+
+let _sliderBusy = false;
+let _sliderPending = null;
+async function flushInspectorSlider(comp, formatted) {
+  if (_sliderBusy) { _sliderPending = { comp, formatted }; return; }
+  _sliderBusy = true;
+  try {
+    await applyLocalEdit(comp, formatted, true, { coalesce: true, fromSlider: true });
+  } finally {
+    _sliderBusy = false;
+    if (_sliderPending) {
+      const next = _sliderPending;
+      _sliderPending = null;
+      flushInspectorSlider(next.comp, next.formatted);
+    }
+  }
+}
+
+function parseSourceFuncGen(raw) {
+  const s = String(raw || '').trim();
+  const up = s.toUpperCase();
+  const pIdx = up.indexOf('PULSE(');
+  if (pIdx >= 0) {
+    const sub = s.slice(pIdx + 6);
+    const inner = sub.slice(0, sub.indexOf(')') > 0 ? sub.indexOf(')') : sub.length).trim().split(/[\s,]+/);
+    const v1 = inner[0] || '0';
+    const v2 = inner[1] || '5';
+    const td = inner[2] || '0';
+    const tr = inner[3] || '10n';
+    const tf = inner[4] || '10n';
+    const pw = inner[5] || '500u';
+    const per = inner[6] || '1m';
+    const perN = parseEngNumber(per, 1e-3);
+    const pwN = parseEngNumber(pw, perN * 0.5);
+    const freq = perN > 0 ? formatSpiceSafeVal(1 / perN) : '1k';
+    const duty = perN > 0 ? Math.round((pwN / perN) * 100) : 50;
+    return { kind: 'PULSE', v1, v2, freq, duty, tr, td, pwl: '0 0 500u 5 1m 0' };
+  }
+  const sIdx = up.indexOf('SIN(');
+  if (sIdx >= 0) {
+    const sub = s.slice(sIdx + 4);
+    const inner = sub.slice(0, sub.indexOf(')') > 0 ? sub.indexOf(')') : sub.length).trim().split(/[\s,]+/);
+    return { kind: 'SIN', v1: inner[0] || '0', v2: inner[1] || '5', freq: inner[2] || '1k', duty: 50, tr: '10n', td: inner[3] || '0', pwl: '0 0 500u 5 1m 0' };
+  }
+  const wIdx = up.indexOf('PWL(');
+  if (wIdx >= 0) {
+    const sub = s.slice(wIdx + 4);
+    const inner = sub.slice(0, sub.indexOf(')') > 0 ? sub.indexOf(')') : sub.length).trim();
+    return { kind: 'PWL', v1: '0', v2: '5', freq: '1k', duty: 50, tr: '10n', td: '0', pwl: inner };
+  }
+  return { kind: 'DC', v1: s.replace(/^dc\s+/i, '') || '5', v2: '5', freq: '1k', duty: 50, tr: '10n', td: '0', pwl: '0 0 500u 5 1m 0' };
+}
+
+function buildFuncGenSvg(fg) {
+  const w = 240, h = 52;
+  let path = '';
+  if (fg.kind === 'DC') {
+    path = `M 8 24 L ${w - 8} 24`;
+  } else if (fg.kind === 'SIN') {
+    const pts = [];
+    for (let i = 0; i <= 48; i++) {
+      const x = 8 + (i / 48) * (w - 16);
+      const y = 26 - Math.sin((i / 48) * Math.PI * 4) * 16;
+      pts.push(`${i === 0 ? 'M' : 'L'} ${x.toFixed(1)} ${y.toFixed(1)}`);
+    }
+    path = pts.join(' ');
+  } else if (fg.kind === 'PULSE') {
+    const duty = Math.max(5, Math.min(95, Number(fg.duty) || 50)) / 100;
+    const perW = (w - 16) / 2;
+    const hiW = perW * duty;
+    path = `M 8 40 L 14 40 L 18 12 L ${(18 + hiW).toFixed(1)} 12 L ${(22 + hiW).toFixed(1)} 40 L ${(8 + perW).toFixed(1)} 40 L ${(12 + perW).toFixed(1)} 12 L ${(12 + perW + hiW).toFixed(1)} 12 L ${(16 + perW + hiW).toFixed(1)} 40 L ${w - 8} 40`;
+  } else {
+    path = `M 8 40 L 58 14 L 128 24 L 182 10 L ${w - 8} 38`;
+  }
+  return `<svg class="funcgen-svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">
+    <line x1="8" y1="26" x2="${w - 8}" y2="26" stroke="var(--rule)" stroke-dasharray="3 3" stroke-width="1"/>
+    <path d="${path}" fill="none" stroke="var(--accent)" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"/>
+  </svg>`;
 }
 
 function renderInspector(comp) {
   if (!comp) {
-    elInspector.innerHTML = `<div style="color:var(--ink-3);padding:8px">Click any component on the schematic to inspect values, models, and fault states.</div>`;
+    elInspector.innerHTML = `<div class="insp-pad" style="color:var(--ink-3)">Click any component on the schematic to inspect live voltage, current, power, tune parameters, and control bypass state.</div>`;
     return;
   }
   const curVal = state.valueOverrides.get(comp.id) ?? comp.value;
   const isUnsynced = state.valueOverrides.has(comp.id);
   const fault = state.faults.get(comp.id) || 'NORMAL';
+  const isPinned = state.pinnedCallouts.includes(comp.id);
   const props = comp.properties || {};
   const tol = props.Tolerance || props.Tol || '—';
   const pwr = props.Power_Rating || props.Power || props.Wattage || '—';
   const fp = props.Footprint || '—';
+  const prefix = (comp.reference.match(/^[A-Za-z]+/) || ['?'])[0].slice(0, 2).toUpperCase();
+  const st = schCanvas.componentStates.get(comp.reference);
+  const tunable = isPassiveTunable(comp);
+  const isSource = /^[VI]\d/i.test(comp.reference) || (comp.lib_id || '').toUpperCase().includes('SOURCE');
+  const fg = isSource ? parseSourceFuncGen(curVal) : null;
+  const modelQuery = defaultModelQueryFor(comp);
+  const isActiveSemi = !tunable && !isSource;
+  const modelOpen = state.inspOpen.model != null ? state.inspOpen.model : isActiveSemi;
+
+  const funcGenHtml = isSource ? `
+    <div class="funcgen-box" id="funcgen-box">
+      <div class="seg" style="width:100%">
+        <button class="${fg.kind === 'DC' ? 'on' : ''}" data-fg-kind="DC" style="flex:1">DC</button>
+        <button class="${fg.kind === 'SIN' ? 'on' : ''}" data-fg-kind="SIN" style="flex:1">SIN</button>
+        <button class="${fg.kind === 'PULSE' ? 'on' : ''}" data-fg-kind="PULSE" style="flex:1">PULSE</button>
+        <button class="${fg.kind === 'PWL' ? 'on' : ''}" data-fg-kind="PWL" style="flex:1">PWL</button>
+      </div>
+      ${buildFuncGenSvg(fg)}
+      ${fg.kind === 'DC' ? `
+        <div class="funcgen-field"><label>DC Level</label><input id="fg-v1" value="${escapeHtml(fg.v1)}" /></div>` :
+      fg.kind === 'SIN' ? `
+        <div class="funcgen-grid">
+          <div class="funcgen-field"><label>Offset (V)</label><input id="fg-v1" value="${escapeHtml(fg.v1)}" /></div>
+          <div class="funcgen-field"><label>Amplitude (V)</label><input id="fg-v2" value="${escapeHtml(fg.v2)}" /></div>
+          <div class="funcgen-field"><label>Freq (Hz)</label><input id="fg-freq" value="${escapeHtml(fg.freq)}" /></div>
+          <div class="funcgen-field"><label>Delay (s)</label><input id="fg-td" value="${escapeHtml(fg.td)}" /></div>
+        </div>` :
+      fg.kind === 'PULSE' ? `
+        <div class="funcgen-grid">
+          <div class="funcgen-field"><label>V Low</label><input id="fg-v1" value="${escapeHtml(fg.v1)}" /></div>
+          <div class="funcgen-field"><label>V High</label><input id="fg-v2" value="${escapeHtml(fg.v2)}" /></div>
+          <div class="funcgen-field"><label>Freq (Hz)</label><input id="fg-freq" value="${escapeHtml(fg.freq)}" /></div>
+          <div class="funcgen-field"><label>Duty (%)</label><input id="fg-duty" value="${escapeHtml(String(fg.duty))}" /></div>
+          <div class="funcgen-field"><label>t_rise / t_fall</label><input id="fg-tr" value="${escapeHtml(fg.tr)}" /></div>
+          <div class="funcgen-field"><label>Delay (s)</label><input id="fg-td" value="${escapeHtml(fg.td)}" /></div>
+        </div>` : `
+        <div class="funcgen-field"><label>PWL Pairs (t0 v0 t1 v1 …)</label><input id="fg-pwl" value="${escapeHtml(fg.pwl)}" /></div>`}
+    </div>` : '';
 
   elInspector.innerHTML = `
-    <div class="step-card" style="padding:10px;display:flex;flex-direction:column;gap:9px">
-      <div style="display:flex;justify-content:space-between;align-items:center">
-        <div>
-          <strong style="font-size:14px">${escapeHtml(comp.reference)}</strong>
-          ${isUnsynced ? '<span class="unsynced-dot" title="Modified locally — press ⌥↵ to Diff & Sync"></span>' : ''}
-          <div style="font-size:10.5px;color:var(--ink-3)">${escapeHtml(comp.lib_id)}</div>
+    <div class="insp-pad">
+      <div class="insp-head">
+        <div class="insp-icon">${escapeHtml(prefix)}</div>
+        <div style="min-width:0;flex:1">
+          <div class="insp-title">
+            <span>${escapeHtml(comp.reference)}</span>
+            ${isUnsynced ? '<span class="unsynced-dot" title="Unsynced — press ⌥↵ to Diff & Sync"></span>' : ''}
+          </div>
+          <div class="insp-type">${escapeHtml(comp.lib_id)}</div>
         </div>
-        <span class="step-badge mono">${escapeHtml(comp.uuid.slice(0, 8))}</span>
-      </div>
-
-      <div class="field-group">
-        <label class="field-label"><span>Value (SI / RKM / Math)</span><span class="mono" style="color:var(--emerald-bright)">⌥+Scroll E24</span></label>
-        <input id="insp-val-input" class="eng-input" value="${escapeHtml(curVal)}" />
-      </div>
-
-      <div style="display:flex;gap:5px">
-        <button id="insp-e24-dn" class="btn-ghost mono" style="flex:1;justify-content:center">− E24</button>
-        <button id="insp-e24-up" class="btn-ghost mono" style="flex:1;justify-content:center">+ E24</button>
-        <button id="insp-reset" class="btn-ghost" title="Revert to KiCad baseline">↺</button>
-      </div>
-
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px">
-        <div class="knob-box"><span style="color:var(--ink-3);font-size:10px">Tolerance</span><strong class="mono">${escapeHtml(tol)}</strong></div>
-        <div class="knob-box"><span style="color:var(--ink-3);font-size:10px">Power Rating</span><strong class="mono">${escapeHtml(pwr)}</strong></div>
-      </div>
-      <div class="knob-box"><span style="color:var(--ink-3);font-size:10px">Footprint</span><span class="mono" style="font-size:10.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escapeHtml(fp)}">${escapeHtml(fp)}</span></div>
-
-      <div class="field-group">
-        <span class="field-label"><span>Non-Destructive Fault Injection</span></span>
-        <div class="seg-group" style="width:100%">
-          <button class="seg-btn ${fault === 'NORMAL' ? 'active' : ''}" data-fault="NORMAL" style="flex:1">Normal</button>
-          <button class="seg-btn ${fault === 'OPEN' ? 'active' : ''}" data-fault="OPEN" style="flex:1">OPEN</button>
-          <button class="seg-btn ${fault === 'SHORT' ? 'active' : ''}" data-fault="SHORT" style="flex:1">SHORT</button>
-        </div>
+        <button id="insp-pin-btn" class="mbtn outlined ${isPinned ? 'warn-btn' : ''}" title="Pin live V/I/P card on schematic">${isPinned ? 'Pinned' : 'Pin'}</button>
       </div>
     </div>
 
-    <div class="step-card" style="padding:10px;display:flex;flex-direction:column;gap:7px">
-      <span class="field-label"><span>Curated SPICE Model Search</span><span id="model-count-badge" class="mono">Library</span></span>
-      <input id="model-search-input" class="eng-input" placeholder="e.g. pmos, nmos 60v, schottky, ldo" />
-      <div id="model-search-results" style="display:flex;flex-direction:column;gap:4px;max-height:190px;overflow:auto"></div>
-    </div>`;
+    <div class="insp-stats">
+      <div class="insp-stat">
+        <span class="eyebrow">Voltage</span>
+        <span class="figure" id="insp-stat-v">${st ? escapeHtml(formatEngUnit(st.v_across, 'V', 3)) : '—'}</span>
+      </div>
+      <div class="insp-stat">
+        <span class="eyebrow">Current</span>
+        <span class="figure" id="insp-stat-i">${st ? escapeHtml(formatEngUnit(st.i_amps, 'A', 3)) : '—'}</span>
+      </div>
+      <div class="insp-stat">
+        <span class="eyebrow">Power</span>
+        <span class="figure" id="insp-stat-p">${st ? escapeHtml(formatEngUnit(st.power_w, 'W', 3)) : '—'}</span>
+      </div>
+    </div>
+
+    <section class="insp-sec ${state.inspOpen.params ? 'open' : ''}" data-sec="params">
+      <button class="insp-sec-head" type="button">${CHEV_SVG}<span>${isSource ? 'Function Generator' : 'Parameters'}</span><span class="insp-aside">${isSource ? '↑/↓ 1-2-5' : '↑/↓ E24'}</span></button>
+      <div class="insp-sec-body">
+        ${funcGenHtml}
+        <div class="field">
+          <input id="insp-val-input" class="eng-input" value="${escapeHtml(curVal)}" title="Use ↑/↓ or scroll while focused to nudge value (Shift=10×, Alt=0.1×)" />
+        </div>
+        ${tunable ? `
+        <div style="display:flex;flex-direction:column;gap:2px">
+          <input id="insp-live-slider" class="studio-range" type="range" min="-100" max="100" value="0" title="Drag for warm live ngspice tuning (0.1× – 10×)" />
+          <div class="kv-row" style="font-size:10.5px;color:var(--ink-3)"><span>0.1×</span><span>Live Tune</span><span>10×</span></div>
+        </div>
+        <div style="display:flex;gap:6px">
+          <button id="insp-e24-dn" class="btn-flat mono" style="flex:1">− E24</button>
+          <button id="insp-e24-up" class="btn-flat mono" style="flex:1">+ E24</button>
+          <button id="insp-reset" class="btn-flat" title="Revert to KiCad baseline">↺</button>
+        </div>` : `
+        <div style="display:flex;justify-content:flex-end">
+          <button id="insp-reset" class="btn-flat" title="Revert to KiCad baseline">↺ Revert to KiCad</button>
+        </div>`}
+      </div>
+    </section>
+
+    <section class="insp-sec ${state.inspOpen.bypass ? 'open' : ''}" data-sec="bypass">
+      <button class="insp-sec-head" type="button">${CHEV_SVG}<span>Simulation Bypass</span><span class="insp-aside">⌘⇧D</span></button>
+      <div class="insp-sec-body">
+        <div class="seg" style="width:100%">
+          <button class="${fault === 'NORMAL' ? 'on' : ''}" data-fault="NORMAL" style="flex:1">In Circuit</button>
+          <button class="${fault === 'OPEN' ? 'on' : ''}" data-fault="OPEN" style="flex:1">Open</button>
+          <button class="${fault === 'SHORT' ? 'on' : ''}" data-fault="SHORT" style="flex:1">Short</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="insp-sec ${state.inspOpen.meta ? 'open' : ''}" data-sec="meta">
+      <button class="insp-sec-head" type="button">${CHEV_SVG}<span>KiCad Metadata</span><span class="insp-aside">${escapeHtml(comp.uuid.slice(0, 8))}</span></button>
+      <div class="insp-sec-body">
+        <div class="kv-row"><span style="color:var(--ink-3)">Tolerance</span><strong class="mono">${escapeHtml(tol)}</strong></div>
+        <div class="kv-row"><span style="color:var(--ink-3)">Power Rating</span><strong class="mono">${escapeHtml(pwr)}</strong></div>
+        <div class="kv-row"><span style="color:var(--ink-3)">Footprint</span><span class="mono" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:170px" title="${escapeHtml(fp)}">${escapeHtml(fp)}</span></div>
+      </div>
+    </section>
+
+    ${isActiveSemi ? `
+    <section class="insp-sec ${modelOpen ? 'open' : ''}" data-sec="model">
+      <button class="insp-sec-head" type="button">${CHEV_SVG}<span>SPICE Model</span><span class="insp-aside" id="model-count-badge">Library</span></button>
+      <div class="insp-sec-body">
+        <input id="model-search-input" class="eng-input" value="${escapeHtml(modelQuery)}" placeholder="Search models (nmos, pmos, diode, ldo…)" />
+        <div id="model-search-results" class="hlist" style="max-height:190px;overflow-y:auto"></div>
+      </div>
+    </section>` : ''}`;
+
+  // Foldable section handlers
+  elInspector.querySelectorAll('.insp-sec-head').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const sec = btn.parentElement;
+      const key = sec.dataset.sec;
+      const isOpen = sec.classList.toggle('open');
+      state.inspOpen[key] = isOpen;
+    });
+  });
+
+  document.getElementById('insp-pin-btn').addEventListener('click', () => togglePinCallout(comp));
 
   const inp = document.getElementById('insp-val-input');
   const commitVal = async (openSync = false) => {
     const trimmed = inp.value.trim();
     if (!trimmed) return;
+    scopeCanvas.captureGhostTrail(1100);
     await applyLocalEdit(comp, trimmed, true);
     if (openSync) openDiffGate();
   };
@@ -804,70 +2218,113 @@ function renderInspector(comp) {
     const cur = state.valueOverrides.get(comp.id) ?? comp.value;
     if (inp.value.trim() && inp.value.trim() !== cur) commitVal(false);
   });
-
-  document.getElementById('insp-e24-dn').addEventListener('click', async () => {
-    const next = await invoke('step_e24_value', { current: inp.value, steps: -1 }).catch(() => null);
-    if (next) await applyLocalEdit(comp, next, true);
+  attachNumericNudge(inp, {
+    useE24: tunable,
+    onCommit: (next) => { scopeCanvas.captureGhostTrail(1100); applyLocalEdit(comp, next, true); },
   });
-  document.getElementById('insp-e24-up').addEventListener('click', async () => {
+
+  // Visual Function Generator wiring (for V/I sources)
+  if (isSource && fg) {
+    const buildSpec = (kind) => {
+      const v1 = (document.getElementById('fg-v1')?.value || fg.v1 || '0').trim();
+      const v2 = (document.getElementById('fg-v2')?.value || fg.v2 || '5').trim();
+      const freqStr = (document.getElementById('fg-freq')?.value || fg.freq || '1k').trim();
+      const td = (document.getElementById('fg-td')?.value || fg.td || '0').trim();
+      const tr = (document.getElementById('fg-tr')?.value || fg.tr || '10n').trim();
+      const duty = Math.max(1, Math.min(99, parseFloat(document.getElementById('fg-duty')?.value || fg.duty) || 50));
+      const pwl = (document.getElementById('fg-pwl')?.value || fg.pwl || '0 0 500u 5 1m 0').trim();
+      if (kind === 'DC') return v1;
+      if (kind === 'SIN') return `SIN(${v1} ${v2} ${freqStr}${td && td !== '0' ? ' ' + td : ''})`;
+      if (kind === 'PULSE') {
+        const fHz = Math.max(1e-3, parseEngNumber(freqStr, 1000));
+        const per = 1 / fHz;
+        const pw = per * (duty / 100);
+        return `PULSE(${v1} ${v2} ${td} ${tr} ${tr} ${formatSpiceSafeVal(pw)} ${formatSpiceSafeVal(per)})`;
+      }
+      return `PWL(${pwl})`;
+    };
+    elInspector.querySelectorAll('[data-fg-kind]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const nextSpec = buildSpec(b.dataset.fgKind);
+        scopeCanvas.captureGhostTrail(1100);
+        applyLocalEdit(comp, nextSpec, false);
+      });
+    });
+    elInspector.querySelectorAll('#funcgen-box input').forEach((fInp) => {
+      const applyFg = () => {
+        const nextSpec = buildSpec(fg.kind);
+        scopeCanvas.captureGhostTrail(1100);
+        applyLocalEdit(comp, nextSpec, false);
+      };
+      fInp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); applyFg(); } });
+      fInp.addEventListener('blur', applyFg);
+      if (fInp.id !== 'fg-pwl') attachNumericNudge(fInp, { onCommit: applyFg });
+    });
+  }
+
+  const slider = document.getElementById('insp-live-slider');
+  if (slider) {
+    slider.addEventListener('pointerdown', () => {
+      state.knobBaseVal = parseKnobValue(state.valueOverrides.get(comp.id) ?? comp.value);
+      scopeCanvas.captureGhostTrail(2200);
+    });
+    slider.addEventListener('input', (e) => {
+      const val = state.knobBaseVal * Math.pow(10, Number(e.target.value) / 100);
+      flushInspectorSlider(comp, formatSpiceSafeVal(val));
+    });
+    slider.addEventListener('pointerup', () => {
+      slider.value = '0';
+      state.knobBaseVal = parseKnobValue(state.valueOverrides.get(comp.id) ?? comp.value);
+    });
+  }
+
+  const dnBtn = document.getElementById('insp-e24-dn');
+  const upBtn = document.getElementById('insp-e24-up');
+  if (dnBtn) dnBtn.addEventListener('click', async () => {
+    const next = await invoke('step_e24_value', { current: inp.value, steps: -1 }).catch(() => null);
+    if (next) { scopeCanvas.captureGhostTrail(1100); await applyLocalEdit(comp, next, true); }
+  });
+  if (upBtn) upBtn.addEventListener('click', async () => {
     const next = await invoke('step_e24_value', { current: inp.value, steps: 1 }).catch(() => null);
-    if (next) await applyLocalEdit(comp, next, true);
+    if (next) { scopeCanvas.captureGhostTrail(1100); await applyLocalEdit(comp, next, true); }
   });
   document.getElementById('insp-reset').addEventListener('click', async () => {
+    scopeCanvas.captureGhostTrail(1100);
     await applyLocalEdit(comp, comp.value, true);
   });
 
   elInspector.querySelectorAll('[data-fault]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const m = btn.dataset.fault;
-      if (m === 'NORMAL') state.faults.delete(comp.id);
-      else state.faults.set(comp.id, m);
-      syncTraceColors();
-      schCanvas.renderStatic();
-      schCanvas.renderOverlay();
-      renderInspector(comp);
-      await runSimulation();
-    });
+    btn.addEventListener('click', () => cycleComponentBypass(comp, btn.dataset.fault));
   });
 
   const mInp = document.getElementById('model-search-input');
-  const runModelSearch = async () => {
-    const models = await invoke('search_models', { query: mInp.value || '' });
-    const badge = document.getElementById('model-count-badge');
-    if (badge) badge.textContent = `${models.length} Matches`;
-    document.getElementById('model-search-results').innerHTML = models
-      .map((m) => `<div class="list-row" data-pick-model="${escapeHtml(m.name)}">
-        <div>
-          <strong class="mono">${escapeHtml(m.name)}</strong>
-          <div style="font-size:10px;color:var(--ink-3)">${escapeHtml(m.summary)}</div>
-        </div>
-      </div>`)
-      .join('');
-    document.querySelectorAll('[data-pick-model]').forEach((row) => {
-      row.addEventListener('click', () => applyLocalEdit(comp, row.dataset.pickModel, false));
-    });
-  };
-  mInp.addEventListener('input', runModelSearch);
-  runModelSearch();
-}
-
-function renderDrawerContent() {
-  if (!state.simSummary) return;
-  if (state.drawerTab === 'console') {
-    elDrawerContent.textContent = state.simSummary.console_log || 'ngspice completed cleanly with zero warnings.';
-  } else if (state.drawerTab === 'measurements') {
-    elDrawerContent.textContent = state.simSummary.traces
-      .map((t) => `${t.name.padEnd(18)} min=${t.min_formatted.padEnd(11)} max=${t.max_formatted.padEnd(11)} rms=${t.rms_formatted.padEnd(11)} vpp=${t.vpp_formatted}`)
-      .join('\n');
-  } else {
-    const f = state.simSummary.lint_findings;
-    elDrawerContent.textContent = f.length
-      ? f.map((x) => `[${x.severity}] ${x.reference}: ${x.headline}\n    ${x.explanation}`).join('\n\n')
-      : '✓ Plain-English Circuit Linter: zero DC anomalies detected.';
+  if (mInp) {
+    const runModelSearch = async () => {
+      const models = await invoke('search_models', { query: mInp.value || '' });
+      const badge = document.getElementById('model-count-badge');
+      if (badge) badge.textContent = String(models.length);
+      document.getElementById('model-search-results').innerHTML = models
+        .map((m) => `<div class="hrow" data-pick-model="${escapeHtml(m.name)}">
+          <div style="min-width:0">
+            <strong class="mono">${escapeHtml(m.name)}</strong>
+            <div style="font-size:11px;color:var(--ink-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(m.summary)}</div>
+          </div>
+        </div>`)
+        .join('');
+      document.querySelectorAll('[data-pick-model]').forEach((row) => {
+        row.addEventListener('click', () => applyLocalEdit(comp, row.dataset.pickModel, false));
+      });
+    };
+    mInp.addEventListener('input', runModelSearch);
+    runModelSearch();
   }
 }
 
+// ============================================================================
+// Modals: Diff & Sync, Command Palette, Settings, Shortcuts
+// ============================================================================
 function openModal(kind, title, html) {
+  closeTopMenus();
   state.modalKind = kind;
   elModalTitle.textContent = title;
   elModalBody.innerHTML = html;
@@ -879,6 +2336,7 @@ function closeModal() {
   state.modalKind = null;
   elModalScrim.classList.remove('open');
   elModalScrim.setAttribute('aria-hidden', 'true');
+  restoreCanvasFocus();
 }
 
 async function openDiffGate() {
@@ -891,7 +2349,7 @@ async function openDiffGate() {
   }
   if (!patches.length) {
     openModal('diff', 'KiCad Lossless CST Diff & Sync Gate', `
-      <p style="color:var(--ink-2)">No un-synced local value overrides pending. Tune any component with <strong>⌥+Scroll</strong>, the <strong>Live Bench Knob</strong>, or the <strong>Properties Inspector</strong> first.</p>`);
+      <p style="color:var(--ink-2)">No un-synced local value overrides pending. Tune any component with <strong>⌥+Scroll</strong> or the <strong>Inspector</strong> first.</p>`);
     return;
   }
   const preview = await invoke('preview_kicad_diff', { patches });
@@ -900,11 +2358,11 @@ async function openDiffGate() {
     .join('');
 
   openModal('diff', 'KiCad Lossless CST Diff & Sync Gate', `
-    <div style="font-size:11px;color:var(--ink-2)">Target: <span class="mono">${escapeHtml(preview.target_file)}</span> · Backup stored strictly in <span class="mono">.probio/backups/</span></div>
-    <div style="background:var(--p0-canvas);border:1px solid var(--seam);border-radius:6px;padding:8px;max-height:280px;overflow:auto">${diffHtml}</div>
+    <div style="font-size:12px;color:var(--ink-2)">Target: <span class="mono">${escapeHtml(preview.target_file)}</span> · Backup stored strictly in <span class="mono">.probio/backups/</span></div>
+    <div style="background:var(--ground);border:1px solid var(--rule);padding:8px;max-height:280px;overflow:auto">${diffHtml}</div>
     <div style="display:flex;justify-content:flex-end;gap:8px">
-      <button id="diff-cancel" class="btn-ghost">Cancel</button>
-      <button id="diff-apply" class="btn-run">Write Surgical CST Patch</button>
+      <button id="diff-cancel" class="btn-flat">Cancel</button>
+      <button id="diff-apply" class="btn-flat accent">Write Surgical CST Patch</button>
     </div>`);
   document.getElementById('diff-cancel').addEventListener('click', closeModal);
   document.getElementById('diff-apply').addEventListener('click', async () => {
@@ -920,35 +2378,43 @@ async function openDiffGate() {
 
 function openCommandPalette() {
   const items = [
-    { label: 'Run Simulation', hint: '⌘↵', run: () => runSimulation() },
-    { label: 'Play / Pause Circuit States', hint: 'Space', run: () => togglePlayback() },
-    { label: 'Toggle Split View', hint: '⌘\\', run: () => { state.splitView = !state.splitView; state.activeTab = 'schematic'; updateLayoutVisibility(); } },
-    { label: 'Pin Current Waveforms as Wipe Baseline', hint: 'W', run: () => { scopeCanvas.pinBaseline(); setStatus('Baseline pinned'); } },
-    { label: 'Open KiCad File…', hint: 'File', run: () => pickAndOpenKicad() },
-    { label: 'Open KiCad Diff & Sync Gate', hint: '⌥↵', run: () => openDiffGate() },
-    { label: 'SPICE Instrument: Bode / AC Transfer Function', hint: '.ac', run: () => openInstrument('bode', 'Bode / AC') },
-    { label: 'SPICE Instrument: PDN Target Impedance Z(f)', hint: 'Z(f)', run: () => openInstrument('pdn', 'PDN Z(f)') },
-    { label: 'SPICE Instrument: Monte Carlo & Tornado', hint: 'MC', run: () => openInstrument('mc', 'Monte Carlo') },
-    { label: 'SPICE Instrument: 27-Corner PVT Matrix', hint: 'PVT', run: () => openInstrument('pvt', 'PVT Matrix') },
-    { label: 'SPICE Instrument: Multi-Device Curve Tracer', hint: '.dc', run: () => openInstrument('curve', 'Curve Tracer') },
-    { label: 'SPICE Instrument: Automated FMEA Sweep', hint: 'FMEA', run: () => openInstrument('fmea', 'FMEA Sweep') },
-    { label: 'SPICE Instrument: E24 Goal-Seek Optimizer', hint: 'OPT', run: () => openInstrument('opt', 'Goal-Seek') },
-    { label: 'SPICE Instrument: FFT Spectrum & THD', hint: 'FFT', run: () => openInstrument('fft', 'FFT Spectrum') },
-    { label: 'SPICE Instrument: SOA Stress & Thermal Tj(t)', hint: 'SOA', run: () => openInstrument('soa', 'SOA & Thermal') },
-    { label: 'SPICE Instrument: Nonlinear Magnetic B–H Core', hint: 'B–H', run: () => openInstrument('bh', 'Magnetic B–H') },
+    { label: 'Run Simulation / Start Live', hint: 'F5 / ⌘↵', run: () => handleRunBeaconClick() },
+    { label: 'Stop Active Simulation or Live Bench', hint: '⌘.', run: () => stopActiveSimOrLive() },
+    { label: 'Toggle Manual-Armed Live Bench Mode', hint: 'Live', run: () => elBtnLiveMode.click() },
+    { label: 'Cycle Component Bypass (OPEN / SHORT)', hint: '⌘⇧D', run: () => cycleComponentBypass(state.selectedComp) },
+    { label: 'Save Design Snapshot', hint: '⌘⇧S', run: () => saveDesignSnapshot() },
+    { label: 'Theme: Obsidian (Matte Dark)', hint: 'View', run: () => applyTheme('obsidian') },
+    { label: 'Theme: Graphite (Studio Dark)', hint: 'View', run: () => applyTheme('graphite') },
+    { label: 'Theme: Light (Paper Studio)', hint: 'View', run: () => applyTheme('light') },
+    { label: 'Layout: Bench (Schematic over Scope)', hint: '⌘1', run: () => setViewMode('bench') },
+    { label: 'Layout: Split (50/50 Side-by-Side)', hint: '⌘\\', run: () => setViewMode('split') },
+    { label: 'Layout: Analysis (Full-Height Dock)', hint: '⌘3', run: () => setViewMode('analysis') },
+    { label: 'Open Design Calculators', hint: 'Calc', run: () => selectRailPanel('calc') },
+    { label: 'Open KiCad Project…', hint: '⌘O', run: () => pickAndOpenKicad() },
+    { label: 'Review & Sync KiCad Diff…', hint: '⌥↵', run: () => openDiffGate() },
+    { label: 'Instrument: Bode / AC Transfer Function', hint: '.ac', run: () => openInstrument('bode', 'Bode / AC') },
+    { label: 'Instrument: PDN Target Impedance Z(f)', hint: 'Z(f)', run: () => openInstrument('pdn', 'PDN Z(f)') },
+    { label: 'Instrument: Monte Carlo & Tornado', hint: 'MC', run: () => openInstrument('mc', 'Monte Carlo') },
+    { label: 'Instrument: 27-Corner PVT Matrix', hint: 'PVT', run: () => openInstrument('pvt', 'PVT Matrix') },
+    { label: 'Instrument: Device Curve Tracer', hint: '.dc', run: () => openInstrument('curve', 'Curve Tracer') },
+    { label: 'Instrument: Automated FMEA Sweep', hint: 'FMEA', run: () => openInstrument('fmea', 'FMEA Sweep') },
+    { label: 'Instrument: E24 Goal-Seek Optimizer', hint: 'OPT', run: () => openInstrument('opt', 'Goal-Seek') },
+    { label: 'Instrument: FFT Spectrum & THD', hint: 'FFT', run: () => openInstrument('fft', 'FFT Spectrum') },
+    { label: 'Instrument: SOA Stress & Thermal Tj(t)', hint: 'SOA', run: () => openInstrument('soa', 'SOA & Thermal') },
+    { label: 'Instrument: Nonlinear Magnetic B–H Core', hint: 'B–H', run: () => openInstrument('bh', 'Magnetic B–H') },
     ...state.demos.map((d) => ({ label: `Load Demo: ${d.name}`, hint: 'Demo', run: () => loadDemoById(d.id) })),
   ];
 
   openModal('cmdk', 'Command Palette (⌘K)', `
-    <input id="cmdk-input" class="eng-input" placeholder="Type command, SPICE instrument, or circuit…" />
-    <div id="cmdk-list" style="display:flex;flex-direction:column;gap:4px;max-height:300px;overflow:auto"></div>`);
+    <input id="cmdk-input" class="eng-input" placeholder="Type command, theme, calculator, instrument, or circuit…" />
+    <div id="cmdk-list" class="hlist" style="max-height:320px;overflow-y:auto"></div>`);
   const inp = document.getElementById('cmdk-input');
   const listEl = document.getElementById('cmdk-list');
   const render = () => {
     const q = inp.value.toLowerCase();
     const filt = items.filter((it) => it.label.toLowerCase().includes(q));
     listEl.innerHTML = filt
-      .map((it, i) => `<div class="list-row" data-ci="${i}"><span>${escapeHtml(it.label)}</span><span class="kbd">${escapeHtml(it.hint)}</span></div>`)
+      .map((it, i) => `<div class="hrow" data-ci="${i}"><span>${escapeHtml(it.label)}</span><span class="kbd">${escapeHtml(it.hint)}</span></div>`)
       .join('');
     listEl.querySelectorAll('[data-ci]').forEach((row) => {
       row.addEventListener('click', () => { closeModal(); filt[Number(row.dataset.ci)].run(); });
@@ -961,39 +2427,58 @@ function openCommandPalette() {
 
 async function openSettingsModal() {
   const env = await invoke('get_environment').catch(() => ({}));
-  openModal('settings', 'Settings & Toolchain Doctor (⌘,)', `
-    <div class="knob-box mono" style="font-size:11px;gap:6px">
-      <div class="knob-row"><span>Engine Version</span><span style="color:var(--emerald-bright)">${escapeHtml(env.engine_version || 'unavailable')}</span></div>
-      <div class="knob-row"><span>libngspice</span><span>${escapeHtml(env.libngspice_path || 'Not found')}</span></div>
-      <div class="knob-row"><span>kicad-cli</span><span>${escapeHtml(env.kicad_cli_path || 'Native parser')}</span></div>
-      <div class="knob-row"><span>sim-worker</span><span>${escapeHtml(env.worker_bin_path || 'Auto')}</span></div>
+  const curTheme = THEMES[state.themeIdx];
+  openModal('settings', 'Preferences & Toolchain Doctor (⌘,)', `
+    <div class="field">
+      <span class="eyebrow">Studio Theme</span>
+      <div class="seg" style="width:100%">
+        <button class="${curTheme === 'obsidian' ? 'on' : ''}" data-set-theme="obsidian" style="flex:1">Obsidian</button>
+        <button class="${curTheme === 'graphite' ? 'on' : ''}" data-set-theme="graphite" style="flex:1">Graphite</button>
+        <button class="${curTheme === 'light' ? 'on' : ''}" data-set-theme="light" style="flex:1">Light</button>
+      </div>
     </div>
-    <label class="list-row"><span>Reduced Motion (0 ms transitions)</span><input id="set-rm" type="checkbox" ${document.body.classList.contains('reduced-motion') ? 'checked' : ''} /></label>
-    <label class="list-row"><span>High Contrast Seams &amp; Typography</span><input id="set-hc" type="checkbox" ${document.body.classList.contains('high-contrast') ? 'checked' : ''} /></label>
-    <label class="list-row"><span>Compact Row Density</span><input id="set-cd" type="checkbox" ${document.body.classList.contains('compact-density') ? 'checked' : ''} /></label>`);
+    <div style="border-top:1px solid var(--rule);padding-top:10px;display:flex;flex-direction:column;gap:6px" class="mono">
+      <div class="kv-row"><span style="color:var(--ink-3)">Engine Version</span><strong style="color:var(--accent-text)">${escapeHtml((env.engine_version || 'unavailable').replace(/^\*+\s*/, ''))}</strong></div>
+      <div class="kv-row"><span style="color:var(--ink-3)">libngspice</span><span style="font-size:11px">${escapeHtml(env.libngspice_path || 'Not found')}</span></div>
+      <div class="kv-row"><span style="color:var(--ink-3)">kicad-cli</span><span style="font-size:11px">${escapeHtml(env.kicad_cli_path || 'Native parser')}</span></div>
+      <div class="kv-row"><span style="color:var(--ink-3)">sim-worker</span><span style="font-size:11px">${escapeHtml(env.worker_bin_path || 'Auto')}</span></div>
+    </div>
+    <label class="hrow"><span>Reduced Motion (0 ms transitions)</span><input id="set-rm" type="checkbox" ${document.body.classList.contains('reduced-motion') ? 'checked' : ''} /></label>
+    <label class="hrow"><span>High Contrast Rules</span><input id="set-hc" type="checkbox" ${document.body.classList.contains('high-contrast') ? 'checked' : ''} /></label>`);
+  document.querySelectorAll('[data-set-theme]').forEach((b) => {
+    b.addEventListener('click', () => {
+      applyTheme(b.dataset.setTheme);
+      document.querySelectorAll('[data-set-theme]').forEach((x) => x.classList.toggle('on', x === b));
+    });
+  });
   document.getElementById('set-rm').addEventListener('change', (e) => document.body.classList.toggle('reduced-motion', e.target.checked));
   document.getElementById('set-hc').addEventListener('change', (e) => {
     document.body.classList.toggle('high-contrast', e.target.checked);
     schCanvas.renderStatic(); schCanvas.renderOverlay();
     scopeCanvas.renderStatic(); scopeCanvas.renderOverlay();
   });
-  document.getElementById('set-cd').addEventListener('change', (e) => document.body.classList.toggle('compact-density', e.target.checked));
 }
 
 function openShortcutsModal() {
-  openModal('shortcuts', 'Canonical Probium Keyboard Shortcuts (?)', `
+  openModal('shortcuts', 'Probium Keyboard & Scope Shortcuts (?)', `
     <table class="data-table mono">
       <tbody>
-        <tr><td>⌘↵ / F5</td><td>Run SPICE Simulation</td></tr>
-        <tr><td>Space</td><td>Play / Pause Live Circuit State Animation</td></tr>
-        <tr><td>⌘\\</td><td>Toggle Split View (Schematic + Scope)</td></tr>
-        <tr><td>⌥+Scroll</td><td>Live E24 Warm-Worker Component Tune</td></tr>
-        <tr><td>V / B / L / F</td><td>Probe Mode / Bias Map / Signal Flow / Auto-Fit</td></tr>
+        <tr><td>F5 / ⌘↵</td><td>Run Simulation or Start Continuous Rolling Live Bench</td></tr>
+        <tr><td>⌘.</td><td>Stop Active Simulation or Live Bench (0% CPU)</td></tr>
+        <tr><td>Space</td><td>Freeze / Resume Live Bench or Play / Pause States</td></tr>
+        <tr><td>Scope Wheel</td><td>Zoom X (Timebase) · Shift+Wheel / Y-Gutter: Zoom Y (V/div) · ⌘+Wheel: Both</td></tr>
+        <tr><td>Scope Drag</td><td>Box-Zoom X &amp; Y · ⌥+Drag / Axis-Drag: Pan · Double-Click: Auto-Fit</td></tr>
+        <tr><td>DblClick Part</td><td>In-Canvas Inline Value Editor · Right-Click: Context Menu</td></tr>
+        <tr><td>⌘⇧D / ⌥E / Z</td><td>Cycle Bypass (OPEN/SHORT) · Energy Ledger · Zoom to Selection</td></tr>
+        <tr><td>⌘⇧S</td><td>Save Starred Design Snapshot</td></tr>
+        <tr><td>⌘1 / ⌘\\ / ⌘3</td><td>Bench / Split / Analysis Layout</td></tr>
+        <tr><td>⌘B / ⌘I / ⌘O</td><td>Toggle Left Panel / Toggle Inspector / Open KiCad</td></tr>
+        <tr><td>⌥+Scroll / ↑↓</td><td>E24 / 1-2-5 Smart Nudge (Shift=10×, Alt=0.1×)</td></tr>
+        <tr><td>V / B / L / F</td><td>Probe Mode / Bias Flags / Current Beads / Smooth Fit</td></tr>
         <tr><td>W / [</td><td>Baseline Wipe Curtain / Pop Zoom History</td></tr>
-        <tr><td>⌥↵</td><td>Open Lossless KiCad CST Diff &amp; Sync Gate</td></tr>
-        <tr><td>⌘K / ⌘, / ?</td><td>Command Palette / Settings / Shortcuts</td></tr>
-        <tr><td>⌘Z / ⇧⌘Z</td><td>Universal Undo / Redo</td></tr>
-        <tr><td>Esc</td><td>9-Level Strict Peel Stack</td></tr>
+        <tr><td>⌥↵</td><td>KiCad Lossless CST Diff &amp; Sync Gate</td></tr>
+        <tr><td>⌘Z / ⇧⌘Z</td><td>Universal Undo / Redo (Values + Bypass)</td></tr>
+        <tr><td>Esc</td><td>Peel Stack (Context → Menu → Modal → Inline → Card → Spotlight)</td></tr>
       </tbody>
     </table>`);
 }
@@ -1013,35 +2498,29 @@ const instApi = {
   readLabNotebook: () => invoke('read_lab_notebook'),
   writeLabNotebook: (content) => invoke('write_lab_notebook', { content }),
   injectFaultAndView: async (compId, mode) => {
-    state.faults.clear();
-    state.faults.set(compId, mode);
-    state.activeTab = 'schematic';
-    state.splitView = true;
-    updateLayoutVisibility();
-    syncTraceColors();
-    schCanvas.renderStatic();
-    schCanvas.renderOverlay();
-    await runSimulation();
+    const comp = compById(compId);
+    setViewMode('bench');
+    setDockTab('scope');
+    if (comp) await cycleComponentBypass(comp, mode);
   },
   applyOptimizedValue: async (reference, newVal) => {
     const comp = state.schematic && state.schematic.components.find((c) => c.reference === reference);
     if (!comp) return;
-    state.activeTab = 'schematic';
-    state.splitView = true;
-    updateLayoutVisibility();
+    setViewMode('bench');
+    setDockTab('scope');
     await applyLocalEdit(comp, newVal, false);
   },
 };
 
 function openInstrument(kind, title) {
   stopPlayback();
-  elInstDropdown.classList.remove('open');
+  closeTopMenus();
   state.activeInstrument = kind;
-  state.activeTab = 'instrument';
   const tabEl = document.getElementById('active-instrument-tab');
-  tabEl.style.display = 'inline-flex';
+  tabEl.classList.remove('hidden');
   tabEl.textContent = title;
-  updateLayoutVisibility();
+  setDockTab('instrument');
+  setViewMode('analysis');
   renderInstrumentView(kind, document.getElementById('instrument-root'), state, instApi);
 }
 
@@ -1054,9 +2533,159 @@ async function pickAndOpenKicad() {
   }
 }
 
+async function handleRunBeaconClick() {
+  elBtnRun.blur();
+  if (state.simRunning) {
+    await stopActiveSimOrLive();
+  } else {
+    if (state.liveState !== 'stopped') await stopActiveSimOrLive();
+    await runSimulation();
+  }
+}
+
+function toggleLeftDock() {
+  document.getElementById('dock-left').classList.toggle('collapsed');
+  syncMenuCheckmarks();
+  queueMicrotask(() => { schCanvas.resize(); scopeCanvas.resize(); });
+}
+
+function toggleRightDock() {
+  document.getElementById('dock-right').classList.toggle('collapsed');
+  syncMenuCheckmarks();
+  queueMicrotask(() => { schCanvas.resize(); scopeCanvas.resize(); });
+}
+
 // ============================================================================
-// UI Event Bindings, Resizers & Canonical Esc Stack
+// Top Menu Bar Wiring, Toolbar Events, Resizers & Canonical Keymap
 // ============================================================================
+document.querySelectorAll('#top-menus [data-menu]').forEach((btn) => {
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const m = btn.dataset.menu;
+    if (state.openMenuName === m) closeTopMenus();
+    else openTopMenu(m);
+  });
+  btn.addEventListener('pointerenter', () => {
+    if (state.openMenuName && state.openMenuName !== btn.dataset.menu) {
+      openTopMenu(btn.dataset.menu);
+    }
+  });
+});
+
+document.addEventListener('click', (e) => {
+  if (state.openMenuName && !e.target.closest('#top-menus')) closeTopMenus();
+  if (!elCtxMenu.classList.contains('hidden') && !e.target.closest('#ctx-menu')) hideContextMenu();
+});
+
+document.querySelectorAll('[data-theme-pick]').forEach((b) => {
+  b.addEventListener('click', () => { applyTheme(b.dataset.themePick); closeTopMenus(); restoreCanvasFocus(); });
+});
+
+document.querySelectorAll('[data-ui-scale]').forEach((b) => {
+  b.addEventListener('click', () => { applyUiScale(Number(b.dataset.uiScale) || 1); closeTopMenus(); restoreCanvasFocus(); });
+});
+
+document.querySelectorAll('#instruments-dropdown [data-inst]').forEach((btn) => {
+  btn.addEventListener('click', () => openInstrument(btn.dataset.inst, btn.firstChild.textContent));
+});
+
+const MENU_ACTIONS = {
+  'open-kicad': () => pickAndOpenKicad(),
+  'diff-sync': () => openDiffGate(),
+  'save-snap': () => saveDesignSnapshot(),
+  'export-svg': () => exportSchematicSvg(),
+  'export-csv': () => exportScopeCsv(),
+  'export-png': () => exportScopePng(),
+  'toggle-bias': () => toggleBias(),
+  'toggle-flow': () => toggleFlow(),
+  'toggle-legend': () => { schCanvas.setVoltageLegendVisible(!schCanvas.showVoltageLegend); syncMenuCheckmarks(); },
+  'toggle-energy': () => toggleEnergyLedger(),
+  'toggle-minimap': () => { schCanvas.setMinimapMode(schCanvas.minimapMode === 'on' ? 'auto' : 'on'); syncMenuCheckmarks(); },
+  'toggle-left': () => toggleLeftDock(),
+  'toggle-right': () => toggleRightDock(),
+  'zoom-sel': () => schCanvas.zoomToSelected(),
+  'fit-all': () => document.getElementById('tool-fit-sch').click(),
+  'shortcuts': () => openShortcutsModal(),
+  'settings': () => openSettingsModal(),
+  'run': () => handleRunBeaconClick(),
+  'stop': () => stopActiveSimOrLive(),
+  'toggle-live': () => elBtnLiveMode.click(),
+  'toggle-play': () => togglePlayback(),
+  'bypass-sel': () => cycleComponentBypass(state.selectedComp),
+  'pin-base': () => document.getElementById('scope-pin-base').click(),
+};
+
+document.getElementById('btn-close-energy').addEventListener('click', toggleEnergyLedger);
+document.getElementById('scope-math-btn').addEventListener('click', (e) => {
+  const bar = document.getElementById('scope-math-bar');
+  const open = bar.classList.toggle('hidden') === false;
+  e.currentTarget.classList.toggle('on', open);
+  if (open) { renderMathPresets(); document.getElementById('scope-math-input').focus(); }
+  queueMicrotask(() => scopeCanvas.resize());
+});
+document.getElementById('scope-math-add').addEventListener('click', addScopeMathFromInput);
+document.getElementById('scope-math-input').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); addScopeMathFromInput(); }
+});
+
+// Smart 1-2-5 nudging with unit rollover on the Toolbar Span input!
+attachNumericNudge(elSimRange, {
+  onCommit: () => {
+    applyRangeInputToState();
+    if (!state.liveMode) runSimulation();
+  },
+});
+
+// Drag-and-Drop KiCad / SPICE files onto window (Tauri native + HTML5 fallback)
+listenEvent('tauri://drag-enter', () => elDropScrim.classList.remove('hidden'));
+listenEvent('tauri://drag-leave', () => elDropScrim.classList.add('hidden'));
+listenEvent('tauri://drag-drop', (ev) => {
+  elDropScrim.classList.add('hidden');
+  const paths = (ev.payload && ev.payload.paths) || [];
+  const kicad = paths.find((p) => /\.(kicad_sch|kicad_pro)$/i.test(p));
+  if (kicad) loadLocalProject(kicad);
+});
+window.addEventListener('dragover', (e) => { e.preventDefault(); elDropScrim.classList.remove('hidden'); });
+window.addEventListener('dragleave', (e) => { if (e.relatedTarget == null) elDropScrim.classList.add('hidden'); });
+window.addEventListener('drop', (e) => {
+  e.preventDefault();
+  elDropScrim.classList.add('hidden');
+  const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+  if (file && file.path && /\.(kicad_sch|kicad_pro)$/i.test(file.path)) {
+    loadLocalProject(file.path);
+  }
+});
+
+document.querySelectorAll('#top-menus [data-act]').forEach((b) => {
+  b.addEventListener('click', () => {
+    const fn = MENU_ACTIONS[b.dataset.act];
+    closeTopMenus();
+    if (fn) fn();
+  });
+});
+
+document.querySelectorAll('#view-switch button').forEach((btn) => {
+  btn.addEventListener('click', () => setViewMode(btn.dataset.view));
+});
+document.querySelectorAll('#left-tabs .left-tab').forEach((btn) => {
+  btn.addEventListener('click', () => selectRailPanel(btn.dataset.rail));
+});
+document.querySelectorAll('#dock-tabs button[data-dock]').forEach((btn) => {
+  btn.addEventListener('click', () => setDockTab(btn.dataset.dock));
+});
+
+document.getElementById('btn-toggle-left').addEventListener('click', toggleLeftDock);
+document.getElementById('btn-toggle-right').addEventListener('click', toggleRightDock);
+document.getElementById('btn-clear-spotlight').addEventListener('click', () => {
+  schCanvas.clearSpotlight();
+  document.getElementById('btn-clear-spotlight').classList.add('hidden');
+});
+document.getElementById('btn-save-snapshot').addEventListener('click', saveDesignSnapshot);
+document.getElementById('calc-kind-select').addEventListener('change', (e) => {
+  state.calcKind = e.target.value;
+  renderCalculatorUI();
+});
+
 elDemoSelect.addEventListener('change', () => {
   if (elDemoSelect.value !== '__local__') loadDemoById(elDemoSelect.value);
 });
@@ -1066,40 +2695,71 @@ elSimRange.addEventListener('keydown', (e) => {
 elSimRange.addEventListener('blur', () => applyRangeInputToState());
 elBtnUic.addEventListener('click', () => {
   state.uic = !state.uic;
-  elBtnUic.classList.toggle('active', state.uic);
-  runSimulation();
+  elBtnUic.classList.toggle('on', state.uic);
+  if (!state.liveMode) runSimulation();
 });
+elBtnLiveMode.addEventListener('click', async () => {
+  elBtnLiveMode.blur();
+  if (state.liveState !== 'stopped') {
+    await stopActiveSimOrLive();
+  } else {
+    await startLiveBench(false);
+  }
+});
+elBtnLiveFreeze.addEventListener('click', () => { elBtnLiveFreeze.blur(); toggleLiveFreeze(); });
+elBtnRun.addEventListener('click', handleRunBeaconClick);
+
+// Hardware Oscilloscope Instrument Bar Controls (T/div, V/div, Trig | Roll, Slope)
+document.getElementById('scope-x-in').addEventListener('click', () => scopeCanvas.zoomX(0.5));
+document.getElementById('scope-x-out').addEventListener('click', () => scopeCanvas.zoomX(2.0));
+document.getElementById('scope-y-in').addEventListener('click', () => scopeCanvas.zoomY(0.5, 0));
+document.getElementById('scope-y-out').addEventListener('click', () => scopeCanvas.zoomY(2.0, 0));
+document.getElementById('scope-mode-trig').addEventListener('click', () => {
+  scopeCanvas.setLiveModeKind('trig');
+  document.getElementById('scope-mode-trig').classList.add('on');
+  document.getElementById('scope-mode-roll').classList.remove('on');
+  if (state.liveState === 'running') requestNextLiveChunk();
+});
+document.getElementById('scope-mode-roll').addEventListener('click', () => {
+  scopeCanvas.setLiveModeKind('roll');
+  document.getElementById('scope-mode-roll').classList.add('on');
+  document.getElementById('scope-mode-trig').classList.remove('on');
+});
+document.getElementById('scope-trig-slope').addEventListener('click', (e) => {
+  const next = scopeCanvas.triggerSlope === 'rising' ? 'falling' : 'rising';
+  scopeCanvas.setTriggerConfig({ slope: next });
+  e.currentTarget.textContent = next === 'rising' ? '↗' : '↘';
+});
+
 document.getElementById('chk-show-unnamed-nets').addEventListener('change', (e) => {
   state.showUnnamedNets = e.target.checked;
   renderProbePanel();
 });
 
-// Collapsible 4-Step Dashboard Cards!
-document.querySelectorAll('.step-head[data-step]').forEach((head) => {
-  head.addEventListener('click', () => {
-    const body = head.nextElementSibling;
-    if (body) body.style.display = body.style.display === 'none' ? '' : 'none';
-  });
-});
-
-// Draggable Split Divider between Schematic & Waveforms!
 elSplitDiv.addEventListener('dblclick', () => {
-  elPaneSch.style.flex = '1 1 50%';
-  elPaneScope.style.flex = '1 1 50%';
+  document.documentElement.style.setProperty('--scope-h', '316px');
+  elPaneSch.style.flex = '';
+  elPaneScope.style.flex = '';
   queueMicrotask(() => { schCanvas.resize(); scopeCanvas.resize(); });
 });
 elSplitDiv.addEventListener('pointerdown', (e) => {
+  elSplitDiv.classList.add('dragging');
   elSplitDiv.setPointerCapture(e.pointerId);
-  const host = document.getElementById('viewport-host');
   const onMove = (ev) => {
-    const rect = host.getBoundingClientRect();
-    const frac = Math.max(0.2, Math.min(0.8, (ev.clientX - rect.left) / Math.max(100, rect.width)));
-    elPaneSch.style.flex = `0 0 ${(frac * 100).toFixed(1)}%`;
-    elPaneScope.style.flex = `1 1 ${((1 - frac) * 100).toFixed(1)}%`;
+    const rect = elCenterCol.getBoundingClientRect();
+    if (state.viewMode === 'split') {
+      const frac = Math.max(0.22, Math.min(0.78, (ev.clientX - rect.left) / Math.max(100, rect.width)));
+      elPaneSch.style.flex = `0 0 ${(frac * 100).toFixed(1)}%`;
+      elPaneScope.style.flex = `1 1 ${((1 - frac) * 100).toFixed(1)}%`;
+    } else {
+      const scopeH = Math.max(150, Math.min(rect.height - 160, rect.bottom - ev.clientY));
+      document.documentElement.style.setProperty('--scope-h', `${Math.round(scopeH)}px`);
+    }
     schCanvas.resize();
     scopeCanvas.resize();
   };
   const onUp = () => {
+    elSplitDiv.classList.remove('dragging');
     elSplitDiv.removeEventListener('pointermove', onMove);
     elSplitDiv.removeEventListener('pointerup', onUp);
   };
@@ -1107,119 +2767,58 @@ elSplitDiv.addEventListener('pointerdown', (e) => {
   elSplitDiv.addEventListener('pointerup', onUp);
 });
 
-elBtnRun.addEventListener('click', () => { elBtnRun.blur(); runSimulation(); });
-elBtnSplit.addEventListener('click', () => {
-  state.splitView = !state.splitView;
-  if (state.activeTab === 'instrument') state.activeTab = 'schematic';
-  updateLayoutVisibility();
-});
 elBtnDiff.addEventListener('click', openDiffGate);
 document.getElementById('btn-cmdk').addEventListener('click', openCommandPalette);
-document.getElementById('btn-settings').addEventListener('click', openSettingsModal);
 document.getElementById('btn-shortcuts').addEventListener('click', openShortcutsModal);
 document.getElementById('btn-modal-close').addEventListener('click', closeModal);
 elModalScrim.addEventListener('click', (e) => { if (e.target === elModalScrim) closeModal(); });
-document.getElementById('btn-open-local').addEventListener('click', pickAndOpenKicad);
 
-document.querySelectorAll('#analysis-seg .seg-btn').forEach((btn) => {
+document.querySelectorAll('#analysis-seg button').forEach((btn) => {
   btn.addEventListener('click', () => {
     state.analysis = btn.dataset.analysis;
-    document.querySelectorAll('#analysis-seg .seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
+    document.querySelectorAll('#analysis-seg button').forEach((b) => b.classList.toggle('on', b === btn));
     syncRangeInputFromState();
-    updateLayoutVisibility();
-    runSimulation();
+    if (!state.liveMode) runSimulation();
   });
-});
-
-document.querySelectorAll('#doc-tabs .doc-tab').forEach((btn) => {
-  btn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    const t = btn.dataset.tab;
-    if (t === 'instruments-trigger') {
-      elInstDropdown.classList.toggle('open');
-      return;
-    }
-    elInstDropdown.classList.remove('open');
-    state.activeTab = t;
-    if (t === 'schematic' || t === 'waveforms') state.splitView = false;
-    updateLayoutVisibility();
-  });
-});
-
-// Close Instruments dropdown on outside click
-document.addEventListener('click', (e) => {
-  if (elInstDropdown.classList.contains('open') && !elInstDropdown.contains(e.target) && e.target.id !== 'btn-instruments-menu') {
-    elInstDropdown.classList.remove('open');
-  }
-});
-
-elInstDropdown.querySelectorAll('[data-inst]').forEach((btn) => {
-  btn.addEventListener('click', () => openInstrument(btn.dataset.inst, btn.firstChild.textContent));
-});
-
-// Bench Knob with trailing-edge flush so the final slider position is NEVER dropped!
-let _knobBusy = false;
-let _knobPending = null;
-async function flushKnob(formatted) {
-  if (!state.knobComp) return;
-  if (_knobBusy) {
-    _knobPending = formatted;
-    return;
-  }
-  _knobBusy = true;
-  try {
-    await applyLocalEdit(state.knobComp, formatted, true, { coalesce: true });
-  } finally {
-    _knobBusy = false;
-    if (_knobPending != null) {
-      const next = _knobPending;
-      _knobPending = null;
-      flushKnob(next);
-    }
-  }
-}
-document.getElementById('bench-knob-slider').addEventListener('input', (e) => {
-  if (!state.knobComp) return;
-  const norm = Number(e.target.value) / 100;
-  const val = state.knobBaseVal * Math.pow(10, norm);
-  flushKnob(formatSpiceSafeVal(val));
 });
 
 document.getElementById('tool-select').addEventListener('click', () => {
   schCanvas.mode = 'select';
-  document.getElementById('tool-select').classList.add('active');
-  document.getElementById('tool-probe').classList.remove('active');
+  document.getElementById('tool-select').classList.add('on');
+  document.getElementById('tool-probe').classList.remove('on');
 });
 document.getElementById('tool-probe').addEventListener('click', () => {
   schCanvas.mode = 'probe';
-  document.getElementById('tool-probe').classList.add('active');
-  document.getElementById('tool-select').classList.remove('active');
+  document.getElementById('tool-probe').classList.add('on');
+  document.getElementById('tool-select').classList.remove('on');
 });
 const toggleBias = () => {
   schCanvas.biasMap = !schCanvas.biasMap;
-  document.getElementById('tool-bias').classList.toggle('active', schCanvas.biasMap);
-  document.getElementById('btn-bias-toggle').classList.toggle('active', schCanvas.biasMap);
+  document.getElementById('tool-bias').classList.toggle('on', schCanvas.biasMap);
+  syncMenuCheckmarks();
+  schCanvas.renderStatic();
+  schCanvas.renderOverlay();
+};
+const toggleFlow = () => {
+  schCanvas.signalFlow = !schCanvas.signalFlow;
+  document.getElementById('tool-flow').classList.toggle('on', schCanvas.signalFlow);
+  syncMenuCheckmarks();
   schCanvas.renderOverlay();
 };
 document.getElementById('tool-bias').addEventListener('click', toggleBias);
-document.getElementById('btn-bias-toggle').addEventListener('click', toggleBias);
-document.getElementById('btn-flow-toggle').addEventListener('click', () => {
-  schCanvas.signalFlow = !schCanvas.signalFlow;
-  document.getElementById('btn-flow-toggle').classList.toggle('active', schCanvas.signalFlow);
-  schCanvas.renderOverlay();
-});
-document.getElementById('tool-fit-sch').addEventListener('click', () => schCanvas.fitToView());
-document.getElementById('btn-fit').addEventListener('click', () => {
-  schCanvas.fitToView();
-  if (state.simSummary) scopeCanvas.setSummary(state.simSummary, state.probedNets);
+document.getElementById('tool-flow').addEventListener('click', toggleFlow);
+document.getElementById('tool-fit-sch').addEventListener('click', () => {
+  schCanvas.fitToView(false);
+  scopeCanvas.resetZoomAll();
 });
 document.getElementById('scope-fit-btn').addEventListener('click', () => {
-  if (state.simSummary) scopeCanvas.setSummary(state.simSummary, state.probedNets);
+  scopeCanvas.resetZoomAll();
 });
 document.getElementById('scope-cursor-btn').addEventListener('click', (e) => {
   scopeCanvas.cursorsEnabled = !scopeCanvas.cursorsEnabled;
-  e.currentTarget.classList.toggle('active', scopeCanvas.cursorsEnabled);
+  e.currentTarget.classList.toggle('on', scopeCanvas.cursorsEnabled);
   scopeCanvas.renderOverlay();
+  scopeCanvas.emitReadout();
 });
 document.getElementById('scope-pin-base').addEventListener('click', () => {
   if (scopeCanvas.pinBaseline()) setStatus('Pinned current waveforms as Wipe Curtain baseline');
@@ -1227,23 +2826,14 @@ document.getElementById('scope-pin-base').addEventListener('click', () => {
 document.getElementById('scope-wipe-btn').addEventListener('click', (e) => {
   scopeCanvas.wipeEnabled = !scopeCanvas.wipeEnabled;
   if (scopeCanvas.wipeEnabled && !scopeCanvas.baselineTraces) scopeCanvas.pinBaseline();
-  e.currentTarget.classList.toggle('active', scopeCanvas.wipeEnabled);
+  e.currentTarget.classList.toggle('on', scopeCanvas.wipeEnabled);
   scopeCanvas.renderStatic();
   scopeCanvas.renderOverlay();
 });
 document.getElementById('scope-pop-zoom').addEventListener('click', () => scopeCanvas.popZoom());
 document.getElementById('btn-popout').addEventListener('click', () => {
-  const target = state.activeTab === 'instrument' && state.activeInstrument ? `inst:${state.activeInstrument}` : state.activeTab;
+  const target = state.dockTab === 'instrument' && state.activeInstrument ? `inst:${state.activeInstrument}` : 'waveforms';
   invoke('open_popout_window', { tab: target }).catch(() => {});
-});
-
-document.getElementById('btn-collapse-left').addEventListener('click', () => {
-  document.getElementById('dock-left').classList.toggle('dock-collapsed');
-  queueMicrotask(() => { schCanvas.resize(); scopeCanvas.resize(); });
-});
-document.getElementById('btn-collapse-right').addEventListener('click', () => {
-  document.getElementById('dock-right').classList.toggle('dock-collapsed');
-  queueMicrotask(() => { schCanvas.resize(); scopeCanvas.resize(); });
 });
 
 function wireSash(sashId, cssVar, side, defaultPx) {
@@ -1257,7 +2847,7 @@ function wireSash(sashId, cssVar, side, defaultPx) {
     sash.setPointerCapture(e.pointerId);
     const onMove = (ev) => {
       const w = side === 'left' ? ev.clientX : window.innerWidth - ev.clientX;
-      const clamped = Math.max(168, Math.min(420, w));
+      const clamped = Math.max(190, Math.min(440, w));
       document.documentElement.style.setProperty(cssVar, `${clamped}px`);
       schCanvas.resize();
       scopeCanvas.resize();
@@ -1271,47 +2861,28 @@ function wireSash(sashId, cssVar, side, defaultPx) {
     sash.addEventListener('pointerup', onUp);
   });
 }
-wireSash('sash-left', '--dock-left-w', 'left', 256);
-wireSash('sash-right', '--dock-right-w', 'right', 274);
-
-document.querySelectorAll('[data-drawer-open]').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    const tab = btn.dataset.drawerOpen;
-    if (state.drawerOpen && state.drawerTab === tab) {
-      state.drawerOpen = false;
-      elDrawer.classList.remove('open');
-    } else {
-      state.drawerTab = tab;
-      state.drawerOpen = true;
-      elDrawer.classList.add('open');
-      renderDrawerContent();
-    }
-    queueMicrotask(() => { schCanvas.resize(); scopeCanvas.resize(); });
-  });
-});
-document.querySelectorAll('[data-drawer]').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    state.drawerTab = btn.dataset.drawer;
-    document.querySelectorAll('[data-drawer]').forEach((b) => b.classList.toggle('active', b === btn));
-    renderDrawerContent();
-  });
-});
-document.getElementById('btn-close-drawer').addEventListener('click', () => {
-  state.drawerOpen = false;
-  elDrawer.classList.remove('open');
-  queueMicrotask(() => { schCanvas.resize(); scopeCanvas.resize(); });
-});
+wireSash('sash-left', '--dock-left-w', 'left', 264);
+wireSash('sash-right', '--dock-right-w', 'right', 304);
 
 window.addEventListener('keydown', async (e) => {
   if (e.isComposing) return;
   const inInput = e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT';
 
-  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); runSimulation(); return; }
-  if (e.key === 'F5') { e.preventDefault(); runSimulation(); return; }
+  if ((e.metaKey || e.ctrlKey) && e.key === '.') { e.preventDefault(); await stopActiveSimOrLive(); return; }
+  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); await handleRunBeaconClick(); return; }
+  if (e.key === 'F5') { e.preventDefault(); await handleRunBeaconClick(); return; }
+  if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'd') { e.preventDefault(); await cycleComponentBypass(state.selectedComp); return; }
+  if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 's') { e.preventDefault(); saveDesignSnapshot(); return; }
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'o') { e.preventDefault(); await pickAndOpenKicad(); return; }
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b') { e.preventDefault(); toggleLeftDock(); return; }
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'i') { e.preventDefault(); toggleRightDock(); return; }
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openCommandPalette(); return; }
   if ((e.metaKey || e.ctrlKey) && e.key === ',') { e.preventDefault(); openSettingsModal(); return; }
-  if ((e.metaKey || e.ctrlKey) && e.key === '\\') { e.preventDefault(); elBtnSplit.click(); return; }
+  if ((e.metaKey || e.ctrlKey) && e.key === '1') { e.preventDefault(); setViewMode('bench'); return; }
+  if ((e.metaKey || e.ctrlKey) && e.key === '\\') { e.preventDefault(); setViewMode(state.viewMode === 'split' ? 'bench' : 'split'); return; }
+  if ((e.metaKey || e.ctrlKey) && e.key === '3') { e.preventDefault(); setViewMode('analysis'); return; }
   if (e.altKey && e.key === 'Enter') { e.preventDefault(); openDiffGate(); return; }
+  if (e.altKey && e.key.toLowerCase() === 'e') { e.preventDefault(); toggleEnergyLedger(); return; }
 
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && !inInput) {
     e.preventDefault();
@@ -1319,14 +2890,16 @@ window.addEventListener('keydown', async (e) => {
       const entry = state.redoStack.pop();
       if (entry) {
         state.undoStack.push(entry);
-        await applyLocalEdit(entry.comp, entry.next, true, { skipHistory: true });
+        if (entry.kind === 'bypass') await cycleComponentBypass(entry.comp, entry.next, { skipHistory: true });
+        else await applyLocalEdit(entry.comp, entry.next, true, { skipHistory: true });
         setStatus(`Redid: ${entry.comp.reference} → ${entry.next}`);
       }
     } else {
       const entry = state.undoStack.pop();
       if (entry) {
         state.redoStack.push(entry);
-        await applyLocalEdit(entry.comp, entry.prev, true, { skipHistory: true });
+        if (entry.kind === 'bypass') await cycleComponentBypass(entry.comp, entry.prev, { skipHistory: true });
+        else await applyLocalEdit(entry.comp, entry.prev, true, { skipHistory: true });
         setStatus(`Undid: ${entry.comp.reference} → ${entry.prev}`);
       }
     }
@@ -1334,12 +2907,22 @@ window.addEventListener('keydown', async (e) => {
   }
 
   if (e.key === 'Escape') {
-    if (state.playing) { stopPlayback(); return; }
+    if (!elCtxMenu.classList.contains('hidden')) { hideContextMenu(); return; }
+    if (!elInlineEditor.classList.contains('hidden')) { closeInlineValueEditor(false); return; }
+    if (state.openMenuName) { closeTopMenus(); restoreCanvasFocus(); return; }
     if (state.modalKind) { closeModal(); return; }
-    if (elInstDropdown.classList.contains('open')) { elInstDropdown.classList.remove('open'); return; }
-    if (elFocusCard.classList.contains('visible')) { elFocusCard.classList.remove('visible'); return; }
+    if (state.focusLockedComp || elFocusCard.classList.contains('visible')) {
+      state.focusLockedComp = null;
+      elFocusCard.classList.remove('visible', 'locked');
+      return;
+    }
     if (schCanvas.mode !== 'select') { document.getElementById('tool-select').click(); return; }
     if (scopeCanvas.wipeEnabled) { document.getElementById('scope-wipe-btn').click(); return; }
+    if (schCanvas.spotlightCompId != null) {
+      schCanvas.clearSpotlight();
+      document.getElementById('btn-clear-spotlight').classList.add('hidden');
+      return;
+    }
     if (state.selectedComp) { selectComponent(null); return; }
     return;
   }
@@ -1348,9 +2931,10 @@ window.addEventListener('keydown', async (e) => {
   if (e.code === 'Space') { e.preventDefault(); togglePlayback(); return; }
   const k = e.key.toLowerCase();
   if (k === 'b') toggleBias();
-  else if (k === 'l') document.getElementById('btn-flow-toggle').click();
+  else if (k === 'l') toggleFlow();
   else if (k === 'v') document.getElementById('tool-probe').click();
-  else if (k === 'f') document.getElementById('btn-fit').click();
+  else if (k === 'f') document.getElementById('tool-fit-sch').click();
+  else if (k === 'z') schCanvas.zoomToSelected();
   else if (k === 'w') document.getElementById('scope-wipe-btn').click();
   else if (k === '[') scopeCanvas.popZoom();
   else if (e.key === '?') openShortcutsModal();
@@ -1369,10 +2953,10 @@ window.addEventListener('resize', () => {
     ]);
     state.demos = demos;
     populateProjectSelector(null);
-    document.getElementById('status-engine').textContent = env.engine_version || (env.libngspice_path ? 'libngspice' : 'degraded');
+    const rawVer = env.engine_version || (env.libngspice_path ? 'libngspice' : 'degraded');
+    document.getElementById('status-engine').textContent = rawVer.replace(/^\*+\s*/, '').trim();
   } catch (_) {}
 
-  // Respect `?popout=` without EVER overwriting the open user KiCad project!
   const popout = new URLSearchParams(window.location.search).get('popout');
   if (popout) {
     const existing = await invoke('get_current_project').catch(() => null);
@@ -1383,16 +2967,17 @@ window.addEventListener('resize', () => {
         const k = popout.slice(5);
         openInstrument(k, k.toUpperCase());
       } else {
-        state.splitView = false;
-        state.activeTab = popout === 'waveforms' ? 'waveforms' : 'schematic';
-        updateLayoutVisibility();
+        setViewMode('analysis');
+        setDockTab('scope');
       }
       await runSimulation();
       return;
     }
   }
 
-  updateLayoutVisibility();
+  setViewMode('bench');
+  setDockTab('scope');
+  syncMenuCheckmarks();
   const firstDemo = (state.demos[0] && state.demos[0].id) || 'rc-mosfet';
   await loadDemoById(firstDemo);
 })();
