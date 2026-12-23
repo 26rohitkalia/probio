@@ -48,6 +48,26 @@ pub enum PopoverKind {
     ExpressionBuilder,
 }
 
+/// Manual-armed Live Interactive Bench lifecycle (`FR-SIM-14`, zero auto-spin).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LiveBenchState {
+    #[default]
+    Stopped,
+    Running,
+    Frozen,
+}
+
+/// Active panel in the Canvas-First `42px` Vertical Mode Rail (`SRS §3.1`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RailPanel {
+    #[default]
+    Review,
+    Probes,
+    Tune,
+    Runs,
+    Calculators,
+}
+
 /// Single-Focus Component Card progression (`SRS §3.3`: `Hover → Locked → InlineKnob`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FocusCardState {
@@ -96,9 +116,16 @@ pub struct AppState {
     pub hovered_component: Option<ComponentId>,
     pub hovered_net: Option<NetId>,
 
-    // Probing & faults
+    // Probing, bypass faults & user-pinned on-schematic telemetry callouts (<= 6)
     pub probed_nets: Vec<NetId>,
     pub faults: BTreeMap<ComponentId, FaultMode>,
+    pub pinned_callouts: Vec<ComponentId>,
+    pub spotlight_component: Option<ComponentId>,
+
+    // Manual-armed Live Bench & Canvas-First Mode Rail (`SRS v2.3.0`)
+    pub live_bench: LiveBenchState,
+    pub active_rail_panel: RailPanel,
+    pub rail_drawer_open: bool,
 
     // Baseline vs local un-synced KiCad overrides (amber `●` indicator)
     pub kicad_baseline_values: BTreeMap<ComponentId, String>,
@@ -225,6 +252,20 @@ pub enum Command {
         component: ComponentId,
         mode: FaultMode,
     },
+    /// Non-destructive Component Bypass (`⌘⇧D`, `FR-SIM-15`): cycles `Normal → Open → Short → Normal`.
+    CycleComponentBypass {
+        component: ComponentId,
+    },
+    /// Toggle a user-pinned compact on-schematic telemetry callout (strictly capped at 6).
+    TogglePinCallout(ComponentId),
+    /// Spotlight a component (`180 ms` camera glide + `20%` ambient dim).
+    SpotlightComponent(Option<ComponentId>),
+    /// Manual-armed Live Bench controls (`FR-SIM-14`: Start → Freeze/Resume → Stop).
+    StartLiveBench,
+    FreezeLiveBench,
+    StopLiveBench,
+    /// Switch or toggle the slim `42px` vertical mode rail drawer (`SRS §3.1`).
+    SelectRailPanel(RailPanel),
     ScrubPlayhead {
         index: usize,
         x: f64,
@@ -266,6 +307,8 @@ pub enum Command {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Effect {
     StartSimulation(AnalysisKind),
+    StartLiveBenchSession,
+    StopSimulationOrLive,
     WarmAlterParam {
         component: ComponentId,
         new_value: String,
@@ -425,6 +468,77 @@ pub fn reduce(state: &mut AppState, cmd: Command) -> Vec<Effect> {
             }
             state.dirty.static_schematic = true;
             state.dirty.inspector = true;
+        }
+        Command::CycleComponentBypass { component } => {
+            let next = match state
+                .faults
+                .get(&component)
+                .copied()
+                .unwrap_or(FaultMode::Normal)
+            {
+                FaultMode::Normal => FaultMode::Open,
+                FaultMode::Open => FaultMode::Short,
+                FaultMode::Short => FaultMode::Normal,
+            };
+            if next == FaultMode::Normal {
+                state.faults.remove(&component);
+            } else {
+                state.faults.insert(component, next);
+            }
+            state.status_message = format!("Bypass #{} → {next:?}", component.0);
+            state.dirty.static_schematic = true;
+            state.dirty.dynamic_overlay = true;
+            state.dirty.inspector = true;
+        }
+        Command::TogglePinCallout(cid) => {
+            if let Some(pos) = state.pinned_callouts.iter().position(|c| *c == cid) {
+                state.pinned_callouts.remove(pos);
+            } else {
+                if state.pinned_callouts.len() >= 6 {
+                    state.pinned_callouts.remove(0);
+                }
+                state.pinned_callouts.push(cid);
+            }
+            state.dirty.dynamic_overlay = true;
+        }
+        Command::SpotlightComponent(cid) => {
+            state.spotlight_component = cid;
+            if let Some(id) = cid {
+                state.selected_components = vec![id];
+                state.dirty.inspector = true;
+            }
+            state.dirty.dynamic_overlay = true;
+        }
+        Command::StartLiveBench => {
+            state.live_bench = LiveBenchState::Running;
+            state.dirty.dynamic_overlay = true;
+            effects.push(Effect::StartLiveBenchSession);
+        }
+        Command::FreezeLiveBench => {
+            match state.live_bench {
+                LiveBenchState::Running => state.live_bench = LiveBenchState::Frozen,
+                LiveBenchState::Frozen => {
+                    state.live_bench = LiveBenchState::Running;
+                    effects.push(Effect::StartLiveBenchSession);
+                }
+                LiveBenchState::Stopped => {}
+            }
+            state.dirty.dynamic_overlay = true;
+        }
+        Command::StopLiveBench => {
+            if state.live_bench != LiveBenchState::Stopped {
+                state.live_bench = LiveBenchState::Stopped;
+                state.dirty.dynamic_overlay = true;
+                effects.push(Effect::StopSimulationOrLive);
+            }
+        }
+        Command::SelectRailPanel(panel) => {
+            if state.rail_drawer_open && state.active_rail_panel == panel {
+                state.rail_drawer_open = false;
+            } else {
+                state.active_rail_panel = panel;
+                state.rail_drawer_open = true;
+            }
         }
         Command::ScrubPlayhead { index, x } => {
             // Track 1 updates without disturbing Track 2 (`cursor_a_x` / `cursor_b_x`)
@@ -693,10 +807,14 @@ fn peel_one_escape_level(state: &mut AppState) {
         state.dirty.waveforms = true;
         return;
     }
-    // 9. Clear active selection / trace isolation
-    if !state.selected_components.is_empty() || state.isolated_trace.is_some() {
+    // 9. Clear active selection / spotlight / trace isolation
+    if !state.selected_components.is_empty()
+        || state.isolated_trace.is_some()
+        || state.spotlight_component.is_some()
+    {
         state.selected_components.clear();
         state.isolated_trace = None;
+        state.spotlight_component = None;
         state.dirty.dynamic_overlay = true;
         state.dirty.inspector = true;
     }

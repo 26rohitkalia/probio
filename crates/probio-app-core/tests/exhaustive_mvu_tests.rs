@@ -314,3 +314,67 @@ fn pointer_buffers_external_reload_backspace_never_pops_zoom_and_selector_output
         "expected spike at sy=50px, got {min_sy}"
     );
 }
+
+#[test]
+fn srs_v230_bypass_cycle_manual_live_bench_pinned_callouts_spotlight_and_mode_rail() {
+    use probio_app_core::{LiveBenchState, RailPanel};
+
+    let mut s = AppState::default();
+    let r1 = ComponentId(7);
+
+    // 1. Non-destructive Component Bypass (`⌘⇧D`) cycles Normal -> Open -> Short -> Normal
+    reduce(&mut s, Command::CycleComponentBypass { component: r1 });
+    assert_eq!(s.faults.get(&r1), Some(&FaultMode::Open));
+    reduce(&mut s, Command::CycleComponentBypass { component: r1 });
+    assert_eq!(s.faults.get(&r1), Some(&FaultMode::Short));
+    reduce(&mut s, Command::CycleComponentBypass { component: r1 });
+    assert!(!s.faults.contains_key(&r1));
+
+    // 2. Manual-armed Live Bench starts Stopped (zero auto-spin), supports Start -> Freeze -> Resume -> Stop
+    assert_eq!(s.live_bench, LiveBenchState::Stopped);
+    let fx_start = reduce(&mut s, Command::StartLiveBench);
+    assert_eq!(s.live_bench, LiveBenchState::Running);
+    assert_eq!(fx_start, vec![Effect::StartLiveBenchSession]);
+
+    let fx_freeze = reduce(&mut s, Command::FreezeLiveBench);
+    assert_eq!(s.live_bench, LiveBenchState::Frozen);
+    assert!(fx_freeze.is_empty());
+
+    let fx_resume = reduce(&mut s, Command::FreezeLiveBench);
+    assert_eq!(s.live_bench, LiveBenchState::Running);
+    assert_eq!(fx_resume, vec![Effect::StartLiveBenchSession]);
+
+    let fx_stop = reduce(&mut s, Command::StopLiveBench);
+    assert_eq!(s.live_bench, LiveBenchState::Stopped);
+    assert_eq!(fx_stop, vec![Effect::StopSimulationOrLive]);
+
+    // 3. User-pinned schematic telemetry callouts strictly capped at 6 (FIFO eviction, unpin toggle)
+    for i in 0..8_u32 {
+        reduce(&mut s, Command::TogglePinCallout(ComponentId(i)));
+    }
+    assert_eq!(s.pinned_callouts.len(), 6);
+    assert_eq!(s.pinned_callouts[0], ComponentId(2));
+    assert_eq!(s.pinned_callouts[5], ComponentId(7));
+    reduce(&mut s, Command::TogglePinCallout(ComponentId(7)));
+    assert_eq!(s.pinned_callouts.len(), 5);
+
+    // 4. Spotlight sets component + clears cleanly via Esc peel level 9
+    reduce(&mut s, Command::SpotlightComponent(Some(r1)));
+    assert_eq!(s.spotlight_component, Some(r1));
+    assert_eq!(s.primary_selected(), Some(r1));
+    reduce(
+        &mut s,
+        Command::Escape {
+            is_composing: false,
+        },
+    );
+    assert_eq!(s.spotlight_component, None);
+    assert!(s.selected_components.is_empty());
+
+    // 5. Mode rail panel toggles drawer collapse when clicking active panel
+    reduce(&mut s, Command::SelectRailPanel(RailPanel::Calculators));
+    assert_eq!(s.active_rail_panel, RailPanel::Calculators);
+    assert!(s.rail_drawer_open);
+    reduce(&mut s, Command::SelectRailPanel(RailPanel::Calculators));
+    assert!(!s.rail_drawer_open);
+}

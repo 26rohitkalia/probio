@@ -2,6 +2,7 @@
 //! typed entity IDs, engineering value parser/formatter, streaming SPICE `.raw` reader,
 //! expression engine, and DSP analytics for Probio.
 
+pub mod calculators;
 pub mod dsp;
 pub mod expr;
 pub mod signal;

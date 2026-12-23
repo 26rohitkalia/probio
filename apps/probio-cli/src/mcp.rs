@@ -1,0 +1,743 @@
+//! Pure-Rust, Offline-First Local Model Context Protocol (MCP) Server (`FR-DSP-09`).
+//!
+//! Runs via `probio mcp [--workspace <dir>]` over JSON-RPC 2.0 stdio with zero Node.js,
+//! zero cloud network calls, and strict canonicalized workspace path confinement.
+
+use std::collections::HashMap;
+use std::fs;
+use std::io::{self, BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+
+use probio_core::calculators::{
+    calc_buck_converter, calc_opamp_gain, calc_pcb_trace, calc_rc_filter, calc_voltage_divider,
+};
+use probio_core::dsp::measure_waveform;
+use probio_core::signal::TraceValues;
+use probio_core::value::{format_engineering, parse_engineering_value, ESeries};
+use probio_core::ComponentId;
+use probio_kicad::{
+    apply_symbol_patches_in_memory, audit_component_parameters, compute_contextual_diff,
+    load_hierarchical_schematic, ComponentClass, ParameterSeverity, ProbioConfig, SymbolPatch,
+};
+use probio_sim::{
+    audit_soa_stress, build_spice_deck, discover_environment, extract_real_component_vi,
+    lint_circuit_operating_point, suggest_tran_step, AcSweepKind, AnalysisConfig, DeckOptions,
+    FaultMode, SanitizePolicy, VirtualBenchElement, WarmWorkerClient,
+};
+use serde_json::{json, Value};
+
+use crate::{evaluate_spec_expression, resolve_sch_path};
+
+const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
+
+/// Canonicalize `requested` and enforce that it stays strictly inside `workspace_root`.
+pub fn resolve_scoped_path(workspace_root: &Path, requested: &str) -> Result<PathBuf, String> {
+    let canon_root = fs::canonicalize(workspace_root)
+        .map_err(|e| format!("invalid workspace root `{}`: {e}", workspace_root.display()))?;
+    let candidate = {
+        let p = PathBuf::from(requested);
+        if p.is_absolute() {
+            p
+        } else {
+            canon_root.join(p)
+        }
+    };
+    let canon_target = fs::canonicalize(&candidate)
+        .map_err(|e| format!("path `{}` could not be resolved: {e}", candidate.display()))?;
+    if !canon_target.starts_with(&canon_root) {
+        return Err(format!(
+            "access denied: `{}` escapes authorized workspace `{}`",
+            canon_target.display(),
+            canon_root.display()
+        ));
+    }
+    Ok(canon_target)
+}
+
+/// Run the local MCP server loop reading JSON-RPC 2.0 lines from `stdin` and writing to `stdout`.
+pub fn serve_stdio(workspace_root: &Path) -> Result<(), String> {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut reader = BufReader::new(stdin.lock());
+    let mut writer = stdout.lock();
+    serve_streams(workspace_root, &mut reader, &mut writer)
+}
+
+/// Transport-agnostic JSON-RPC 2.0 MCP handler (directly unit-testable with in-memory buffers!).
+pub fn serve_streams<R: BufRead, W: Write>(
+    workspace_root: &Path,
+    reader: &mut R,
+    writer: &mut W,
+) -> Result<(), String> {
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let n = reader.read_line(&mut line).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        // Support optional LSP/MCP Content-Length header framing in addition to NDJSON
+        let payload_str = if let Some(rest) = trimmed
+            .strip_prefix("Content-Length:")
+            .or_else(|| trimmed.strip_prefix("content-length:"))
+        {
+            let len: usize = rest.trim().parse().unwrap_or(0);
+            // Consume headers until blank line
+            loop {
+                line.clear();
+                let hn = reader.read_line(&mut line).map_err(|e| e.to_string())?;
+                if hn == 0 || line.trim().is_empty() {
+                    break;
+                }
+            }
+            let mut buf = vec![0_u8; len];
+            reader
+                .read_exact(&mut buf)
+                .map_err(|e| format!("failed reading framed MCP body: {e}"))?;
+            String::from_utf8(buf).map_err(|e| e.to_string())?
+        } else {
+            trimmed.to_string()
+        };
+
+        let req: Value = match serde_json::from_str(&payload_str) {
+            Ok(v) => v,
+            Err(e) => {
+                let err_resp = json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": { "code": -32700, "message": format!("parse error: {e}") }
+                });
+                writeln!(writer, "{err_resp}").map_err(|ioe| ioe.to_string())?;
+                writer.flush().map_err(|ioe| ioe.to_string())?;
+                continue;
+            }
+        };
+
+        if let Some(resp) = handle_rpc_request(workspace_root, &req) {
+            writeln!(writer, "{resp}").map_err(|e| e.to_string())?;
+            writer.flush().map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// Handle a single JSON-RPC 2.0 MCP request; returns `None` for notifications without an `id`.
+#[must_use]
+pub fn handle_rpc_request(workspace_root: &Path, req: &Value) -> Option<Value> {
+    let id = req.get("id").cloned();
+    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+    let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+
+    // Notifications (no `id`) receive no response per JSON-RPC 2.0
+    if id.is_none() || method == "notifications/initialized" {
+        return None;
+    }
+    let id_val = id.unwrap_or(Value::Null);
+
+    let result = match method {
+        "initialize" => Ok(json!({
+            "protocolVersion": MCP_PROTOCOL_VERSION,
+            "capabilities": {
+                "tools": { "listChanged": false }
+            },
+            "serverInfo": {
+                "name": "probio-mcp",
+                "version": env!("CARGO_PKG_VERSION")
+            }
+        })),
+        "ping" => Ok(json!({})),
+        "tools/list" => Ok(json!({ "tools": mcp_tool_definitions() })),
+        "tools/call" => {
+            let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+            let args = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            match call_mcp_tool(workspace_root, name, &args) {
+                Ok(data) => Ok(json!({
+                    "content": [{
+                        "type": "text",
+                        "text": serde_json::to_string_pretty(&data).unwrap_or_default()
+                    }],
+                    "structuredContent": data,
+                    "isError": false
+                })),
+                Err(msg) => Ok(json!({
+                    "content": [{ "type": "text", "text": msg }],
+                    "isError": true
+                })),
+            }
+        }
+        other => Err((-32601, format!("method not found: `{other}`"))),
+    };
+
+    Some(match result {
+        Ok(res) => json!({ "jsonrpc": "2.0", "id": id_val, "result": res }),
+        Err((code, message)) => json!({
+            "jsonrpc": "2.0",
+            "id": id_val,
+            "error": { "code": code, "message": message }
+        }),
+    })
+}
+
+fn mcp_tool_definitions() -> Value {
+    json!([
+        {
+            "name": "inspect_schematic",
+            "description": "Parse a KiCad schematic (.kicad_sch or .kicad_pro) natively and return components, nets, and Simulation Readiness status.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project": { "type": "string", "description": "Path to .kicad_sch, .kicad_pro, or project dir inside workspace" }
+                },
+                "required": ["project"]
+            }
+        },
+        {
+            "name": "audit_parameters",
+            "description": "Audit all components against Probio's 16-class SPICE parameter & model readiness schema.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project": { "type": "string" }
+                },
+                "required": ["project"]
+            }
+        },
+        {
+            "name": "run_simulation",
+            "description": "Run a real isolated libngspice simulation (op, tran, or ac) with Kirchhoff ammeters, optional overrides, and non-destructive bypass faults.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project": { "type": "string" },
+                    "analysis": { "type": "string", "enum": ["op", "tran", "ac"], "default": "tran" },
+                    "stop": { "type": "string", "default": "2m" },
+                    "f_start": { "type": "string", "default": "10" },
+                    "f_stop": { "type": "string", "default": "1Meg" },
+                    "uic": { "type": "boolean", "default": false },
+                    "overrides": { "type": "object", "description": "Map of RefDes -> temporary SPICE value (e.g. {\"R1\": \"4.7k\"})" },
+                    "bypasses": { "type": "object", "description": "Map of RefDes -> \"OPEN\" | \"SHORT\" non-destructive bypass" }
+                },
+                "required": ["project"]
+            }
+        },
+        {
+            "name": "verify_specs",
+            "description": "Execute declarative probio.toml verification specs strictly against real libngspice output.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project": { "type": "string" },
+                    "spec": { "type": "string", "description": "Optional explicit probio.toml path" },
+                    "analysis": { "type": "string", "enum": ["op", "tran", "ac"], "default": "tran" },
+                    "stop": { "type": "string", "default": "2m" }
+                },
+                "required": ["project"]
+            }
+        },
+        {
+            "name": "propose_kicad_patch",
+            "description": "Compute a reviewable lossless KiCad CST contextual diff without writing to disk.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project": { "type": "string" },
+                    "patches": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "reference": { "type": "string" },
+                                "property": { "type": "string", "default": "Value" },
+                                "new_value": { "type": "string" }
+                            },
+                            "required": ["reference", "new_value"]
+                        }
+                    }
+                },
+                "required": ["project", "patches"]
+            }
+        },
+        {
+            "name": "design_calculator",
+            "description": "Offline pure-f64 engineering calculators: rc_filter, voltage_divider, buck_converter, opamp_gain, pcb_trace.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "kind": { "type": "string", "enum": ["rc_filter", "voltage_divider", "buck_converter", "opamp_gain", "pcb_trace"] },
+                    "params": { "type": "object" }
+                },
+                "required": ["kind"]
+            }
+        }
+    ])
+}
+
+fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Value, String> {
+    match name {
+        "inspect_schematic" => {
+            let proj = args
+                .get("project")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "missing required `project` argument".to_string())?;
+            let scoped = resolve_scoped_path(workspace_root, proj)?;
+            let sch = resolve_sch_path(&scoped)?;
+            let doc = load_hierarchical_schematic(&sch).map_err(|e| e.to_string())?;
+            let issues = audit_component_parameters(&doc.components);
+            let blocking = issues
+                .iter()
+                .filter(|i| i.severity == ParameterSeverity::RequiredBeforeRun)
+                .count();
+            let sim_comps: Vec<Value> = doc
+                .components
+                .iter()
+                .filter(|c| {
+                    !c.is_power_symbol()
+                        && !c.is_pwr_flag()
+                        && ComponentClass::classify(c) != ComponentClass::DnpMechanical
+                })
+                .map(|c| {
+                    json!({
+                        "reference": c.reference,
+                        "uuid": c.uuid,
+                        "value": c.value,
+                        "lib_id": c.lib_id,
+                        "class": format!("{:?}", ComponentClass::classify(c)),
+                        "sheet_path": c.sheet_path,
+                    })
+                })
+                .collect();
+            let nets: Vec<Value> = doc
+                .nets
+                .iter()
+                .map(|n| json!({ "name": n.name, "is_ground": n.is_ground }))
+                .collect();
+            Ok(json!({
+                "schematic": sch.display().to_string(),
+                "component_count": sim_comps.len(),
+                "net_count": nets.len(),
+                "blocking_issues": blocking,
+                "ready": blocking == 0,
+                "components": sim_comps,
+                "nets": nets,
+            }))
+        }
+        "audit_parameters" => {
+            let proj = args
+                .get("project")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "missing required `project` argument".to_string())?;
+            let scoped = resolve_scoped_path(workspace_root, proj)?;
+            let sch = resolve_sch_path(&scoped)?;
+            let doc = load_hierarchical_schematic(&sch).map_err(|e| e.to_string())?;
+            let issues = audit_component_parameters(&doc.components);
+            let blocking = issues
+                .iter()
+                .filter(|i| i.severity == ParameterSeverity::RequiredBeforeRun)
+                .count();
+            Ok(json!({
+                "schematic": sch.display().to_string(),
+                "blocking_count": blocking,
+                "total_issues": issues.len(),
+                "issues": issues,
+            }))
+        }
+        "run_simulation" => {
+            let proj = args
+                .get("project")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "missing required `project` argument".to_string())?;
+            let scoped = resolve_scoped_path(workspace_root, proj)?;
+            let sch = resolve_sch_path(&scoped)?;
+            let doc = load_hierarchical_schematic(&sch).map_err(|e| e.to_string())?;
+            let analysis_kind = args
+                .get("analysis")
+                .and_then(Value::as_str)
+                .unwrap_or("tran");
+            let analysis = match analysis_kind {
+                "op" => AnalysisConfig::OperatingPoint,
+                "ac" => {
+                    let f0 = parse_engineering_value(
+                        args.get("f_start").and_then(Value::as_str).unwrap_or("10"),
+                    )
+                    .map_err(|e| e.to_string())?
+                    .value;
+                    let f1 = parse_engineering_value(
+                        args.get("f_stop").and_then(Value::as_str).unwrap_or("1Meg"),
+                    )
+                    .map_err(|e| e.to_string())?
+                    .value;
+                    AnalysisConfig::AcSmallSignal {
+                        sweep: AcSweepKind::Decade,
+                        points: 35,
+                        f_start_hz: f0.max(1e-3),
+                        f_stop_hz: f1.max(1.0),
+                    }
+                }
+                _ => {
+                    let stop = parse_engineering_value(
+                        args.get("stop").and_then(Value::as_str).unwrap_or("2m"),
+                    )
+                    .map_err(|e| e.to_string())?
+                    .value;
+                    AnalysisConfig::Transient {
+                        step_s: suggest_tran_step(stop, None),
+                        stop_s: stop,
+                        start_s: 0.0,
+                        max_step_s: None,
+                        uic: args.get("uic").and_then(Value::as_bool).unwrap_or(false),
+                    }
+                }
+            };
+
+            let project_dir = sch.parent().map(Path::to_path_buf);
+            let allowed_roots = project_dir.iter().cloned().collect::<Vec<_>>();
+            let mut opts = DeckOptions {
+                inject_ammeters: true,
+                sanitize_policy: SanitizePolicy {
+                    allowed_roots: allowed_roots.clone(),
+                    project_dir: project_dir.clone(),
+                    allow_osdi: false,
+                },
+                ..DeckOptions::default()
+            };
+
+            if let Some(ov) = args.get("overrides").and_then(Value::as_object) {
+                for (refdes, val_v) in ov {
+                    if let Some(val_s) = val_v.as_str() {
+                        if let Some(c) = doc
+                            .components
+                            .iter()
+                            .find(|c| c.reference.eq_ignore_ascii_case(refdes))
+                        {
+                            opts.value_overrides.insert(c.id, val_s.to_string());
+                        }
+                    }
+                }
+            }
+            if let Some(byp) = args.get("bypasses").and_then(Value::as_object) {
+                for (refdes, mode_v) in byp {
+                    if let Some(mode_s) = mode_v.as_str() {
+                        let mode = match mode_s.to_ascii_uppercase().as_str() {
+                            "OPEN" => FaultMode::Open,
+                            "SHORT" => FaultMode::Short,
+                            _ => FaultMode::Normal,
+                        };
+                        if mode != FaultMode::Normal {
+                            if let Some(c) = doc
+                                .components
+                                .iter()
+                                .find(|c| c.reference.eq_ignore_ascii_case(refdes))
+                            {
+                                opts.virtual_bench.push(VirtualBenchElement::Fault {
+                                    component: ComponentId(c.id.0),
+                                    mode,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+
+            let gen = build_spice_deck(&doc, &analysis, &opts).map_err(|e| e.to_string())?;
+            let env = discover_environment();
+            let worker_bin = env
+                .worker_bin_path
+                .ok_or_else(|| "probio-sim-worker binary not found".to_string())?;
+            let mut client = WarmWorkerClient::spawn(worker_bin, env.libngspice_path)
+                .map_err(|e| e.to_string())?;
+            client.set_include_policy(project_dir, allowed_roots);
+            let (db, _log, elapsed_ms) = client
+                .run_deck(&gen.spice_deck, "mcp_run")
+                .map_err(|e| e.to_string())?;
+            let plot = db
+                .plots
+                .into_iter()
+                .next()
+                .ok_or_else(|| "simulation returned empty plot".to_string())?;
+
+            let mut trace_rows = Vec::new();
+            let mut dc_map = HashMap::new();
+            for tr in &plot.traces {
+                if tr.name.starts_with("am_") || tr.name.starts_with("int_") {
+                    continue;
+                }
+                let ys = match &tr.values {
+                    TraceValues::Real(v) => v.clone(),
+                    TraceValues::Complex(_) => tr.values.magnitude(),
+                };
+                if let Some(&last) = ys.last() {
+                    dc_map.insert(tr.name.clone(), last);
+                }
+                if let Ok(m) = measure_waveform(&plot.x, &ys) {
+                    trace_rows.push(json!({
+                        "name": tr.name,
+                        "unit": tr.unit.symbol(),
+                        "min": m.min,
+                        "max": m.max,
+                        "rms": m.rms,
+                        "vpp": m.vpp,
+                        "min_formatted": format_engineering(m.min, tr.unit),
+                        "max_formatted": format_engineering(m.max, tr.unit),
+                    }));
+                }
+            }
+            let mut soa_rows = Vec::new();
+            if !plot.is_complex && plot.x.len() >= 4 {
+                for comp in &doc.components {
+                    if comp.is_power_symbol() || comp.is_pwr_flag() {
+                        continue;
+                    }
+                    let (v, i) =
+                        extract_real_component_vi(&doc, comp, &plot, &gen.ammeter_branches);
+                    soa_rows.push(audit_soa_stress(comp, &plot.x, &v, &i));
+                }
+            }
+            let lint = lint_circuit_operating_point(&doc, &dc_map);
+            Ok(json!({
+                "plot_name": plot.plot_name,
+                "point_count": plot.x.len(),
+                "elapsed_ms": elapsed_ms,
+                "traces": trace_rows,
+                "soa": soa_rows,
+                "lint_findings": lint,
+            }))
+        }
+        "verify_specs" => {
+            let proj = args
+                .get("project")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "missing required `project` argument".to_string())?;
+            let scoped = resolve_scoped_path(workspace_root, proj)?;
+            let sch = resolve_sch_path(&scoped)?;
+            let doc = load_hierarchical_schematic(&sch).map_err(|e| e.to_string())?;
+            let spec_path = if let Some(sp) = args.get("spec").and_then(Value::as_str) {
+                resolve_scoped_path(workspace_root, sp)?
+            } else {
+                sch.parent()
+                    .unwrap_or_else(|| Path::new("."))
+                    .join("probio.toml")
+            };
+            let cfg = ProbioConfig::load(&spec_path)
+                .map_err(|e| format!("failed to load `{}`: {e}", spec_path.display()))?;
+            if cfg.specs.is_empty() {
+                return Err(format!("no [[specs]] defined in `{}`", spec_path.display()));
+            }
+            let stop =
+                parse_engineering_value(args.get("stop").and_then(Value::as_str).unwrap_or("2m"))
+                    .map_err(|e| e.to_string())?
+                    .value;
+            let analysis = match args
+                .get("analysis")
+                .and_then(Value::as_str)
+                .unwrap_or("tran")
+            {
+                "op" => AnalysisConfig::OperatingPoint,
+                "ac" => AnalysisConfig::AcSmallSignal {
+                    sweep: AcSweepKind::Decade,
+                    points: 35,
+                    f_start_hz: 10.0,
+                    f_stop_hz: 1e6,
+                },
+                _ => AnalysisConfig::Transient {
+                    step_s: suggest_tran_step(stop, None),
+                    stop_s: stop,
+                    start_s: 0.0,
+                    max_step_s: None,
+                    uic: false,
+                },
+            };
+            let project_dir = sch.parent().map(Path::to_path_buf);
+            let allowed_roots = project_dir.iter().cloned().collect::<Vec<_>>();
+            let opts = DeckOptions {
+                inject_ammeters: true,
+                sanitize_policy: SanitizePolicy {
+                    allowed_roots: allowed_roots.clone(),
+                    project_dir: project_dir.clone(),
+                    allow_osdi: false,
+                },
+                ..DeckOptions::default()
+            };
+            let gen = build_spice_deck(&doc, &analysis, &opts).map_err(|e| e.to_string())?;
+            let env = discover_environment();
+            let worker_bin = env
+                .worker_bin_path
+                .ok_or_else(|| "probio-sim-worker binary not found".to_string())?;
+            let mut client = WarmWorkerClient::spawn(worker_bin, env.libngspice_path)
+                .map_err(|e| e.to_string())?;
+            client.set_include_policy(project_dir, allowed_roots);
+            let (db, _log, elapsed_ms) = client
+                .run_deck(&gen.spice_deck, "mcp_verify")
+                .map_err(|e| e.to_string())?;
+            let plot = db
+                .plots
+                .into_iter()
+                .next()
+                .ok_or_else(|| "empty plot".to_string())?;
+
+            let mut all_pass = true;
+            let mut rows = Vec::new();
+            for s in &cfg.specs {
+                match evaluate_spec_expression(&plot, &gen.ammeter_branches, &s.expression) {
+                    Ok((val, unit)) => {
+                        let lo_ok = s.min.map_or(true, |mn| val >= mn);
+                        let hi_ok = s.max.map_or(true, |mx| val <= mx);
+                        let pass = lo_ok && hi_ok;
+                        if !pass {
+                            all_pass = false;
+                        }
+                        rows.push(json!({
+                            "name": s.name,
+                            "expression": s.expression,
+                            "measured": val,
+                            "formatted": format_engineering(val, unit),
+                            "min": s.min,
+                            "max": s.max,
+                            "pass": pass,
+                        }));
+                    }
+                    Err(diag) => {
+                        all_pass = false;
+                        rows.push(json!({
+                            "name": s.name,
+                            "expression": s.expression,
+                            "pass": false,
+                            "diagnostic": diag,
+                        }));
+                    }
+                }
+            }
+            Ok(json!({
+                "all_pass": all_pass,
+                "elapsed_ms": elapsed_ms,
+                "specs": rows,
+            }))
+        }
+        "propose_kicad_patch" => {
+            let proj = args
+                .get("project")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "missing required `project` argument".to_string())?;
+            let scoped = resolve_scoped_path(workspace_root, proj)?;
+            let sch = resolve_sch_path(&scoped)?;
+            let src = fs::read_to_string(&sch).map_err(|e| e.to_string())?;
+            let doc = load_hierarchical_schematic(&sch).map_err(|e| e.to_string())?;
+            let patch_arr = args
+                .get("patches")
+                .and_then(Value::as_array)
+                .ok_or_else(|| "missing required `patches` array".to_string())?;
+
+            let mut sym_patches = Vec::new();
+            for item in patch_arr {
+                let refdes = item
+                    .get("reference")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "patch item missing `reference`".to_string())?;
+                let prop = item
+                    .get("property")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Value");
+                let new_val = item
+                    .get("new_value")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "patch item missing `new_value`".to_string())?;
+                let comp = doc
+                    .components
+                    .iter()
+                    .find(|c| c.reference.eq_ignore_ascii_case(refdes))
+                    .ok_or_else(|| format!("component `{refdes}` not found in schematic"))?;
+                sym_patches.push(SymbolPatch::SetProperty {
+                    symbol_uuid: comp.uuid.clone(),
+                    property_name: prop.to_string(),
+                    new_value: new_val.to_string(),
+                });
+            }
+            let patched =
+                apply_symbol_patches_in_memory(&src, &sym_patches).map_err(|e| e.to_string())?;
+            let diff = compute_contextual_diff(&src, &patched, 3);
+            Ok(json!({
+                "target_file": sch.display().to_string(),
+                "written_to_disk": false,
+                "diff": diff,
+            }))
+        }
+        "design_calculator" => {
+            let kind = args
+                .get("kind")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "missing `kind`".to_string())?;
+            let params = args.get("params").cloned().unwrap_or_else(|| json!({}));
+            let num = |k: &str, d: f64| -> f64 {
+                params
+                    .get(k)
+                    .and_then(|v| {
+                        v.as_f64().or_else(|| {
+                            v.as_str()
+                                .and_then(|s| parse_engineering_value(s).ok().map(|p| p.value))
+                        })
+                    })
+                    .unwrap_or(d)
+            };
+            let series = match params.get("series").and_then(Value::as_str) {
+                Some("E96" | "e96") => ESeries::E96,
+                Some("E12" | "e12") => ESeries::E12,
+                _ => ESeries::E24,
+            };
+            match kind {
+                "rc_filter" => {
+                    let fc = params.get("target_fc_hz").and_then(Value::as_f64);
+                    serde_json::to_value(calc_rc_filter(
+                        num("r_ohm", 0.0),
+                        num("c_farad", 0.0),
+                        fc,
+                    )?)
+                    .map_err(|e| e.to_string())
+                }
+                "voltage_divider" => serde_json::to_value(calc_voltage_divider(
+                    num("v_in", 12.0),
+                    num("v_out", 3.3),
+                    num("r_total", 20_000.0),
+                    series,
+                )?)
+                .map_err(|e| e.to_string()),
+                "buck_converter" => serde_json::to_value(calc_buck_converter(
+                    num("v_in", 12.0),
+                    num("v_out", 3.3),
+                    num("i_out", 2.0),
+                    num("f_sw_hz", 500_000.0),
+                    num("ripple_ratio", 0.30),
+                    num("v_ripple", 0.02),
+                )?)
+                .map_err(|e| e.to_string()),
+                "opamp_gain" => serde_json::to_value(calc_opamp_gain(
+                    num("target_gain", 10.0),
+                    params
+                        .get("inverting")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    num("r_in", 10_000.0),
+                    series,
+                )?)
+                .map_err(|e| e.to_string()),
+                "pcb_trace" => serde_json::to_value(calc_pcb_trace(
+                    num("current_a", 2.0),
+                    num("temp_rise_c", 10.0),
+                    num("copper_oz", 1.0),
+                    params
+                        .get("external")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true),
+                )?)
+                .map_err(|e| e.to_string()),
+                other => Err(format!("unknown calculator kind `{other}`")),
+            }
+        }
+        other => Err(format!("unknown MCP tool `{other}`")),
+    }
+}

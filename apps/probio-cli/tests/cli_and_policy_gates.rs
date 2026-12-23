@@ -233,7 +233,17 @@ fn layer4_architecture_crate_isolation_double_precision_and_trademark_gates() {
 
     // 3. Brand & Legal Hygiene Gate: zero commercial competitor trademarks in tracked docs/crates!
     let forbidden_terms = [
-        "altium", "ltspice", "pspice", "multisim", "cadence", "orcad", "keysight",
+        "altium",
+        "ltspice",
+        "pspice",
+        "multisim",
+        "cadence",
+        "orcad",
+        "keysight",
+        "quilter",
+        "betterspice",
+        "easyeda",
+        "falstad",
     ];
     for scan_dir in ["docs", "crates", "apps"] {
         let mut stack = vec![root.join(scan_dir)];
@@ -271,7 +281,9 @@ fn layer4_architecture_crate_isolation_double_precision_and_trademark_gates() {
     }
 
     // 4. Zero-Idle-CPU UI Policy Gate (`NFR-PERF-01`):
-    //    Forbid continuous `requestAnimationFrame` or `setInterval` loops in `apps/probio-desktop/ui`.
+    //    Forbid continuous `setInterval` loops in `apps/probio-desktop/ui`.
+    //    Bounded, self-terminating on-demand `requestAnimationFrame` transitions MUST always pair
+    //    with `cancelAnimationFrame` / explicit termination so idle CPU stays strictly 0.0%!
     let ui_dir = root.join("apps/probio-desktop/ui");
     if ui_dir.is_dir() {
         for entry in fs::read_dir(&ui_dir).unwrap().flatten() {
@@ -279,10 +291,17 @@ fn layer4_architecture_crate_isolation_double_precision_and_trademark_gates() {
             if p.extension().and_then(|e| e.to_str()) == Some("js") {
                 let txt = fs::read_to_string(&p).unwrap_or_default();
                 assert!(
-                    !txt.contains("requestAnimationFrame(") && !txt.contains("setInterval("),
-                    "IDLE CPU GATE VIOLATION: continuous timer found in `{}`",
+                    !txt.contains("setInterval("),
+                    "IDLE CPU GATE VIOLATION: continuous setInterval found in `{}`",
                     p.display()
                 );
+                if txt.contains("requestAnimationFrame(") {
+                    assert!(
+                        txt.contains("cancelAnimationFrame("),
+                        "IDLE CPU GATE VIOLATION: rAF without cancelAnimationFrame guard in `{}`",
+                        p.display()
+                    );
+                }
             }
         }
     }
@@ -327,4 +346,96 @@ fn layer4_architecture_crate_isolation_double_precision_and_trademark_gates() {
             }
         }
     }
+}
+
+#[test]
+fn cli_mcp_server_end_to_end_stdio_and_path_traversal_guard() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let root = workspace_root();
+    let examples_dir = root.join("examples");
+    let real_sch = examples_dir.join("rc-mosfet-test/rc-mosfet-test.kicad_sch");
+    assert!(real_sch.exists());
+    let orig_bytes = fs::read(&real_sch).unwrap();
+
+    let mut child = Command::new(probio_bin())
+        .args(["mcp", "--workspace", examples_dir.to_str().unwrap()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn probio mcp");
+
+    {
+        let stdin = child.stdin.as_mut().expect("mcp stdin");
+        let requests = [
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"inspect_schematic","arguments":{"project":"rc-mosfet-test/rc-mosfet-test.kicad_sch"}}}"#,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"run_simulation","arguments":{"project":"rc-mosfet-test/rc-mosfet-test.kicad_sch","analysis":"tran","stop":"1m","overrides":{"R1":"2.2k"}}}}"#,
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"propose_kicad_patch","arguments":{"project":"rc-mosfet-test/rc-mosfet-test.kicad_sch","patches":[{"reference":"R1","property":"Value","new_value":"4.7k"}]}}}"#,
+            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"design_calculator","arguments":{"kind":"voltage_divider","params":{"v_in":12,"v_out":3.3,"r_total":20000}}}}"#,
+            r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"inspect_schematic","arguments":{"project":"../Cargo.toml"}}}"#,
+        ];
+        for req in requests {
+            writeln!(stdin, "{req}").unwrap();
+        }
+        stdin.flush().unwrap();
+    }
+
+    let out = child.wait_with_output().expect("wait probio mcp");
+    assert!(
+        out.status.success(),
+        "probio mcp exited with error: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<serde_json::Value> = stdout
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).expect("valid JSON-RPC response"))
+        .collect();
+    assert_eq!(lines.len(), 7, "expected 7 JSON-RPC responses");
+
+    // 1. initialize
+    assert_eq!(lines[0]["result"]["serverInfo"]["name"], "probio-mcp");
+    // 2. tools/list has all 6 tools
+    let tools = lines[1]["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 6);
+    // 3. inspect_schematic succeeded on real KiCad 9 schematic
+    assert_eq!(lines[2]["result"]["isError"], false);
+    assert!(
+        lines[2]["result"]["structuredContent"]["component_count"]
+            .as_u64()
+            .unwrap()
+            >= 4
+    );
+    // 4. run_simulation executed real libngspice
+    assert_eq!(lines[3]["result"]["isError"], false);
+    assert!(
+        lines[3]["result"]["structuredContent"]["point_count"]
+            .as_u64()
+            .unwrap()
+            >= 20
+    );
+    // 5. propose_kicad_patch returned diff and NEVER modified disk!
+    assert_eq!(lines[4]["result"]["isError"], false);
+    assert_eq!(
+        lines[4]["result"]["structuredContent"]["written_to_disk"],
+        false
+    );
+    assert_eq!(fs::read(&real_sch).unwrap(), orig_bytes);
+    // 6. design_calculator returned tight E24 divider
+    assert_eq!(lines[5]["result"]["isError"], false);
+    let v_act = lines[5]["result"]["structuredContent"]["v_out_actual"]
+        .as_f64()
+        .unwrap();
+    assert!((v_act - 3.3).abs() < 0.05);
+    // 7. Path-traversal escape MUST be blocked!
+    assert_eq!(lines[6]["result"]["isError"], true);
+    assert!(lines[6]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("access denied"));
 }

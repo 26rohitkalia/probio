@@ -1,6 +1,8 @@
 //! Headless CLI & Hardware CI Gate (`probio doctor`, `check`, `run`, `verify`, `export-html`).
 //! 100% project-agnostic: zero hardcoded stop times, frequencies, or silent trace fallbacks.
 
+mod mcp;
+
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs;
@@ -139,6 +141,12 @@ enum SubCmd {
         #[arg(long, default_value = "2m")]
         stop: String,
     },
+    /// Run a local, offline-first Model Context Protocol (MCP) JSON-RPC stdio server (`FR-DSP-09`).
+    Mcp {
+        /// Authorized workspace root directory (defaults to current working directory).
+        #[arg(long)]
+        workspace: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -164,7 +172,7 @@ struct AnalysisFlags<'a> {
     points: usize,
 }
 
-fn resolve_sch_path(input: &Path) -> Result<PathBuf, String> {
+pub(crate) fn resolve_sch_path(input: &Path) -> Result<PathBuf, String> {
     if input.is_dir() {
         let mut pro_files = Vec::new();
         let mut sch_files = Vec::new();
@@ -331,7 +339,7 @@ fn find_exact_trace<'a>(
 /// Strictly evaluate a `probio.toml` verification expression.
 /// NEVER silently falls back to an unrelated trace on typo — returns `Err(reason)` so Hardware CI
 /// catches misspelled or missing nets immediately!
-fn evaluate_spec_expression(
+pub(crate) fn evaluate_spec_expression(
     plot: &PlotData,
     ammeter_branches: &HashMap<String, String>,
     expr: &str,
@@ -1158,6 +1166,15 @@ fn main() -> ExitCode {
                 "Exported full HTML Design Review Bundle to {}",
                 out.display()
             );
+            ExitCode::SUCCESS
+        }
+        SubCmd::Mcp { workspace } => {
+            let root = workspace
+                .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+            if let Err(e) = mcp::serve_stdio(&root) {
+                eprintln!("probio mcp error: {e}");
+                return ExitCode::from(2);
+            }
             ExitCode::SUCCESS
         }
     }
