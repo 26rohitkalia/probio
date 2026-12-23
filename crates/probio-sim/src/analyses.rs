@@ -17,6 +17,10 @@ use serde::{Deserialize, Serialize};
 pub struct EnvironmentReport {
     pub libngspice_path: Option<PathBuf>,
     pub xspice_codemodels_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub bundled_runtime_verified: bool,
+    #[serde(default)]
+    pub verified_codemodels: Vec<PathBuf>,
     pub ngspice_cli_path: Option<PathBuf>,
     pub kicad_cli_path: Option<PathBuf>,
     pub worker_bin_path: Option<PathBuf>,
@@ -24,10 +28,41 @@ pub struct EnvironmentReport {
     pub degraded_mode_note: Option<String>,
 }
 
-/// Discover KiCad-bundled `libngspice`, XSPICE codemodels, `kicad-cli`, system `ngspice`,
-/// and `probio-sim-worker` across macOS, Linux, and Windows without manual setup.
+/// Discover Probio-bundled SHA-256-verified `libngspice` + XSPICE codemodels first,
+/// gracefully falling back to KiCad-bundled or system `libngspice`, `kicad-cli`, and `probio-sim-worker`.
 #[must_use]
 pub fn discover_environment() -> EnvironmentReport {
+    let bundle_dirs = crate::bundled::bundled_spice_candidate_dirs();
+    discover_environment_with_bundle_dir(bundle_dirs.first().map(PathBuf::as_path))
+}
+
+/// Same as [`discover_environment`], allowing an explicit bundled SPICE directory override for testing.
+#[must_use]
+pub fn discover_environment_with_bundle_dir(bundle_dir: Option<&Path>) -> EnvironmentReport {
+    let mut bundled_runtime_verified = false;
+    let mut verified_codemodels = Vec::new();
+    let mut bundle_warning: Option<String> = None;
+    let mut bundled_lib: Option<PathBuf> = None;
+    let mut bundled_cm_dir: Option<PathBuf> = None;
+
+    if let Some(dir) = bundle_dir {
+        if dir.join(crate::bundled::BUNDLED_MANIFEST_FILENAME).is_file() {
+            match crate::bundled::verify_bundled_spice_dir(dir) {
+                Ok(verified) => {
+                    bundled_runtime_verified = true;
+                    bundled_lib = Some(verified.libngspice_path);
+                    bundled_cm_dir = Some(verified.codemodels_dir);
+                    verified_codemodels = verified.verified_codemodels;
+                }
+                Err(err) => {
+                    bundle_warning = Some(format!(
+                        "Bundled SPICE runtime failed SHA-256 verification ({err}); falling back to system install."
+                    ));
+                }
+            }
+        }
+    }
+
     let lib_candidates = [
         "/Applications/KiCad.app/Contents/PlugIns/sim/libngspice.0.dylib",
         "/Applications/KiCad.app/Contents/PlugIns/sim/libngspice.dylib",
@@ -43,6 +78,7 @@ pub fn discover_environment() -> EnvironmentReport {
     let libngspice_path = std::env::var_os("PROBIO_LIBNGSPICE")
         .map(PathBuf::from)
         .filter(|p| p.exists())
+        .or(bundled_lib)
         .or_else(|| {
             lib_candidates
                 .iter()
@@ -59,10 +95,12 @@ pub fn discover_environment() -> EnvironmentReport {
         r"C:\Program Files\KiCad\9.0\lib\ngspice",
         r"C:\Program Files\KiCad\8.0\lib\ngspice",
     ];
-    let xspice_codemodels_dir = codemodel_candidates
-        .iter()
-        .map(PathBuf::from)
-        .find(|p| p.is_dir());
+    let xspice_codemodels_dir = bundled_cm_dir.or_else(|| {
+        codemodel_candidates
+            .iter()
+            .map(PathBuf::from)
+            .find(|p| p.is_dir())
+    });
 
     let kicad_cli_candidates = [
         "/Applications/KiCad.app/Contents/MacOS/kicad-cli",
@@ -86,6 +124,8 @@ pub fn discover_environment() -> EnvironmentReport {
             "No libngspice or ngspice found; schematic inspection and .raw viewing remain active."
                 .to_string(),
         )
+    } else if let Some(warn) = bundle_warning {
+        Some(warn)
     } else if kicad_cli_path.is_none() {
         Some(
             "kicad-cli not found; using Probio native Rust schematic netlist extractor."
@@ -98,6 +138,8 @@ pub fn discover_environment() -> EnvironmentReport {
     EnvironmentReport {
         libngspice_path,
         xspice_codemodels_dir,
+        bundled_runtime_verified,
+        verified_codemodels,
         ngspice_cli_path,
         kicad_cli_path,
         worker_bin_path,

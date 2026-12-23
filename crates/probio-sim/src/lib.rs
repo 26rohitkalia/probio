@@ -3,6 +3,7 @@
 //! warm-worker supervisor (`ADR-0003`).
 
 pub mod analyses;
+pub mod bundled;
 pub mod deck;
 pub mod instruments;
 pub mod sanitizer;
@@ -15,12 +16,17 @@ use serde::{Deserialize, Serialize};
 
 pub use analyses::{
     audit_mcu_pin_stress, audit_soa_stress, compute_bh_hysteresis_loop, discover_environment,
-    harvest_toleranced_parts, lint_circuit_operating_point, parse_ibis_file,
-    pinpoint_convergence_root_cause, run_goal_seek_optimizer, run_monte_carlo,
+    discover_environment_with_bundle_dir, harvest_toleranced_parts, lint_circuit_operating_point,
+    parse_ibis_file, pinpoint_convergence_root_cause, run_goal_seek_optimizer, run_monte_carlo,
     run_pvt_corner_matrix, run_tornado_sensitivity, simulate_electro_thermal_tj, BhLoopResult,
     CircuitLintFinding, ConvergenceDiagnosis, DeterministicRng, EnvironmentReport, IbisModel,
     MonteCarloReport, OptimizationResult, PvtCornerResult, SoaComponentReport, ThermalPackageModel,
     ThermalTrajectory, TolerancedPart, TornadoBar,
+};
+pub use bundled::{
+    bundled_spice_candidate_dirs, sha256_bytes, sha256_hex_bytes, sha256_hex_file,
+    verify_bundled_spice_dir, verify_file_sha256, BundledArtifactEntry, BundledSpiceManifest,
+    VerifiedBundledRuntime, BUNDLED_MANIFEST_FILENAME, REQUIRED_BUNDLED_CODEMODELS,
 };
 pub use deck::{
     build_spice_deck, resolve_ordered_pin_ids, sanitize_node_name, suggest_tran_step, AcSweepKind,

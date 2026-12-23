@@ -477,25 +477,33 @@ mod ngspice_ffi {
                 version_str: String::new(),
             };
             // Pre-load trusted standard XSPICE codemodels (`spice2poly`, `analog`, `digital`,
-            // `table`, `xtradev`, `xtraevt`) from KiCad / system install so vendor `.subckt` ICs
-            // (`POLY(...)`) and mixed-signal XSPICE digital logic gates work out of the box while
-            // user decks remain strictly sandboxed against untrusted `codemodel` directives!
-            let xspice_dir = std::env::var_os("PROBIO_XSPICE_DIR")
-                .map(std::path::PathBuf::from)
-                .or_else(|| probio_sim::discover_environment().xspice_codemodels_dir);
-            if let Some(dir) = xspice_dir {
-                for cm in [
-                    "spice2poly.cm",
-                    "analog.cm",
-                    "digital.cm",
-                    "table.cm",
-                    "xtradev.cm",
-                    "xtraevt.cm",
-                ] {
-                    let path = dir.join(cm);
+            // `table`, `xtradev`, `xtraevt`). When Probio's zero-setup bundled runtime is active,
+            // load ONLY the SHA-256-verified codemodel list; otherwise fall back to KiCad / system.
+            let env = probio_sim::discover_environment();
+            if env.bundled_runtime_verified && !env.verified_codemodels.is_empty() {
+                for path in &env.verified_codemodels {
                     if path.is_file() {
-                        // ngspice's `codemodel` command expects the raw path (no surrounding quotes!)
                         let _ = eng.command(&format!("codemodel {}", path.display()));
+                    }
+                }
+            } else {
+                let xspice_dir = std::env::var_os("PROBIO_XSPICE_DIR")
+                    .map(std::path::PathBuf::from)
+                    .or(env.xspice_codemodels_dir);
+                if let Some(dir) = xspice_dir {
+                    for cm in [
+                        "spice2poly.cm",
+                        "analog.cm",
+                        "digital.cm",
+                        "table.cm",
+                        "xtradev.cm",
+                        "xtraevt.cm",
+                    ] {
+                        let path = dir.join(cm);
+                        if path.is_file() {
+                            // ngspice's `codemodel` command expects the raw path (no surrounding quotes!)
+                            let _ = eng.command(&format!("codemodel {}", path.display()));
+                        }
                     }
                 }
             }

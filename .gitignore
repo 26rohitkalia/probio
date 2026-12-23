@@ -7,6 +7,11 @@
 # Tauri generated build artifacts (zero-Node pure-Cargo frontend)
 apps/probio-desktop/src-tauri/gen/
 apps/probio-desktop/src-tauri/target/
+apps/probio-desktop/src-tauri/resources/spice/*.dylib
+apps/probio-desktop/src-tauri/resources/spice/*.so*
+apps/probio-desktop/src-tauri/resources/spice/*.dll
+apps/probio-desktop/src-tauri/resources/spice/ngspice/
+apps/probio-desktop/src-tauri/resources/spice/manifest.sha256.json
 
 # Packaging & installers
 *.dmg

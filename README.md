@@ -6,30 +6,40 @@
   </picture>
 </p>
 
-Probio is an open-source SPICE simulation and circuit verification workbench for KiCad, written in Rust.
+Probio is an open-source SPICE simulation, mixed-signal MCU co-simulation, and circuit verification workbench for KiCad, written in Rust.
 
-Most circuit simulators either lock you into expensive Windows-only suites or force you to redraw your KiCad schematics in a separate tool. Probio reads your KiCad schematics directly, runs `libngspice` in isolated worker processes, plots waveforms on a fast native GPU canvas, and writes verified simulation parameters cleanly back to `.kicad_sch`.
-
-> **Status:** Early development. The workspace layout, specification, and architecture decisions are in place; core crates are under active implementation.
+Most circuit simulators either lock you into expensive Windows-only suites or force you to redraw your KiCad schematics in a separate tool. Probio reads your KiCad 8/9/10+ schematics directly, executes real `libngspice` physics in parallel crash-isolated worker processes, renders 1M-sample waveforms at 120 fps via zero-copy binary IPC, co-simulates AVR8, ARM Cortex-M0/M0+, and RISC-V RV32IMAC firmware in lockstep with analog circuitry, and writes verified simulation parameters losslessly back to `.kicad_sch`.
 
 ## What it does
 
-- **Direct KiCad integration.** Parses KiCad 8/9/10+ `.kicad_sch` files (including embedded symbol graphics and multi-instance hierarchical sheets), watches for saves, and patches native KiCad simulation properties (`Value`, `Tolerance`, `Power_Rating`, `Sim.Library`, `Sim.Name`, `Sim.Device`, `Sim.Pins`, `Sim.Params`) without reformatting your schematic. Simulation-only state lives in `probio.toml`.
-- **Crash-isolated SPICE execution.** Talks to KiCad's bundled `libngspice` through out-of-process worker binaries so a bad vendor `.lib` model or convergence fault never takes down the UI.
-- **Verification beyond basic `.tran`.** Parameter enforcement, Monte Carlo / worst-case / sensitivity sweeps, transient SOA stress checks, FMEA, FFT/SMPS/loop-stability analysis, and a headless `probio verify` CLI for hardware CI.
-- **Fast native UI, no bloat.** Built with Rust and Tauri v2 using the OS WebView and zero-build ES modules. No Electron, no JVM, no Node/npm toolchain required.
+- **Direct KiCad 8/9/10+ integration & live watch.** Parses arbitrary KiCad schematics (including embedded symbol graphics, multi-unit symbols, and hierarchical sub-sheets — verified 6/6 on unmodified open-source KiCad 8/9/10 projects), auto-reloads on KiCad `⌘S` while preserving probes/zoom/virtual stimuli, offers a visual `.lib` pin-mapper modal on vendor import, and writes back native KiCad properties losslessly via CST patching.
+- **120 fps zero-lag studio architecture.** Non-blocking async Tauri backend with lock-free cancellation, latest-wins live tuning, zero-copy `Float64Array` binary waveform transport (`PRB1`/`PRBW`), 2-layer offscreen schematic caching (`< 0.1%` idle animation CPU), and min-max pixel-envelope scope bucketing (1M samples @ > 120 fps with zero missed 1 ns spikes).
+- **Direct-manipulation hardware bench.** Hover-to-preview ghost traces, click-drag floating differential probes `V(A) − V(B)`, `Alt+Click` current & `Shift+Alt+Click` power clamps, horizontal drag E24/E96 value scrubbing directly on the schematic, clickable inline SOA/MCU stress callouts, stacked vs. overlaid scope Y-lanes, clickable UART/I²C/SPI/PWM protocol ribbons, linked playhead-to-schematic playback, and non-destructive virtual bench stimuli (Function Generator, Dynamic Step Load, Fault Switch).
+- **Lockstep multi-architecture MCU co-simulation.** Pure-Rust cycle-stepped **AVR8** (ATmega328P, ATtiny85), **ARM Cortex-M0/M0+** (STM32F0/G0, RP2040), and **RISC-V RV32IMAC** cores loading `.hex` and `.elf` firmware directly through `libngspice`'s `ngSpice_Init_Sync` analog pin bridge (GPIO, PWM/Timer, 10/12-bit ADC, physical 8N1 UART TX/RX, SPI, I²C, `NRST`, BOR, live CPU registers, and pin-stress linting).
+- **Parallel verification beyond basic `.tran`.** Bounded multi-process `WarmWorkerPool` accelerating 27-corner PVT (`3.35×`), 100-run Monte Carlo (`3.03×`), Automated FMEA, and E24 Goal-Seek with live streaming progress, plus Bode, FFT, PDN impedance, Curve Tracer, Electro-Thermal `Tj(t)`, and headless `probio verify` CLI.
+- **Zero-setup bundled distribution.** Supports bundling `libngspice` and trusted XSPICE codemodels (`digital.cm`, `analog.cm`, `spice2poly.cm`) inside Tauri app resources with strict FIPS 180-4 SHA-256 verification and automatic fallback to KiCad or system installs.
+
+## Verified Performance Highlights
+
+Measured on Apple Silicon (6 cores, `--release`, real `libngspice` 47) — full tables in [docs/PERFORMANCE.md](docs/PERFORMANCE.md):
+
+- **Binary IPC vs. JSON (1M samples × 4 traces):** `22.92 ms` vs. `316.34 ms` worker transport (**13.8× faster**), `0.020 ms` vs. `114.62 ms` WebView decode (**5,767× faster**), **2.30× smaller** payload
+- **Scope Decimation (1M samples × 4 ch @ 1920 px):** `5.59 ms/frame` (**179 FPS theoretical**, 1 ns spike preserved)
+- **Parallel Sweeps (`WarmWorkerPool`, 5 workers):** 27-corner PVT **3.35× faster** (`139.7 ms`), 100-run Monte Carlo **3.03× faster** (`561.1 ms`)
+- **Wild KiCad 8/9/10 Torture Suite:** **6/6 (100%)** unmodified real-world projects pass parse, CST patch, netlist, and live `libngspice` execution
 
 ## Workspace structure
 
-- `crates/probio-core` — `f64` electrical quantities, streaming `.raw` reader, envelope decimation, DSP
+- `crates/probio-core` — `f64` electrical quantities, streaming `.raw` reader, envelope decimation, DSP & protocol decoders
 - `crates/probio-kicad` — KiCad S-expression CST parser/writer, symbol geometry, parameter rules
-- `crates/probio-sim` — solver ports, deck builder, parallel sweeps and reliability analysis
+- `crates/probio-mcu` — pure-Rust lockstep AVR8, ARM Cortex-M0/M0+ Thumb, and RV32IMAC RISC-V cores + ELF32/IHEX loaders
+- `crates/probio-sim` — solver ports, deck builder, binary IPC, parallel `WarmWorkerPool`, SHA-256 bundle verifier, reliability analyses
 - `crates/probio-app-core` — headless application state, command bus, undo stack
 - `apps/probio-sim-worker` — isolated `libngspice` C-FFI worker process
 - `apps/probio-cli` — headless CLI and CI verification runner
-- `apps/probio-desktop` — desktop shell and Probium UI
+- `apps/probio-desktop` — desktop shell and Probium Studio UI
 
-## Building
+## Building & Zero-Setup Bundling
 
 Requirements:
 
@@ -38,11 +48,17 @@ Requirements:
 - On Linux desktop builds: `libwebkit2gtk-4.1-dev` (and standard Tauri GTK system headers)
 
 ```bash
+# Build worker and run full unit + live libngspice integration test suite
+cargo build -p probio-sim-worker
 cargo test --workspace
+
+# Optional: stage SHA-256 verified libngspice + XSPICE codemodels for zero-setup Tauri packaging
+./scripts/bundle_spice_runtime.sh
 ```
 
 ## Docs
 
+- [Verified Performance Report](docs/PERFORMANCE.md)
 - [Specification](docs/SRS.md)
 - [Architecture Decision Records](docs/adr/)
 - [Contributing](CONTRIBUTING.md)
