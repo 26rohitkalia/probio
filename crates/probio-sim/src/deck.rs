@@ -206,14 +206,20 @@ pub struct DeckOptions {
     pub reltol: Option<f64>,
     pub extra_models: Vec<String>,
     pub sanitize_policy: SanitizePolicy,
+    /// When true, injects zero-volt SPICE ammeters (`V_AM_<REF>`) in series with pin 1 of every
+    /// non-source component so `libngspice` solves exact Kirchhoff branch currents (`#branch`)
+    /// for EVERY resistor, capacitor, inductor, diode, BJT, MOSFET, and subcircuit!
+    pub inject_ammeters: bool,
 }
 
-/// Generated SPICE netlist deck along with warm-worker parameter bindings & net map.
+/// Generated SPICE netlist deck along with warm-worker parameter bindings, ammeter branch map, & net map.
 #[derive(Debug, Clone)]
 pub struct GeneratedDeck {
     pub spice_deck: String,
     /// Map of component reference -> `.param` identifier (`p_r1`, `p_c1`, ...) for fast `alterparam`.
     pub param_bindings: HashMap<String, String>,
+    /// Map of component reference -> exact `libngspice` branch current vector name (`v_am_r1#branch`, `v1#branch`).
+    pub ammeter_branches: HashMap<String, String>,
     /// Map of KiCad net name -> normalized SPICE node name.
     pub net_map: HashMap<String, String>,
 }
@@ -262,9 +268,12 @@ pub fn build_spice_deck(
     }
 
     let mut param_bindings: HashMap<String, String> = HashMap::new();
+    let mut ammeter_branches: HashMap<String, String> = HashMap::new();
     let mut models_needed: BTreeSet<String> = BTreeSet::new();
     let mut param_lines = String::new();
     let mut body_lines = String::new();
+    let is_ac_analysis = matches!(analysis, AnalysisConfig::AcSmallSignal { .. });
+    let mut ac_excited = false;
 
     for comp in &doc.components {
         let class = ComponentClass::classify(comp);
@@ -272,7 +281,7 @@ pub fn build_spice_deck(
             continue;
         }
         let fault = faults.get(&comp.id).copied().unwrap_or(FaultMode::Normal);
-        let nodes = component_pin_nodes(doc, comp, &net_map);
+        let mut nodes = component_pin_nodes(doc, comp, &net_map);
         if nodes.len() < 2 {
             continue;
         }
@@ -304,6 +313,18 @@ pub fn build_spice_deck(
                 continue;
             }
             FaultMode::Normal => {}
+        }
+
+        // Inject exact 0V Kirchhoff SPICE ammeter in series with pin 0 of every non-source part!
+        if opts.inject_ammeters && class != ComponentClass::Source {
+            let am_name = format!("V_AM_{safe_ref}");
+            let am_node = format!("am_{safe_ref}");
+            let _ = writeln!(body_lines, "{am_name} {} {am_node} dc 0", nodes[0]);
+            ammeter_branches.insert(
+                comp.reference.clone(),
+                format!("{}#branch", am_name.to_ascii_lowercase()),
+            );
+            nodes[0] = am_node;
         }
 
         match class {
@@ -341,8 +362,22 @@ pub fn build_spice_deck(
                 let is_curr = comp.reference.to_ascii_uppercase().starts_with('I')
                     || comp.lib_id.to_ascii_uppercase().contains("ISOURCE");
                 let elem = ensure_prefix(&safe_ref, if is_curr { 'I' } else { 'V' });
+                if !is_curr {
+                    ammeter_branches.insert(
+                        comp.reference.clone(),
+                        format!("{}#branch", elem.to_ascii_lowercase()),
+                    );
+                }
                 let sim_params = comp.prop("Sim.Params").unwrap_or("");
-                let spec = build_source_spec(&safe_val, sim_params, comp.prop("Sim.Type"));
+                let spec = build_source_spec(
+                    &safe_val,
+                    sim_params,
+                    comp.prop("Sim.Type"),
+                    is_ac_analysis && !ac_excited,
+                );
+                if spec.to_ascii_lowercase().contains("ac ") {
+                    ac_excited = true;
+                }
                 let _ = writeln!(body_lines, "{elem} {} {} {spec}", nodes[0], nodes[1]);
             }
             ComponentClass::Diode | ComponentClass::Zener | ComponentClass::Led => {
@@ -471,6 +506,7 @@ pub fn build_spice_deck(
     Ok(GeneratedDeck {
         spice_deck: sanitized,
         param_bindings,
+        ammeter_branches,
         net_map,
     })
 }
@@ -539,26 +575,61 @@ fn component_pin_nodes(
         .collect()
 }
 
-fn build_source_spec(val: &str, sim_params: &str, sim_type: Option<&str>) -> String {
+fn build_source_spec(
+    val: &str,
+    sim_params: &str,
+    sim_type: Option<&str>,
+    needs_ac_stimulus: bool,
+) -> String {
     let v_up = val.to_ascii_uppercase();
-    if v_up.starts_with("PULSE")
-        || v_up.starts_with("SIN")
-        || v_up.starts_with("PWL")
-        || v_up.starts_with("DC ")
-        || v_up.contains("AC ")
-    {
+    if v_up.starts_with("PULSE") || v_up.starts_with("SIN") || v_up.starts_with("PWL") {
+        if needs_ac_stimulus {
+            // Bias pulse/signal source at active mid-rail DC + 1 V AC small-signal perturbation
+            let dc_bias = extract_pulse_mid_bias(val).unwrap_or(2.5);
+            return format!("dc {dc_bias:.3} ac 1");
+        }
+        return val.to_string();
+    }
+    if v_up.starts_with("DC ") || v_up.contains("AC ") {
+        if needs_ac_stimulus && !v_up.contains("AC ") {
+            return format!("{val} ac 1");
+        }
         return val.to_string();
     }
     if sim_type.is_some_and(|t| t.eq_ignore_ascii_case("PULSE")) && !sim_params.is_empty() {
+        if needs_ac_stimulus {
+            return "dc 2.5 ac 1".to_string();
+        }
         return format!("PULSE({sim_params})");
     }
     if let Ok(p) = parse_engineering_value(val) {
-        return format!("dc {:e} ac 1", p.value);
+        if needs_ac_stimulus {
+            return format!("dc {:e} ac 1", p.value);
+        }
+        return format!("dc {:e}", p.value);
     }
     if !sim_params.is_empty() {
         return sim_params.to_string();
     }
-    "dc 5 ac 1".to_string()
+    if needs_ac_stimulus {
+        "dc 5 ac 1".to_string()
+    } else {
+        "dc 5".to_string()
+    }
+}
+
+fn extract_pulse_mid_bias(pulse_str: &str) -> Option<f64> {
+    let inner = pulse_str.split('(').nth(1)?.split(')').next()?;
+    let nums: Vec<f64> = inner
+        .split_whitespace()
+        .take(2)
+        .filter_map(|t| parse_engineering_value(t).ok().map(|p| p.value))
+        .collect();
+    if nums.len() == 2 {
+        Some((nums[0] + nums[1]) * 0.5)
+    } else {
+        None
+    }
 }
 
 fn ensure_prefix(name: &str, prefix: char) -> String {

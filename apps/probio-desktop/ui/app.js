@@ -787,13 +787,15 @@ function openCommandPalette() {
     { label: 'Open KiCad File… (macOS Finder)', hint: 'File', run: () => pickAndOpenKicad() },
     { label: 'Open KiCad Diff & Sync Gate', hint: '⌥↵', run: () => openDiffGate() },
     { label: 'SPICE Instrument: Bode / AC Sweep', hint: '.ac', run: () => openInstrument('bode', 'Bode / AC') },
+    { label: 'SPICE Instrument: PDN Target Impedance Z(f)', hint: 'Z(f)', run: () => openInstrument('pdn', 'PDN Z(f)') },
     { label: 'SPICE Instrument: Monte Carlo & Tornado', hint: 'MC', run: () => openInstrument('mc', 'Monte Carlo') },
     { label: 'SPICE Instrument: 27-Corner PVT Matrix', hint: 'PVT', run: () => openInstrument('pvt', 'PVT Matrix') },
-    { label: 'SPICE Instrument: MOSFET Curve Tracer', hint: '.dc', run: () => openInstrument('curve', 'Curve Tracer') },
+    { label: 'SPICE Instrument: Multi-Device Curve Tracer', hint: '.dc', run: () => openInstrument('curve', 'Curve Tracer') },
     { label: 'SPICE Instrument: Automated FMEA Sweep', hint: 'FMEA', run: () => openInstrument('fmea', 'FMEA Sweep') },
     { label: 'SPICE Instrument: E24 Goal-Seek Optimizer', hint: 'OPT', run: () => openInstrument('opt', 'Goal-Seek') },
     { label: 'SPICE Instrument: FFT Spectrum & THD', hint: 'FFT', run: () => openInstrument('fft', 'FFT Spectrum') },
     { label: 'SPICE Instrument: SOA Stress & Thermal Tj(t)', hint: 'SOA', run: () => openInstrument('soa', 'SOA & Thermal') },
+    { label: 'SPICE Instrument: Nonlinear Magnetic B–H Core', hint: 'B–H', run: () => openInstrument('bh', 'Magnetic B–H') },
     { label: 'Load Demo: Buck Converter (12 V → 5 V)', hint: 'Demo', run: () => { elDemoSelect.value = 'buck-12v-5v'; loadDemoById('buck-12v-5v'); } },
     { label: 'Load Demo: 2nd-Order RLC Active Filter', hint: 'Demo', run: () => { elDemoSelect.value = 'rlc-bode'; loadDemoById('rlc-bode'); } },
   ];
@@ -854,9 +856,13 @@ function openShortcutsModal() {
 
 const instApi = {
   runBodeSpice: (fStartHz, fStopHz) => invoke('run_bode_spice', { fStartHz, fStopHz }),
+  runFftSpice: (window) => invoke('run_fft_spice', { window, stopS: 4.0e-3 }),
+  runPdnSpice: (railNet, zTargetOhm) => invoke('run_pdn_cmd', { railNet, zTargetOhm }),
   runMonteCarlo: (runs) => invoke('run_monte_carlo_suite', { runs }),
   runPvt: () => invoke('run_pvt_suite'),
   runCurveTracer: (modelName) => invoke('run_curve_tracer_spice', { modelName }),
+  runElectroThermal: (reference, packageName, tAmbientC) =>
+    invoke('run_electro_thermal_cmd', { reference, package: packageName, tAmbientC }),
   runFmea: () => invoke('run_fmea_spice'),
   runGoalSeek: (reference, targetV) => invoke('run_goal_seek_spice', { reference, targetV }),
   computeBhLoop: (hPeak, airGapMm) => invoke('compute_bh_loop', { hPeak, airGapMm }),

@@ -67,8 +67,8 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
       try {
         const res = await api.runBodeSpice(10.0, 1e6);
         document.getElementById('bode-meta').textContent = `V(${res.trace_name}) · ${res.freqs_hz.length} pts · ${res.elapsed_ms.toFixed(0)} ms`;
-        document.getElementById('bode-bw').textContent = res.stability.bandwidth_3db_hz ? `${res.stability.bandwidth_3db_hz.toFixed(1)} Hz` : '—';
-        document.getElementById('bode-ugf').textContent = res.stability.unity_gain_freq_hz ? `${res.stability.unity_gain_freq_hz.toFixed(1)} Hz` : '—';
+        document.getElementById('bode-bw').textContent = res.stability.cutoff_minus_3db_hz ? `${res.stability.cutoff_minus_3db_hz.toFixed(1)} Hz` : '—';
+        document.getElementById('bode-ugf').textContent = res.stability.gain_crossover_hz ? `${res.stability.gain_crossover_hz.toFixed(1)} Hz` : '—';
         document.getElementById('bode-pm').textContent = res.stability.phase_margin_deg != null ? `${res.stability.phase_margin_deg.toFixed(1)}°` : '—';
         document.getElementById('bode-gm').textContent = res.stability.gain_margin_db != null ? `${res.stability.gain_margin_db.toFixed(1)} dB` : '—';
         const logF = res.freqs_hz.map((f) => Math.log10(Math.max(1e-3, f)));
@@ -86,30 +86,101 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
     return;
   }
 
-  // 2. FFT SPECTRUM & DISTORTION
+  // 2. REAL SPICE HIGH-RES FFT SPECTRUM & DISTORTION
   if (kind === 'fft') {
-    const fft = sim && sim.fft;
-    const harms = (fft && fft.harmonics_dbc) || [];
     rootEl.innerHTML = `
       <div class="inst-card">
         <h3>
-          <span>FFT Spectrum &amp; Distortion Analyzer (Hann Window)</span>
-          <span class="step-badge ok mono">${fft ? `f0 = ${fft.fundamental_hz.toFixed(1)} Hz · ${fft.freqs_hz.length} bins` : 'Switch to TRAN & Run'}</span>
+          <span>FFT Spectrum &amp; Distortion Analyzer (Real libngspice .tran + 2048-pt FFT)</span>
+          <div style="display:flex;gap:6px;align-items:center">
+            <select id="fft-win-sel" class="pill-select" style="height:24px">
+              <option value="hann" selected>Hann Window</option>
+              <option value="blackman">Blackman-Harris</option>
+              <option value="flattop">Flat-Top</option>
+              <option value="rect">Rectangular</option>
+            </select>
+            <button id="btn-run-fft" class="btn-run" style="height:24px">▶ Run FFT in SPICE</button>
+          </div>
         </h3>
         <canvas id="fft-canvas" class="inst-canvas" style="height:240px"></canvas>
-        <div class="inst-grid-2">
-          <div class="knob-box mono">
-            <div class="knob-row"><span>THD</span><strong style="color:var(--emerald-bright)">${fft ? fft.thd_pct.toFixed(2) + ' %' : '—'}</strong></div>
-            <div class="knob-row"><span>SFDR</span><strong>${fft ? fft.sfdr_db.toFixed(1) + ' dB' : '—'}</strong></div>
-          </div>
-          <div class="knob-box mono">
-            <div class="knob-row"><span>SNR</span><strong>${fft ? fft.snr_db.toFixed(1) + ' dB' : '—'}</strong></div>
-            <div class="knob-row"><span>ENOB</span><strong>${fft ? fft.enob.toFixed(2) + ' bits' : '—'}</strong></div>
-          </div>
-        </div>
-        ${harms.length ? `<div class="knob-box mono" style="font-size:11px"><div style="color:var(--ink-3);margin-bottom:4px">Harmonic Spurs (dBc)</div><div style="display:flex;gap:14px;flex-wrap:wrap">${harms.map(([ord, f, dbc]) => `<span>H${ord} (${f.toFixed(0)} Hz): <strong style="color:var(--amber)">${dbc.toFixed(1)} dBc</strong></span>`).join('')}</div></div>` : ''}
+        <div id="fft-metrics"></div>
       </div>`;
-    if (fft) drawLineCanvas('fft-canvas', fft.freqs_hz, fft.mag_db, '#38BDF8', 'Hz', 'dB');
+    const execFft = async () => {
+      const btn = document.getElementById('btn-run-fft');
+      const win = document.getElementById('fft-win-sel').value;
+      btn.disabled = true;
+      btn.textContent = 'Running fine .tran…';
+      try {
+        const res = await api.runFftSpice(win);
+        const f = res.fft;
+        const harms = f.harmonics_dbc || [];
+        document.getElementById('fft-metrics').innerHTML = `
+          <div class="inst-grid-2">
+            <div class="knob-box mono">
+              <div class="knob-row"><span>Fundamental f0</span><strong>${f.fundamental_hz.toFixed(1)} Hz</strong></div>
+              <div class="knob-row"><span>THD</span><strong style="color:var(--emerald-bright)">${f.thd_pct.toFixed(2)} %</strong></div>
+              <div class="knob-row"><span>SFDR</span><strong>${f.sfdr_db.toFixed(1)} dB</strong></div>
+            </div>
+            <div class="knob-box mono">
+              <div class="knob-row"><span>SNR</span><strong>${f.snr_db.toFixed(1)} dB</strong></div>
+              <div class="knob-row"><span>ENOB</span><strong>${f.enob.toFixed(2)} bits</strong></div>
+              <div class="knob-row"><span>libngspice Runtime</span><span>${res.elapsed_ms.toFixed(0)} ms · V(${escapeHtml(res.trace_name)})</span></div>
+            </div>
+          </div>
+          ${harms.length ? `<div class="knob-box mono" style="margin-top:8px;font-size:11px"><div style="color:var(--ink-3);margin-bottom:4px">Harmonic Spurs (dBc)</div><div style="display:flex;gap:14px;flex-wrap:wrap">${harms.map(([ord, hz, dbc]) => `<span>H${ord} (${hz.toFixed(0)} Hz): <strong style="color:var(--amber)">${dbc.toFixed(1)} dBc</strong></span>`).join('')}</div></div>` : ''}`;
+        drawLineCanvas('fft-canvas', f.freqs_hz, f.mag_db, '#38BDF8', 'Hz', 'dB');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '▶ Run FFT in SPICE';
+      }
+    };
+    document.getElementById('btn-run-fft').addEventListener('click', execFft);
+    document.getElementById('fft-win-sel').addEventListener('change', execFft);
+    await execFft();
+    return;
+  }
+
+  // 2b. REAL SPICE PDN TARGET IMPEDANCE Z(f) (100 Hz – 100 MHz 1A AC Injection)
+  if (kind === 'pdn') {
+    const nets = (state.schematic ? state.schematic.nets : []).filter((n) => !n.is_ground && !n.name.startsWith('Net_'));
+    const netOpts = nets.map((n) => `<option value="${escapeHtml(n.name)}" ${n.name === 'vout' ? 'selected' : ''}>${escapeHtml(n.name)}</option>`).join('');
+    rootEl.innerHTML = `
+      <div class="inst-card">
+        <h3>
+          <span>PDN Target Impedance Z(f) (Real libngspice 1 A AC Injection · 100 Hz – 100 MHz)</span>
+          <div style="display:flex;gap:6px;align-items:center">
+            <select id="pdn-rail-sel" class="pill-select" style="height:24px">${netOpts || '<option value="vout">vout</option>'}</select>
+            <button id="btn-run-pdn" class="btn-run" style="height:24px">▶ Sweep Z(f)</button>
+          </div>
+        </h3>
+        <canvas id="pdn-canvas" class="inst-canvas" style="height:260px"></canvas>
+        <div id="pdn-metrics"></div>
+      </div>`;
+    const execPdn = async () => {
+      const btn = document.getElementById('btn-run-pdn');
+      const rail = document.getElementById('pdn-rail-sel').value;
+      btn.disabled = true;
+      btn.textContent = 'Sweeping Z(f)…';
+      try {
+        const res = await api.runPdnSpice(rail, 50.0);
+        const logF = res.freqs_hz.map((f) => Math.log10(Math.max(1, f)));
+        drawLineCanvas('pdn-canvas', logF, res.z_mag_ohm, '#2DD4BF', 'log Hz', 'Ω');
+        document.getElementById('pdn-metrics').innerHTML = `
+          <div class="knob-box mono">
+            <div class="knob-row"><span>Rail Probed (1 A AC)</span><strong>${escapeHtml(res.rail_net)}</strong></div>
+            <div class="knob-row"><span>Peak Impedance |Z_max|</span><strong style="color:var(--emerald-bright)">${res.peak_z_ohm.toFixed(2)} Ω @ ${res.peak_freq_hz.toFixed(0)} Hz</strong></div>
+            <div class="knob-row"><span>libngspice Runtime</span><span>${res.elapsed_ms.toFixed(0)} ms (${res.freqs_hz.length} freq pts)</span></div>
+          </div>`;
+      } catch (err) {
+        document.getElementById('pdn-metrics').innerHTML = `<div style="color:var(--crimson)">${escapeHtml(err)}</div>`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '▶ Sweep Z(f)';
+      }
+    };
+    document.getElementById('btn-run-pdn').addEventListener('click', execPdn);
+    document.getElementById('pdn-rail-sel').addEventListener('change', execPdn);
+    await execPdn();
     return;
   }
 
@@ -223,18 +294,31 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
     return;
   }
 
-  // 5. REAL SPICE MOSFET CURVE TRACER
+  // 5. REAL SPICE MULTI-DEVICE CURVE TRACER (MOSFET, BJT, DIODE, ZENER, LED)
   if (kind === 'curve') {
     rootEl.innerHTML = `
       <div class="inst-card">
         <h3>
-          <span>MOSFET Curve Tracer — Id vs Vds Family (Real libngspice .dc)</span>
+          <span>Multi-Device Curve Tracer (Real libngspice .dc Sweep)</span>
           <div style="display:flex;gap:6px;align-items:center">
             <select id="ct-model-sel" class="pill-select" style="height:24px">
-              <option value="2N7002">2N7002 (60V Logic NMOS)</option>
-              <option value="BSS138">BSS138 (50V Low-Vth NMOS)</option>
-              <option value="IRF540N">IRF540N (100V Power NMOS)</option>
-              <option value="IRLML2502">IRLML2502 (20V Ultra-Low Vth)</option>
+              <optgroup label="MOSFETs (Id vs Vds)">
+                <option value="2N7002">2N7002 (60V Logic NMOS)</option>
+                <option value="BSS138">BSS138 (50V Low-Vth NMOS)</option>
+                <option value="IRF540N">IRF540N (100V Power NMOS)</option>
+                <option value="IRLML2502">IRLML2502 (20V Ultra-Low Vth)</option>
+              </optgroup>
+              <optgroup label="BJTs (Ic vs Vce)">
+                <option value="2N2222">2N2222 (40V NPN)</option>
+                <option value="2N3904">2N3904 (40V NPN)</option>
+                <option value="2N3906">2N3906 (40V PNP)</option>
+              </optgroup>
+              <optgroup label="Diodes / Zener / LED (I-V)">
+                <option value="1N4148">1N4148 (Switching Diode)</option>
+                <option value="1N5819">1N5819 (40V Schottky)</option>
+                <option value="BZX84C5V1">BZX84C5V1 (5.1V Zener Breakdown)</option>
+                <option value="LED_GREEN">LED_GREEN (Emerald LED)</option>
+              </optgroup>
             </select>
             <button id="btn-run-ct" class="btn-run" style="height:24px">▶ Trace in SPICE</button>
           </div>
@@ -253,17 +337,17 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
         drawMultiCurveCanvas(
           'ct-canvas',
           res.curves.map((c, idx) => ({
-            xs: c.vds_v,
-            ys: c.id_ma,
+            xs: c.x_v,
+            ys: c.y_ma,
             color: JEWEL_PALETTE[idx % JEWEL_PALETTE.length],
-            label: `Vgs=${c.vgs_v.toFixed(1)}V`,
+            label: c.step_label,
           })),
-          'Vds (V)',
-          'Id (mA)'
+          res.x_label,
+          res.y_label
         );
         document.getElementById('ct-legend').innerHTML = res.curves
-          .map((c, idx) => `<span style="display:inline-flex;align-items:center;gap:5px"><span class="swatch" style="background:${JEWEL_PALETTE[idx % JEWEL_PALETTE.length]}"></span>Vgs = ${c.vgs_v.toFixed(1)} V (max ${Math.max(...c.id_ma).toFixed(1)} mA)</span>`)
-          .join('') + `<span style="color:var(--ink-3);margin-left:auto">${res.elapsed_ms.toFixed(0)} ms in libngspice</span>`;
+          .map((c, idx) => `<span style="display:inline-flex;align-items:center;gap:5px"><span class="swatch" style="background:${JEWEL_PALETTE[idx % JEWEL_PALETTE.length]}"></span>${escapeHtml(c.step_label)}</span>`)
+          .join('') + `<span style="color:var(--ink-3);margin-left:auto">${escapeHtml(res.device_kind)} · ${res.elapsed_ms.toFixed(0)} ms in libngspice</span>`;
       } finally {
         btn.disabled = false;
         btn.textContent = '▶ Trace in SPICE';
@@ -390,10 +474,10 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
     return;
   }
 
-  // 8. REAL SOA STRESS & FOSTER RC Tj(t)
+  // 8. REAL SPICE KIRCHHOFF SOA STRESS & FOSTER RC ELECTRO-THERMAL Tj(t) IN libngspice
   if (kind === 'soa') {
     const soa = (sim && sim.soa) || [];
-    const tj = sim && sim.thermal_tj;
+    const compOpts = soa.map((r) => `<option value="${escapeHtml(r.reference)}">${escapeHtml(r.reference)} (${(r.peak_p_w * 1000).toFixed(1)} mW)</option>`).join('');
     const rows = soa
       .map((r) => `<tr>
         <td class="mono" style="font-weight:700">${escapeHtml(r.reference)}</td>
@@ -407,42 +491,79 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
     rootEl.innerHTML = `
       <div class="inst-grid-2">
         <div class="inst-card">
-          <h3><span>Transient SOA Stress Auditor (Real SPICE Pin V/I/W)</span><span class="step-badge ok mono">${soa.length} Parts</span></h3>
+          <h3><span>Transient SOA Stress Auditor (Real libngspice V_AM#branch)</span><span class="step-badge ok mono">${soa.length} Parts</span></h3>
           <table class="data-table">
             <thead><tr><th>RefDes</th><th>Vpeak</th><th>Ipeak</th><th>Ppeak</th><th>Stress</th><th>Status</th></tr></thead>
-            <tbody>${rows || '<tr><td colspan="6" style="color:var(--ink-3)">Run TRAN to compute real SOA stress.</td></tr>'}</tbody>
+            <tbody>${rows || '<tr><td colspan="6" style="color:var(--ink-3)">Run TRAN to compute real SPICE SOA stress.</td></tr>'}</tbody>
           </table>
         </div>
         <div class="inst-card">
-          <h3><span>Electro-Thermal Dynamic Tj(t) (Foster RC)</span><span class="step-badge ${tj && tj.thermal_runaway ? 'err' : 'ok'} mono">${tj ? `Peak ${tj.peak_tj_c.toFixed(1)} °C` : '—'}</span></h3>
+          <h3>
+            <span>Electro-Thermal Tj(t) (Real libngspice Foster RC)</span>
+            <span id="tj-peak-badge" class="step-badge ok mono">—</span>
+          </h3>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <select id="tj-comp-sel" class="pill-select" style="height:24px;flex:1">${compOpts || '<option value="R2">R2</option>'}</select>
+            <select id="tj-pkg-sel" class="pill-select" style="height:24px"><option value="SOT-23">SOT-23</option><option value="TO-220">TO-220</option></select>
+            <select id="tj-amb-sel" class="pill-select" style="height:24px"><option value="25">25 °C</option><option value="55">55 °C</option><option value="85">85 °C</option></select>
+            <button id="btn-run-tj" class="btn-run" style="height:24px">▶ Solve Tj(t)</button>
+          </div>
           <canvas id="tj-canvas" class="inst-canvas"></canvas>
         </div>
       </div>`;
-    if (tj && sim) {
-      drawLineCanvas('tj-canvas', tj.tj_c.map((_, idx) => idx), tj.tj_c, '#FB923C', 'step', '°C');
-    }
+
+    const execTj = async () => {
+      const btn = document.getElementById('btn-run-tj');
+      const ref = document.getElementById('tj-comp-sel').value;
+      const pkg = document.getElementById('tj-pkg-sel').value;
+      const amb = parseFloat(document.getElementById('tj-amb-sel').value) || 25;
+      btn.disabled = true;
+      btn.textContent = 'Solving…';
+      try {
+        const res = await api.runElectroThermal(ref, pkg, amb);
+        const badge = document.getElementById('tj-peak-badge');
+        badge.textContent = `Peak ${res.trajectory.peak_tj_c.toFixed(2)} °C (${res.elapsed_ms.toFixed(0)} ms SPICE)`;
+        badge.className = `step-badge ${res.trajectory.thermal_runaway ? 'err' : 'ok'} mono`;
+        drawLineCanvas('tj-canvas', res.time_s.map((t) => t * 1000), res.trajectory.tj_c, '#FB923C', 'ms', '°C');
+      } catch (err) {
+        document.getElementById('tj-peak-badge').textContent = `Err: ${err}`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '▶ Solve Tj(t)';
+      }
+    };
+    document.getElementById('btn-run-tj').addEventListener('click', execTj);
+    if (soa.length) await execTj();
     return;
   }
 
-  // 9. MAGNETIC B–H LOOP
+  // 9. REAL SPICE NONLINEAR MAGNETIC CORE B–H LOOP (.tran in libngspice!)
   if (kind === 'bh') {
     rootEl.innerHTML = `
       <div class="inst-card">
-        <h3><span>Chan Nonlinear Magnetic Core B–H Hysteresis Loop</span><span id="bh-loss-badge" class="step-badge ok mono">—</span></h3>
+        <h3><span>Nonlinear Magnetic Core B–H Hysteresis (Real libngspice .tran)</span><span id="bh-loss-badge" class="step-badge ok mono">—</span></h3>
         <div class="knob-box">
           <div class="knob-row"><span>Core Air Gap (lg)</span><strong id="bh-gap-val" class="mono">0.20 mm</strong></div>
           <input id="bh-gap-slider" class="knob-slider" type="range" min="0" max="200" value="20" />
         </div>
         <canvas id="bh-canvas" class="inst-canvas" style="height:280px"></canvas>
       </div>`;
+    let bhBusy = false;
     const updateBh = async () => {
-      const gapMm = Number(document.getElementById('bh-gap-slider').value) / 100;
-      document.getElementById('bh-gap-val').textContent = `${gapMm.toFixed(2)} mm`;
-      const loop = await api.computeBhLoop(260, gapMm);
-      document.getElementById('bh-loss-badge').textContent = `P_core = ${loop.core_loss_w.toFixed(3)} W @ 100 kHz`;
-      drawXYCanvas('bh-canvas', loop.h_a_per_m, loop.b_tesla, '#2CF296', 'H (A/m)', 'B (T)');
+      if (bhBusy) return;
+      bhBusy = true;
+      try {
+        const gapMm = Number(document.getElementById('bh-gap-slider').value) / 100;
+        document.getElementById('bh-gap-val').textContent = `${gapMm.toFixed(2)} mm`;
+        const res = await api.computeBhLoop(260, gapMm);
+        const loop = res.loop_data;
+        document.getElementById('bh-loss-badge').textContent = `P_core = ${loop.core_loss_w.toFixed(3)} W @ 100 kHz · ${res.elapsed_ms.toFixed(0)} ms libngspice`;
+        drawXYCanvas('bh-canvas', loop.h_a_per_m, loop.b_tesla, '#2CF296', 'H (A/m)', 'B (T)');
+      } finally {
+        bhBusy = false;
+      }
     };
-    document.getElementById('bh-gap-slider').addEventListener('input', updateBh);
+    document.getElementById('bh-gap-slider').addEventListener('change', updateBh);
     await updateBh();
     return;
   }
@@ -457,14 +578,26 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
   }
 
   if (kind === 'notes') {
-    const saved = localStorage.getItem('probio-notes-md') || `# Lab Notebook — ${state.projectTitle}\n\n- Design goal: verify switching edges, peak ripple, and SOA margin.\n- Live metric snapshot: \`{{vout.max}}\`\n`;
+    const saved = localStorage.getItem('probio-notes-md') || `# Lab Notebook — ${state.projectTitle}\n\n- Design goal: verify switching edges, peak ripple, and SOA margin.\n- Live libngspice metrics: V(vout) max={{vout.max}}, rms={{vout.rms}}, vpp={{vout.vpp}}\n`;
+    const interpolate = (txt) => {
+      const traces = (state.simSummary && state.simSummary.traces) || [];
+      return txt.replace(/\{\{([a-zA-Z0-9_#-]+)\.(max|min|rms|vpp)\}\}/g, (match, net, stat) => {
+        const tr = traces.find((t) => t.name.toLowerCase() === net.toLowerCase());
+        if (!tr) return match;
+        return tr[`${stat}_formatted`] || match;
+      });
+    };
     rootEl.innerHTML = `
       <div class="inst-card" style="flex:1">
-        <h3><span>Living Lab Notebook (probio-notes.md)</span><span class="step-badge ok mono">Auto-Saved</span></h3>
-        <textarea id="notes-editor" class="mono" style="flex:1;min-height:280px;background:var(--p0-canvas);color:var(--ink-1);border:1px solid var(--seam-strong);border-radius:6px;padding:12px;font-size:12px;resize:vertical">${escapeHtml(saved)}</textarea>
+        <h3><span>Living Lab Notebook (probio-notes.md)</span><span class="step-badge ok mono">Live SPICE Interpolation</span></h3>
+        <textarea id="notes-editor" class="mono" style="flex:1;min-height:190px;background:var(--p0-canvas);color:var(--ink-1);border:1px solid var(--seam-strong);border-radius:6px;padding:12px;font-size:12px;resize:vertical">${escapeHtml(saved)}</textarea>
+        <div style="font-size:10.5px;color:var(--ink-3);margin-top:6px">Live Resolved Preview (from latest libngspice run)</div>
+        <pre id="notes-preview" class="mono" style="background:var(--p0-canvas);border:1px solid var(--seam);border-radius:6px;padding:10px;white-space:pre-wrap;color:var(--emerald-bright);font-size:11.5px;margin:0">${escapeHtml(interpolate(saved))}</pre>
       </div>`;
     document.getElementById('notes-editor').addEventListener('input', (e) => {
       localStorage.setItem('probio-notes-md', e.target.value);
+      const pv = document.getElementById('notes-preview');
+      if (pv) pv.textContent = interpolate(e.target.value);
     });
   }
 }
@@ -562,19 +695,33 @@ function drawMultiCurveCanvas(id, curves, xLabel, yLabel) {
   const s = setupCanvas(id, 300);
   if (!s) return;
   const { ctx, w, h } = s;
-  const pad = { l: 54, r: 16, t: 16, b: 28 };
+  const pad = { l: 58, r: 16, t: 16, b: 28 };
   const pw = w - pad.l - pad.r, ph = h - pad.t - pad.b;
-  let xMin = Infinity, xMax = -Infinity, yMin = 0, yMax = -Infinity;
+  let xMin = Infinity, xMax = -Infinity, yMin = Infinity, yMax = -Infinity;
   for (const c of curves) {
     for (const v of c.xs) { if (v < xMin) xMin = v; if (v > xMax) xMax = v; }
-    for (const v of c.ys) { if (v > yMax) yMax = v; }
+    for (const v of c.ys) { if (v < yMin) yMin = v; if (v > yMax) yMax = v; }
   }
-  if (!Number.isFinite(yMax) || yMax <= 0) yMax = 10;
+  if (!Number.isFinite(yMin) || !Number.isFinite(yMax) || Math.abs(yMax - yMin) < 1e-9) {
+    yMin = 0; yMax = 10;
+  } else if (yMin > 0) {
+    yMin = 0;
+  }
 
   ctx.strokeStyle = '#18211C';
   for (let i = 0; i <= 5; i++) {
     const py = Math.round(pad.t + (i / 5) * ph) + 0.5;
     ctx.beginPath(); ctx.moveTo(pad.l, py); ctx.lineTo(pad.l + pw, py); ctx.stroke();
+  }
+  // Draw explicit zero axes when the sweep spans negative values (e.g., Zener reverse breakdown)
+  ctx.strokeStyle = '#2F4238';
+  if (xMin < 0 && xMax > 0) {
+    const zx = Math.round(pad.l + ((0 - xMin) / (xMax - xMin)) * pw) + 0.5;
+    ctx.beginPath(); ctx.moveTo(zx, pad.t); ctx.lineTo(zx, pad.t + ph); ctx.stroke();
+  }
+  if (yMin < 0 && yMax > 0) {
+    const zy = Math.round(pad.t + ph - ((0 - yMin) / (yMax - yMin)) * ph) + 0.5;
+    ctx.beginPath(); ctx.moveTo(pad.l, zy); ctx.lineTo(pad.l + pw, zy); ctx.stroke();
   }
   ctx.strokeStyle = '#24322B';
   ctx.strokeRect(pad.l + 0.5, pad.t + 0.5, pw, ph);
@@ -585,7 +732,7 @@ function drawMultiCurveCanvas(id, curves, xLabel, yLabel) {
     ctx.beginPath();
     for (let i = 0; i < c.ys.length; i++) {
       const px = pad.l + ((c.xs[i] - xMin) / Math.max(1e-12, xMax - xMin)) * pw;
-      const py = pad.t + ph - ((c.ys[i] - yMin) / (yMax - yMin)) * ph;
+      const py = pad.t + ph - ((c.ys[i] - yMin) / Math.max(1e-12, yMax - yMin)) * ph;
       if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
     }
     ctx.stroke();
@@ -593,9 +740,10 @@ function drawMultiCurveCanvas(id, curves, xLabel, yLabel) {
 
   ctx.fillStyle = '#7A8B82';
   ctx.font = '10px "SF Mono", monospace';
-  ctx.fillText(`${yMax.toFixed(0)} ${yLabel}`, 4, pad.t + 8);
-  ctx.fillText(`0`, 36, pad.t + ph);
-  ctx.fillText(`${xMax.toFixed(1)} ${xLabel}`, w - 68, h - 8);
+  ctx.fillText(`${yMax.toFixed(1)} ${yLabel}`, 4, pad.t + 8);
+  ctx.fillText(`${yMin.toFixed(1)}`, 4, pad.t + ph);
+  ctx.fillText(`${xMin.toFixed(1)}`, pad.l, h - 8);
+  ctx.fillText(`${xMax.toFixed(1)} ${xLabel}`, w - 76, h - 8);
 }
 
 function drawHistogramCanvas(id, samples, color) {

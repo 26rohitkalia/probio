@@ -4,6 +4,7 @@
 
 pub mod analyses;
 pub mod deck;
+pub mod instruments;
 pub mod sanitizer;
 pub mod worker_client;
 
@@ -23,6 +24,11 @@ pub use analyses::{
 pub use deck::{
     build_spice_deck, sanitize_node_name, suggest_tran_step, AcSweepKind, AnalysisConfig,
     DeckError, DeckOptions, GeneratedDeck, VirtualBenchElement,
+};
+pub use instruments::{
+    extract_real_component_vi, pin_voltage_at_idx, run_bh_core_spice, run_electro_thermal_spice,
+    run_multi_device_curve_tracer_spice, run_pdn_impedance_spice, trace_for_pin, DeviceCurve,
+    MultiDeviceCurveResult, PdnSpiceResult,
 };
 pub use sanitizer::{sanitize_spice_deck, sanitize_spice_token, SanitizeError, SanitizePolicy};
 pub use worker_client::{

@@ -244,4 +244,24 @@ fn layer4_architecture_crate_isolation_double_precision_and_trademark_gates() {
             }
         }
     }
+
+    // 5. Zero-Dummy-Proxy Policy Gate:
+    //    Forbid analytical/formula proxies inside `apps/probio-desktop/src-tauri/src/main.rs`
+    //    so EVERY desktop instrument MUST execute through real `libngspice`!
+    let desktop_main = fs::read_to_string(root.join("apps/probio-desktop/src-tauri/src/main.rs"))
+        .expect("read desktop main.rs");
+    for forbidden_proxy in [
+        "compute_bh_hysteresis_loop(",
+        "simulate_electro_thermal_tj(",
+        "run_pvt_corner_matrix(",
+        "run_monte_carlo(",
+        "run_tornado_sensitivity(",
+        "r_est",
+        "0.22 * (vov",
+    ] {
+        assert!(
+            !desktop_main.contains(forbidden_proxy),
+            "NO-DUMMY-PROXY GATE VIOLATION: found `{forbidden_proxy}` in desktop main.rs"
+        );
+    }
 }
