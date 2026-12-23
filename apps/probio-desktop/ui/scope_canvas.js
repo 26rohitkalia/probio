@@ -106,6 +106,7 @@ export class ScopeCanvas {
     this.wipeEnabled = false;
     this.wipeFrac = 0.5;
     this._deepZoomTimer = null;
+    this.decodedPackets = [];
 
     this._bindEvents();
     this.resize();
@@ -472,6 +473,11 @@ export class ScopeCanvas {
 
   setStatsStripVisible(v) {
     this.showStatsStrip = !!v;
+    this.renderOverlay();
+  }
+
+  setDecodedPackets(packets) {
+    this.decodedPackets = Array.isArray(packets) ? packets : [];
     this.renderOverlay();
   }
 
@@ -1286,6 +1292,48 @@ export class ScopeCanvas {
       const xb = Math.round(prAll.x + this.cursorBFrac * prAll.w) + 0.5;
       this._drawCursorRail(ctx, xa, prAll, 'A', tok.emerald);
       this._drawCursorRail(ctx, xb, prAll, 'B', '#38BDF8');
+    }
+
+    // 2.5. World-Time-Aligned Analog Protocol Decoder Ribbon (UART / PWM / I²C / SPI)
+    if (this.decodedPackets.length && this.summary && !this.summary.is_complex) {
+      const span = Math.max(1e-18, this.xMax - this.xMin);
+      const yTop = prAll.y + 4;
+      const hPill = 16;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(prAll.x, prAll.y, prAll.w, prAll.h);
+      ctx.clip();
+      ctx.font = '600 9.5px "SF Mono", Menlo, monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      for (const pkt of this.decodedPackets) {
+        if (pkt.t_end_s < this.xMin || pkt.t_start_s > this.xMax) continue;
+        const x0 = prAll.x + ((pkt.t_start_s - this.xMin) / span) * prAll.w;
+        const x1 = prAll.x + ((pkt.t_end_s - this.xMin) / span) * prAll.w;
+        const w = Math.max(16, x1 - x0);
+        const cx = x0 + (x1 - x0) * 0.5;
+        const px0 = x1 - x0 < 16 ? cx - 8 : x0;
+        const accent = !pkt.ok
+          ? '#F87171'
+          : pkt.protocol === 'PWM'
+          ? '#38BDF8'
+          : pkt.protocol === 'I2C'
+          ? '#F59E0B'
+          : pkt.protocol === 'SPI'
+          ? '#A78BFA'
+          : '#00E676';
+        ctx.fillStyle = tok.isLight ? 'rgba(255,255,255,0.92)' : 'rgba(13,17,15,0.88)';
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = 1.2;
+        drawRoundRect(ctx, px0 + 0.5, yTop + 0.5, w - 1, hPill, 3);
+        ctx.fill();
+        ctx.stroke();
+        if (w >= 22) {
+          ctx.fillStyle = accent;
+          ctx.fillText(pkt.label, px0 + w * 0.5, yTop + hPill * 0.5 + 0.5, w - 6);
+        }
+      }
+      ctx.restore();
     }
 
     // 3. Synchronized Playhead Spine (only shown in batch scrub/playback mode, NEVER in Live mode!)

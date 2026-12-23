@@ -41,10 +41,10 @@ pub const DEMOS: &[DemoMetadata] = &[
     DemoMetadata {
         id: "avr-adc-pwm",
         name: "ATmega328P ADC→PWM Controller",
-        subtitle: "Real 16 MHz AVR8 core · 10-bit ADC, Timer0 Fast PWM, PB5 LED & UART",
+        subtitle: "Live 16 MHz AVR8 · RV1 Pot, SW1 Button, Glowing LED, PWM & 8N1 UART",
         default_analysis: "tran",
         default_stop_s: 450.0e-6,
-        default_probes: &["vadc", "vpwm", "vfilt", "vled"],
+        default_probes: &["vadc", "vpwm", "vtx", "vled"],
     },
 ];
 
@@ -298,8 +298,43 @@ const DEMO_AVR_ADC_PWM_SCH: &str = concat!(
         (pin power_in line (at -10.16 5.08 0) (length 2.54) (name "VCC") (number "7"))
         (pin power_in line (at -10.16 -5.08 0) (length 2.54) (name "GND") (number "8"))
         (pin bidirectional line (at -10.16 0 0) (length 2.54) (name "PC0/ADC0") (number "23"))
-        (pin bidirectional line (at 10.16 2.54 180) (length 2.54) (name "PD6/OC0A") (number "12"))
-        (pin bidirectional line (at 10.16 -2.54 180) (length 2.54) (name "PB5/SCK") (number "19"))))
+        (pin bidirectional line (at 10.16 5.08 180) (length 2.54) (name "PD6/OC0A") (number "12"))
+        (pin bidirectional line (at 10.16 0 180) (length 2.54) (name "PD1/TXD") (number "3"))
+        (pin bidirectional line (at 10.16 -5.08 180) (length 2.54) (name "PB5/SCK") (number "19"))))
+    (symbol "Device:R_Potentiometer"
+      (symbol "POT_0_1"
+        (rectangle (start -1.016 -2.54) (end 1.016 2.54) (stroke (width 0.254) (type default)) (fill (type none)))
+        (polyline (pts (xy 2.54 0) (xy 1.143 0) (xy 1.905 0.635) (xy 1.905 -0.635) (xy 1.143 0)) (stroke (width 0.254) (type default)) (fill (type none))))
+      (symbol "POT_1_1"
+        (pin passive line (at 0 3.81 270) (length 1.27) (name "1") (number "1"))
+        (pin passive line (at 3.81 0 180) (length 1.27) (name "2") (number "2"))
+        (pin passive line (at 0 -3.81 90) (length 1.27) (name "3") (number "3"))))
+    (symbol "Switch:SW_Push"
+      (symbol "SW_0_1"
+        (circle (center 0 1.27) (radius 0.45) (stroke (width 0.254) (type default)) (fill (type none)))
+        (circle (center 0 -1.27) (radius 0.45) (stroke (width 0.254) (type default)) (fill (type none)))
+        (polyline (pts (xy -1.524 1.27) (xy -1.524 -1.27)) (stroke (width 0.254) (type default)) (fill (type none)))
+        (polyline (pts (xy -2.54 0) (xy -1.524 0)) (stroke (width 0.254) (type default)) (fill (type none))))
+      (symbol "SW_1_1"
+        (pin passive line (at 0 2.54 270) (length 0.8) (name "1") (number "1"))
+        (pin passive line (at 0 -2.54 90) (length 0.8) (name "2") (number "2"))))
+    (symbol "Device:Crystal"
+      (symbol "Y_0_1"
+        (rectangle (start -0.762 -1.778) (end 0.762 1.778) (stroke (width 0.254) (type default)) (fill (type none)))
+        (polyline (pts (xy -1.524 -1.524) (xy -1.524 1.524)) (stroke (width 0.254) (type default)) (fill (type none)))
+        (polyline (pts (xy 1.524 -1.524) (xy 1.524 1.524)) (stroke (width 0.254) (type default)) (fill (type none))))
+      (symbol "Y_1_1"
+        (pin passive line (at -2.54 0 0) (length 1.016) (name "1") (number "1"))
+        (pin passive line (at 2.54 0 180) (length 1.016) (name "2") (number "2"))))
+    (symbol "Device:LED"
+      (symbol "LED_0_1"
+        (polyline (pts (xy -1.27 1.27) (xy 1.27 1.27) (xy 0 -1.27) (xy -1.27 1.27)) (stroke (width 0.254) (type default)) (fill (type none)))
+        (polyline (pts (xy -1.27 -1.27) (xy 1.27 -1.27)) (stroke (width 0.254) (type default)) (fill (type none)))
+        (polyline (pts (xy 1.778 0.254) (xy 2.794 -0.762)) (stroke (width 0.2032) (type default)) (fill (type none)))
+        (polyline (pts (xy 1.778 -0.762) (xy 2.794 -1.778)) (stroke (width 0.2032) (type default)) (fill (type none))))
+      (symbol "LED_1_1"
+        (pin passive line (at 0 -3.81 90) (length 2.54) (name "K") (number "1"))
+        (pin passive line (at 0 3.81 270) (length 2.54) (name "A") (number "2"))))
     (symbol "Device:R"
       (symbol "R_0_1"
         (rectangle (start -1.016 -2.54) (end 1.016 2.54) (stroke (width 0.254) (type default)) (fill (type none))))
@@ -325,60 +360,73 @@ const DEMO_AVR_ADC_PWM_SCH: &str = concat!(
         (polyline (pts (xy 0 0) (xy 0 -1.27) (xy 1.27 -1.27) (xy 0 -2.54) (xy -1.27 -1.27) (xy 0 -1.27)) (stroke (width 0.254) (type default)) (fill (type none))))
       (symbol "0_1_1"
         (pin power_in line (at 0 0 270) (length 0) (name "0") (number "1")))))
-  (symbol (lib_id "Simulation_SPICE:VDC") (at 55.88 86.36 0) (uuid "d0000001")
-    (property "Reference" "V1" (at 48 84 0))
-    (property "Value" "5V" (at 48 89 0)))
-  (symbol (lib_id "Device:R") (at 76.2 81.28 0) (uuid "d0000002")
-    (property "Reference" "R1" (at 70 79 0))
-    (property "Value" "2.5k" (at 70 83 0))
-    (property "Tolerance" "1%" (at 0 0 0))
-    (property "Power_Rating" "0.25W" (at 0 0 0)))
-  (symbol (lib_id "Device:R") (at 76.2 91.44 0) (uuid "d0000003")
-    (property "Reference" "R2" (at 70 90 0))
-    (property "Value" "7.5k" (at 70 94 0))
-    (property "Tolerance" "1%" (at 0 0 0))
-    (property "Power_Rating" "0.25W" (at 0 0 0)))
+  (symbol (lib_id "Simulation_SPICE:VDC") (at 50.8 86.36 0) (uuid "d0000001")
+    (property "Reference" "V1" (at 43 84 0))
+    (property "Value" "5V" (at 43 89 0)))
+  (symbol (lib_id "Device:R_Potentiometer") (at 68.58 86.36 0) (uuid "d0000002")
+    (property "Reference" "RV1" (at 62 84 0))
+    (property "Value" "10k" (at 62 88 0))
+    (property "Sim.Wiper" "75%" (at 0 0 0)))
+  (symbol (lib_id "Switch:SW_Push") (at 81.28 92.71 0) (uuid "d0000003")
+    (property "Reference" "SW1" (at 74 92 0))
+    (property "Value" "OPEN" (at 74 95 0)))
+  (symbol (lib_id "Device:Crystal") (at 101.6 72.39 0) (uuid "d0000013")
+    (property "Reference" "Y1" (at 101.6 67 0))
+    (property "Value" "16MHz" (at 101.6 76 0)))
   (symbol (lib_id "MCU_Microchip_ATmega:ATmega328P-P") (at 101.6 86.36 0) (uuid "d0000004")
-    (property "Reference" "U1" (at 101.6 76.2 0))
-    (property "Value" "ATmega328P" (at 101.6 96.52 0))
-    (property "Sim.Clock" "16Meg" (at 0 0 0)))
-  (symbol (lib_id "Device:R") (at 121.92 83.82 90) (uuid "d0000005")
-    (property "Reference" "R3" (at 121.92 79 0))
-    (property "Value" "10k" (at 121.92 88 0))
+    (property "Reference" "U1" (at 101.6 78.74 0))
+    (property "Value" "ATmega328P" (at 101.6 96.52 0)))
+  (symbol (lib_id "Device:R") (at 121.92 81.28 90) (uuid "d0000005")
+    (property "Reference" "R3" (at 121.92 77 0))
+    (property "Value" "10k" (at 121.92 85 0))
     (property "Tolerance" "1%" (at 0 0 0))
     (property "Power_Rating" "0.25W" (at 0 0 0)))
-  (symbol (lib_id "Device:C") (at 132.08 91.44 0) (uuid "d0000006")
-    (property "Reference" "C1" (at 136 90 0))
-    (property "Value" "10n" (at 136 94 0))
+  (symbol (lib_id "Device:C") (at 134.62 86.36 0) (uuid "d0000006")
+    (property "Reference" "C1" (at 139 85 0))
+    (property "Value" "10n" (at 139 89 0))
     (property "Tolerance" "5%" (at 0 0 0)))
-  (symbol (lib_id "Device:R") (at 121.92 93.98 0) (uuid "d0000007")
-    (property "Reference" "R4" (at 126 92 0))
-    (property "Value" "1k" (at 126 96 0))
+  (symbol (lib_id "Device:R") (at 124.46 91.44 0) (uuid "d0000014")
+    (property "Reference" "R5" (at 128 90 0))
+    (property "Value" "100k" (at 128 93 0)))
+  (symbol (lib_id "Device:R") (at 121.92 104.14 90) (uuid "d0000007")
+    (property "Reference" "R4" (at 121.92 100 0))
+    (property "Value" "220" (at 121.92 108 0))
     (property "Tolerance" "1%" (at 0 0 0))
     (property "Power_Rating" "0.25W" (at 0 0 0)))
-  (symbol (lib_id "Simulation_SPICE:0") (at 55.88 97.79 0) (uuid "d0000008") (property "Reference" "#GND1" (at 0 0 0)) (property "Value" "0" (at 0 0 0)))
-  (symbol (lib_id "Simulation_SPICE:0") (at 76.2 97.79 0) (uuid "d0000009") (property "Reference" "#GND2" (at 0 0 0)) (property "Value" "0" (at 0 0 0)))
+  (symbol (lib_id "Device:LED") (at 134.62 109.22 0) (uuid "d0000015")
+    (property "Reference" "D1" (at 139 108 0))
+    (property "Value" "LED_GREEN" (at 139 112 0)))
+  (symbol (lib_id "Simulation_SPICE:0") (at 50.8 97.79 0) (uuid "d0000008") (property "Reference" "#GND1" (at 0 0 0)) (property "Value" "0" (at 0 0 0)))
+  (symbol (lib_id "Simulation_SPICE:0") (at 68.58 97.79 0) (uuid "d0000009") (property "Reference" "#GND2" (at 0 0 0)) (property "Value" "0" (at 0 0 0)))
+  (symbol (lib_id "Simulation_SPICE:0") (at 81.28 97.79 0) (uuid "d0000016") (property "Reference" "#GND7" (at 0 0 0)) (property "Value" "0" (at 0 0 0)))
   (symbol (lib_id "Simulation_SPICE:0") (at 91.44 97.79 0) (uuid "d0000010") (property "Reference" "#GND3" (at 0 0 0)) (property "Value" "0" (at 0 0 0)))
-  (symbol (lib_id "Simulation_SPICE:0") (at 121.92 97.79 0) (uuid "d0000011") (property "Reference" "#GND4" (at 0 0 0)) (property "Value" "0" (at 0 0 0)))
-  (symbol (lib_id "Simulation_SPICE:0") (at 132.08 97.79 0) (uuid "d0000012") (property "Reference" "#GND5" (at 0 0 0)) (property "Value" "0" (at 0 0 0)))
-  (wire (pts (xy 55.88 81.28) (xy 55.88 76.2) (xy 76.2 76.2) (xy 91.44 76.2) (xy 91.44 81.28)))
-  (wire (pts (xy 76.2 76.2) (xy 76.2 77.47)))
-  (wire (pts (xy 55.88 91.44) (xy 55.88 97.79)))
-  (wire (pts (xy 76.2 85.09) (xy 76.2 87.63)))
-  (wire (pts (xy 76.2 86.36) (xy 91.44 86.36)))
-  (wire (pts (xy 76.2 95.25) (xy 76.2 97.79)))
+  (symbol (lib_id "Simulation_SPICE:0") (at 124.46 97.79 0) (uuid "d0000011") (property "Reference" "#GND4" (at 0 0 0)) (property "Value" "0" (at 0 0 0)))
+  (symbol (lib_id "Simulation_SPICE:0") (at 134.62 95.25 0) (uuid "d0000012") (property "Reference" "#GND5" (at 0 0 0)) (property "Value" "0" (at 0 0 0)))
+  (symbol (lib_id "Simulation_SPICE:0") (at 134.62 116.84 0) (uuid "d0000017") (property "Reference" "#GND6" (at 0 0 0)) (property "Value" "0" (at 0 0 0)))
+  (wire (pts (xy 50.8 81.28) (xy 50.8 76.2) (xy 68.58 76.2) (xy 91.44 76.2) (xy 91.44 81.28)))
+  (wire (pts (xy 68.58 76.2) (xy 68.58 82.55)))
+  (wire (pts (xy 50.8 91.44) (xy 50.8 97.79)))
+  (wire (pts (xy 68.58 90.17) (xy 68.58 97.79)))
+  (wire (pts (xy 72.39 86.36) (xy 81.28 86.36) (xy 91.44 86.36)))
+  (wire (pts (xy 81.28 86.36) (xy 81.28 90.17)))
+  (wire (pts (xy 81.28 95.25) (xy 81.28 97.79)))
   (wire (pts (xy 91.44 91.44) (xy 91.44 97.79)))
-  (wire (pts (xy 111.76 83.82) (xy 118.11 83.82)))
-  (wire (pts (xy 125.73 83.82) (xy 132.08 83.82) (xy 132.08 87.63)))
-  (wire (pts (xy 132.08 95.25) (xy 132.08 97.79)))
-  (wire (pts (xy 111.76 88.9) (xy 121.92 88.9) (xy 121.92 90.17)))
-  (junction (at 76.2 76.2))
-  (junction (at 76.2 86.36))
-  (label "vcc" (at 63.5 76.2 0))
-  (label "vadc" (at 82.55 86.36 0))
-  (label "vpwm" (at 114.3 83.82 0))
-  (label "vfilt" (at 129.54 83.82 0))
-  (label "vled" (at 115.57 88.9 0))
+  (wire (pts (xy 111.76 81.28) (xy 118.11 81.28)))
+  (wire (pts (xy 125.73 81.28) (xy 134.62 81.28) (xy 134.62 82.55)))
+  (wire (pts (xy 134.62 90.17) (xy 134.62 95.25)))
+  (wire (pts (xy 111.76 86.36) (xy 124.46 86.36) (xy 124.46 87.63)))
+  (wire (pts (xy 124.46 95.25) (xy 124.46 97.79)))
+  (wire (pts (xy 111.76 91.44) (xy 114.3 91.44) (xy 114.3 104.14) (xy 118.11 104.14)))
+  (wire (pts (xy 125.73 104.14) (xy 134.62 104.14) (xy 134.62 105.41)))
+  (wire (pts (xy 134.62 113.03) (xy 134.62 116.84)))
+  (junction (at 68.58 76.2))
+  (junction (at 81.28 86.36))
+  (label "vcc" (at 58.42 76.2 0))
+  (label "vadc" (at 76.2 86.36 0))
+  (label "vpwm" (at 114.3 81.28 0))
+  (label "vfilt" (at 129.54 81.28 0))
+  (label "vtx" (at 116.84 86.36 0))
+  (label "vled" (at 114.3 99.06 0))
 )
 "##
 );
@@ -421,6 +469,7 @@ mod tests {
                 assert_eq!(pins.get("GND").map(String::as_str), Some("0"));
                 assert_eq!(pins.get("PC0").map(String::as_str), Some("vadc"));
                 assert_eq!(pins.get("PD6").map(String::as_str), Some("vpwm"));
+                assert_eq!(pins.get("PD1").map(String::as_str), Some("vtx"));
                 assert_eq!(pins.get("PB5").map(String::as_str), Some("vled"));
             }
         }

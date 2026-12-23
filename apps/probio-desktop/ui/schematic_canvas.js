@@ -1000,6 +1000,53 @@ export class SchematicCanvas {
       occupiedCards.push(hit);
     }
 
+    // 7.5. Real Live LED Glow (proportional to libngspice forward current!) & Interactive Switch State Badges
+    for (const comp of this.doc.components || []) {
+      if (comp.reference.startsWith('#') || (comp.sheet_path && comp.sheet_path !== '/')) continue;
+      const st = this.componentStates.get(comp.reference);
+      if (!st) continue;
+      if (st.led_brightness != null && st.led_brightness > 0.02) {
+        const [sx, sy] = this.worldToScreen(comp.x, comp.y);
+        const valUp = String(comp.value || '').toUpperCase();
+        const rgb = valUp.includes('RED')
+          ? '239, 68, 68'
+          : valUp.includes('BLUE')
+          ? '56, 189, 248'
+          : valUp.includes('AMBER') || valUp.includes('YELLOW')
+          ? '245, 158, 11'
+          : '0, 230, 118';
+        const r = Math.max(14, 7.5 * this.cam.scale);
+        const b = Math.min(1, st.led_brightness);
+        ctx.save();
+        const grad = ctx.createRadialGradient(sx, sy, 1, sx, sy, r);
+        grad.addColorStop(0, `rgba(${rgb}, ${(0.72 * b).toFixed(3)})`);
+        grad.addColorStop(0.45, `rgba(${rgb}, ${(0.32 * b).toFixed(3)})`);
+        grad.addColorStop(1, `rgba(${rgb}, 0)`);
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(sx, sy, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+      if (st.switch_closed != null) {
+        const [sx, sy] = this.worldToScreen(comp.x, comp.y);
+        const closed = !!st.switch_closed;
+        ctx.save();
+        ctx.font = '700 8.5px "SF Mono", monospace';
+        ctx.textAlign = 'center';
+        const tag = closed ? 'CLOSED' : 'OPEN';
+        const bw = closed ? 40 : 32;
+        ctx.fillStyle = closed ? t.accent : t.surface;
+        ctx.strokeStyle = closed ? t.accent : t.rule;
+        ctx.lineWidth = 1;
+        ctx.fillRect(Math.round(sx - bw * 0.5) + 0.5, Math.round(sy + 9) + 0.5, bw, 13);
+        ctx.strokeRect(Math.round(sx - bw * 0.5) + 0.5, Math.round(sy + 9) + 0.5, bw, 13);
+        ctx.fillStyle = closed ? '#0D0D0D' : t.ink3;
+        ctx.fillText(tag, sx, sy + 18.5);
+        ctx.restore();
+      }
+    }
+
     // 8. Non-Destructive Bypass Overlays (`⌘⇧D`: `OPEN` cutout & `SHORT` jumper arc)
     for (const [cid, fault] of this.faults.entries()) {
       const c = this._compById(cid);

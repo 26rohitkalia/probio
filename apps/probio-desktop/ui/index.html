@@ -371,6 +371,7 @@
 
             <div class="scope-controls" id="scope-controls">
               <button class="sc-btn" id="scope-math-btn" title="Live Waveform Math Expressions (e.g. V(vout)-V(vin), V(vout)*I(R2))">ƒ(x)</button>
+              <button class="sc-btn" id="scope-decode-btn" title="Analog Protocol Decoder (UART / PWM / I²C / SPI)">Decode</button>
               <button class="sc-btn" id="scope-cursor-btn" title="Toggle A/B Measurement Cursors">A/B</button>
               <button class="sc-btn" id="scope-pin-base" title="Pin Baseline for Wipe Comparison">Pin</button>
               <button class="sc-btn" id="scope-wipe-btn" title="Baseline Wipe Curtain (W)">Wipe</button>
@@ -392,6 +393,23 @@
             <button id="scope-math-add" class="sc-btn on" style="height:22px">+ Plot</button>
             <div id="scope-math-presets" style="display:flex;gap:4px"></div>
             <div id="scope-math-list" style="display:flex;gap:4px;flex-wrap:wrap"></div>
+          </div>
+
+          <!-- Analog-Voltage Protocol Decoder Bar (UART / PWM / I2C / SPI) -->
+          <div class="scope-math-bar hidden" id="scope-decode-bar">
+            <span class="eyebrow">Decode</span>
+            <select id="decode-proto-sel" class="select-flat" style="height:22px;font-size:11px;padding:0 6px">
+              <option value="UART">UART (8N1)</option>
+              <option value="PWM">PWM Duty/Freq</option>
+              <option value="I2C">I²C (SCL+SDA)</option>
+              <option value="SPI">SPI (SCK+MOSI)</option>
+            </select>
+            <select id="decode-net1-sel" class="select-flat mono" style="height:22px;font-size:11px;padding:0 6px" title="Primary signal net"></select>
+            <select id="decode-net2-sel" class="select-flat mono hidden" style="height:22px;font-size:11px;padding:0 6px" title="Secondary signal net (SDA / MOSI)"></select>
+            <input id="decode-baud-inp" class="mono" style="width:92px;flex:0 0 auto" placeholder="Auto baud" title="Optional baud rate (e.g. 115200, blank = auto-baud)" />
+            <button id="decode-run-btn" class="sc-btn on" style="height:22px">Run</button>
+            <button id="decode-clear-btn" class="sc-btn" style="height:22px">Clear</button>
+            <span id="decode-summary" class="mono" style="font-size:11px;color:var(--ink-3)"></span>
           </div>
 
           <!-- Smart Suggested Probes Strip (shown when Scope has no probed nets) -->
@@ -484,7 +502,7 @@
   <div class="drop-scrim hidden" id="drop-scrim">
     <div class="drop-card">
       <strong>Drop KiCad Schematic, SPICE Library, or AVR Firmware</strong>
-      <span style="color:var(--ink-3);font-size:12px">Accepts .kicad_sch · .kicad_pro · .lib · .mod · .hex</span>
+      <span style="color:var(--ink-3);font-size:12px">Accepts .kicad_sch · .kicad_pro · .lib · .mod · .hex · .elf</span>
     </div>
   </div>
 

@@ -23,8 +23,9 @@ use probio_core::calculators::{
     calc_buck_converter, calc_opamp_gain, calc_pcb_trace, calc_rc_filter, calc_voltage_divider,
 };
 use probio_core::dsp::{
-    analyze_bode_stability, compute_fft, compute_yield_cpk, measure_waveform, BodeStability,
-    FftResult, WaveformMeasurements, WindowKind,
+    analyze_bode_stability, compute_fft, compute_yield_cpk, decode_i2c_analog, decode_pwm_analog,
+    decode_spi_analog, decode_uart_analog, measure_waveform, BodeStability, FftResult,
+    ProtocolPacket, WaveformMeasurements, WindowKind,
 };
 use probio_core::signal::{PlotData, TraceValues};
 use probio_core::value::{
@@ -38,17 +39,21 @@ use probio_kicad::{
     parse_vendor_lib, search_curated_models, write_symbol_patches_atomic, ComponentClass, DiffLine,
     ImportedSpiceModel, ParameterIssue, SchematicDocument, SymbolPatch,
 };
-use probio_mcu::{parse_ihex_to_avr_flash, McuTelemetry};
+use probio_mcu::{
+    encode_avr_words_to_ihex, parse_avr_elf, parse_ihex_to_avr_flash, ElfSymbol, McuRunSpec,
+    McuTelemetry,
+};
 use probio_sim::{
-    audit_soa_stress, build_spice_deck, discover_environment, extract_real_component_vi,
-    harvest_toleranced_parts, lint_circuit_operating_point, pin_voltage_at_idx,
-    pinpoint_convergence_root_cause, resolve_ordered_pin_ids, run_bh_core_spice_with_config,
-    run_device_curve_tracer_with_card, run_electro_thermal_spice, run_pdn_impedance_spice_range,
-    sanitize_node_name, sanitize_spice_deck, suggest_tran_step, AcSweepKind, AnalysisConfig,
-    BhCoreConfig, BhLoopResult, CircuitLintFinding, ConvergenceDiagnosis, DeckOptions,
-    DeterministicRng, EnvironmentReport, FaultMode, MonteCarloReport, MultiDeviceCurveResult,
-    PdnSpiceResult, PvtCornerResult, SanitizePolicy, SoaComponentReport, ThermalPackageModel,
-    ThermalTrajectory, TornadoBar, VirtualBenchElement, WarmWorkerClient,
+    audit_mcu_pin_stress, audit_soa_stress, build_spice_deck, discover_environment,
+    extract_real_component_vi, harvest_toleranced_parts, lint_circuit_operating_point,
+    pin_voltage_at_idx, pinpoint_convergence_root_cause, resolve_ordered_pin_ids,
+    run_bh_core_spice_with_config, run_device_curve_tracer_with_card, run_electro_thermal_spice,
+    run_pdn_impedance_spice_range, sanitize_node_name, sanitize_spice_deck, suggest_tran_step,
+    AcSweepKind, AnalysisConfig, BhCoreConfig, BhLoopResult, CircuitLintFinding,
+    ConvergenceDiagnosis, DeckOptions, DeterministicRng, EnvironmentReport, FaultMode,
+    MonteCarloReport, MultiDeviceCurveResult, PdnSpiceResult, PvtCornerResult, SanitizePolicy,
+    SoaComponentReport, ThermalPackageModel, ThermalTrajectory, TornadoBar, VirtualBenchElement,
+    WarmWorkerClient,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{ipc::Response, AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
@@ -77,6 +82,11 @@ struct DesktopRuntime {
     imported_models: Vec<ImportedSpiceModel>,
     extra_models: Vec<String>,
     mcu_firmware_overrides: HashMap<u32, String>,
+    mcu_uart_rx: HashMap<u32, String>,
+    mcu_symbols: HashMap<u32, Vec<ElfSymbol>>,
+    mcu_firmware_watch: HashMap<u32, (PathBuf, Option<std::time::SystemTime>)>,
+    pot_wipers: HashMap<u32, f64>,
+    switch_states: HashMap<u32, bool>,
     last_mcu_telemetry: Vec<McuTelemetry>,
 }
 
@@ -148,6 +158,10 @@ struct ComponentFrameState {
     net_pos: Option<String>,
     /// Connected net name at return pin
     net_neg: Option<String>,
+    /// Real forward-current glow brightness (`0.0..=1.0`) for `Device:LED` components.
+    led_brightness: Option<f64>,
+    /// Current interactive open/closed state for `Switch:*` components.
+    switch_closed: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -536,6 +550,7 @@ fn is_internal_trace_name(name: &str) -> bool {
         || low.starts_with("v_mcu_")
 }
 
+#[allow(clippy::too_many_arguments)]
 fn summarize_plot(
     doc: &SchematicDocument,
     plot: &PlotData,
@@ -544,6 +559,7 @@ fn summarize_plot(
     deck: String,
     log: String,
     mcu_telemetry: Vec<McuTelemetry>,
+    mcu_specs: &[McuRunSpec],
 ) -> SimulationSummaryPayload {
     let x_min = plot.x.first().copied().unwrap_or(0.0);
     let x_max = plot.x.last().copied().unwrap_or(1.0);
@@ -627,7 +643,10 @@ fn summarize_plot(
         }
     }
 
-    let lint_findings = lint_circuit_operating_point(doc, &node_dc_voltages);
+    let mut lint_findings = lint_circuit_operating_point(doc, &node_dc_voltages);
+    if !plot.is_complex && !mcu_specs.is_empty() {
+        lint_findings.extend(audit_mcu_pin_stress(plot, mcu_specs));
+    }
 
     SimulationSummaryPayload {
         plot_name: plot.plot_name.clone(),
@@ -827,6 +846,11 @@ fn load_demo(
     rt.default_probes.clone_from(&default_probes);
     rt.last_plot = None;
     rt.mcu_firmware_overrides.clear();
+    rt.mcu_uart_rx.clear();
+    rt.mcu_symbols.clear();
+    rt.mcu_firmware_watch.clear();
+    rt.pot_wipers.clear();
+    rt.switch_states.clear();
     rt.last_mcu_telemetry.clear();
 
     Ok(LoadedProjectPayload {
@@ -900,6 +924,11 @@ fn load_project(
     rt.default_probes.clone_from(&default_probes);
     rt.last_plot = None;
     rt.mcu_firmware_overrides.clear();
+    rt.mcu_uart_rx.clear();
+    rt.mcu_symbols.clear();
+    rt.mcu_firmware_watch.clear();
+    rt.pot_wipers.clear();
+    rt.switch_states.clear();
     rt.last_mcu_telemetry.clear();
 
     Ok(LoadedProjectPayload {
@@ -987,6 +1016,18 @@ fn run_simulation(
         opts.mcu_firmware_overrides
             .insert(ComponentId(id), hex.clone());
     }
+    for (&id, rx) in &rt.mcu_uart_rx {
+        opts.mcu_uart_rx.insert(ComponentId(id), rx.clone());
+    }
+    for (&id, syms) in &rt.mcu_symbols {
+        opts.mcu_symbols.insert(ComponentId(id), syms.clone());
+    }
+    for (&id, &w) in &rt.pot_wipers {
+        opts.pot_wipers.insert(ComponentId(id), w);
+    }
+    for (&id, &closed) in &rt.switch_states {
+        opts.switch_states.insert(ComponentId(id), closed);
+    }
     for (id, mode_s) in args.faults {
         let mode = match mode_s.as_str() {
             "OPEN" => FaultMode::Open,
@@ -1043,6 +1084,7 @@ fn run_simulation(
         gen.spice_deck,
         log.clone(),
         mcu_telemetry.clone(),
+        &gen.mcu_specs,
     );
     rt.last_plot = Some(plot);
     rt.last_log = log;
@@ -1107,6 +1149,7 @@ fn warm_tune_component(
         deck_copy,
         log.clone(),
         Vec::new(),
+        &[],
     );
     rt.last_plot = Some(plot);
     rt.last_log = log;
@@ -1150,6 +1193,7 @@ fn build_time_frame(
     doc: &SchematicDocument,
     plot: &PlotData,
     ammeter_branches: &HashMap<String, String>,
+    switch_states: &HashMap<u32, bool>,
     frac: f64,
 ) -> Result<TimeFramePayload, String> {
     let n = plot.x.len();
@@ -1310,6 +1354,28 @@ fn build_time_frame(
             .and_then(|nid| doc.nets.get(nid.0 as usize))
             .map(|n| n.name.clone());
 
+        let led_brightness = if class == ComponentClass::Led {
+            // Real forward-current glow (normalized to nominal 15 mA LED drive)
+            if v_across > 1.2 && i_amps.abs() > 5e-5 {
+                Some((i_amps.abs() / 0.015).clamp(0.08, 1.0))
+            } else {
+                Some(0.0)
+            }
+        } else {
+            None
+        };
+        let switch_closed = if class == ComponentClass::Switch {
+            Some(switch_states.get(&comp.id.0).copied().unwrap_or_else(|| {
+                let s = comp
+                    .prop("Sim.Params")
+                    .unwrap_or(&comp.value)
+                    .to_ascii_lowercase();
+                s.contains("closed") || s.contains("state=1") || s.contains("on")
+            }))
+        } else {
+            None
+        };
+
         components.push(ComponentFrameState {
             reference: comp.reference.clone(),
             v_across,
@@ -1320,6 +1386,8 @@ fn build_time_frame(
             pin_neg,
             net_pos,
             net_neg,
+            led_brightness,
+            switch_closed,
         });
     }
 
@@ -1347,7 +1415,7 @@ fn sample_time_frame(
         .last_plot
         .as_ref()
         .ok_or_else(|| "no simulation data".to_string())?;
-    build_time_frame(doc, plot, &rt.ammeter_branches, frac)
+    build_time_frame(doc, plot, &rt.ammeter_branches, &rt.switch_states, frac)
 }
 
 /// True continuous rolling `libngspice` chunk advance (`FR-SIM-14`):
@@ -1367,9 +1435,6 @@ fn step_live_chunk(
         .doc
         .clone()
         .ok_or_else(|| "no schematic loaded".to_string())?;
-    if !rt.last_mcu_telemetry.is_empty() {
-        return Err("MCU circuits require full synced re-simulation".to_string());
-    }
     let (_, _, policy) = project_policy_for_path(rt.current_path.as_deref());
 
     let dt = args.dt_s.clamp(1e-8, 2.0);
@@ -1444,6 +1509,18 @@ fn step_live_chunk(
     for (&id, hex) in &rt.mcu_firmware_overrides {
         opts.mcu_firmware_overrides
             .insert(ComponentId(id), hex.clone());
+    }
+    for (&id, rx) in &rt.mcu_uart_rx {
+        opts.mcu_uart_rx.insert(ComponentId(id), rx.clone());
+    }
+    for (&id, syms) in &rt.mcu_symbols {
+        opts.mcu_symbols.insert(ComponentId(id), syms.clone());
+    }
+    for (&id, &w) in &rt.pot_wipers {
+        opts.pot_wipers.insert(ComponentId(id), w);
+    }
+    for (&id, &closed) in &rt.switch_states {
+        opts.switch_states.insert(ComponentId(id), closed);
     }
     for (id, mode_s) in args.faults {
         let mode = match mode_s.as_str() {
@@ -1550,7 +1627,13 @@ fn step_live_chunk(
     };
 
     let t_end_s = merged_plot.x.last().copied().unwrap_or(t_start + dt);
-    let latest_frame = build_time_frame(&doc, &merged_plot, &gen.ammeter_branches, 1.0)?;
+    let latest_frame = build_time_frame(
+        &doc,
+        &merged_plot,
+        &gen.ammeter_branches,
+        &rt.switch_states,
+        1.0,
+    )?;
     let summary = summarize_plot(
         &doc,
         &merged_plot,
@@ -1559,6 +1642,7 @@ fn step_live_chunk(
         gen.spice_deck,
         log.clone(),
         mcu_telemetry.clone(),
+        &gen.mcu_specs,
     );
     rt.last_plot = Some(merged_plot);
     rt.last_log = log;
@@ -2028,6 +2112,7 @@ struct FirmwareLoadSummary {
     filename: String,
     byte_count: usize,
     word_count: usize,
+    symbol_count: usize,
 }
 
 #[tauri::command]
@@ -2036,7 +2121,7 @@ async fn pick_hex_firmware_file() -> Result<Option<String>, String> {
         #[cfg(target_os = "macos")]
         {
             let script =
-                r#"POSIX path of (choose file with prompt "Load AVR Intel HEX Firmware (.hex)")"#;
+                r#"POSIX path of (choose file with prompt "Load AVR Firmware (.hex or .elf)")"#;
             let out = StdCommand::new("osascript")
                 .args(["-e", script])
                 .output()
@@ -2060,7 +2145,55 @@ async fn pick_hex_firmware_file() -> Result<Option<String>, String> {
     .map_err(|e| e.to_string())?
 }
 
-/// Validate and flash an Intel HEX (`.hex`) AVR firmware image onto an MCU component in memory.
+fn load_firmware_file_into_runtime(
+    rt: &mut DesktopRuntime,
+    component_id: u32,
+    p: &Path,
+) -> Result<FirmwareLoadSummary, String> {
+    let raw_bytes =
+        fs::read(p).map_err(|e| format!("failed to read firmware `{}`: {e}", p.display()))?;
+    let is_elf = raw_bytes.len() >= 4 && raw_bytes[0..4] == [0x7F, b'E', b'L', b'F'];
+    let (hex_text, word_count, symbols) = if is_elf {
+        let loaded = parse_avr_elf(&raw_bytes, 16_384)
+            .map_err(|e| format!("invalid AVR ELF firmware `{}`: {e}", p.display()))?;
+        let hex = encode_avr_words_to_ihex(&loaded.flash_words);
+        (hex, loaded.flash_words.len(), loaded.symbols)
+    } else {
+        let text = String::from_utf8(raw_bytes).map_err(|e| {
+            format!(
+                "firmware `{}` is not valid UTF-8 Intel HEX: {e}",
+                p.display()
+            )
+        })?;
+        let words = parse_ihex_to_avr_flash(&text, 16_384)
+            .map_err(|e| format!("invalid Intel HEX firmware `{}`: {e}", p.display()))?;
+        (text, words.len(), Vec::new())
+    };
+    let byte_count = word_count * 2;
+    let symbol_count = symbols.len();
+    let filename = p
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("firmware.hex")
+        .to_string();
+    let mtime = fs::metadata(p).and_then(|m| m.modified()).ok();
+    rt.mcu_firmware_overrides.insert(component_id, hex_text);
+    if symbols.is_empty() {
+        rt.mcu_symbols.remove(&component_id);
+    } else {
+        rt.mcu_symbols.insert(component_id, symbols);
+    }
+    rt.mcu_firmware_watch
+        .insert(component_id, (p.to_path_buf(), mtime));
+    Ok(FirmwareLoadSummary {
+        filename,
+        byte_count,
+        word_count,
+        symbol_count,
+    })
+}
+
+/// Validate and flash an Intel HEX (`.hex`) or AVR ELF (`.elf`) firmware image onto an MCU component.
 #[tauri::command]
 fn load_mcu_firmware(
     component_id: u32,
@@ -2068,26 +2201,138 @@ fn load_mcu_firmware(
     state: State<'_, AppRuntimeState>,
 ) -> Result<FirmwareLoadSummary, String> {
     let p = PathBuf::from(&path);
-    let raw = fs::read_to_string(&p)
-        .map_err(|e| format!("failed to read Intel HEX `{}`: {e}", p.display()))?;
-    let words = parse_ihex_to_avr_flash(&raw, 16_384)
-        .map_err(|e| format!("invalid Intel HEX firmware `{}`: {e}", p.display()))?;
-    let byte_count = words.len() * 2;
-    let filename = p
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("firmware.hex")
-        .to_string();
     let mut rt = state
         .0
         .lock()
         .map_err(|_| "state lock poisoned".to_string())?;
-    rt.mcu_firmware_overrides.insert(component_id, raw);
-    Ok(FirmwareLoadSummary {
-        filename,
-        byte_count,
-        word_count: words.len(),
-    })
+    load_firmware_file_into_runtime(&mut rt, component_id, &p)
+}
+
+/// On-demand mtime check for watched `.hex`/`.elf` firmware files (zero background polling!).
+#[tauri::command]
+fn check_mcu_firmware_reload(state: State<'_, AppRuntimeState>) -> Result<Vec<String>, String> {
+    let mut rt = state
+        .0
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?;
+    let watches: Vec<(u32, PathBuf, Option<std::time::SystemTime>)> = rt
+        .mcu_firmware_watch
+        .iter()
+        .map(|(&id, (p, mt))| (id, p.clone(), *mt))
+        .collect();
+    let mut reloaded = Vec::new();
+    for (id, path, old_mt) in watches {
+        let cur_mt = fs::metadata(&path).and_then(|m| m.modified()).ok();
+        if cur_mt.is_some() && cur_mt != old_mt {
+            if let Ok(summary) = load_firmware_file_into_runtime(&mut rt, id, &path) {
+                reloaded.push(summary.filename);
+            }
+        }
+    }
+    Ok(reloaded)
+}
+
+/// Queue real interactive UART0 RX text bytes to be received by the AVR MCU (`UDR0` + `RXC0`).
+#[tauri::command]
+fn send_mcu_uart_rx(
+    component_id: u32,
+    text: String,
+    state: State<'_, AppRuntimeState>,
+) -> Result<(), String> {
+    let mut rt = state
+        .0
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?;
+    if text.is_empty() {
+        rt.mcu_uart_rx.remove(&component_id);
+    } else {
+        rt.mcu_uart_rx.insert(component_id, text);
+    }
+    Ok(())
+}
+
+/// Set interactive 3-pin potentiometer wiper fraction (`0.01..=0.99`).
+#[tauri::command]
+fn set_pot_wiper(
+    component_id: u32,
+    wiper: f64,
+    state: State<'_, AppRuntimeState>,
+) -> Result<f64, String> {
+    let w = wiper.clamp(0.01, 0.99);
+    let mut rt = state
+        .0
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?;
+    rt.pot_wipers.insert(component_id, w);
+    Ok(w)
+}
+
+/// Toggle an interactive tactile pushbutton / switch (`open` / `closed`).
+#[tauri::command]
+fn set_switch_state(
+    component_id: u32,
+    closed: bool,
+    state: State<'_, AppRuntimeState>,
+) -> Result<bool, String> {
+    let mut rt = state
+        .0
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?;
+    rt.switch_states.insert(component_id, closed);
+    Ok(closed)
+}
+
+/// Decode `UART`, `I2C`, `SPI`, or `PWM` packets straight off real solved `libngspice` analog traces!
+#[tauri::command]
+fn decode_scope_protocol(
+    protocol: String,
+    primary_net: String,
+    secondary_net: Option<String>,
+    baud_opt: Option<f64>,
+    threshold_v: Option<f64>,
+    state: State<'_, AppRuntimeState>,
+) -> Result<Vec<ProtocolPacket>, String> {
+    let rt = state
+        .0
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?;
+    let plot = rt
+        .last_plot
+        .as_ref()
+        .ok_or_else(|| "run a transient simulation first".to_string())?;
+    if plot.is_complex || plot.x.len() < 8 {
+        return Ok(Vec::new());
+    }
+    let tr1 = plot
+        .find_trace(&primary_net)
+        .ok_or_else(|| format!("trace `{primary_net}` not found"))?;
+    let v1 = tr1.values.magnitude();
+    let packets = match protocol.to_ascii_uppercase().as_str() {
+        "UART" => decode_uart_analog(&plot.x, &v1, baud_opt, threshold_v),
+        "PWM" => decode_pwm_analog(&plot.x, &v1, threshold_v),
+        "I2C" => {
+            let sec = secondary_net.as_deref().ok_or_else(|| {
+                "I2C decoder requires both SCL (primary) and SDA (secondary) nets".to_string()
+            })?;
+            let tr2 = plot
+                .find_trace(sec)
+                .ok_or_else(|| format!("secondary trace `{sec}` not found"))?;
+            let v2 = tr2.values.magnitude();
+            decode_i2c_analog(&plot.x, &v1, &v2, threshold_v)
+        }
+        "SPI" => {
+            let sec = secondary_net.as_deref().ok_or_else(|| {
+                "SPI decoder requires both SCK (primary) and MOSI (secondary) nets".to_string()
+            })?;
+            let tr2 = plot
+                .find_trace(sec)
+                .ok_or_else(|| format!("secondary trace `{sec}` not found"))?;
+            let v2 = tr2.values.magnitude();
+            decode_spi_analog(&plot.x, &v1, &v2, None, 0, threshold_v)
+        }
+        other => return Err(format!("unsupported protocol `{other}`")),
+    };
+    Ok(packets)
 }
 
 /// List curve-traceable semiconductors from the currently open KiCad schematic FIRST, followed by
@@ -3740,6 +3985,11 @@ fn main() {
             import_vendor_library,
             pick_hex_firmware_file,
             load_mcu_firmware,
+            check_mcu_firmware_reload,
+            send_mcu_uart_rx,
+            set_pot_wiper,
+            set_switch_state,
+            decode_scope_protocol,
             run_design_calculator,
             list_curve_tracer_devices,
             run_bode_spice,
