@@ -74,11 +74,15 @@ export class ScopeCanvas {
     this._showTriggerLineUntil = 0;
 
     // Multi-pane & per-trace customization
+    this.stackedLanes = false; // false = Overlaid, true = Per-channel Stacked Y-Lanes
     this.tracePanes = new Map();
     this.traceCustomColors = new Map();
     this.paneYRanges = new Map(); // paneIdx -> { yMin, yMax, locked }
     this.mathDefs = [];
     this.mathTraces = [];
+    this.hoverGhostNet = null;    // Unprobed wire live translucent preview trace
+    this._packetHitRects = [];    // Clickable protocol decoder pills [{ x, y, w, h, pkt }]
+    this._inspectedPacketNote = '';
 
     this.sigDigits = 4;
     this.showStatsStrip = false;
@@ -142,19 +146,29 @@ export class ScopeCanvas {
   paneLayout() {
     const pr = this.plotRect();
     const used = new Set();
-    for (const tr of this.visibleTraces) {
-      if (this.isTraceVisible(tr.name)) used.add(this.getTracePane(tr.name));
-    }
-    for (const mt of this.mathTraces) {
-      if (this.isTraceVisible(mt.name)) used.add(mt.pane ?? 0);
+    if (this.stackedLanes) {
+      let lane = 0;
+      for (const tr of this.visibleTraces) {
+        if (this.isTraceVisible(tr.name)) used.add(lane++);
+      }
+      for (const mt of this.mathTraces) {
+        if (this.isTraceVisible(mt.name)) used.add(lane++);
+      }
+    } else {
+      for (const tr of this.visibleTraces) {
+        if (this.isTraceVisible(tr.name)) used.add(this.getTracePane(tr.name));
+      }
+      for (const mt of this.mathTraces) {
+        if (this.isTraceVisible(mt.name)) used.add(mt.pane ?? 0);
+      }
     }
     const ids = used.size ? Array.from(used).sort((a, b) => a - b) : [0];
-    const gap = ids.length > 1 ? 8 : 0;
+    const gap = ids.length > 1 ? 6 : 0;
     const totalGap = gap * (ids.length - 1);
-    const eachH = Math.max(36, Math.floor((pr.h - totalGap) / ids.length));
+    const eachH = Math.max(28, Math.floor((pr.h - totalGap) / ids.length));
     return ids.map((paneId, i) => {
       const y = pr.y + i * (eachH + gap);
-      const h = i === ids.length - 1 ? Math.max(36, pr.y + pr.h - y) : eachH;
+      const h = i === ids.length - 1 ? Math.max(28, pr.y + pr.h - y) : eachH;
       return { paneId, x: pr.x, y, w: pr.w, h };
     });
   }
@@ -427,9 +441,57 @@ export class ScopeCanvas {
   }
 
   // ==========================================================================
-  // Multi-Pane, Trace Customization & Math
+  // Multi-Pane, Stacked Y-Lanes, Hover Ghost Preview, Trace Customization & Math
   // ==========================================================================
+  setStackedLanes(enabled) {
+    this.stackedLanes = !!enabled;
+    this.paneYRanges.clear();
+    this._autoScaleUnlockedPanes({ expandOnly: false });
+    this._projectFromActiveData();
+    this.renderStatic();
+    this.renderOverlay();
+    this.emitReadout();
+  }
+
+  setHoverGhostNet(netName) {
+    const clean = netName && !this.probedSet.has(netName) ? netName : null;
+    if (clean === this.hoverGhostNet) return;
+    this.hoverGhostNet = clean;
+    this.renderOverlay();
+  }
+
+  /** Smoothly zoom and center the Scope onto a specific time window `[t0, t1]` (e.g. Stress Badge or Protocol Frame). */
+  focusTimeWindow(t0, t1) {
+    if (!this.summary || !Number.isFinite(t0) || !Number.isFinite(t1)) return;
+    this._pushZoomSnapshot();
+    const lo = Math.min(t0, t1);
+    const hi = Math.max(t0, t1);
+    const span = Math.max(1e-8, hi - lo);
+    const pad = span * 0.22;
+    this.xMin = Math.max(this.summary.x_min, lo - pad);
+    this.xMax = Math.min(this.summary.x_max, hi + pad);
+    if (this.xMax <= this.xMin) {
+      this.xMin = this.summary.x_min;
+      this.xMax = this.summary.x_max;
+    }
+    this.userZoomedX = true;
+    this._refreshAfterZoomOrPan();
+  }
+
   getTracePane(name) {
+    if (this.stackedLanes) {
+      let lane = 0;
+      for (const tr of this._activeTraceList()) {
+        if (!this.isTraceVisible(tr.name)) continue;
+        if (tr.name === name) return lane;
+        lane++;
+      }
+      for (const mt of this.mathTraces) {
+        if (!this.isTraceVisible(mt.name)) continue;
+        if (mt.name === name) return lane;
+        lane++;
+      }
+    }
     return this.tracePanes.get(name) ?? 0;
   }
 
@@ -1361,7 +1423,8 @@ export class ScopeCanvas {
       this._drawCursorRail(ctx, xb, prAll, 'B', '#38BDF8');
     }
 
-    // 2.5. World-Time-Aligned Analog Protocol Decoder Ribbon (UART / PWM / I²C / SPI)
+    // 2.5. World-Time-Aligned Clickable Analog Protocol Decoder Ribbon (UART / PWM / I²C / SPI)
+    this._packetHitRects = [];
     if (this.decodedPackets.length && this.summary && !this.summary.is_complex) {
       const span = Math.max(1e-18, this.xMax - this.xMin);
       const yTop = prAll.y + 4;
@@ -1377,9 +1440,9 @@ export class ScopeCanvas {
         if (pkt.t_end_s < this.xMin || pkt.t_start_s > this.xMax) continue;
         const x0 = prAll.x + ((pkt.t_start_s - this.xMin) / span) * prAll.w;
         const x1 = prAll.x + ((pkt.t_end_s - this.xMin) / span) * prAll.w;
-        const w = Math.max(16, x1 - x0);
+        const w = Math.max(18, x1 - x0);
         const cx = x0 + (x1 - x0) * 0.5;
-        const px0 = x1 - x0 < 16 ? cx - 8 : x0;
+        const px0 = x1 - x0 < 18 ? cx - 9 : x0;
         const accent = !pkt.ok
           ? '#F87171'
           : pkt.protocol === 'PWM'
@@ -1392,15 +1455,71 @@ export class ScopeCanvas {
         ctx.fillStyle = tok.isLight ? 'rgba(255,255,255,0.92)' : 'rgba(13,17,15,0.88)';
         ctx.strokeStyle = accent;
         ctx.lineWidth = 1.2;
-        drawRoundRect(ctx, px0 + 0.5, yTop + 0.5, w - 1, hPill, 3);
+        drawRoundRect(ctx, px0 + 0.5, yTop + 0.5, w - 1, hPill, 2);
         ctx.fill();
         ctx.stroke();
         if (w >= 22) {
           ctx.fillStyle = accent;
           ctx.fillText(pkt.label, px0 + w * 0.5, yTop + hPill * 0.5 + 0.5, w - 6);
         }
+        this._packetHitRects.push({ x: px0, y: yTop, w, h: hPill, pkt });
       }
       ctx.restore();
+    }
+
+    // 2.8. Live Hover Ghost Trace (when hovering any unprobed wire on the schematic!)
+    if (this.hoverGhostNet && this.rawPlot && this.summary && panes.length) {
+      let ghostY = this.rawPlot.traces.get(this.hoverGhostNet);
+      if (!ghostY) {
+        const low = this.hoverGhostNet.toLowerCase();
+        for (const [k, arr] of this.rawPlot.traces.entries()) {
+          if (k.toLowerCase() === low || k.toLowerCase() === `v(${low})`) { ghostY = arr; break; }
+        }
+      }
+      if (ghostY && ghostY.length >= 2) {
+        const pane = panes[0];
+        let gLo = Infinity, gHi = -Infinity;
+        for (let i = 0; i < ghostY.length; i++) {
+          const v = ghostY[i];
+          if (Number.isFinite(v)) { if (v < gLo) gLo = v; if (v > gHi) gHi = v; }
+        }
+        if (Number.isFinite(gLo) && Number.isFinite(gHi)) {
+          const pad = Math.max(0.2, (gHi - gLo) * 0.14);
+          const verts = this._projectRawToVerts(this.rawPlot.x, ghostY, pane, { yMin: gLo - pad, yMax: gHi + pad });
+          if (verts.length >= 4) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(pane.x, pane.y, pane.w, pane.h);
+            ctx.clip();
+            ctx.strokeStyle = tok.emerald;
+            ctx.globalAlpha = 0.62;
+            ctx.lineWidth = 1.6;
+            ctx.setLineDash([5, 4]);
+            ctx.beginPath();
+            for (let i = 0; i < verts.length; i += 2) {
+              const px = pane.x + verts[i];
+              const py = pane.y + verts[i + 1];
+              if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+            }
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.globalAlpha = 1;
+            const tag = `Ghost Preview: V(${this.hoverGhostNet}) [Click wire to pin]`;
+            ctx.font = '600 10px "SF Mono", Menlo, monospace';
+            const tw = Math.ceil(ctx.measureText(tag).width + 12);
+            ctx.fillStyle = tok.surface;
+            ctx.strokeStyle = tok.emerald;
+            ctx.lineWidth = 1;
+            ctx.fillRect(pane.x + pane.w - tw - 8.5, pane.y + 5.5, tw, 17);
+            ctx.strokeRect(pane.x + pane.w - tw - 8.5, pane.y + 5.5, tw, 17);
+            ctx.fillStyle = tok.emeraldBright;
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(tag, pane.x + pane.w - tw - 2, pane.y + 14.5);
+            ctx.restore();
+          }
+        }
+      }
     }
 
     // 3. Synchronized Playhead Spine (only shown in batch scrub/playback mode, NEVER in Live mode!)
@@ -1577,6 +1696,60 @@ export class ScopeCanvas {
     this.emitReadout();
   }
 
+  _emitLinkedScrubAtViewFrac(viewFrac) {
+    if (!this.summary || this.summary.is_complex) return;
+    const xVal = this._fracToX(viewFrac);
+    const fullSpan = Math.max(1e-18, this.summary.x_max - this.summary.x_min);
+    const globalFrac = Math.max(0, Math.min(1, (xVal - this.summary.x_min) / fullSpan));
+    this.playheadFrac = viewFrac;
+    this.renderOverlay();
+    this.cb.onScrubPlayhead?.(globalFrac, xVal);
+  }
+
+  _inspectProtocolPacket(pkt) {
+    if (!pkt || !this.summary) return;
+    this.focusTimeWindow(pkt.t_start_s, pkt.t_end_s);
+    const dur = Math.max(1e-12, pkt.t_end_s - pkt.t_start_s);
+    // Measure real 10%->90% rise time inside this frame from rawPlot!
+    let trText = '';
+    if (this.rawPlot && this.rawPlot.x.length >= 4) {
+      const tr = this.visibleTraces.find((t) => this.isTraceVisible(t.name));
+      const yArr = tr ? this.rawPlot.traces.get(tr.name) : null;
+      if (yArr) {
+        const i0 = Math.max(0, lowerBound(this.rawPlot.x, pkt.t_start_s - dur * 0.1));
+        const i1 = Math.min(yArr.length - 1, lowerBound(this.rawPlot.x, pkt.t_end_s + dur * 0.1));
+        let lo = Infinity, hi = -Infinity;
+        for (let i = i0; i <= i1; i++) {
+          if (yArr[i] < lo) lo = yArr[i];
+          if (yArr[i] > hi) hi = yArr[i];
+        }
+        const amp = hi - lo;
+        if (amp > 0.1) {
+          const v10 = lo + 0.1 * amp;
+          const v90 = lo + 0.9 * amp;
+          let t10 = null, t90 = null;
+          for (let i = i0; i < i1; i++) {
+            if (t10 == null && yArr[i] <= v10 && yArr[i + 1] > v10) {
+              const f = (v10 - yArr[i]) / Math.max(1e-15, yArr[i + 1] - yArr[i]);
+              t10 = this.rawPlot.x[i] + f * (this.rawPlot.x[i + 1] - this.rawPlot.x[i]);
+            }
+            if (t10 != null && t90 == null && yArr[i] < v90 && yArr[i + 1] >= v90) {
+              const f = (v90 - yArr[i]) / Math.max(1e-15, yArr[i + 1] - yArr[i]);
+              t90 = this.rawPlot.x[i] + f * (this.rawPlot.x[i + 1] - this.rawPlot.x[i]);
+              break;
+            }
+          }
+          if (t10 != null && t90 != null && t90 > t10) {
+            trText = ` · t_rise ${formatEngUnit(t90 - t10, 's', 3)}`;
+          }
+        }
+      }
+    }
+    this.cb.onProtocolFrameInspect?.(
+      `${pkt.protocol} [${pkt.label}] · Δt ${formatEngUnit(dur, 's', 3)} (${formatEngUnit(1 / dur, 'Hz', 3)})${trText}`
+    );
+  }
+
   // ==========================================================================
   // Real Hardware Oscilloscope Mouse / Trackpad Ergonomics
   // ==========================================================================
@@ -1592,12 +1765,29 @@ export class ScopeCanvas {
       const xa = pr.x + this.cursorAFrac * pr.w;
       const xb = pr.x + this.cursorBFrac * pr.w;
       const wx = pr.x + this.wipeFrac * pr.w;
+      const phx = this.playheadFrac != null && !this.liveActive ? pr.x + this.playheadFrac * pr.w : null;
+
+      // 0. Clickable Protocol Ribbon Frame -> smooth zoom + live rise-time / edge measurements!
+      for (let i = this._packetHitRects.length - 1; i >= 0; i--) {
+        const h = this._packetHitRects[i];
+        if (sx >= h.x && sx <= h.x + h.w && sy >= h.y && sy <= h.y + h.h) {
+          this._inspectProtocolPacket(h.pkt);
+          return;
+        }
+      }
 
       if (this.liveActive && this.liveModeKind === 'trig' && sx >= pr.x + pr.w - 4) {
         // Drag hardware trigger level triangle on right Y edge!
         this._dragTarget = 'trig-level';
         this._dragPaneIdx = pane.paneId;
         this._showTriggerLineUntil = performance.now() + 2000;
+      } else if (phx != null && Math.abs(sx - phx) < 10) {
+        this._dragTarget = 'playhead';
+      } else if (e.altKey && sx >= pr.x && sx <= pr.x + pr.w && sy >= pr.y && sy <= pr.y + pr.h) {
+        // Alt+Drag anywhere inside scope -> direct linked schematic playback scrub!
+        this._dragTarget = 'playhead';
+        const f = Math.max(0, Math.min(1, (sx - pr.x) / pr.w));
+        this._emitLinkedScrubAtViewFrac(f);
       } else if (this.wipeEnabled && Math.abs(sx - wx) < 10) {
         this._dragTarget = 'wipe';
       } else if (this.cursorsEnabled && Math.abs(sx - xa) < 10) {
@@ -1649,8 +1839,24 @@ export class ScopeCanvas {
         this.emitReadout();
         return;
       }
-      if (this._dragTarget === 'A') { this.cursorAFrac = frac; this.renderOverlay(); this.emitReadout(); return; }
-      if (this._dragTarget === 'B') { this.cursorBFrac = frac; this.renderOverlay(); this.emitReadout(); return; }
+      if (this._dragTarget === 'playhead') {
+        this._emitLinkedScrubAtViewFrac(frac);
+        return;
+      }
+      if (this._dragTarget === 'A') {
+        this.cursorAFrac = frac;
+        this._emitLinkedScrubAtViewFrac(frac);
+        this.renderOverlay();
+        this.emitReadout();
+        return;
+      }
+      if (this._dragTarget === 'B') {
+        this.cursorBFrac = frac;
+        this._emitLinkedScrubAtViewFrac(frac);
+        this.renderOverlay();
+        this.emitReadout();
+        return;
+      }
       if (this._dragTarget === 'wipe') { this.wipeFrac = frac; this.renderStatic(); this.renderOverlay(); return; }
       if (this._dragTarget === 'box') { this._boxCur = { x: sx, y: sy }; this.renderOverlay(); return; }
 
@@ -1683,7 +1889,11 @@ export class ScopeCanvas {
       }
 
       // Contextual cursor affordances
-      if (this.liveActive && this.liveModeKind === 'trig' && sx >= pr.x + pr.w - 4) cv.style.cursor = 'ns-resize';
+      const onPkt = this._packetHitRects.some((h) => sx >= h.x && sx <= h.x + h.w && sy >= h.y && sy <= h.y + h.h);
+      const onPlayhead = this.playheadFrac != null && !this.liveActive && Math.abs(sx - (pr.x + this.playheadFrac * pr.w)) < 8;
+      if (onPkt) cv.style.cursor = 'pointer';
+      else if (onPlayhead) cv.style.cursor = 'ew-resize';
+      else if (this.liveActive && this.liveModeKind === 'trig' && sx >= pr.x + pr.w - 4) cv.style.cursor = 'ns-resize';
       else if (sx < pr.x) cv.style.cursor = 'ns-resize';
       else if (sy > pr.y + pr.h) cv.style.cursor = 'ew-resize';
       else cv.style.cursor = e.shiftKey ? 'crosshair' : 'grab';

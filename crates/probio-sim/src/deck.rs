@@ -196,8 +196,29 @@ pub fn suggest_tran_step(stop_s: f64, highest_signal_freq_hz: Option<f64>) -> f6
     base
 }
 
+/// Waveform shape for non-destructive Virtual Function Generator stimuli.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FunctionGenWaveform {
+    Sine,
+    Square,
+    Triangle,
+    Chirp,
+    Step,
+    Prbs,
+}
+
+/// Non-destructive node-level fault switch mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeFaultMode {
+    ShortToGnd,
+    OpenSeries,
+}
+
 /// Non-destructive Virtual Bench overlay (`FR-SIM-05`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum VirtualBenchElement {
     /// Virtual `10 pF // 10 MΩ` oscilloscope probe load on a net.
     ScopeProbeLoad { net_name: String },
@@ -209,6 +230,35 @@ pub enum VirtualBenchElement {
     Fault {
         component: ComponentId,
         mode: FaultMode,
+    },
+    /// Non-destructive Virtual Function Generator attached to any node without editing `.kicad_sch`.
+    VirtualFunctionGen {
+        net_name: String,
+        waveform: FunctionGenWaveform,
+        v_offset: f64,
+        v_amp: f64,
+        freq_hz: f64,
+        #[serde(default)]
+        f_stop_hz: Option<f64>,
+        #[serde(default)]
+        duty: Option<f64>,
+        #[serde(default)]
+        r_series_ohm: Option<f64>,
+    },
+    /// Non-destructive Dynamic Step Load current sink for instant regulator load-step testing.
+    DynamicStepLoad {
+        net_name: String,
+        i_low_a: f64,
+        i_high_a: f64,
+        t_delay_s: f64,
+        t_rise_s: f64,
+        t_width_s: f64,
+        t_period_s: f64,
+    },
+    /// Non-destructive node fault switch (Short-to-GND or Open-Series).
+    NodeFaultSwitch {
+        net_name: String,
+        mode: NodeFaultMode,
     },
 }
 
@@ -896,6 +946,166 @@ pub fn build_spice_deck(
                 }
             }
             VirtualBenchElement::Fault { .. } => {}
+            VirtualBenchElement::VirtualFunctionGen {
+                net_name,
+                waveform,
+                v_offset,
+                v_amp,
+                freq_hz,
+                f_stop_hz,
+                duty,
+                r_series_ohm,
+            } => {
+                let sp = net_map
+                    .get(net_name)
+                    .cloned()
+                    .unwrap_or_else(|| sanitize_node_name(net_name));
+                if sp != "0" {
+                    let src_node = format!("int_vfg_{i}");
+                    let r_ser = r_series_ohm.unwrap_or(1.0).clamp(1e-3, 1e6);
+                    let f0 = freq_hz.max(1e-3);
+                    let per = 1.0 / f0;
+                    let v_lo = v_offset - v_amp;
+                    let v_hi = v_offset + v_amp;
+                    match waveform {
+                        FunctionGenWaveform::Sine => {
+                            let _ = writeln!(
+                                body_lines,
+                                "V_VFG_{i} {src_node} 0 dc {v_offset:e} ac {v_amp:e} SIN({v_offset:e} {v_amp:e} {f0:e})"
+                            );
+                        }
+                        FunctionGenWaveform::Square => {
+                            let d = duty.unwrap_or(0.5).clamp(0.02, 0.98);
+                            let tr = (per * 0.005).clamp(1e-9, 1e-4);
+                            let pw = (per * d - tr).max(1e-9);
+                            let _ = writeln!(
+                                body_lines,
+                                "V_VFG_{i} {src_node} 0 dc {v_lo:e} PULSE({v_lo:e} {v_hi:e} 0 {tr:e} {tr:e} {pw:e} {per:e})"
+                            );
+                        }
+                        FunctionGenWaveform::Triangle => {
+                            let half = (per * 0.5).max(1e-9);
+                            let _ = writeln!(
+                                body_lines,
+                                "V_VFG_{i} {src_node} 0 dc {v_lo:e} PULSE({v_lo:e} {v_hi:e} 0 {half:e} {half:e} 1n {per:e})"
+                            );
+                        }
+                        FunctionGenWaveform::Step => {
+                            let td = (per * 0.1).clamp(1e-9, 1.0);
+                            let tr = (per * 0.005).clamp(1e-9, 1e-4);
+                            let _ = writeln!(
+                                body_lines,
+                                "V_VFG_{i} {src_node} 0 dc {v_offset:e} PULSE({v_offset:e} {v_hi:e} {td:e} {tr:e} {tr:e} 1e6 2e6)"
+                            );
+                        }
+                        FunctionGenWaveform::Chirp => {
+                            let f1 = f_stop_hz.unwrap_or(f0 * 10.0).max(f0);
+                            let t_sweep = match analysis {
+                                AnalysisConfig::Transient { stop_s, .. } if *stop_s > 0.0 => {
+                                    *stop_s
+                                }
+                                _ => (per * 10.0).max(1e-4),
+                            };
+                            let k = (f1 - f0) / t_sweep.max(1e-9);
+                            let _ = writeln!(
+                                body_lines,
+                                "B_VFG_{i} {src_node} 0 V={v_offset:e} + ({v_amp:e})*sin(6.283185307*({f0:e}*time + 0.5*({k:e})*time*time))"
+                            );
+                        }
+                        FunctionGenWaveform::Prbs => {
+                            // 7-bit maximal-length LFSR (x^7 + x^6 + 1) rendered as real SPICE PWL!
+                            let bit_t = (0.5 / f0).max(1e-9);
+                            let tr = (bit_t * 0.05).clamp(1e-9, bit_t * 0.2);
+                            let mut lfsr: u8 = 0x5A;
+                            let mut pwl = String::new();
+                            let mut t_cur = 0.0_f64;
+                            for bit_idx in 0..48 {
+                                let out_bit = lfsr & 1;
+                                let next_bit = ((lfsr >> 6) ^ (lfsr >> 5)) & 1;
+                                lfsr = ((lfsr << 1) | next_bit) & 0x7F;
+                                if lfsr == 0 {
+                                    lfsr = 0x5A;
+                                }
+                                let v_lvl = if out_bit == 1 { v_hi } else { v_lo };
+                                if bit_idx == 0 {
+                                    let _ = write!(pwl, "0 {v_lvl:e}");
+                                } else {
+                                    let _ = write!(
+                                        pwl,
+                                        " {:e} {v_lvl:e}",
+                                        t_cur + tr
+                                    );
+                                }
+                                t_cur += bit_t;
+                                let _ = write!(pwl, " {t_cur:e} {v_lvl:e}");
+                            }
+                            let _ = writeln!(body_lines, "V_VFG_{i} {src_node} 0 PWL({pwl})");
+                        }
+                    }
+                    let _ = writeln!(body_lines, "R_VFG_{i} {src_node} {sp} {r_ser:e}");
+                }
+            }
+            VirtualBenchElement::DynamicStepLoad {
+                net_name,
+                i_low_a,
+                i_high_a,
+                t_delay_s,
+                t_rise_s,
+                t_width_s,
+                t_period_s,
+            } => {
+                let sp = net_map
+                    .get(net_name)
+                    .cloned()
+                    .unwrap_or_else(|| sanitize_node_name(net_name));
+                if sp != "0" {
+                    let td = t_delay_s.max(0.0);
+                    let tr = t_rise_s.max(1e-9);
+                    let pw = t_width_s.max(tr);
+                    let per = t_period_s.max(pw + 2.0 * tr);
+                    let _ = writeln!(
+                        body_lines,
+                        "I_VLOAD_{i} {sp} 0 PULSE({i_low_a:e} {i_high_a:e} {td:e} {tr:e} {tr:e} {pw:e} {per:e})"
+                    );
+                }
+            }
+            VirtualBenchElement::NodeFaultSwitch { net_name, mode } => {
+                let sp = net_map
+                    .get(net_name)
+                    .cloned()
+                    .unwrap_or_else(|| sanitize_node_name(net_name));
+                if sp != "0" {
+                    match mode {
+                        NodeFaultMode::ShortToGnd => {
+                            let _ = writeln!(body_lines, "R_VFLT_GND_{i} {sp} 0 1m");
+                        }
+                        NodeFaultMode::OpenSeries => {
+                            let split_node = format!("{sp}_vopen_{i}");
+                            let mut replaced = false;
+                            let mut new_body = String::with_capacity(body_lines.len() + 64);
+                            for line in body_lines.lines() {
+                                if !replaced
+                                    && !line.starts_with('*')
+                                    && !line.starts_with('V')
+                                    && !line.starts_with('I')
+                                {
+                                    let toks: Vec<&str> = line.split_whitespace().collect();
+                                    if toks.len() >= 3 && toks[1] == sp {
+                                        let mut mod_toks = toks;
+                                        mod_toks[1] = split_node.as_str();
+                                        let _ = writeln!(new_body, "{}", mod_toks.join(" "));
+                                        replaced = true;
+                                        continue;
+                                    }
+                                }
+                                let _ = writeln!(new_body, "{line}");
+                            }
+                            body_lines = new_body;
+                            let _ = writeln!(body_lines, "R_VFLT_OPEN_{i} {sp} {split_node} 1G");
+                        }
+                    }
+                }
+            }
         }
     }
 

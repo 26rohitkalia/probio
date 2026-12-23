@@ -38,13 +38,25 @@ export class SchematicCanvas {
 
     this.hoveredCompId = null;
     this.hoveredNetName = null;
+    this.hoveredValueCompId = null;
     this.selectedCompId = null;
     this.spotlightCompId = null;
     this.probedNets = new Set();
+    this.diffProbes = [];             // [{ id, netA, netB, color, label }]
+    this.stressBadges = [];           // [{ compId, reference, severity, label, reason, violationTimeS }]
+    this.virtualStimuli = [];         // [{ id, net_name, label, element }]
+    this.traceStats = new Map();      // netName -> { vpp_formatted, rms_formatted, mean_formatted }
     this.pinnedCallouts = new Set();
     this.pinnedCardState = new Map(); // cid -> { dx, dy, folded }
     this._cardHitRects = [];          // [{ cid, x, y, w, h, foldBtn, closeBtn, headerH }]
+    this._valueLabelRects = [];       // [{ cid, x, y, w, h }]
+    this._stressBadgeRects = [];      // [{ badge, x, y, w, h }]
+    this._stimBadgeRects = [];        // [{ stim, x, y, w, h }]
     this._draggingCard = null;        // { cid, startX, startY, origDx, origDy }
+    this._wireDownPending = null;     // { netName, sx, sy, pointerId }
+    this._dragDiff = null;            // { netA, startSx, startSy, curSx, curSy, targetNet }
+    this._scrubbingValue = null;      // { comp, startX, lastStepX, moved }
+    this._pointerScreen = null;       // { sx, sy }
     this.showVoltageLegend = true;
     this.minimapMode = 'auto';        // 'auto' | 'on' | 'off'
     this._minimapRect = null;
@@ -555,6 +567,7 @@ export class SchematicCanvas {
     }
 
     if (!this.doc) return;
+    this._valueLabelRects = [];
     const spotNets = this._spotlightNetSet();
     const hasSpotlight = this.spotlightCompId != null;
 
@@ -706,7 +719,12 @@ export class SchematicCanvas {
           if (this.cam.scale >= 2.3) {
             ctx.font = '600 11.5px "SF Mono", Menlo, monospace';
             ctx.fillStyle = isUnsynced ? t.amber : t.ref;
-            ctx.fillText(shortVal + (isUnsynced ? ' •' : ''), cx, by1 + 19);
+            const txt = shortVal + (isUnsynced ? ' •' : '');
+            ctx.fillText(txt, cx, by1 + 19);
+            if (/^[RCL]\d/i.test(comp.reference) && !/^LED|^LD/i.test(comp.reference)) {
+              const tw = Math.max(24, ctx.measureText(txt).width);
+              this._valueLabelRects.push({ cid: comp.id, x: cx - tw * 0.5 - 4, y: by1 + 6, w: tw + 8, h: 18 });
+            }
           }
         } else {
           const rx = bx1 + 7;
@@ -717,7 +735,12 @@ export class SchematicCanvas {
           if (this.cam.scale >= 2.3) {
             ctx.font = '600 11.5px "SF Mono", Menlo, monospace';
             ctx.fillStyle = isUnsynced ? t.amber : t.ref;
-            ctx.fillText(shortVal + (isUnsynced ? ' •' : ''), rx, cy + 11);
+            const txt = shortVal + (isUnsynced ? ' •' : '');
+            ctx.fillText(txt, rx, cy + 11);
+            if (/^[RCL]\d/i.test(comp.reference) && !/^LED|^LD/i.test(comp.reference)) {
+              const tw = Math.max(24, ctx.measureText(txt).width);
+              this._valueLabelRects.push({ cid: comp.id, x: rx - 3, y: cy - 1, w: tw + 6, h: 17 });
+            }
           }
         }
       }
@@ -882,7 +905,7 @@ export class SchematicCanvas {
       }
     }
 
-    // 4. Clean Circular Voltage Probe Markers
+    // 4. Clean Circular Voltage Probe Markers + Paired Differential Probe Tips (+)/(−)
     for (const netName of this.probedNets) {
       const anchor = this._netAnchorScreen(netName);
       if (!anchor) continue;
@@ -899,6 +922,201 @@ export class SchematicCanvas {
       ctx.textBaseline = 'middle';
       ctx.fillText('V', sx, sy + 0.5);
       ctx.restore();
+    }
+    for (const dp of this.diffProbes || []) {
+      const aA = this._netAnchorScreen(dp.netA);
+      const aB = this._netAnchorScreen(dp.netB);
+      if (aA && aB) {
+        ctx.save();
+        ctx.strokeStyle = dp.color;
+        ctx.lineWidth = 1.1;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(aA[0], aA[1]);
+        ctx.lineTo(aB[0], aB[1]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        for (const [pt, sym] of [[aA, '+'], [aB, '−']]) {
+          ctx.fillStyle = dp.color;
+          ctx.beginPath();
+          ctx.arc(pt[0], pt[1], 7, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#0D0D0D';
+          ctx.font = '800 10px "SF Mono", monospace';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(sym, pt[0], pt[1] + 0.5);
+        }
+        ctx.restore();
+      }
+    }
+
+    // 4.2. Active Click-Drag Differential Probe Lead Preview (Wire A -> Wire B)
+    if (this._dragDiff) {
+      const d = this._dragDiff;
+      ctx.save();
+      ctx.strokeStyle = t.accent;
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.moveTo(d.startSx, d.startSy);
+      ctx.lineTo(d.curSx, d.curSy);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = t.accent;
+      ctx.beginPath();
+      ctx.arc(d.startSx, d.startSy, 7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#0D0D0D';
+      ctx.font = '800 10px "SF Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('+', d.startSx, d.startSy + 0.5);
+
+      ctx.fillStyle = d.targetNet ? '#38BDF8' : t.surface;
+      ctx.strokeStyle = d.targetNet ? '#38BDF8' : t.accent;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(d.curSx, d.curSy, 7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = d.targetNet ? '#0D0D0D' : t.accent;
+      ctx.fillText('−', d.curSx, d.curSy + 0.5);
+
+      const tag = d.targetNet ? `V(${d.netA}) − V(${d.targetNet})` : `Drag from ${d.netA} to Wire B…`;
+      ctx.font = '600 10px "SF Mono", Menlo, monospace';
+      const tw = Math.ceil(ctx.measureText(tag).width + 12);
+      const bx = Math.min(this.width - tw - 8, Math.max(8, d.curSx + 12));
+      const by = Math.max(8, d.curSy - 24);
+      ctx.fillStyle = t.surface;
+      ctx.strokeStyle = d.targetNet ? '#38BDF8' : t.accent;
+      ctx.lineWidth = 1;
+      ctx.fillRect(Math.round(bx) + 0.5, Math.round(by) + 0.5, tw, 18);
+      ctx.strokeRect(Math.round(bx) + 0.5, Math.round(by) + 0.5, tw, 18);
+      ctx.fillStyle = t.ref;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(tag, bx + 6, by + 9.5);
+      ctx.restore();
+    }
+
+    // 4.4. Inline Value Scrubbing Highlight (Figma/Blender horizontal drag affordance!)
+    if (this.hoveredValueCompId != null || this._scrubbingValue) {
+      const targetCid = this._scrubbingValue ? this._scrubbingValue.comp.id : this.hoveredValueCompId;
+      const vr = this._valueLabelRects.find((r) => r.cid === targetCid);
+      if (vr) {
+        ctx.save();
+        ctx.strokeStyle = t.accent;
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.moveTo(vr.x + 2, vr.y + vr.h - 1.5);
+        ctx.lineTo(vr.x + vr.w - 2, vr.y + vr.h - 1.5);
+        ctx.stroke();
+        if (this._scrubbingValue) {
+          ctx.fillStyle = t.surface;
+          ctx.strokeStyle = t.accent;
+          ctx.lineWidth = 1;
+          const hint = '◄ E24 / ⇧E96 ►';
+          ctx.font = '600 9px "SF Mono", Menlo, monospace';
+          const hw = Math.ceil(ctx.measureText(hint).width + 10);
+          ctx.fillRect(Math.round(vr.x) + 0.5, Math.round(vr.y + vr.h + 2) + 0.5, hw, 15);
+          ctx.strokeRect(Math.round(vr.x) + 0.5, Math.round(vr.y + vr.h + 2) + 0.5, hw, 15);
+          ctx.fillStyle = t.accentText;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(hint, vr.x + 5, vr.y + vr.h + 10);
+        }
+        ctx.restore();
+      }
+    }
+
+    // 4.6. Hover Wire Floating `Vpp / Vrms / Avg` HUD Pill (unprobed wires!)
+    if (
+      this.hoveredNetName &&
+      !this._dragDiff &&
+      !this._scrubbingValue &&
+      this._pointerScreen &&
+      this.hoveredCompId == null
+    ) {
+      const st = this._lookupTraceStat(this.hoveredNetName);
+      const dcV = this._lookupNetVoltage(this.hoveredNetName);
+      if (st || dcV != null) {
+        const isProbed = this.probedNets.has(this.hoveredNetName);
+        const body = st
+          ? `V(${this.hoveredNetName})  Vpp ${st.vpp_formatted} · RMS ${st.rms_formatted} · Avg ${st.avg_formatted}${isProbed ? '' : '  [Click: Pin]'}`
+          : `V(${this.hoveredNetName})  ${formatEngShort(dcV, 'V')}${isProbed ? '' : '  [Click: Pin]'}`;
+        ctx.save();
+        ctx.font = '600 10px "SF Mono", Menlo, monospace';
+        const pw = Math.ceil(ctx.measureText(body).width + 14);
+        const px = Math.max(8, Math.min(this.width - pw - 8, Math.round(this._pointerScreen.sx + 14))) + 0.5;
+        const py = Math.max(8, Math.min(this.height - 26, Math.round(this._pointerScreen.sy - 26))) + 0.5;
+        ctx.fillStyle = t.surface;
+        ctx.strokeStyle = isProbed ? (this.traceColors.get(this.hoveredNetName) || t.rule) : t.accent;
+        ctx.lineWidth = 1;
+        ctx.fillRect(px, py, pw, 19);
+        ctx.strokeRect(px, py, pw, 19);
+        ctx.fillStyle = t.ref;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(body, px + 7, py + 10);
+        ctx.restore();
+      }
+    }
+
+    // 4.8. Inline "Smoke & Stress" Callout Badges Directly on Stressed Components!
+    this._stressBadgeRects = [];
+    for (const badge of this.stressBadges || []) {
+      const comp = this._compById(badge.compId);
+      if (!comp || (comp.sheet_path && comp.sheet_path !== '/')) continue;
+      const [bx1, by0] = this.worldToScreen(comp.bbox_max[0], comp.bbox_min[1]);
+      const isErr = badge.severity === 'err';
+      const accent = isErr ? t.crimson : t.amber;
+      const text = `${isErr ? '!' : '▲'} ${badge.label}`;
+      ctx.save();
+      ctx.font = '700 9.5px "SF Mono", Menlo, monospace';
+      const bw = Math.ceil(ctx.measureText(text).width + 12);
+      const bh = 16;
+      const rx = Math.round(bx1 - 4) + 0.5;
+      const ry = Math.round(by0 - 15) + 0.5;
+      ctx.fillStyle = isErr ? 'rgba(239, 68, 68, 0.16)' : 'rgba(245, 158, 11, 0.16)';
+      ctx.fillRect(rx, ry, bw, bh);
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1.25;
+      ctx.strokeRect(rx, ry, bw, bh);
+      ctx.fillStyle = accent;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(text, rx + 6, ry + bh * 0.5 + 0.5);
+      ctx.restore();
+      this._stressBadgeRects.push({ badge, x: rx, y: ry, w: bw, h: bh });
+    }
+
+    // 4.9. Non-Destructive Virtual Bench Stimulus Badges on Nodes (FG / LOAD / FAULT)
+    this._stimBadgeRects = [];
+    for (const stim of this.virtualStimuli || []) {
+      const anchor = this._netAnchorScreen(stim.net_name);
+      if (!anchor) continue;
+      const [sx, sy] = anchor;
+      const isFault = stim.element?.kind === 'node_fault_switch';
+      const accent = isFault ? t.crimson : stim.element?.kind === 'dynamic_step_load' ? t.amber : '#38BDF8';
+      const txt = `⚡ ${stim.label}`;
+      ctx.save();
+      ctx.font = '700 9.5px "SF Mono", Menlo, monospace';
+      const bw = Math.ceil(ctx.measureText(txt).width + 12);
+      const bh = 16;
+      const rx = Math.round(sx + 10) + 0.5;
+      const ry = Math.round(sy - 26) + 0.5;
+      ctx.fillStyle = t.surface;
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1.2;
+      ctx.fillRect(rx, ry, bw, bh);
+      ctx.strokeRect(rx, ry, bw, bh);
+      ctx.fillStyle = accent;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(txt, rx + 6, ry + bh * 0.5 + 0.5);
+      ctx.restore();
+      this._stimBadgeRects.push({ stim, x: rx, y: ry, w: bw, h: bh });
     }
 
     // 5. Magnetic Probe Reticle + Click Confirmation Ring
@@ -1513,6 +1731,25 @@ export class SchematicCanvas {
     ctx.restore();
   }
 
+  _lookupTraceStat(netName) {
+    if (this.traceStats.has(netName)) return this.traceStats.get(netName);
+    const low = netName.toLowerCase();
+    for (const [k, v] of this.traceStats.entries()) {
+      if (k.toLowerCase() === low || k.toLowerCase() === `v(${low})`) return v;
+    }
+    return null;
+  }
+
+  _hitTestValueLabel(sx, sy) {
+    for (let i = this._valueLabelRects.length - 1; i >= 0; i--) {
+      const r = this._valueLabelRects[i];
+      if (sx >= r.x && sx <= r.x + r.w && sy >= r.y && sy <= r.y + r.h) {
+        return this._compById(r.cid);
+      }
+    }
+    return null;
+  }
+
   _lookupNetVoltage(netName) {
     if (this.nodeVoltages.has(netName)) return this.nodeVoltages.get(netName);
     const low = netName.toLowerCase();
@@ -1589,6 +1826,36 @@ export class SchematicCanvas {
       const sx = e.clientX - rect.left;
       const sy = e.clientY - rect.top;
 
+      // 0. Hit-test clickable inline "Smoke & Stress" badges -> jump Scope to peak violation!
+      for (let i = this._stressBadgeRects.length - 1; i >= 0; i--) {
+        const h = this._stressBadgeRects[i];
+        if (sx >= h.x && sx <= h.x + h.w && sy >= h.y && sy <= h.y + h.h) {
+          this.cb.onClickStressBadge?.(h.badge);
+          return;
+        }
+      }
+
+      // 0.5. Hit-test Virtual Bench Stimulus node badges -> open stimulus manager
+      for (let i = this._stimBadgeRects.length - 1; i >= 0; i--) {
+        const h = this._stimBadgeRects[i];
+        if (sx >= h.x && sx <= h.x + h.w && sy >= h.y && sy <= h.y + h.h) {
+          this.cb.onClickStimulusBadge?.(h.stim, e.clientX, e.clientY);
+          return;
+        }
+      }
+
+      // 0.8. Hit-test passive R/C/L Value Label for Figma/Blender horizontal E24/E96 scrubbing!
+      if (!e.altKey && !e.shiftKey && this.mode === 'select') {
+        const valComp = this._hitTestValueLabel(sx, sy);
+        if (valComp) {
+          this.selectedCompId = valComp.id;
+          this._scrubbingValue = { comp: valComp, startX: sx, lastStepX: sx, moved: false };
+          cv.setPointerCapture(e.pointerId);
+          this.renderOverlay();
+          return;
+        }
+      }
+
       // 1. Hit-test draggable / foldable / unpinnable pinned telemetry cards first
       for (let i = this._cardHitRects.length - 1; i >= 0; i--) {
         const h = this._cardHitRects[i];
@@ -1640,10 +1907,21 @@ export class SchematicCanvas {
       const snap = this._closestWirePoint(sx, sy);
       const netName = snap ? snap.netName : this._hitTestNet(wx, wy);
 
+      // Alt+Click component -> live Current Clamp I(R1); Shift+Alt+Click -> Power Clamp P(Q1)=V·I!
+      if (comp && e.altKey) {
+        if (e.shiftKey) {
+          this.cb.onAttachPowerClamp?.(comp);
+        } else {
+          this.cb.onAttachCurrentClamp?.(comp);
+        }
+        this._triggerProbePulse(sx, sy, '#FB923C');
+        return;
+      }
+
       if (this.mode === 'probe' && netName) {
         const pt = snap || { sx, sy };
-        this._triggerProbePulse(pt.sx, pt.sy, this.traceColors.get(netName) || this._tokens().accent);
-        this.cb.onToggleProbe(netName);
+        this._wireDownPending = { netName, sx: pt.sx, sy: pt.sy, pointerId: e.pointerId };
+        cv.setPointerCapture(e.pointerId);
         return;
       }
       if (comp) {
@@ -1652,8 +1930,8 @@ export class SchematicCanvas {
         this.cb.onSelectComponent(comp, sx, sy);
       } else if (netName) {
         const pt = snap || { sx, sy };
-        this._triggerProbePulse(pt.sx, pt.sy, this.traceColors.get(netName) || this._tokens().accent);
-        this.cb.onToggleProbe(netName);
+        this._wireDownPending = { netName, sx: pt.sx, sy: pt.sy, pointerId: e.pointerId };
+        cv.setPointerCapture(e.pointerId);
       } else {
         if (this.spotlightCompId != null) this.clearSpotlight();
         this.cb.onSelectComponent(null, sx, sy);
@@ -1667,6 +1945,46 @@ export class SchematicCanvas {
       const rect = cv.getBoundingClientRect();
       const sx = e.clientX - rect.left;
       const sy = e.clientY - rect.top;
+      this._pointerScreen = { sx, sy };
+
+      if (this._scrubbingValue) {
+        const dx = sx - this._scrubbingValue.lastStepX;
+        if (Math.abs(sx - this._scrubbingValue.startX) > 4) this._scrubbingValue.moved = true;
+        const pxPerStep = 14;
+        if (Math.abs(dx) >= pxPerStep) {
+          const steps = Math.trunc(dx / pxPerStep);
+          this._scrubbingValue.lastStepX += steps * pxPerStep;
+          this.cb.onScrubValueStep?.(this._scrubbingValue.comp, steps, e.shiftKey ? 'E96' : 'E24');
+        }
+        cv.style.cursor = 'ew-resize';
+        this.renderOverlay();
+        return;
+      }
+
+      if (this._wireDownPending) {
+        const d = Math.hypot(sx - this._wireDownPending.sx, sy - this._wireDownPending.sy);
+        if (d > 10) {
+          this._dragDiff = {
+            netA: this._wireDownPending.netName,
+            startSx: this._wireDownPending.sx,
+            startSy: this._wireDownPending.sy,
+            curSx: sx,
+            curSy: sy,
+            targetNet: null,
+          };
+          this._wireDownPending = null;
+        }
+      }
+      if (this._dragDiff) {
+        const [wxD, wyD] = this.screenToWorld(sx, sy);
+        const snapB = this._closestWirePoint(sx, sy);
+        const netB = snapB ? snapB.netName : this._hitTestNet(wxD, wyD);
+        this._dragDiff.curSx = snapB ? snapB.sx : sx;
+        this._dragDiff.curSy = snapB ? snapB.sy : sy;
+        this._dragDiff.targetNet = netB && netB !== this._dragDiff.netA ? netB : null;
+        this.renderOverlay();
+        return;
+      }
 
       if (this._draggingCard) {
         const cs = this.pinnedCardState.get(this._draggingCard.cid);
@@ -1699,26 +2017,64 @@ export class SchematicCanvas {
         return;
       }
       const [wx, wy] = this.screenToWorld(sx, sy);
+      const valLabelComp = this._hitTestValueLabel(sx, sy);
+      const nextValCid = valLabelComp ? valLabelComp.id : null;
       const comp = this._hitTestComponent(wx, wy);
-      const snap = this.mode === 'probe' ? this._closestWirePoint(sx, sy) : null;
+      const snap = this._closestWirePoint(sx, sy);
       const netName = comp ? null : (snap ? snap.netName : this._hitTestNet(wx, wy));
       const nextCid = comp ? comp.id : null;
       const snapChanged =
         (snap == null) !== (this._probeSnapPt == null) ||
         (snap && this._probeSnapPt && Math.hypot(snap.sx - this._probeSnapPt.sx, snap.sy - this._probeSnapPt.sy) > 1.5);
 
+      const onBadge = this._stressBadgeRects.some((h) => sx >= h.x && sx <= h.x + h.w && sy >= h.y && sy <= h.y + h.h)
+        || this._stimBadgeRects.some((h) => sx >= h.x && sx <= h.x + h.w && sy >= h.y && sy <= h.y + h.h);
+      cv.style.cursor = onBadge ? 'pointer' : valLabelComp ? 'ew-resize' : this.mode === 'probe' ? 'crosshair' : 'default';
+
       this.cb.onCursorMove?.(wx, wy, netName, netName ? this._lookupNetVoltage(netName) : null);
 
-      if (nextCid !== this.hoveredCompId || netName !== this.hoveredNetName || snapChanged) {
+      const netChanged = netName !== this.hoveredNetName;
+      if (nextCid !== this.hoveredCompId || netChanged || snapChanged || nextValCid !== this.hoveredValueCompId) {
         this.hoveredCompId = nextCid;
         this.hoveredNetName = netName;
-        this._probeSnapPt = snap;
+        this.hoveredValueCompId = nextValCid;
+        this._probeSnapPt = this.mode === 'probe' ? snap : null;
         this.renderOverlay();
         this.cb.onHoverComponent(comp, sx, sy);
+        if (netChanged) this.cb.onHoverNet?.(netName);
+      } else if (netName && !this.probedNets.has(netName)) {
+        // Keep floating Vpp/Vrms/Avg HUD pill smoothly tracking pointer along unprobed wire!
+        this.renderOverlay();
       }
     });
 
     cv.addEventListener('pointerup', () => {
+      if (this._scrubbingValue) {
+        const sc = this._scrubbingValue;
+        this._scrubbingValue = null;
+        if (!sc.moved) {
+          this.cb.onSelectComponent(sc.comp, sc.startX, this._pointerScreen?.sy || 0);
+        }
+        this.renderOverlay();
+        return;
+      }
+      if (this._dragDiff) {
+        const d = this._dragDiff;
+        this._dragDiff = null;
+        if (d.targetNet && d.targetNet !== d.netA) {
+          this._triggerProbePulse(d.curSx, d.curSy, '#38BDF8');
+          this.cb.onCreateDiffProbe?.(d.netA, d.targetNet);
+        }
+        this.renderOverlay();
+        return;
+      }
+      if (this._wireDownPending) {
+        const w = this._wireDownPending;
+        this._wireDownPending = null;
+        this._triggerProbePulse(w.sx, w.sy, this.traceColors.get(w.netName) || this._tokens().accent);
+        this.cb.onToggleProbe(w.netName);
+        return;
+      }
       this._draggingPan = false;
       this._panStart = null;
       this._draggingCard = null;
@@ -1737,12 +2093,16 @@ export class SchematicCanvas {
     });
 
     cv.addEventListener('pointerleave', () => {
-      if (this.hoveredCompId != null || this.hoveredNetName != null || this._probeSnapPt != null) {
+      this._pointerScreen = null;
+      if (this.hoveredCompId != null || this.hoveredNetName != null || this._probeSnapPt != null || this.hoveredValueCompId != null) {
+        const hadNet = this.hoveredNetName != null;
         this.hoveredCompId = null;
         this.hoveredNetName = null;
+        this.hoveredValueCompId = null;
         this._probeSnapPt = null;
         this.renderOverlay();
         this.cb.onHoverComponent(null, 0, 0);
+        if (hadNet) this.cb.onHoverNet?.(null);
       }
       this.cb.onCursorMove?.(null, null, null, null);
     });
@@ -1752,7 +2112,7 @@ export class SchematicCanvas {
       const sx = e.clientX - rect.left;
       const sy = e.clientY - rect.top;
       const [wx, wy] = this.screenToWorld(sx, sy);
-      const comp = this._hitTestComponent(wx, wy);
+      const comp = this._hitTestValueLabel(sx, sy) || this._hitTestComponent(wx, wy);
       if (comp) {
         const [cx, cy] = this.worldToScreen(comp.x, comp.y);
         this.cb.onDoubleClickComponent(comp, rect.left + cx, rect.top + cy);
@@ -1765,6 +2125,14 @@ export class SchematicCanvas {
       const sx = e.clientX - rect.left;
       const sy = e.clientY - rect.top;
       const [wx, wy] = this.screenToWorld(sx, sy);
+
+      // Scroll wheel directly over any R/C/L value label -> step E24 (Shift = E96) live!
+      const valComp = this._hitTestValueLabel(sx, sy);
+      if (valComp) {
+        const step = e.deltaY < 0 ? 1 : -1;
+        this.cb.onScrubValueStep?.(valComp, step, e.shiftKey ? 'E96' : 'E24');
+        return;
+      }
 
       if (e.altKey) {
         const comp = this._hitTestComponent(wx, wy);

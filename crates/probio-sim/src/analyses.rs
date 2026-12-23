@@ -414,6 +414,8 @@ pub struct SoaComponentReport {
     pub peak_p_w: f64,
     pub max_stress_pct: f64,
     pub violation_time_s: Option<f64>,
+    #[serde(default)]
+    pub stress_reason: String,
     pub status: String,
 }
 
@@ -430,7 +432,8 @@ pub fn audit_soa_stress(
     let mut peak_i = 0.0_f64;
     let mut peak_p = 0.0_f64;
     let mut max_pct = 0.0_f64;
-    let mut viol_t = None;
+    let mut peak_t: Option<f64> = None;
+    let mut reason = String::new();
 
     for k in 0..n {
         let av = v_across[k].abs();
@@ -441,20 +444,32 @@ pub fn audit_soa_stress(
         peak_p = peak_p.max(ap);
 
         let mut pct = 0.0_f64;
+        let mut local_reason = "";
         if let Some(vm) = ratings.v_max_v.filter(|&v| v > 0.0) {
-            pct = pct.max(av / vm * 100.0);
+            let p_v = av / vm * 100.0;
+            if p_v > pct {
+                pct = p_v;
+                local_reason = "WVDC/Vmax";
+            }
         }
         if let Some(im) = ratings.i_max_a.filter(|&i| i > 0.0) {
-            pct = pct.max(ai / im * 100.0);
+            let p_i = ai / im * 100.0;
+            if p_i > pct {
+                pct = p_i;
+                local_reason = "Imax";
+            }
         }
         if let Some(pm) = ratings.p_max_w.filter(|&p| p > 0.0) {
-            pct = pct.max(ap / pm * 100.0);
+            let p_p = ap / pm * 100.0;
+            if p_p > pct {
+                pct = p_p;
+                local_reason = "Power";
+            }
         }
         if pct > max_pct {
             max_pct = pct;
-        }
-        if pct > 100.0 && viol_t.is_none() {
-            viol_t = Some(time_s[k]);
+            peak_t = Some(time_s[k]);
+            reason = format!("{local_reason} {pct:.0}%");
         }
     }
 
@@ -465,6 +480,7 @@ pub fn audit_soa_stress(
     } else {
         "SAFE"
     };
+    let violation_time_s = if max_pct >= 80.0 { peak_t } else { None };
 
     SoaComponentReport {
         reference: comp.reference.clone(),
@@ -472,7 +488,8 @@ pub fn audit_soa_stress(
         peak_i,
         peak_p_w: peak_p,
         max_stress_pct: max_pct,
-        violation_time_s: viol_t,
+        violation_time_s,
+        stress_reason: reason,
         status: status.to_string(),
     }
 }

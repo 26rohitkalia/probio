@@ -28,7 +28,7 @@ use tauri::{ipc::Response, AppHandle, State};
 use crate::state::{
     build_time_frame, emit_progress, format_spice_safe_eng, infer_default_stop_s,
     is_internal_trace_name, summarize_plot, AppRuntimeState, CursorReadoutPayload, PendingTune,
-    SimRunArgs, SimulationSummaryPayload, TimeFramePayload,
+    SimRunArgs, SimulationSummaryPayload, TimeFramePayload, VirtualStimulusEntry,
 };
 use crate::worker_pool::{ensure_primary_worker, project_policy_for_path};
 
@@ -190,6 +190,9 @@ pub async fn run_simulation(
                 .push(VirtualBenchElement::ScopeProbeLoad {
                     net_name: net.clone(),
                 });
+        }
+        for vs in &rt.virtual_stimuli {
+            opts.virtual_bench.push(vs.element.clone());
         }
 
         let gen = build_spice_deck(&doc, &analysis, &opts).map_err(|e| e.to_string())?;
@@ -364,6 +367,7 @@ pub async fn warm_tune_component(
             mcu_syms,
             pot_wipers,
             switch_states,
+            virtual_stimuli,
         ) = {
             let rt = rt_arc
                 .lock()
@@ -408,6 +412,7 @@ pub async fn warm_tune_component(
                 rt.mcu_symbols.clone(),
                 rt.pot_wipers.clone(),
                 rt.switch_states.clone(),
+                rt.virtual_stimuli.clone(),
             )
         };
 
@@ -538,6 +543,9 @@ pub async fn warm_tune_component(
                 .push(VirtualBenchElement::ScopeProbeLoad {
                     net_name: net.clone(),
                 });
+        }
+        for vs in &virtual_stimuli {
+            opts.virtual_bench.push(vs.element.clone());
         }
 
         let gen = build_spice_deck(&doc, &analysis, &opts).map_err(|e| e.to_string())?;
@@ -712,6 +720,9 @@ pub async fn step_live_chunk(
                 .push(VirtualBenchElement::ScopeProbeLoad {
                     net_name: net.clone(),
                 });
+        }
+        for vs in &rt.virtual_stimuli {
+            opts.virtual_bench.push(vs.element.clone());
         }
 
         let gen = build_spice_deck(&doc, &analysis, &opts).map_err(|e| e.to_string())?;
@@ -1240,10 +1251,64 @@ pub fn sample_cursor_readout(
 }
 
 #[tauri::command]
-pub fn step_e24_value(current: String, steps: i32) -> Result<String, String> {
+pub fn step_e24_value(
+    current: String,
+    steps: i32,
+    series: Option<String>,
+) -> Result<String, String> {
     let parsed = parse_kicad_component_value(&current, true).map_err(|e| e.to_string())?;
-    let next = ESeries::E24.step(parsed.value, steps);
+    let es = match series.as_deref() {
+        Some("E96" | "e96") => ESeries::E96,
+        Some("E12" | "e12") => ESeries::E12,
+        _ => ESeries::E24,
+    };
+    let next = es.step(parsed.value, steps);
     Ok(format_spice_safe_eng(next))
+}
+
+/// Attach or update a non-destructive Virtual Bench stimulus (Function Gen, Dynamic Step Load,
+/// or Fault Switch) on any schematic node without mutating `.kicad_sch`.
+#[tauri::command]
+pub fn set_virtual_stimulus(
+    entry: VirtualStimulusEntry,
+    state: State<'_, AppRuntimeState>,
+) -> Result<Vec<VirtualStimulusEntry>, String> {
+    let mut rt = state
+        .rt
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?;
+    if let Some(pos) = rt.virtual_stimuli.iter().position(|e| e.id == entry.id) {
+        rt.virtual_stimuli[pos] = entry;
+    } else {
+        rt.virtual_stimuli.push(entry);
+    }
+    Ok(rt.virtual_stimuli.clone())
+}
+
+/// Remove a non-destructive Virtual Bench stimulus by ID.
+#[tauri::command]
+pub fn remove_virtual_stimulus(
+    id: String,
+    state: State<'_, AppRuntimeState>,
+) -> Result<Vec<VirtualStimulusEntry>, String> {
+    let mut rt = state
+        .rt
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?;
+    rt.virtual_stimuli.retain(|e| e.id != id);
+    Ok(rt.virtual_stimuli.clone())
+}
+
+/// List all active non-destructive Virtual Bench stimuli in the current session.
+#[tauri::command]
+pub fn list_virtual_stimuli(
+    state: State<'_, AppRuntimeState>,
+) -> Result<Vec<VirtualStimulusEntry>, String> {
+    let rt = state
+        .rt
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?;
+    Ok(rt.virtual_stimuli.clone())
 }
 
 #[tauri::command]

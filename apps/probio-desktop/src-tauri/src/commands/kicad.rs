@@ -202,6 +202,7 @@ pub fn load_demo(
     rt.last_value_overrides.clear();
     rt.last_faults.clear();
     rt.last_scope_probe_nets.clear();
+    rt.virtual_stimuli.clear();
 
     Ok(LoadedProjectPayload {
         title: meta.name.to_string(),
@@ -283,6 +284,7 @@ pub fn load_project(
     rt.last_value_overrides.clear();
     rt.last_faults.clear();
     rt.last_scope_probe_nets.clear();
+    rt.virtual_stimuli.clear();
 
     Ok(LoadedProjectPayload {
         title,

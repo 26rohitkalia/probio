@@ -49,6 +49,8 @@ const state = {
   mcuFirmwareNames: new Map(),
   potWipers: new Map(),
   switchStates: new Map(),
+  diffProbes: [],
+  virtualStimuli: [],
   decodeActive: false,
   selectedComp: null,
   focusLockedComp: null,
@@ -377,10 +379,89 @@ const schCanvas = new SchematicCanvas(
     onAltScrollTune: async (comp, steps) => {
       const cur = state.valueOverrides.get(comp.id) ?? comp.value;
       try {
-        const nextVal = await invoke('step_e24_value', { current: cur, steps });
+        const nextVal = await invoke('step_e24_value', { current: cur, steps, series: 'E24' });
         scopeCanvas.captureGhostTrail(1100);
         await applyLocalEdit(comp, nextVal, true);
       } catch (_) {}
+    },
+    onHoverNet: (netName) => {
+      scopeCanvas.setHoverGhostNet(netName);
+    },
+    onCreateDiffProbe: (netA, netB) => {
+      const expr = `V(${netA}) - V(${netB})`;
+      const res = scopeCanvas.addMathExpression(expr, 0);
+      if (res.ok && res.def) {
+        state.diffProbes.push({ id: res.def.id, netA, netB, color: res.def.color, label: res.def.label });
+        schCanvas.diffProbes = state.diffProbes;
+        schCanvas.renderOverlay();
+        renderMathChipList();
+        renderScopeLegend();
+        setStatus(`Attached differential probe ${expr}`);
+      } else {
+        setStatus(`Diff probe unavailable: ${res.error || 'run simulation first'}`);
+      }
+    },
+    onAttachCurrentClamp: (comp) => {
+      const expr = `I(${comp.reference})`;
+      const res = scopeCanvas.addMathExpression(expr, 0);
+      if (res.ok) {
+        renderMathChipList();
+        renderScopeLegend();
+        setStatus(`Attached live current clamp ${expr}`);
+      } else {
+        setStatus(`Current clamp ${expr}: ${res.error}`);
+      }
+    },
+    onAttachPowerClamp: (comp) => {
+      const st = schCanvas.componentStates.get(comp.reference);
+      const expr = st && st.net_pos && st.net_neg && st.net_neg !== 'GND' && st.net_neg !== '0'
+        ? `(V(${st.net_pos}) - V(${st.net_neg})) * I(${comp.reference})`
+        : st && st.net_pos
+          ? `V(${st.net_pos}) * I(${comp.reference})`
+          : `I(${comp.reference})`;
+      const res = scopeCanvas.addMathExpression(expr, 0);
+      if (res.ok) {
+        renderMathChipList();
+        renderScopeLegend();
+        setStatus(`Attached instantaneous power trace P(${comp.reference}) = ${expr}`);
+      } else {
+        setStatus(`Power clamp P(${comp.reference}): ${res.error}`);
+      }
+    },
+    onScrubValueStep: async (comp, steps, series) => {
+      const cur = state.valueOverrides.get(comp.id) ?? comp.value;
+      try {
+        const nextVal = await invoke('step_e24_value', { current: cur, steps, series: series || 'E24' });
+        scopeCanvas.captureGhostTrail(1600);
+        await applyLocalEdit(comp, nextVal, true, { coalesce: true });
+      } catch (_) {}
+    },
+    onClickStressBadge: (badge) => {
+      if (!badge || !state.simSummary) return;
+      const comp = compById(badge.compId);
+      if (comp) selectComponent(comp);
+      const tViol = badge.violationTimeS;
+      if (tViol != null && Number.isFinite(tViol) && state.simSummary.x_max > state.simSummary.x_min) {
+        const fullSpan = state.simSummary.x_max - state.simSummary.x_min;
+        const frac = Math.max(0, Math.min(1, (tViol - state.simSummary.x_min) / fullSpan));
+        const halfWin = Math.max(fullSpan * 0.08, 1e-6);
+        scopeCanvas.focusTimeWindow(tViol - halfWin, tViol + halfWin);
+        applyTimeFrame(frac, true);
+        setStatus(`Jumped to ${badge.reference} peak stress (${badge.reason}) at t = ${formatEngUnit(tViol, 's', 4)}`);
+      }
+    },
+    onClickStimulusBadge: (stim, clientX, clientY) => {
+      showContextMenu(clientX, clientY, `
+        <div class="ctx-head">Virtual Stimulus on ${escapeHtml(stim.net_name)}</div>
+        <button class="ctx-item" data-cx="rem" style="color:var(--crimson)"><span>Remove ${escapeHtml(stim.label)}</span></button>`, (menu) => {
+        menu.querySelector('[data-cx="rem"]').addEventListener('click', async () => {
+          hideContextMenu();
+          state.virtualStimuli = await invoke('remove_virtual_stimulus', { id: stim.id }).catch(() => []);
+          schCanvas.virtualStimuli = state.virtualStimuli;
+          schCanvas.renderOverlay();
+          await runSimulation();
+        });
+      });
     },
   }
 );
@@ -440,6 +521,15 @@ const scopeCanvas = new ScopeCanvas(
     },
     onContextMenu: (clientX, clientY, paneId) => {
       openScopePlotContextMenu(clientX, clientY, paneId);
+    },
+    onScrubPlayhead: (globalFrac) => {
+      if (state.playing) stopPlayback();
+      applyTimeFrame(globalFrac, true);
+    },
+    onProtocolFrameInspect: (note) => {
+      elCursorHud.textContent = note;
+      elCursorHud.style.color = 'var(--accent-text)';
+      setStatus(`Protocol Frame: ${note}`);
     },
   }
 );
@@ -901,6 +991,12 @@ function applyLoadedProject(payload) {
   state.mcuFirmwareNames.clear();
   state.potWipers.clear();
   state.switchStates.clear();
+  state.diffProbes = [];
+  state.virtualStimuli = [];
+  schCanvas.diffProbes = [];
+  schCanvas.virtualStimuli = [];
+  schCanvas.stressBadges = [];
+  schCanvas.traceStats.clear();
   state.decodeActive = false;
   scopeCanvas.setDecodedPackets([]);
   const decSum = document.getElementById('decode-summary');
@@ -1002,6 +1098,48 @@ async function runSimulation(opts = {}) {
 async function applySimulationSummary(summary, isWarm) {
   state.simSummary = summary;
   schCanvas.nodeVoltages = new Map(Object.entries(summary.node_dc_voltages || {}));
+  // Populate per-net Vpp/RMS/Avg stats for hover ghost HUD pills!
+  schCanvas.traceStats.clear();
+  for (const tr of summary.traces || []) {
+    const avgFmt = tr.measurements ? formatEngUnit(tr.measurements.mean, tr.unit_symbol || 'V', 3) : tr.rms_formatted;
+    schCanvas.traceStats.set(tr.name, {
+      vpp_formatted: tr.vpp_formatted,
+      rms_formatted: tr.rms_formatted,
+      avg_formatted: avgFmt,
+    });
+  }
+  // Build inline schematic "Smoke & Stress" badges from real SOA + MCU pin-stress lint!
+  const badges = [];
+  for (const s of summary.soa || []) {
+    if (s.status !== 'SAFE' && s.status !== 'PASS') {
+      const comp = state.schematic && state.schematic.components.find((c) => c.reference === s.reference);
+      if (comp) {
+        badges.push({
+          compId: comp.id,
+          reference: s.reference,
+          severity: s.status === 'OVER-STRESS' || s.status === 'FAIL' ? 'err' : 'warn',
+          label: `${s.max_stress_pct.toFixed(0)}%`,
+          reason: s.stress_reason || s.status,
+          violationTimeS: s.violation_time_s ?? null,
+        });
+      }
+    }
+  }
+  for (const f of summary.lint_findings || []) {
+    if (f.severity === 'INFO') continue;
+    const comp = state.schematic && state.schematic.components.find((c) => c.reference === f.reference);
+    if (comp && !badges.some((b) => b.compId === comp.id)) {
+      badges.push({
+        compId: comp.id,
+        reference: f.reference,
+        severity: f.severity === 'ERROR' ? 'err' : 'warn',
+        label: f.severity === 'ERROR' ? 'STRESS' : 'WARN',
+        reason: f.headline,
+        violationTimeS: summary.x_max > summary.x_min ? (summary.x_min + summary.x_max) * 0.5 : null,
+      });
+    }
+  }
+  schCanvas.stressBadges = badges;
   syncTraceColors();
   schCanvas.invalidateStaticCache();
   schCanvas.renderStatic();
@@ -1725,6 +1863,11 @@ function openSchematicContextMenu(comp, netName, x, y) {
       <div class="ctx-head">Net: ${escapeHtml(netName)}</div>
       <button class="ctx-item" data-cx="probe"><span>${isProbed ? 'Remove Voltage Probe' : 'Probe Voltage V(' + escapeHtml(netName) + ')'}</span></button>
       <button class="ctx-item" data-cx="math"><span>Add V(${escapeHtml(netName)}) to Scope Math…</span></button>
+      <hr class="ctx-hr" />
+      <button class="ctx-item" data-cx="vfg"><span>⚡ Attach Virtual Function Gen…</span></button>
+      <button class="ctx-item" data-cx="vload"><span>⚡ Attach Dynamic Step Load…</span></button>
+      <button class="ctx-item" data-cx="vshort"><span>⚡ Attach Fault Switch (Short to GND)</span></button>
+      <hr class="ctx-hr" />
       <button class="ctx-item" data-cx="fit"><span>Fit Whole Schematic</span><span class="kbd">F</span></button>`, (menu) => {
       menu.querySelector('[data-cx="probe"]').addEventListener('click', () => { hideContextMenu(); toggleProbe(netName); });
       menu.querySelector('[data-cx="math"]').addEventListener('click', () => {
@@ -1734,6 +1877,22 @@ function openSchematicContextMenu(comp, netName, x, y) {
         const inp = document.getElementById('scope-math-input');
         inp.value = inp.value ? `${inp.value} - V(${netName})` : `V(${netName})`;
         inp.focus();
+      });
+      menu.querySelector('[data-cx="vfg"]').addEventListener('click', () => { hideContextMenu(); openVirtualFuncGenModal(netName); });
+      menu.querySelector('[data-cx="vload"]').addEventListener('click', () => { hideContextMenu(); openVirtualStepLoadModal(netName); });
+      menu.querySelector('[data-cx="vshort"]').addEventListener('click', async () => {
+        hideContextMenu();
+        const entry = {
+          id: `vflt_${netName}_${Date.now()}`,
+          net_name: netName,
+          label: 'SHORT→GND',
+          element: { kind: 'node_fault_switch', net_name: netName, mode: 'short_to_gnd' },
+        };
+        state.virtualStimuli = await invoke('set_virtual_stimulus', { entry }).catch(() => state.virtualStimuli);
+        schCanvas.virtualStimuli = state.virtualStimuli;
+        schCanvas.renderOverlay();
+        setStatus(`Attached non-destructive Short-to-GND fault switch on ${netName}`);
+        await runSimulation();
       });
       menu.querySelector('[data-cx="fit"]').addEventListener('click', () => { hideContextMenu(); schCanvas.fitToView(false); });
     });
@@ -1838,6 +1997,110 @@ function openScopePlotContextMenu(x, y, paneId) {
   });
 }
 
+function openVirtualFuncGenModal(netName) {
+  openModal('vfg', `Virtual Function Generator on ${netName} (Non-Destructive)`, `
+    <div style="font-size:12px;color:var(--ink-2)">Overlaid directly into SPICE memory — never mutates <span class="mono">.kicad_sch</span>.</div>
+    <div class="funcgen-grid">
+      <div class="funcgen-field"><label>Waveform</label>
+        <select id="vfg-wave" class="select-flat" style="height:26px">
+          <option value="sine">Sine</option>
+          <option value="square">Square</option>
+          <option value="triangle">Triangle</option>
+          <option value="chirp">Chirp (FM Sweep)</option>
+          <option value="step">Step</option>
+          <option value="prbs">PRBS-7</option>
+        </select>
+      </div>
+      <div class="funcgen-field"><label>Frequency (Hz)</label><input id="vfg-freq" value="1k" /></div>
+      <div class="funcgen-field"><label>Offset (V)</label><input id="vfg-off" value="0" /></div>
+      <div class="funcgen-field"><label>Amplitude (Vpk)</label><input id="vfg-amp" value="1.0" /></div>
+      <div class="funcgen-field"><label>Stop Freq (Chirp)</label><input id="vfg-fstop" value="20k" /></div>
+      <div class="funcgen-field"><label>Source Z (Ω)</label><input id="vfg-rser" value="50" /></div>
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px">
+      <button id="vfg-cancel" class="btn-flat">Cancel</button>
+      <button id="vfg-apply" class="btn-flat accent">Attach &amp; Simulate</button>
+    </div>`);
+  document.getElementById('vfg-cancel').addEventListener('click', closeModal);
+  document.getElementById('vfg-apply').addEventListener('click', async () => {
+    const wave = document.getElementById('vfg-wave').value;
+    const freqHz = parseEngNumber(document.getElementById('vfg-freq').value, 1000);
+    const vOffset = parseEngNumber(document.getElementById('vfg-off').value, 0);
+    const vAmp = parseEngNumber(document.getElementById('vfg-amp').value, 1.0);
+    const fStopHz = parseEngNumber(document.getElementById('vfg-fstop').value, freqHz * 10);
+    const rSer = parseEngNumber(document.getElementById('vfg-rser').value, 50);
+    const entry = {
+      id: `vfg_${netName}`,
+      net_name: netName,
+      label: `FG ${wave.toUpperCase()} ${formatEngUnit(freqHz, 'Hz')}`,
+      element: {
+        kind: 'virtual_function_gen',
+        net_name: netName,
+        waveform: wave,
+        v_offset: vOffset,
+        v_amp: vAmp,
+        freq_hz: freqHz,
+        f_stop_hz: fStopHz,
+        duty: 0.5,
+        r_series_ohm: rSer,
+      },
+    };
+    state.virtualStimuli = await invoke('set_virtual_stimulus', { entry }).catch(() => state.virtualStimuli);
+    schCanvas.virtualStimuli = state.virtualStimuli;
+    schCanvas.renderOverlay();
+    closeModal();
+    setStatus(`Attached Virtual Function Generator (${entry.label}) on ${netName}`);
+    await runSimulation();
+  });
+}
+
+function openVirtualStepLoadModal(netName) {
+  openModal('vload', `Dynamic Step Load on ${netName} (Non-Destructive)`, `
+    <div style="font-size:12px;color:var(--ink-2)">Pulsed current sink for regulator load-step transient testing without editing KiCad.</div>
+    <div class="funcgen-grid">
+      <div class="funcgen-field"><label>I_low (A)</label><input id="vl-ilo" value="10m" /></div>
+      <div class="funcgen-field"><label>I_high (A)</label><input id="vl-ihi" value="500m" /></div>
+      <div class="funcgen-field"><label>Delay (s)</label><input id="vl-td" value="200u" /></div>
+      <div class="funcgen-field"><label>Rise/Fall (s)</label><input id="vl-tr" value="2u" /></div>
+      <div class="funcgen-field"><label>Pulse Width (s)</label><input id="vl-pw" value="500u" /></div>
+      <div class="funcgen-field"><label>Period (s)</label><input id="vl-per" value="2m" /></div>
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px">
+      <button id="vl-cancel" class="btn-flat">Cancel</button>
+      <button id="vl-apply" class="btn-flat accent">Attach &amp; Simulate</button>
+    </div>`);
+  document.getElementById('vl-cancel').addEventListener('click', closeModal);
+  document.getElementById('vl-apply').addEventListener('click', async () => {
+    const iLow = parseEngNumber(document.getElementById('vl-ilo').value, 0.01);
+    const iHigh = parseEngNumber(document.getElementById('vl-ihi').value, 0.5);
+    const td = parseEngNumber(document.getElementById('vl-td').value, 200e-6);
+    const tr = parseEngNumber(document.getElementById('vl-tr').value, 2e-6);
+    const pw = parseEngNumber(document.getElementById('vl-pw').value, 500e-6);
+    const per = parseEngNumber(document.getElementById('vl-per').value, 2e-3);
+    const entry = {
+      id: `vload_${netName}`,
+      net_name: netName,
+      label: `LOAD ${formatEngUnit(iLow, 'A')}→${formatEngUnit(iHigh, 'A')}`,
+      element: {
+        kind: 'dynamic_step_load',
+        net_name: netName,
+        i_low_a: iLow,
+        i_high_a: iHigh,
+        t_delay_s: td,
+        t_rise_s: tr,
+        t_width_s: pw,
+        t_period_s: per,
+      },
+    };
+    state.virtualStimuli = await invoke('set_virtual_stimulus', { entry }).catch(() => state.virtualStimuli);
+    schCanvas.virtualStimuli = state.virtualStimuli;
+    schCanvas.renderOverlay();
+    closeModal();
+    setStatus(`Attached Dynamic Step Load (${entry.label}) on ${netName}`);
+    await runSimulation();
+  });
+}
+
 function renderSuggestedProbes() {
   const bar = document.getElementById('probe-suggest-bar');
   if (!bar) return;
@@ -1883,6 +2146,9 @@ function renderMathChipList() {
   el.querySelectorAll('[data-del-math]').forEach((b) => {
     b.addEventListener('click', () => {
       scopeCanvas.removeMathExpression(b.dataset.delMath);
+      state.diffProbes = state.diffProbes.filter((dp) => dp.id !== b.dataset.delMath);
+      schCanvas.diffProbes = state.diffProbes;
+      schCanvas.renderOverlay();
       renderMathChipList();
       renderScopeLegend();
     });
@@ -2945,6 +3211,12 @@ const MENU_ACTIONS = {
 };
 
 document.getElementById('btn-close-energy').addEventListener('click', toggleEnergyLedger);
+document.getElementById('scope-lanes-btn')?.addEventListener('click', (e) => {
+  const next = !scopeCanvas.stackedLanes;
+  scopeCanvas.setStackedLanes(next);
+  e.currentTarget.classList.toggle('on', next);
+  setStatus(next ? 'Scope Y-Lanes: Stacked (independent per-channel scales)' : 'Scope Y-Lanes: Overlaid');
+});
 document.getElementById('scope-math-btn').addEventListener('click', (e) => {
   const bar = document.getElementById('scope-math-bar');
   const open = bar.classList.toggle('hidden') === false;

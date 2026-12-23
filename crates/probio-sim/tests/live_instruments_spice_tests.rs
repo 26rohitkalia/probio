@@ -894,3 +894,111 @@ fn real_avr_physical_uart_analog_decode_pot_crystal_and_pin_stress_lint() {
         "MCU Pin Stress Linter must catch PB5 >40 mA over-current on 10 Ohm load, got {pin_lint:?}"
     );
 }
+
+#[test]
+fn virtual_bench_stimuli_funcgen_stepload_and_node_fault_live_spice() {
+    use probio_sim::{
+        audit_soa_stress, FunctionGenWaveform, NodeFaultMode, VirtualBenchElement,
+    };
+
+    let Some(mut worker) = spawn_live_worker() else {
+        return;
+    };
+    let sch_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/rc-mosfet-test/rc-mosfet-test.kicad_sch");
+    let doc = load_hierarchical_schematic(&sch_path).expect("load KiCad 9 example");
+    let analysis = AnalysisConfig::Transient {
+        step_s: 5e-6,
+        stop_s: 1e-3,
+        start_s: 0.0,
+        max_step_s: Some(5e-6),
+        uic: false,
+    };
+
+    // 1. Virtual Function Generator (Sine/Square/Triangle/Chirp/Step/PRBS) overlaid onto `vout`
+    for wf in [
+        FunctionGenWaveform::Sine,
+        FunctionGenWaveform::Square,
+        FunctionGenWaveform::Triangle,
+        FunctionGenWaveform::Chirp,
+        FunctionGenWaveform::Step,
+        FunctionGenWaveform::Prbs,
+    ] {
+        let mut opts = DeckOptions {
+            inject_ammeters: true,
+            ..DeckOptions::default()
+        };
+        opts.virtual_bench.push(VirtualBenchElement::VirtualFunctionGen {
+            net_name: "vout".to_string(),
+            waveform: wf,
+            v_offset: 2.0,
+            v_amp: 1.0,
+            freq_hz: 5_000.0,
+            f_stop_hz: Some(25_000.0),
+            duty: Some(0.5),
+            r_series_ohm: Some(1.0),
+        });
+        let gen = build_spice_deck(&doc, &analysis, &opts).expect("build VFG deck");
+        let (db, _, _) = worker
+            .run_deck(&gen.spice_deck, "vfg_test")
+            .expect("VFG waveform must solve in libngspice");
+        let vout = db.plots[0].trace_real("vout").expect("vout trace");
+        assert!(vout.len() > 20, "VFG {wf:?} must produce transient points");
+    }
+
+    // 2. Dynamic Step Load on `vout` pulls real transient voltage droop!
+    let mut opts_load = DeckOptions {
+        inject_ammeters: true,
+        ..DeckOptions::default()
+    };
+    opts_load.virtual_bench.push(VirtualBenchElement::DynamicStepLoad {
+        net_name: "vout".to_string(),
+        i_low_a: 0.0,
+        i_high_a: 0.05, // 50 mA step load across RD
+        t_delay_s: 200e-6,
+        t_rise_s: 2e-6,
+        t_width_s: 300e-6,
+        t_period_s: 1e-3,
+    });
+    let gen_load = build_spice_deck(&doc, &analysis, &opts_load).expect("step load deck");
+    let (db_load, _, _) = worker
+        .run_deck(&gen_load.spice_deck, "step_load")
+        .expect("step load must solve");
+    let v_load = db_load.plots[0].trace_real("vout").expect("vout");
+    let v_min = v_load.iter().copied().fold(f64::INFINITY, f64::min);
+    assert!(
+        v_min < 4.5,
+        "50 mA Dynamic Step Load must measurably droop rail voltage (min={v_min:.3} V)"
+    );
+
+    // 3. Node Fault Switch (Short-to-GND) collapses `vout` near 0 V!
+    let mut opts_short = DeckOptions {
+        inject_ammeters: true,
+        ..DeckOptions::default()
+    };
+    opts_short.virtual_bench.push(VirtualBenchElement::NodeFaultSwitch {
+        net_name: "vout".to_string(),
+        mode: NodeFaultMode::ShortToGnd,
+    });
+    let gen_short = build_spice_deck(&doc, &analysis, &opts_short).expect("short fault deck");
+    let (db_short, _, _) = worker
+        .run_deck(&gen_short.spice_deck, "node_short")
+        .expect("node short fault must solve");
+    let v_short = db_short.plots[0].trace_real("vout").expect("vout");
+    let v_peak_short = v_short.iter().copied().fold(0.0_f64, |a, b| a.max(b.abs()));
+    assert!(
+        v_peak_short < 0.05,
+        "ShortToGnd node fault switch must collapse vout near 0 V (got {v_peak_short:.4} V)"
+    );
+
+    // Verify SOA audit returns real power & peak stress info
+    let r_load = doc
+        .components
+        .iter()
+        .find(|c| c.reference == "RD")
+        .expect("RD");
+    let (v_r, i_r) =
+        extract_real_component_vi(&doc, r_load, &db_load.plots[0], &gen_load.ammeter_branches);
+    let soa = audit_soa_stress(r_load, &db_load.plots[0].x, &v_r, &i_r);
+    assert!(soa.peak_p_w > 0.0);
+}

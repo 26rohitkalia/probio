@@ -17,10 +17,19 @@ use probio_mcu::{ElfSymbol, McuRunSpec, McuTelemetry};
 use probio_sim::{
     audit_mcu_pin_stress, audit_soa_stress, extract_real_component_vi, lint_circuit_operating_point,
     pin_voltage_at_idx, resolve_ordered_pin_ids, sanitize_node_name, CircuitLintFinding,
-    EnvironmentReport, SoaComponentReport, WarmWorkerClient,
+    EnvironmentReport, SoaComponentReport, VirtualBenchElement, WarmWorkerClient,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
+
+/// Non-destructive virtual bench stimulus attached to a schematic node in memory.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VirtualStimulusEntry {
+    pub id: String,
+    pub net_name: String,
+    pub label: String,
+    pub element: VirtualBenchElement,
+}
 
 /// Pure metadata & simulation results state. NEVER locked across SPICE solver execution!
 #[derive(Default)]
@@ -60,6 +69,7 @@ pub struct DesktopRuntime {
     pub last_analysis: String,
     pub last_f_start_hz: Option<f64>,
     pub last_f_stop_hz: Option<f64>,
+    pub virtual_stimuli: Vec<VirtualStimulusEntry>,
 }
 
 /// Pending latest-wins live-tune request for debounced 60 Hz slider/pot drags.

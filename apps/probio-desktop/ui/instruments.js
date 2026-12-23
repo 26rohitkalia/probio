@@ -7,6 +7,14 @@
 
 import { JEWEL_PALETTE, formatEngUnit } from './scope_canvas.js';
 
+// Persistent Ghost Baseline (`W`) store for Bode, FFT, and PDN comparison overlays!
+const _instBaselines = {
+  bode: null,
+  fft: null,
+  pdn: null,
+  showGhost: { bode: true, fft: true, pdn: true },
+};
+
 export function escapeHtml(str) {
   return String(str ?? '')
     .replaceAll('&', '&amp;')
@@ -102,6 +110,8 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
             <input id="bode-f0" class="eng-input mono" style="width:62px;height:24px;padding:0 5px" value="10" title="Start Hz" />
             <input id="bode-f1" class="eng-input mono" style="width:68px;height:24px;padding:0 5px" value="1Meg" title="Stop Hz" />
             <span id="bode-meta" class="step-badge ok mono">Ready</span>
+            <button id="btn-bode-pin" class="sc-btn" style="height:24px" title="Pin current Bode curves as Ghost Baseline">Pin Base</button>
+            <button id="btn-bode-ghost" class="sc-btn ${_instBaselines.showGhost.bode ? 'on' : ''}" style="height:24px" title="Toggle Ghost Baseline Overlay (W)">Ghost</button>
             <button id="btn-run-bode" class="btn-run" style="height:24px">▶ Run .ac</button>
           </div>
         </h3>
@@ -151,8 +161,31 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
         document.getElementById('bode-pm').textContent = res.stability.phase_margin_deg != null ? `${res.stability.phase_margin_deg.toFixed(1)}°` : '—';
         document.getElementById('bode-gm').textContent = res.stability.gain_margin_db != null ? `${res.stability.gain_margin_db.toFixed(1)} dB` : '—';
         const logF = res.freqs_hz.map((f) => Math.log10(Math.max(1e-3, f)));
-        drawLineCanvas('bode-mag-cv', logF, res.mag_db, '#38BDF8', 'Hz', 'dB', { xLog10: true });
-        drawLineCanvas('bode-phase-cv', logF, res.phase_deg, '#A78BFA', 'Hz', '°', { xLog10: true });
+        const drawBode = () => {
+          const g = _instBaselines.showGhost.bode ? _instBaselines.bode : null;
+          drawLineCanvas('bode-mag-cv', logF, res.mag_db, '#38BDF8', 'Hz', 'dB', {
+            xLog10: true,
+            ghostXs: g ? g.logF : null,
+            ghostYs: g ? g.mag_db : null,
+          });
+          drawLineCanvas('bode-phase-cv', logF, res.phase_deg, '#A78BFA', 'Hz', '°', {
+            xLog10: true,
+            ghostXs: g ? g.logF : null,
+            ghostYs: g ? g.phase_deg : null,
+          });
+        };
+        drawBode();
+        const pinBtn = document.getElementById('btn-bode-pin');
+        if (pinBtn) pinBtn.onclick = () => {
+          _instBaselines.bode = { logF: [...logF], mag_db: [...res.mag_db], phase_deg: [...res.phase_deg] };
+          drawBode();
+        };
+        const ghostBtn = document.getElementById('btn-bode-ghost');
+        if (ghostBtn) ghostBtn.onclick = () => {
+          _instBaselines.showGhost.bode = !_instBaselines.showGhost.bode;
+          ghostBtn.classList.toggle('on', _instBaselines.showGhost.bode);
+          drawBode();
+        };
       } catch (err) {
         document.getElementById('bode-meta').textContent = `Error: ${err}`;
       } finally {
@@ -182,6 +215,8 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
               <option value="rect">Rectangular</option>
             </select>
             <input id="fft-stop" class="eng-input mono" style="width:68px;height:24px;padding:0 5px" value="${escapeHtml(defaultStopStr)}" title="Window stop time (s)" />
+            <button id="btn-fft-pin" class="sc-btn" style="height:24px" title="Pin current FFT spectrum as Ghost Baseline">Pin Base</button>
+            <button id="btn-fft-ghost" class="sc-btn ${_instBaselines.showGhost.fft ? 'on' : ''}" style="height:24px" title="Toggle Ghost Baseline Overlay (W)">Ghost</button>
             <button id="btn-run-fft" class="btn-run" style="height:24px">▶ Run FFT</button>
           </div>
         </h3>
@@ -222,7 +257,26 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
             dbVals.push(f.mag_db[i]);
           }
         }
-        drawLineCanvas('fft-canvas', logF, dbVals, '#38BDF8', 'Hz', 'dB', { xLog10: true });
+        const drawFft = () => {
+          const g = _instBaselines.showGhost.fft ? _instBaselines.fft : null;
+          drawLineCanvas('fft-canvas', logF, dbVals, '#38BDF8', 'Hz', 'dB', {
+            xLog10: true,
+            ghostXs: g ? g.logF : null,
+            ghostYs: g ? g.dbVals : null,
+          });
+        };
+        drawFft();
+        const pinBtn = document.getElementById('btn-fft-pin');
+        if (pinBtn) pinBtn.onclick = () => {
+          _instBaselines.fft = { logF: [...logF], dbVals: [...dbVals] };
+          drawFft();
+        };
+        const ghostBtn = document.getElementById('btn-fft-ghost');
+        if (ghostBtn) ghostBtn.onclick = () => {
+          _instBaselines.showGhost.fft = !_instBaselines.showGhost.fft;
+          ghostBtn.classList.toggle('on', _instBaselines.showGhost.fft);
+          drawFft();
+        };
       } catch (err) {
         document.getElementById('fft-metrics').innerHTML = `<div style="color:var(--crimson)">${escapeHtml(err)}</div>`;
       } finally {
@@ -247,6 +301,8 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
             <input id="pdn-ztarget" class="eng-input mono" style="width:64px;height:24px;padding:0 5px" value="10" title="Z_target (Ω)" />
             <input id="pdn-f0" class="eng-input mono" style="width:56px;height:24px;padding:0 5px" value="100" title="Start Hz" />
             <input id="pdn-f1" class="eng-input mono" style="width:72px;height:24px;padding:0 5px" value="100Meg" title="Stop Hz" />
+            <button id="btn-pdn-pin" class="sc-btn" style="height:24px" title="Pin current PDN Z(f) as Ghost Baseline">Pin Base</button>
+            <button id="btn-pdn-ghost" class="sc-btn ${_instBaselines.showGhost.pdn ? 'on' : ''}" style="height:24px" title="Toggle Ghost Baseline Overlay (W)">Ghost</button>
             <button id="btn-run-pdn" class="btn-run" style="height:24px">▶ Sweep Z(f)</button>
           </div>
         </h3>
@@ -265,12 +321,29 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
         const res = await api.runPdnSpice({ railNet: rail, zTargetOhm: zTarget, fStartHz: f0, fStopHz: f1 });
         const logF = res.freqs_hz.map((f) => Math.log10(Math.max(1e-3, f)));
         const logZ = res.z_mag_ohm.map((z) => Math.log10(Math.max(1e-6, z)));
-        drawLineCanvas('pdn-canvas', logF, logZ, '#2DD4BF', 'Hz', 'Ω', {
-          xLog10: true,
-          yLog10: true,
-          refLineY: Math.log10(zTarget),
-          refLineLabel: `Z_target ${formatEngUnit(zTarget, 'Ω')}`,
-        });
+        const drawPdn = () => {
+          const g = _instBaselines.showGhost.pdn ? _instBaselines.pdn : null;
+          drawLineCanvas('pdn-canvas', logF, logZ, '#2DD4BF', 'Hz', 'Ω', {
+            xLog10: true,
+            yLog10: true,
+            refLineY: Math.log10(zTarget),
+            refLineLabel: `Z_target ${formatEngUnit(zTarget, 'Ω')}`,
+            ghostXs: g ? g.logF : null,
+            ghostYs: g ? g.logZ : null,
+          });
+        };
+        drawPdn();
+        const pinBtn = document.getElementById('btn-pdn-pin');
+        if (pinBtn) pinBtn.onclick = () => {
+          _instBaselines.pdn = { logF: [...logF], logZ: [...logZ] };
+          drawPdn();
+        };
+        const ghostBtn = document.getElementById('btn-pdn-ghost');
+        if (ghostBtn) ghostBtn.onclick = () => {
+          _instBaselines.showGhost.pdn = !_instBaselines.showGhost.pdn;
+          ghostBtn.classList.toggle('on', _instBaselines.showGhost.pdn);
+          drawPdn();
+        };
         document.getElementById('pdn-metrics').innerHTML = `
           <div class="knob-box mono">
             <div class="knob-row"><span>Rail Probed (1 A AC)</span><strong>${escapeHtml(res.rail_net)}</strong></div>
@@ -878,6 +951,11 @@ function drawLineCanvas(id, xs, ys, color, xUnit, yUnit, opts = {}) {
     yMin = Math.min(yMin, opts.refLineY);
     yMax = Math.max(yMax, opts.refLineY);
   }
+  if (opts.ghostYs && opts.ghostYs.length) {
+    const [gyMin, gyMax] = arrayMinMax(opts.ghostYs);
+    yMin = Math.min(yMin, gyMin);
+    yMax = Math.max(yMax, gyMax);
+  }
   if (Math.abs(yMax - yMin) < 1e-9) { yMin -= 1; yMax += 1; }
 
   ctx.strokeStyle = '#18211C';
@@ -904,6 +982,24 @@ function drawLineCanvas(id, xs, ys, color, xUnit, yUnit, opts = {}) {
       ctx.font = '700 9.5px "SF Mono", monospace';
       ctx.fillText(opts.refLineLabel, pad.l + 6, ry - 4);
     }
+    ctx.restore();
+  }
+
+  // Optional Ghost Baseline (`W`) dashed overlay curve
+  if (opts.ghostXs && opts.ghostYs && opts.ghostXs.length && opts.ghostYs.length) {
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.globalAlpha = 0.42;
+    ctx.setLineDash([5, 4]);
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    const gn = Math.min(opts.ghostXs.length, opts.ghostYs.length);
+    for (let i = 0; i < gn; i++) {
+      const px = pad.l + ((opts.ghostXs[i] - xMin) / Math.max(1e-12, xMax - xMin)) * pw;
+      const py = pad.t + ph - ((opts.ghostYs[i] - yMin) / (yMax - yMin)) * ph;
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }
+    ctx.stroke();
     ctx.restore();
   }
 
@@ -950,6 +1046,24 @@ function drawSpaghettiCanvas(id, xs, runs, color) {
 
   ctx.strokeStyle = '#24322B';
   ctx.strokeRect(pad.l + 0.5, pad.t + 0.5, pw, ph);
+
+  // Optional Ghost Baseline (`W`) dashed overlay curve
+  if (opts.ghostXs && opts.ghostYs && opts.ghostXs.length && opts.ghostYs.length) {
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.globalAlpha = 0.42;
+    ctx.setLineDash([5, 4]);
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    const gn = Math.min(opts.ghostXs.length, opts.ghostYs.length);
+    for (let i = 0; i < gn; i++) {
+      const px = pad.l + ((opts.ghostXs[i] - xMin) / Math.max(1e-12, xMax - xMin)) * pw;
+      const py = pad.t + ph - ((opts.ghostYs[i] - yMin) / (yMax - yMin)) * ph;
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
 
   ctx.strokeStyle = color;
   ctx.lineWidth = 1.1;
@@ -1069,6 +1183,24 @@ function drawXYCanvas(id, xs, ys, color, xLabel, yLabel) {
   ctx.moveTo(pad, pad + ph * 0.5); ctx.lineTo(pad + pw, pad + ph * 0.5);
   ctx.moveTo(pad + pw * 0.5, pad); ctx.lineTo(pad + pw * 0.5, pad + ph);
   ctx.stroke();
+
+  // Optional Ghost Baseline (`W`) dashed overlay curve
+  if (opts.ghostXs && opts.ghostYs && opts.ghostXs.length && opts.ghostYs.length) {
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.globalAlpha = 0.42;
+    ctx.setLineDash([5, 4]);
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    const gn = Math.min(opts.ghostXs.length, opts.ghostYs.length);
+    for (let i = 0; i < gn; i++) {
+      const px = pad.l + ((opts.ghostXs[i] - xMin) / Math.max(1e-12, xMax - xMin)) * pw;
+      const py = pad.t + ph - ((opts.ghostYs[i] - yMin) / (yMax - yMin)) * ph;
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
 
   ctx.strokeStyle = color;
   ctx.lineWidth = 2.2;
