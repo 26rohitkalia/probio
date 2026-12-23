@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
 
-use probio_mcu::{encode_avr_words_to_ihex, parse_avr_elf, parse_ihex_to_avr_flash};
+use probio_mcu::{encode_bytes_to_ihex, parse_ihex_to_bytes, parse_mcu_elf};
 use serde::Serialize;
 use tauri::State;
 
@@ -56,11 +56,12 @@ fn load_firmware_file_into_runtime(
     let raw_bytes =
         fs::read(p).map_err(|e| format!("failed to read firmware `{}`: {e}", p.display()))?;
     let is_elf = raw_bytes.len() >= 4 && raw_bytes[0..4] == [0x7F, b'E', b'L', b'F'];
-    let (hex_text, word_count, symbols) = if is_elf {
-        let loaded = parse_avr_elf(&raw_bytes, 16_384)
+    let (hex_text, byte_count, word_count, symbols) = if is_elf {
+        let loaded = parse_mcu_elf(&raw_bytes, 131_072)
             .map_err(|e| format!("invalid ELF firmware `{}`: {e}", p.display()))?;
-        let hex = encode_avr_words_to_ihex(&loaded.flash_words);
-        (hex, loaded.flash_words.len(), loaded.symbols)
+        let byte_count = loaded.image_bytes.len();
+        let hex = encode_bytes_to_ihex(loaded.base_addr, &loaded.image_bytes);
+        (hex, byte_count, byte_count.div_ceil(2), loaded.symbols)
     } else {
         let text = String::from_utf8(raw_bytes).map_err(|e| {
             format!(
@@ -68,11 +69,11 @@ fn load_firmware_file_into_runtime(
                 p.display()
             )
         })?;
-        let words = parse_ihex_to_avr_flash(&text, 16_384)
+        let (_base, bytes) = parse_ihex_to_bytes(&text, 131_072)
             .map_err(|e| format!("invalid Intel HEX firmware `{}`: {e}", p.display()))?;
-        (text, words.len(), Vec::new())
+        let byte_count = bytes.len();
+        (text, byte_count, byte_count.div_ceil(2), Vec::new())
     };
-    let byte_count = word_count * 2;
     let symbol_count = symbols.len();
     let filename = p
         .file_name()

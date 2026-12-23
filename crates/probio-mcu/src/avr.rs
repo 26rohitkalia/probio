@@ -115,11 +115,34 @@ const SREG_H: u8 = 1 << 5;
 const SREG_T: u8 = 1 << 6;
 const SREG_I: u8 = 1 << 7;
 
-/// Supported AVR target variants.
+/// MCU architecture family supported by `probio-mcu`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum McuArch {
+    Avr8,
+    ArmCortexM0,
+    RiscV32,
+}
+
+impl McuArch {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Avr8 => "AVR8",
+            Self::ArmCortexM0 => "ARM Cortex-M0",
+            Self::RiscV32 => "RISC-V RV32IMAC",
+        }
+    }
+}
+
+/// Supported microcontroller target variants across AVR8, ARM Cortex-M0/M0+, and RISC-V RV32IMAC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum McuVariant {
     ATmega328P,
     ATtiny85,
+    Stm32F0,
+    Stm32G0,
+    Rp2040,
+    Rv32Imac,
 }
 
 impl McuVariant {
@@ -131,9 +154,45 @@ impl McuVariant {
             Some(Self::ATmega328P)
         } else if up.contains("TINY85") || up.contains("TINY45") || up.contains("TINY25") {
             Some(Self::ATtiny85)
+        } else if up.contains("RP2040") || up.contains("PICO") {
+            Some(Self::Rp2040)
+        } else if up.contains("STM32G0") || up.contains("CORTEX-M0+") || up.contains("CORTEX_M0+")
+        {
+            Some(Self::Stm32G0)
+        } else if up.contains("STM32F0")
+            || up.contains("STM32")
+            || up.contains("CORTEX-M0")
+            || up.contains("CORTEX_M0")
+            || up.contains("ARM_M0")
+            || up.contains("ARMM0")
+        {
+            Some(Self::Stm32F0)
+        } else if up.contains("RV32")
+            || up.contains("RISCV")
+            || up.contains("RISC-V")
+            || up.contains("CH32V")
+            || up.contains("GD32VF")
+            || up.contains("ESP32C3")
+            || up.contains("FE310")
+        {
+            Some(Self::Rv32Imac)
         } else {
             None
         }
+    }
+
+    #[must_use]
+    pub const fn arch(self) -> McuArch {
+        match self {
+            Self::ATmega328P | Self::ATtiny85 => McuArch::Avr8,
+            Self::Stm32F0 | Self::Stm32G0 | Self::Rp2040 => McuArch::ArmCortexM0,
+            Self::Rv32Imac => McuArch::RiscV32,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_avr(self) -> bool {
+        matches!(self.arch(), McuArch::Avr8)
     }
 
     #[must_use]
@@ -141,7 +200,13 @@ impl McuVariant {
         match self {
             Self::ATmega328P => 16_384,
             Self::ATtiny85 => 4_096,
+            Self::Stm32F0 | Self::Stm32G0 | Self::Rp2040 | Self::Rv32Imac => 65_536,
         }
+    }
+
+    #[must_use]
+    pub const fn max_flash_bytes(self) -> usize {
+        self.flash_words() * 2
     }
 
     #[must_use]
@@ -149,6 +214,64 @@ impl McuVariant {
         match self {
             Self::ATmega328P => 0x08FF,
             Self::ATtiny85 => 0x025F,
+            Self::Stm32F0 | Self::Stm32G0 | Self::Rp2040 | Self::Rv32Imac => 0x3FFF,
+        }
+    }
+
+    #[must_use]
+    pub const fn default_clock_hz(self) -> f64 {
+        match self {
+            Self::ATmega328P | Self::Stm32F0 | Self::Stm32G0 | Self::Rv32Imac => 16_000_000.0,
+            Self::Rp2040 => 12_000_000.0,
+            Self::ATtiny85 => 8_000_000.0,
+        }
+    }
+
+    #[must_use]
+    pub const fn adc_bits(self) -> u8 {
+        match self.arch() {
+            McuArch::Avr8 => 10,
+            McuArch::ArmCortexM0 | McuArch::RiscV32 => 12,
+        }
+    }
+
+    #[must_use]
+    pub const fn adc_max_code(self) -> u16 {
+        match self.arch() {
+            McuArch::Avr8 => 1023,
+            McuArch::ArmCortexM0 | McuArch::RiscV32 => 4095,
+        }
+    }
+
+    #[must_use]
+    pub const fn nominal_vdd_v(self) -> f64 {
+        match self.arch() {
+            McuArch::Avr8 => 5.0,
+            McuArch::ArmCortexM0 | McuArch::RiscV32 => 3.3,
+        }
+    }
+
+    #[must_use]
+    pub const fn bor_threshold_v(self) -> f64 {
+        match self.arch() {
+            McuArch::Avr8 => 2.2,
+            McuArch::ArmCortexM0 | McuArch::RiscV32 => 1.8,
+        }
+    }
+
+    #[must_use]
+    pub const fn pin_abs_max_ma(self) -> f64 {
+        match self.arch() {
+            McuArch::Avr8 => 40.0,
+            McuArch::ArmCortexM0 | McuArch::RiscV32 => 25.0,
+        }
+    }
+
+    #[must_use]
+    pub const fn pin_warn_ma(self) -> f64 {
+        match self.arch() {
+            McuArch::Avr8 => 25.0,
+            McuArch::ArmCortexM0 | McuArch::RiscV32 => 16.0,
         }
     }
 
@@ -157,6 +280,10 @@ impl McuVariant {
         match self {
             Self::ATmega328P => "ATmega328P",
             Self::ATtiny85 => "ATtiny85",
+            Self::Stm32F0 => "STM32F0 (Cortex-M0)",
+            Self::Stm32G0 => "STM32G0 (Cortex-M0+)",
+            Self::Rp2040 => "RP2040 (Cortex-M0+)",
+            Self::Rv32Imac => "RV32IMAC (RISC-V)",
         }
     }
 }
@@ -177,16 +304,22 @@ pub struct McuPinDrive {
 pub struct McuTelemetry {
     pub reference: String,
     pub variant: String,
+    #[serde(default)]
+    pub arch: String,
     pub f_cpu_hz: f64,
     pub cycles_executed: u64,
     pub pc_word: u32,
     pub vcc_v: f64,
     pub in_reset: bool,
     pub adc_last: u16,
+    #[serde(default)]
+    pub adc_bits: u8,
     pub uart_tx: String,
     #[serde(default)]
     pub pc_symbol: Option<String>,
     pub pin_states: HashMap<String, String>,
+    #[serde(default)]
+    pub registers: HashMap<String, u32>,
 }
 
 /// Complete pure-Rust AVR microcontroller runtime state (clonable for SPICE step rollback!).
@@ -607,18 +740,29 @@ impl AvrMcu {
             let d = self.pin_drive(&up);
             pin_states.insert(up, d.mode_tag.to_string());
         }
+        let mut registers = HashMap::new();
+        let sp = u32::from(self.data[SPL]) | (u32::from(self.data[SPH]) << 8);
+        registers.insert("PC".to_string(), (u32::try_from(self.pc).unwrap_or(0)) * 2);
+        registers.insert("SP".to_string(), sp);
+        registers.insert("SREG".to_string(), u32::from(self.data[SREG]));
+        for (r, &v) in self.data.iter().enumerate().take(21).skip(16) {
+            registers.insert(format!("R{r}"), u32::from(v));
+        }
         McuTelemetry {
             reference: reference.to_string(),
             variant: self.variant.label().to_string(),
+            arch: self.variant.arch().label().to_string(),
             f_cpu_hz: self.f_cpu_hz,
             cycles_executed: self.cycles,
             pc_word: u32::try_from(self.pc).unwrap_or(0),
             vcc_v: self.vcc_v - self.gnd_v,
             in_reset: self.in_reset(),
             adc_last: self.adc_last,
+            adc_bits: self.variant.adc_bits(),
             uart_tx: self.uart_tx.clone(),
             pc_symbol: None,
             pin_states,
+            registers,
         }
     }
 
@@ -1816,4 +1960,91 @@ pub fn canonical_avr_pin(raw: &str) -> String {
         }
     }
     up
+}
+
+/// Normalize KiCad MCU pin names across AVR (`PD6/OC0A`), ARM STM32 (`PA6/TIM2_CH1`, `PB7/I2C1_SDA`, `NRST`),
+/// RP2040 (`GP6/PWM3A`, `RUN`), and RISC-V (`GPIO6/PWM0`, `PA1/ADC1`) to canonical pin identifiers.
+#[must_use]
+pub fn canonical_mcu_pin(raw: &str) -> String {
+    let up = raw.trim().to_ascii_uppercase();
+    for tok in up.split(['/', ' ', '(', ')', ',']) {
+        let clean = tok.trim_matches(|c| matches!(c, '~' | '{' | '}' | '+' | '-'));
+        if clean.is_empty() {
+            continue;
+        }
+        if matches!(clean, "VCC" | "AVCC" | "VDD" | "VDDA" | "3V3" | "IOVDD") {
+            return "VCC".to_string();
+        }
+        if matches!(clean, "GND" | "AGND" | "VSS" | "VSSA") {
+            return "GND".to_string();
+        }
+        if matches!(clean, "AREF" | "VREF" | "VREF+") {
+            return "AREF".to_string();
+        }
+        if matches!(clean, "NRST" | "RESET" | "NRESET" | "RUN") {
+            return if clean == "RESET" {
+                "RESET".to_string()
+            } else {
+                "NRST".to_string()
+            };
+        }
+        let b = clean.as_bytes();
+        // PA0..PA15, PB0..PB15, PC0..PC15, PD0..PD15
+        if (b.len() == 3 || b.len() == 4)
+            && b[0] == b'P'
+            && matches!(b[1], b'A' | b'B' | b'C' | b'D')
+            && b[2..].iter().all(u8::is_ascii_digit)
+        {
+            if let Ok(bit) = clean[2..].parse::<u8>() {
+                if bit < 16 {
+                    return format!("P{}{bit}", clean.as_bytes()[1] as char);
+                }
+            }
+        }
+        // GP0..GP29 (RP2040)
+        if let Some(rest) = clean.strip_prefix("GP") {
+            if !rest.is_empty() && rest.bytes().all(|c| c.is_ascii_digit()) {
+                if let Ok(bit) = rest.parse::<u8>() {
+                    if bit < 30 {
+                        return format!("GP{bit}");
+                    }
+                }
+            }
+        }
+        // GPIO0..GPIO31 (RISC-V / generic)
+        if let Some(rest) = clean.strip_prefix("GPIO") {
+            if !rest.is_empty() && rest.bytes().all(|c| c.is_ascii_digit()) {
+                if let Ok(bit) = rest.parse::<u8>() {
+                    if bit < 32 {
+                        return format!("GPIO{bit}");
+                    }
+                }
+            }
+        }
+    }
+    canonical_avr_pin(raw)
+}
+
+/// Returns `true` when `pin` is a canonical GPIO pin across AVR, ARM Cortex-M, or RISC-V.
+#[must_use]
+pub fn is_mcu_gpio_pin(pin: &str) -> bool {
+    let b = pin.as_bytes();
+    if (b.len() == 3 || b.len() == 4)
+        && b[0] == b'P'
+        && matches!(b[1], b'A' | b'B' | b'C' | b'D')
+        && b[2..].iter().all(u8::is_ascii_digit)
+    {
+        return pin[2..].parse::<u8>().is_ok_and(|n| n < 16);
+    }
+    if let Some(rest) = pin.strip_prefix("GP") {
+        if !rest.is_empty() && rest.bytes().all(|c| c.is_ascii_digit()) {
+            return rest.parse::<u8>().is_ok_and(|n| n < 30);
+        }
+    }
+    if let Some(rest) = pin.strip_prefix("GPIO") {
+        if !rest.is_empty() && rest.bytes().all(|c| c.is_ascii_digit()) {
+            return rest.parse::<u8>().is_ok_and(|n| n < 32);
+        }
+    }
+    false
 }

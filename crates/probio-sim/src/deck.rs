@@ -11,7 +11,10 @@ use probio_kicad::{
     find_curated_model, harvest_ratings, ComponentClass, NetPcbParasitics, SchematicComponent,
     SchematicDocument,
 };
-use probio_mcu::{builtin_avr_adc_pwm_hex, canonical_avr_pin, ElfSymbol, McuRunSpec, McuVariant};
+use probio_mcu::{
+    builtin_firmware_hex_for_variant, canonical_mcu_pin, is_mcu_gpio_pin, ElfSymbol, McuRunSpec,
+    McuVariant,
+};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -871,10 +874,7 @@ pub fn build_spice_deck(
                 let variant = McuVariant::from_name(&safe_val)
                     .or_else(|| McuVariant::from_name(&comp.lib_id))
                     .unwrap_or(McuVariant::ATmega328P);
-                let default_clk = match variant {
-                    McuVariant::ATmega328P => 16_000_000.0,
-                    McuVariant::ATtiny85 => 8_000_000.0,
-                };
+                let default_clk = variant.default_clock_hz();
                 let f_cpu_hz = comp
                     .prop("Sim.Clock")
                     .and_then(|s| parse_engineering_value(s).ok().map(|p| p.value))
@@ -893,13 +893,13 @@ pub fn build_spice_deck(
                                 parse_engineering_value(&clean)
                                     .ok()
                                     .map(|p| p.value)
-                                    .filter(|&f| (1e5..=32e6).contains(&f))
+                                    .filter(|&f| (1e5..=64e6).contains(&f))
                             } else {
                                 None
                             }
                         })
                     })
-                    .filter(|&f| f > 1e3 && f <= 32e6)
+                    .filter(|&f| f > 1e3 && f <= 64e6)
                     .unwrap_or(default_clk);
 
                 let firmware_hex = if let Some(ov) = opts.mcu_firmware_overrides.get(&comp.id) {
@@ -910,9 +910,9 @@ pub fn build_spice_deck(
                     .filter(|s| !s.is_empty())
                 {
                     load_sandboxed_firmware_hex(fw_path, &opts.sanitize_policy)
-                        .unwrap_or_else(builtin_avr_adc_pwm_hex)
+                        .unwrap_or_else(|| builtin_firmware_hex_for_variant(variant))
                 } else {
-                    builtin_avr_adc_pwm_hex()
+                    builtin_firmware_hex_for_variant(variant)
                 };
 
                 let mut pin_nodes: HashMap<String, String> = HashMap::new();
@@ -932,16 +932,16 @@ pub fn build_spice_deck(
                         .get(&net.name)
                         .cloned()
                         .unwrap_or_else(|| sanitize_node_name(&net.name));
-                    let canon = canonical_avr_pin(&pin.name);
+                    let canon = canonical_mcu_pin(&pin.name);
                     if matches!(canon.as_str(), "VCC" | "AVCC" | "VDD") {
                         vcc_node.clone_from(&sp_node);
                         pin_nodes.insert("VCC".to_string(), sp_node);
                     } else if matches!(canon.as_str(), "GND" | "AGND" | "VSS") {
                         gnd_node.clone_from(&sp_node);
                         pin_nodes.insert("GND".to_string(), sp_node);
-                    } else if matches!(canon.as_str(), "AREF" | "RESET") {
+                    } else if matches!(canon.as_str(), "AREF" | "RESET" | "NRST") {
                         pin_nodes.insert(canon, sp_node);
-                    } else if canon.starts_with('P') && canon.len() == 3 {
+                    } else if is_mcu_gpio_pin(&canon) {
                         let pin_l = canon.to_ascii_lowercase();
                         let ref_l = safe_ref.to_ascii_lowercase();
                         let v_raw = format!("mcu_vr_{ref_l}_{pin_l}");

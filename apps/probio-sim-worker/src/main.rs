@@ -31,7 +31,9 @@ mod ngspice_ffi {
     use libloading::{Library, Symbol};
     use probio_core::signal::{PlotData, SignalDatabase, Trace, TraceValues};
     use probio_core::{TraceId, Unit};
-    use probio_mcu::{resolve_symbol_for_pc, AvrMcu, ElfSymbol, McuRunSpec, McuTelemetry};
+    use probio_mcu::{
+        is_mcu_gpio_pin, resolve_symbol_for_pc, ElfSymbol, McuCore, McuRunSpec, McuTelemetry,
+    };
 
     #[repr(C)]
     #[derive(Debug, Clone, Copy)]
@@ -107,8 +109,8 @@ mod ngspice_ffi {
 
     struct ActiveMcuInstance {
         reference: String,
-        mcu: AvrMcu,
-        /// Lowercased SPICE node name -> list of canonical AVR pin names (`"VCC"`, `"PC0"`, ...)
+        mcu: McuCore,
+        /// Lowercased SPICE node name -> list of canonical MCU pin names (`"VCC"`, `"PC0"`, `"PA6"`, `"GPIO6"`, ...)
         node_to_pins: HashMap<String, Vec<String>>,
         watched_pins: Vec<String>,
         symbols: Vec<ElfSymbol>,
@@ -601,11 +603,8 @@ mod ngspice_ffi {
             let mut mcus = Vec::with_capacity(specs.len());
             let mut vsrc_map = HashMap::new();
             for (idx, spec) in specs.iter().enumerate() {
-                let mut mcu = AvrMcu::from_ihex(spec.variant, spec.f_cpu_hz, &spec.firmware_hex)
+                let mcu = McuCore::from_spec(spec)
                     .map_err(|e| format!("MCU `{}` Intel HEX load error: {e}", spec.reference))?;
-                if !spec.uart_rx_input.is_empty() {
-                    mcu.queue_uart_rx(spec.uart_rx_input.as_bytes());
-                }
                 let mut node_to_pins: HashMap<String, Vec<String>> = HashMap::new();
                 let mut watched_pins = Vec::new();
                 let safe_ref = probio_sim::sanitize_node_name(&spec.reference).to_ascii_lowercase();
@@ -613,8 +612,8 @@ mod ngspice_ffi {
                     let node_l = node.to_ascii_lowercase();
                     node_to_pins.entry(node_l).or_default().push(pin.clone());
                     watched_pins.push(pin.clone());
-                    let pin_l = pin.to_ascii_lowercase();
-                    if pin_l.starts_with('p') && pin_l.len() == 3 {
+                    if is_mcu_gpio_pin(pin) {
+                        let pin_l = pin.to_ascii_lowercase();
                         vsrc_map.insert(
                             format!("v_mcu_v_{safe_ref}_{pin_l}"),
                             (idx, pin.clone(), false),

@@ -100,7 +100,7 @@ impl ComponentClass {
                 }
                 "S" | "SW" | "SWITCH" => Self::Switch,
                 "K" | "XFMR" | "TRANSFORMER" => Self::Transformer,
-                "MCU" | "AVR" => Self::Mcu,
+                "MCU" | "AVR" | "ARM" | "RISCV" | "RV32" => Self::Mcu,
                 "SUBCKT" | "X" => {
                     if lib.contains("AMPLIFIER")
                         || lib.contains("OPAMP")
@@ -161,8 +161,20 @@ impl ComponentClass {
         if lib.contains("MCU_")
             || lib.contains("ATMEGA")
             || lib.contains("ATTINY")
+            || lib.contains("STM32F0")
+            || lib.contains("STM32G0")
+            || lib.contains("RP2040")
+            || lib.contains("RISCV")
+            || lib.contains("RV32")
             || val.contains("ATMEGA")
             || val.contains("ATTINY")
+            || val.contains("STM32F0")
+            || val.contains("STM32G0")
+            || val.contains("RP2040")
+            || val.contains("RV32")
+            || val.contains("RISCV")
+            || val.contains("RISC-V")
+            || val.contains("CORTEX-M0")
             || comp.prop("Sim.Firmware").is_some()
         {
             return Self::Mcu;

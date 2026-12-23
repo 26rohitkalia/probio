@@ -956,11 +956,15 @@ pub fn audit_mcu_pin_stress(
 
     for spec in mcu_specs {
         let safe_ref = crate::deck::sanitize_node_name(&spec.reference).to_ascii_lowercase();
+        let nom_vdd = spec.variant.nominal_vdd_v();
+        let bor_v = spec.variant.bor_threshold_v();
+        let abs_max_ma = spec.variant.pin_abs_max_ma();
+        let warn_ma = spec.variant.pin_warn_ma();
         let vcc_vec = spec
             .pin_nodes
             .get("VCC")
             .and_then(|node| trace_real(node))
-            .unwrap_or_else(|| vec![5.0; n]);
+            .unwrap_or_else(|| vec![nom_vdd; n]);
         let gnd_vec = spec
             .pin_nodes
             .get("GND")
@@ -973,21 +977,24 @@ pub fn audit_mcu_pin_stress(
             .zip(gnd_vec.iter())
             .map(|(vc, vg)| vc - vg)
             .fold(f64::INFINITY, f64::min);
-        if min_vdd.is_finite() && min_vdd < 2.7 {
+        if min_vdd.is_finite() && min_vdd < (bor_v + 0.5) {
             findings.push(CircuitLintFinding {
                 reference: spec.reference.clone(),
-                severity: if min_vdd < 2.2 { "ERROR" } else { "WARN" }.to_string(),
+                severity: if min_vdd < bor_v { "ERROR" } else { "WARN" }.to_string(),
                 headline: format!(
-                    "{} supply rail sagged to {min_vdd:.2} V (BOR < 2.2 V)",
+                    "{} supply rail sagged to {min_vdd:.2} V (BOR < {bor_v:.1} V)",
                     spec.reference
                 ),
-                explanation: "Minimum VCC−GND dropped below safe ATmega operating voltage; check decoupling and regulator current limit.".to_string(),
+                explanation: format!(
+                    "Minimum VDD−GND dropped below safe {} operating voltage; check decoupling and regulator current limit.",
+                    spec.variant.label()
+                ),
             });
         }
 
         let mut port_peak_ma: HashMap<char, f64> = HashMap::new();
         for (pin, node) in &spec.pin_nodes {
-            if !pin.starts_with('P') || pin.len() != 3 {
+            if !probio_mcu::is_mcu_gpio_pin(pin) {
                 continue;
             }
             let pin_l = pin.to_ascii_lowercase();
@@ -1001,7 +1008,7 @@ pub fn audit_mcu_pin_stress(
             let mut max_over_v = 0.0_f64;
             let mut min_under_v = 0.0_f64;
             for (i, &vp) in v_pin.iter().enumerate().take(n) {
-                let vc = vcc_vec.get(i).copied().unwrap_or(5.0);
+                let vc = vcc_vec.get(i).copied().unwrap_or(nom_vdd);
                 let vg = gnd_vec.get(i).copied().unwrap_or(0.0);
                 if vp > vc + 0.5 {
                     max_over_v = max_over_v.max(vp - vc);
@@ -1019,31 +1026,35 @@ pub fn audit_mcu_pin_stress(
                 }
             }
             let max_i_ma = max_i_a * 1e3;
-            if let Some(port_ch) = pin.chars().nth(1) {
-                *port_peak_ma.entry(port_ch).or_insert(0.0) += max_i_ma;
-            }
-            if max_i_ma > 40.0 {
+            let port_key = if pin.starts_with("GPIO") || pin.starts_with("GP") {
+                'G'
+            } else {
+                pin.chars().nth(1).unwrap_or('A')
+            };
+            *port_peak_ma.entry(port_key).or_insert(0.0) += max_i_ma;
+            if max_i_ma > abs_max_ma {
                 findings.push(CircuitLintFinding {
                     reference: spec.reference.clone(),
                     severity: "ERROR".to_string(),
                     headline: format!(
-                        "{} pin {pin} over-current: {max_i_ma:.1} mA (abs max 40 mA)",
+                        "{} pin {pin} over-current: {max_i_ma:.1} mA (abs max {abs_max_ma:.0} mA)",
                         spec.reference
                     ),
                     explanation: format!(
-                        "Pin {pin} on net `{node}` exceeded ATmega absolute maximum DC current rating (40 mA). Add a series current-limiting resistor or MOSFET driver."
+                        "Pin {pin} on net `{node}` exceeded {} absolute maximum DC current rating ({abs_max_ma:.0} mA). Add a series current-limiting resistor or MOSFET driver.",
+                        spec.variant.label()
                     ),
                 });
-            } else if max_i_ma > 25.0 {
+            } else if max_i_ma > warn_ma {
                 findings.push(CircuitLintFinding {
                     reference: spec.reference.clone(),
                     severity: "WARN".to_string(),
                     headline: format!(
-                        "{} pin {pin} high load: {max_i_ma:.1} mA (recommended <= 20 mA)",
+                        "{} pin {pin} high load: {max_i_ma:.1} mA (recommended <= {warn_ma:.0} mA)",
                         spec.reference
                     ),
                     explanation: format!(
-                        "Pin {pin} on net `{node}` is sourcing/sinking above nominal 20 mA CMOS drive; output voltage droop may occur."
+                        "Pin {pin} on net `{node}` is sourcing/sinking above nominal CMOS drive; output voltage droop may occur."
                     ),
                 });
             }
@@ -1057,7 +1068,8 @@ pub fn audit_mcu_pin_stress(
                         max_over_v.max(min_under_v)
                     ),
                     explanation: format!(
-                        "Net `{node}` exceeded [GND−0.5 V, VCC+0.5 V], forward-biasing internal AVR ESD protection diodes."
+                        "Net `{node}` exceeded [GND−0.5 V, VDD+0.5 V], forward-biasing internal {} ESD protection diodes.",
+                        spec.variant.label()
                     ),
                 });
             }

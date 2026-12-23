@@ -2415,10 +2415,11 @@ function buildFuncGenSvg(fg) {
 function isMcuComponent(comp) {
   if (!comp) return false;
   const props = comp.properties || {};
-  if (String(props['Sim.Device'] || '').toUpperCase() === 'MCU') return true;
+  const dev = String(props['Sim.Device'] || '').toUpperCase();
+  if (dev === 'MCU' || dev === 'AVR' || dev === 'ARM' || dev === 'RISCV' || dev === 'RV32') return true;
   if (props['Sim.Firmware']) return true;
   const hay = `${comp.lib_id || ''} ${comp.value || ''}`.toUpperCase();
-  return /ATMEGA|ATTINY|MCU_/.test(hay);
+  return /ATMEGA|ATTINY|STM32F0|STM32G0|RP2040|CORTEX-M0|RV32|RISCV|RISC-V|MCU_/.test(hay);
 }
 
 function isPotComponent(comp) {
@@ -2595,41 +2596,54 @@ function renderInspector(comp) {
 
   const mcuSectionHtml = isMcu ? (() => {
     const clkMhz = mcuTel ? (mcuTel.f_cpu_hz / 1e6).toFixed(1) : '16.0';
+    const adcBits = (mcuTel && mcuTel.adc_bits) ? mcuTel.adc_bits : 10;
+    const adcMax = (1 << adcBits) - 1;
     const adcCode = mcuTel ? mcuTel.adc_last : 0;
-    const adcPct = Math.min(100, Math.max(0, (adcCode / 1023) * 100));
-    const adcEstV = mcuTel ? ((adcCode / 1023) * mcuTel.vcc_v).toFixed(2) : '0.00';
+    const adcPct = Math.min(100, Math.max(0, (adcCode / adcMax) * 100));
+    const adcEstV = mcuTel ? ((adcCode / adcMax) * mcuTel.vcc_v).toFixed(2) : '0.00';
+    const archTitle = (mcuTel && mcuTel.arch) ? `${mcuTel.arch} Core` : 'Microcontroller';
     const pinEntries = mcuTel ? Object.entries(mcuTel.pin_states || {}).sort(([a], [b]) => a.localeCompare(b)) : [];
     const pinPills = pinEntries.length
       ? pinEntries.map(([pin, mode]) => {
           const isHigh = /·H$/.test(mode);
-          const isOut = /^(OUT|PWM|TX)/.test(mode);
+          const isOut = /^(OUT|PWM|TX|SCK|MOSI)/.test(mode);
           const cls = isHigh ? 'ok' : isOut ? 'warn' : '';
           return `<span class="tag-flat ${cls} mono" style="font-size:10.5px">${escapeHtml(pin)}: ${escapeHtml(mode)}</span>`;
         }).join('')
       : `<span style="color:var(--ink-3);font-size:11px">Run simulation to capture live GPIO states</span>`;
+    const regEntries = mcuTel && mcuTel.registers ? Object.entries(mcuTel.registers).sort(([a], [b]) => a.localeCompare(b)) : [];
+    const regHtml = regEntries.length
+      ? `<div style="display:flex;flex-direction:column;gap:4px;margin-top:2px">
+          <span style="color:var(--ink-3);font-size:11px">Live CPU Registers</span>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:3px 8px;padding:5px 7px;background:var(--ground);border:1px solid var(--rule);border-radius:2px;font-size:10.5px" class="mono">
+            ${regEntries.map(([k, v]) => `<div style="display:flex;justify-content:space-between;gap:4px"><span style="color:var(--ink-3)">${escapeHtml(k)}</span><span>0x${Number(v >>> 0).toString(16).toUpperCase()}</span></div>`).join('')}
+          </div>
+        </div>`
+      : '';
     const uartText = mcuTel && mcuTel.uart_tx ? mcuTel.uart_tx : '(no UART TX bytes yet)';
     const pcSymRow = mcuTel && mcuTel.pc_symbol
       ? `<div class="kv-row"><span style="color:var(--ink-3)">PC Symbol</span><strong class="mono" style="color:var(--accent-text)">${escapeHtml(mcuTel.pc_symbol)}</strong></div>`
       : '';
     return `
     <section class="insp-sec ${mcuOpen ? 'open' : ''}" data-sec="mcu">
-      <button class="insp-sec-head" type="button">${CHEV_SVG}<span>AVR Microcontroller</span><span class="insp-aside mono">${escapeHtml(mcuTel ? mcuTel.variant : 'AVR8')} · ${clkMhz} MHz</span></button>
+      <button class="insp-sec-head" type="button">${CHEV_SVG}<span>${escapeHtml(archTitle)}</span><span class="insp-aside mono">${escapeHtml(mcuTel ? mcuTel.variant : 'MCU')} · ${clkMhz} MHz</span></button>
       <div class="insp-sec-body">
         <div class="kv-row"><span style="color:var(--ink-3)">Firmware</span><span class="mono" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:170px" title="${escapeHtml(fwLabel)}">${escapeHtml(fwLabel)}</span></div>
         <div class="kv-row"><span style="color:var(--ink-3)">CPU Cycles</span><strong class="mono">${mcuTel ? mcuTel.cycles_executed.toLocaleString() : '—'}</strong></div>
         ${pcSymRow}
         <div class="kv-row"><span style="color:var(--ink-3)">Supply / BOR</span><strong class="mono" style="color:${mcuTel && mcuTel.in_reset ? 'var(--crimson)' : 'var(--accent-text)'}">${mcuTel ? `${mcuTel.vcc_v.toFixed(2)} V · ${mcuTel.in_reset ? 'RESET' : 'RUN'}` : '—'}</strong></div>
         <div style="display:flex;flex-direction:column;gap:4px;margin-top:2px">
-          <div class="kv-row"><span style="color:var(--ink-3)">10-bit ADC</span><strong class="mono">${adcCode} / 1023 (${adcEstV} V)</strong></div>
+          <div class="kv-row"><span style="color:var(--ink-3)">${adcBits}-bit ADC</span><strong class="mono">${adcCode} / ${adcMax} (${adcEstV} V)</strong></div>
           <div class="cand-bar"><div class="cand-bar-fill" style="width:${adcPct.toFixed(1)}%"></div></div>
         </div>
         <div style="display:flex;flex-direction:column;gap:4px;margin-top:2px">
           <span style="color:var(--ink-3);font-size:11px">Live GPIO Pins</span>
           <div style="display:flex;flex-wrap:wrap;gap:5px">${pinPills}</div>
         </div>
+        ${regHtml}
         <div style="display:flex;flex-direction:column;gap:4px;margin-top:2px">
-          <span style="color:var(--ink-3);font-size:11px">UART0 Serial Monitor (TX / RX)</span>
-          <pre class="mono" style="margin:0;padding:6px 8px;background:var(--ground);border:1px solid var(--rule);border-radius:3px;font-size:11px;color:var(--accent-text);max-height:76px;overflow:auto;white-space:pre-wrap">${escapeHtml(uartText)}</pre>
+          <span style="color:var(--ink-3);font-size:11px">UART Serial Monitor (TX / RX)</span>
+          <pre class="mono" style="margin:0;padding:6px 8px;background:var(--ground);border:1px solid var(--rule);border-radius:2px;font-size:11px;color:var(--accent-text);max-height:76px;overflow:auto;white-space:pre-wrap">${escapeHtml(uartText)}</pre>
           <div style="display:flex;gap:5px">
             <input id="insp-uart-rx-inp" class="eng-input mono" style="flex:1;height:24px;font-size:11px" placeholder="Send UART RX text…" />
             <button id="insp-uart-rx-send" class="btn-flat" style="height:24px;padding:0 8px">Send</button>

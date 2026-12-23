@@ -1002,3 +1002,183 @@ fn virtual_bench_stimuli_funcgen_stepload_and_node_fault_live_spice() {
     let soa = audit_soa_stress(r_load, &db_load.plots[0].x, &v_r, &i_r);
     assert!(soa.peak_p_w > 0.0);
 }
+
+#[test]
+fn phase4_arm_cortex_m0_and_riscv_rv32imac_live_libngspice_cosim_and_pin_stress() {
+    use probio_core::dsp::{decode_pwm_analog, decode_uart_analog};
+    use probio_kicad::parse_kicad_sch_str;
+    use probio_sim::audit_mcu_pin_stress;
+    use std::path::Path;
+
+    let Some(mut worker) = spawn_live_worker() else {
+        return;
+    };
+
+    // Helper generating a minimal authentic KiCad 9 schematic for either STM32F0 (ARM Cortex-M0)
+    // or RV32IMAC (RISC-V) with 3.3V supply, 75% divider (2.475V) -> ADC pin, PWM pin -> RC,
+    // UART TX pin -> 100k load, LED pin -> R_led (180 ohm normal or 5 ohm short for stress test).
+    let make_sch = |lib_id: &str, val: &str, p_adc: &str, p_pwm: &str, p_tx: &str, p_led: &str, r_led: &str| {
+        format!(
+            r##"(kicad_sch (version 20231120) (generator "eeschema")
+  (lib_symbols
+    (symbol "{lib_id}"
+      (symbol "MCU_1_1"
+        (pin power_in line (at -10.16 5.08 0) (length 2.54) (name "VDD") (number "1"))
+        (pin power_in line (at -10.16 -5.08 0) (length 2.54) (name "GND") (number "2"))
+        (pin bidirectional line (at -10.16 0 0) (length 2.54) (name "{p_adc}") (number "3"))
+        (pin bidirectional line (at 10.16 5.08 180) (length 2.54) (name "{p_pwm}") (number "4"))
+        (pin bidirectional line (at 10.16 0 180) (length 2.54) (name "{p_tx}") (number "5"))
+        (pin bidirectional line (at 10.16 -5.08 180) (length 2.54) (name "{p_led}") (number "6"))))
+    (symbol "Device:R"
+      (symbol "R_1_1"
+        (pin passive line (at 0 3.81 270) (length 1.27) (name "~") (number "1"))
+        (pin passive line (at 0 -3.81 90) (length 1.27) (name "~") (number "2"))))
+    (symbol "Simulation_SPICE:VDC"
+      (symbol "VDC_1_1"
+        (pin passive line (at 0 5.08 270) (length 2.54) (name "+") (number "1"))
+        (pin passive line (at 0 -5.08 90) (length 2.54) (name "-") (number "2"))))
+    (symbol "Simulation_SPICE:0"
+      (power)
+      (symbol "0_1_1"
+        (pin power_in line (at 0 0 270) (length 0) (name "0") (number "1")))))
+  (symbol (lib_id "Simulation_SPICE:VDC") (at 20.32 50.8 0) (uuid "v1")
+    (property "Reference" "V1" (at 0 0 0)) (property "Value" "3.3" (at 0 0 0)))
+  (symbol (lib_id "Device:R") (at 40.64 45.72 0) (uuid "r1")
+    (property "Reference" "R1" (at 0 0 0)) (property "Value" "2.5k" (at 0 0 0)))
+  (symbol (lib_id "Device:R") (at 40.64 55.88 0) (uuid "r2")
+    (property "Reference" "R2" (at 0 0 0)) (property "Value" "7.5k" (at 0 0 0)))
+  (symbol (lib_id "{lib_id}") (at 66.04 50.8 0) (uuid "u1")
+    (property "Reference" "U1" (at 0 0 0)) (property "Value" "{val}" (at 0 0 0)))
+  (symbol (lib_id "Device:R") (at 86.36 45.72 0) (uuid "r3")
+    (property "Reference" "R3" (at 0 0 0)) (property "Value" "10k" (at 0 0 0)))
+  (symbol (lib_id "Device:R") (at 86.36 55.88 0) (uuid "r4")
+    (property "Reference" "R4" (at 0 0 0)) (property "Value" "100k" (at 0 0 0)))
+  (symbol (lib_id "Device:R") (at 96.52 55.88 0) (uuid "r5")
+    (property "Reference" "R5" (at 0 0 0)) (property "Value" "{r_led}" (at 0 0 0)))
+  (symbol (lib_id "Simulation_SPICE:0") (at 20.32 55.88 0) (uuid "g1") (property "Reference" "#GND1" (at 0 0 0)) (property "Value" "0" (at 0 0 0)))
+  (symbol (lib_id "Simulation_SPICE:0") (at 40.64 59.69 0) (uuid "g2") (property "Reference" "#GND2" (at 0 0 0)) (property "Value" "0" (at 0 0 0)))
+  (symbol (lib_id "Simulation_SPICE:0") (at 55.88 55.88 0) (uuid "g3") (property "Reference" "#GND3" (at 0 0 0)) (property "Value" "0" (at 0 0 0)))
+  (symbol (lib_id "Simulation_SPICE:0") (at 86.36 49.53 0) (uuid "g4") (property "Reference" "#GND4" (at 0 0 0)) (property "Value" "0" (at 0 0 0)))
+  (symbol (lib_id "Simulation_SPICE:0") (at 86.36 59.69 0) (uuid "g5") (property "Reference" "#GND5" (at 0 0 0)) (property "Value" "0" (at 0 0 0)))
+  (symbol (lib_id "Simulation_SPICE:0") (at 96.52 59.69 0) (uuid "g6") (property "Reference" "#GND6" (at 0 0 0)) (property "Value" "0" (at 0 0 0)))
+  (wire (pts (xy 20.32 45.72) (xy 20.32 41.91) (xy 40.64 41.91) (xy 55.88 41.91) (xy 55.88 45.72)))
+  (wire (pts (xy 40.64 49.53) (xy 40.64 52.07)))
+  (wire (pts (xy 40.64 50.8) (xy 55.88 50.8)))
+  (wire (pts (xy 76.2 45.72) (xy 86.36 45.72) (xy 86.36 41.91)))
+  (wire (pts (xy 76.2 50.8) (xy 86.36 50.8) (xy 86.36 52.07)))
+  (wire (pts (xy 76.2 55.88) (xy 96.52 55.88) (xy 96.52 52.07)))
+  (junction (at 40.64 50.8))
+  (label "vdd" (at 30.48 41.91 0))
+  (label "vadc" (at 48.26 50.8 0))
+  (label "vpwm" (at 81.28 45.72 0))
+  (label "vtx" (at 81.28 50.8 0))
+  (label "vled" (at 88.9 55.88 0))
+)"##
+        )
+    };
+
+    let cases = [
+        (
+            "ARM Cortex-M0",
+            "MCU_ST_STM32F0:STM32F030F4Px",
+            "STM32F030F4",
+            "PA1/ADC1_IN1",
+            "PA6/TIM2_CH1",
+            "PA9/USART1_TX",
+            "PA5/LED",
+            "ARM\n",
+        ),
+        (
+            "RISC-V RV32IMAC",
+            "MCU_RISCV:RV32IMAC-QFN32",
+            "RV32IMAC",
+            "GPIO1/ADC1",
+            "GPIO6/PWM0",
+            "GPIO9/UART_TX",
+            "GPIO5/LED",
+            "RV32\n",
+        ),
+    ];
+
+    let analysis = AnalysisConfig::Transient {
+        step_s: 1e-6,
+        stop_s: 450e-6,
+        start_s: 0.0,
+        max_step_s: Some(1e-6),
+        uic: false,
+    };
+
+    for (label, lib_id, val, p_adc, p_pwm, p_tx, p_led, expected_uart) in cases {
+        // 1. Nominal mixed-signal co-simulation
+        let sch = make_sch(lib_id, val, p_adc, p_pwm, p_tx, p_led, "180");
+        let doc = parse_kicad_sch_str(&sch, Path::new(label)).expect("parse MCU sch");
+        let gen = build_spice_deck(&doc, &analysis, &DeckOptions::default()).expect("build deck");
+        assert_eq!(gen.mcu_specs.len(), 1, "{label} must emit 1 McuRunSpec");
+
+        let (db, log, _ms, tel) = worker
+            .run_deck_with_mcus(&gen.spice_deck, &gen.mcu_specs, label)
+            .expect("live libngspice MCU co-sim must succeed");
+        assert_eq!(tel.len(), 1, "{label} telemetry missing; log:\n{log}");
+        assert_eq!(
+            tel[0].uart_tx, expected_uart,
+            "{label} UART TX must match; got {:?}",
+            tel[0].uart_tx
+        );
+        assert!(
+            (i32::from(tel[0].adc_last) - 3071).abs() <= 40,
+            "{label} 12-bit ADC must sample ~75% of 3.3V (~3071), got {}",
+            tel[0].adc_last
+        );
+
+        let pl = &db.plots[0];
+        let vpwm = pl.trace_real("vpwm").expect("vpwm trace");
+        let vtx = pl.trace_real("vtx").expect("vtx trace");
+        let vled = pl.trace_real("vled").expect("vled trace");
+
+        // Verify real PWM edges (~75% duty cycle) on the analog SPICE wire!
+        let pwm_pkts = decode_pwm_analog(&pl.x, &vpwm, Some(1.65));
+        assert!(
+            pwm_pkts.len() >= 5,
+            "{label} must produce live SPICE PWM cycles (got {})",
+            pwm_pkts.len()
+        );
+        let last_pwm = &pwm_pkts[pwm_pkts.len() - 1];
+        assert!(
+            last_pwm.label.contains("74.")
+                || last_pwm.label.contains("75.")
+                || last_pwm.label.contains("73.")
+                || last_pwm.label.contains("76."),
+            "{label} closed-loop PWM duty must track ~75% ADC input, got `{}`",
+            last_pwm.label
+        );
+
+        // Verify physical 8N1 UART frames decoded straight from the SPICE analog wire `vtx`!
+        let uart_pkts = decode_uart_analog(&pl.x, &vtx, Some(115_200.0), Some(1.65));
+        assert!(
+            uart_pkts.len() >= 3,
+            "{label} must physically shift 8N1 UART frames onto SPICE wire (decoded {})",
+            uart_pkts.len()
+        );
+
+        // Verify LED output pin drove HIGH (~2.8V across 180 ohm + 30 ohm pin impedance)
+        let vled_tail = *vled.last().unwrap_or(&0.0);
+        assert!(
+            vled_tail > 2.2,
+            "{label} LED pin must drive HIGH (>2.2V), got {vled_tail:.2} V"
+        );
+
+        // 2. Pin-stress audit: short LED pin through 5 ohm to GND -> >80 mA > 25 mA abs max!
+        let short_sch = make_sch(lib_id, val, p_adc, p_pwm, p_tx, p_led, "5");
+        let short_doc = parse_kicad_sch_str(&short_sch, Path::new("short")).expect("parse");
+        let short_gen =
+            build_spice_deck(&short_doc, &analysis, &DeckOptions::default()).expect("deck");
+        let (short_db, _, _, _) = worker
+            .run_deck_with_mcus(&short_gen.spice_deck, &short_gen.mcu_specs, "short")
+            .expect("short deck solves");
+        let lint = audit_mcu_pin_stress(&short_db.plots[0], &short_gen.mcu_specs);
+        assert!(
+            lint.iter().any(|f| f.severity == "ERROR" && f.headline.contains("over-current")),
+            "{label} pin-stress linter must flag over-current on 5-ohm shorted GPIO (got {lint:?})"
+        );
+    }
+}

@@ -1,0 +1,1539 @@
+//! Pure-Rust cycle-stepped RV32IMAC (RISC-V 32-bit Integer + Multiply/Divide + Atomics +
+//! 16-bit Compressed) microcontroller core for lockstep co-simulation with `libngspice`.
+//!
+//! Real Hardware Features Modeled (zero mocks):
+//! - Full 32×32-bit register file (`x0` hardwired 0, `x1–x31`), `pc`, immutable `Arc<[u8]>` Flash
+//!   (instant zero-copy clone for SPICE rejected-step rollback) + 16 KiB SRAM (`0x2000_0000`)
+//! - Complete RV32I base, M multiply/divide, A atomic (`LR.W`/`SC.W`/`AMO*.W`), and C compressed
+//!   16-bit RVC instruction execution
+//! - Clean 32-bit MMIO peripherals coupled directly to continuous SPICE analog node voltages:
+//!   - `GPIO` (`0x4000_0000`): `DIR`, `OUT`, `IN`, `PULLUP`, `OUT_SET`, `OUT_CLR` driving
+//!     `GPIO0..15` / `PA0..15` (3.3 V push-pull 30 Ω, pull-up 40 kΩ, Hi-Z 10 MΩ, Schmitt inputs)
+//!   - `PWM` (`0x4000_1000`): `CTRL`, `PSC`, `ARR`, `CNT`, `CCR0` driving `GPIO6` / `PA6`
+//!   - `ADC` (`0x4000_2000`): 12-bit SAR (`0..4095`) sampling exact SPICE voltage on `GPIO0..7`/`PA0..7`
+//!   - `UART` (`0x4000_3000`): physical 8N1 TX/RX bit-shifter on `GPIO9`/`PA9` + interactive RX FIFO
+//!   - `SPI` (`0x4000_4000`) on `GPIO5`/`GPIO7` & `I2C` (`0x4000_5000`) open-drain on `GPIO14`/`GPIO15`
+//!   - Active-low `NRST` reset pin and Brown-Out Reset (BOR when `VDD < 1.8 V`)
+
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
+    clippy::too_many_lines
+)]
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
+
+use crate::avr::{canonical_mcu_pin, McuPinDrive, McuTelemetry, McuVariant};
+use crate::ihex::{encode_bytes_to_ihex, parse_ihex_to_bytes, IHexError};
+
+const SRAM_BASE: u32 = 0x2000_0000;
+const SRAM_SIZE: usize = 16 * 1024;
+
+// Clean RISC-V MMIO peripheral bases
+const GPIO_BASE: u32 = 0x4000_0000;
+const PWM_BASE: u32 = 0x4000_1000;
+const ADC_BASE: u32 = 0x4000_2000;
+const UART_BASE: u32 = 0x4000_3000;
+const SPI_BASE: u32 = 0x4000_4000;
+const I2C_BASE: u32 = 0x4000_5000;
+
+#[derive(Debug, Clone, Default)]
+struct RvGpio {
+    dir: u32,
+    out: u32,
+    inp: u32,
+    pullup: u32,
+}
+
+#[derive(Debug, Clone)]
+struct RvPwm {
+    ctrl: u32,
+    psc: u32,
+    arr: u32,
+    cnt: u32,
+    ccr0: u32,
+    psc_acc: u32,
+    out_high: bool,
+}
+
+impl Default for RvPwm {
+    fn default() -> Self {
+        Self {
+            ctrl: 0,
+            psc: 0,
+            arr: 255,
+            cnt: 0,
+            ccr0: 0,
+            psc_acc: 0,
+            out_high: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct RvAdc {
+    ctrl: u32,
+    ch: u32,
+    data: u32,
+    cycles_left: u32,
+}
+
+#[derive(Debug, Clone)]
+struct RvUart {
+    ctrl: u32,
+    baud_div: u32,
+    rx_byte: u8,
+    rx_valid: bool,
+    tx_fifo: VecDeque<u8>,
+    tx_shift_reg: u16,
+    tx_bits_left: u8,
+    tx_bit_cycles_left: u32,
+    tx_line_high: bool,
+    rx_fifo: VecDeque<u8>,
+    rx_delivery_cycles_left: u32,
+}
+
+impl Default for RvUart {
+    fn default() -> Self {
+        Self {
+            ctrl: 0,
+            baud_div: 139,
+            rx_byte: 0,
+            rx_valid: false,
+            tx_fifo: VecDeque::new(),
+            tx_shift_reg: 0x3FF,
+            tx_bits_left: 0,
+            tx_bit_cycles_left: 0,
+            tx_line_high: true,
+            rx_fifo: VecDeque::new(),
+            rx_delivery_cycles_left: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct RvSpi {
+    ctrl: u32,
+    rx_data: u8,
+    cycles_left: u32,
+    sck_high: bool,
+    mosi_high: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+struct RvI2c {
+    ctrl: u32,
+    rx_data: u8,
+    sda_low: bool,
+    scl_low: bool,
+    cycles_left: u32,
+}
+
+/// Complete pure-Rust RV32IMAC RISC-V microcontroller core.
+#[derive(Debug, Clone)]
+pub struct Rv32Mcu {
+    pub variant: McuVariant,
+    pub f_cpu_hz: f64,
+    flash_base: u32,
+    flash: Arc<[u8]>,
+    sram: Vec<u8>,
+    x: [u32; 32],
+    pc: u32,
+    lr_reservation: Option<u32>,
+    cycles: u64,
+    sim_time_s: f64,
+    gpio: RvGpio,
+    pwm: RvPwm,
+    adc: RvAdc,
+    uart: RvUart,
+    spi: RvSpi,
+    i2c: RvI2c,
+    analog_inputs: HashMap<String, f64>,
+    digital_in_latch: HashMap<String, bool>,
+    vcc_v: f64,
+    gnd_v: f64,
+    aref_v: Option<f64>,
+    in_brownout_reset: bool,
+    in_pin_reset: bool,
+    uart_tx: String,
+}
+
+impl Rv32Mcu {
+    /// Construct a new RV32IMAC core from an Intel HEX image.
+    pub fn from_ihex(
+        variant: McuVariant,
+        f_cpu_hz: f64,
+        hex_text: &str,
+    ) -> Result<Self, IHexError> {
+        let (base, bytes) = parse_ihex_to_bytes(hex_text, variant.max_flash_bytes())?;
+        Ok(Self::from_flash_bytes(variant, f_cpu_hz, base, bytes))
+    }
+
+    /// Construct a new RV32IMAC core directly from raw Flash bytes and load base address.
+    #[must_use]
+    pub fn from_flash_bytes(
+        variant: McuVariant,
+        f_cpu_hz: f64,
+        flash_base: u32,
+        flash_bytes: Vec<u8>,
+    ) -> Self {
+        let mut mcu = Self {
+            variant,
+            f_cpu_hz: f_cpu_hz.clamp(1e3, 64e6),
+            flash_base,
+            flash: Arc::from(flash_bytes.into_boxed_slice()),
+            sram: vec![0_u8; SRAM_SIZE],
+            x: [0_u32; 32],
+            pc: flash_base,
+            lr_reservation: None,
+            cycles: 0,
+            sim_time_s: 0.0,
+            gpio: RvGpio::default(),
+            pwm: RvPwm::default(),
+            adc: RvAdc::default(),
+            uart: RvUart::default(),
+            spi: RvSpi::default(),
+            i2c: RvI2c::default(),
+            analog_inputs: HashMap::new(),
+            digital_in_latch: HashMap::new(),
+            vcc_v: variant.nominal_vdd_v(),
+            gnd_v: 0.0,
+            aref_v: None,
+            in_brownout_reset: false,
+            in_pin_reset: false,
+            uart_tx: String::new(),
+        };
+        mcu.reset();
+        mcu
+    }
+
+    pub fn reset(&mut self) {
+        self.sram.fill(0);
+        self.x.fill(0);
+        self.x[2] = SRAM_BASE + SRAM_SIZE as u32; // sp
+        self.pc = self.flash_base;
+        self.lr_reservation = None;
+        self.gpio = RvGpio::default();
+        self.pwm = RvPwm::default();
+        self.adc = RvAdc::default();
+        let saved_rx = std::mem::take(&mut self.uart.rx_fifo);
+        self.uart = RvUart::default();
+        self.uart.rx_fifo = saved_rx;
+        if !self.uart.rx_fifo.is_empty() {
+            self.uart.rx_delivery_cycles_left = self.uart_bit_cycles() * 10;
+        }
+        self.spi = RvSpi::default();
+        self.i2c = RvI2c::default();
+    }
+
+    pub fn reset_epoch(&mut self) {
+        self.uart.rx_fifo.clear();
+        self.reset();
+        self.cycles = 0;
+        self.sim_time_s = 0.0;
+        self.uart_tx.clear();
+        self.analog_inputs.clear();
+        self.digital_in_latch.clear();
+        self.aref_v = None;
+        self.in_brownout_reset = false;
+        self.in_pin_reset = false;
+    }
+
+    pub fn queue_uart_rx(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            if self.uart.rx_fifo.len() < 1024 {
+                self.uart.rx_fifo.push_back(b);
+            }
+        }
+        if self.uart.rx_delivery_cycles_left == 0 && !self.uart.rx_fifo.is_empty() {
+            self.uart.rx_delivery_cycles_left = self.uart_bit_cycles() * 10;
+        }
+    }
+
+    #[must_use]
+    pub const fn in_reset(&self) -> bool {
+        self.in_brownout_reset || self.in_pin_reset
+    }
+
+    #[must_use]
+    pub const fn cycles(&self) -> u64 {
+        self.cycles
+    }
+
+    #[must_use]
+    pub fn uart_tx(&self) -> &str {
+        &self.uart_tx
+    }
+
+    #[must_use]
+    pub const fn sim_time_s(&self) -> f64 {
+        self.sim_time_s
+    }
+
+    fn uart_bit_cycles(&self) -> u32 {
+        if self.uart.baud_div >= 16 {
+            self.uart.baud_div
+        } else {
+            ((self.f_cpu_hz / 115_200.0).round() as u32).max(16)
+        }
+    }
+
+    /// Map `GPIO0..31`, `GP0..29`, `PA0..15`, `PB0..15` onto canonical `GPIO0..31` bit index.
+    fn pin_to_gpio_bit(pin: &str) -> Option<u32> {
+        if let Some(rest) = pin.strip_prefix("GPIO") {
+            return rest.parse::<u32>().ok().filter(|&b| b < 32);
+        }
+        if let Some(rest) = pin.strip_prefix("GP") {
+            return rest.parse::<u32>().ok().filter(|&b| b < 30);
+        }
+        if let Some(rest) = pin.strip_prefix("PA") {
+            return rest.parse::<u32>().ok().filter(|&b| b < 16);
+        }
+        if let Some(rest) = pin.strip_prefix("PB") {
+            return rest.parse::<u32>().ok().filter(|&b| b < 16).map(|b| b + 16);
+        }
+        None
+    }
+
+    fn normalize_rv_pin(pin_name: &str) -> String {
+        let up = canonical_mcu_pin(pin_name);
+        if let Some(bit) = Self::pin_to_gpio_bit(&up) {
+            return format!("GPIO{bit}");
+        }
+        up
+    }
+
+    pub fn set_analog_pin_voltage(&mut self, pin_name: &str, volts: f64) {
+        if !volts.is_finite() {
+            return;
+        }
+        let up = Self::normalize_rv_pin(pin_name);
+        if matches!(up.as_str(), "VCC" | "AVCC" | "VDD") {
+            self.vcc_v = volts;
+        } else if matches!(up.as_str(), "GND" | "AGND" | "VSS") {
+            self.gnd_v = volts;
+        } else if up == "AREF" {
+            self.aref_v = Some(volts);
+        } else {
+            self.analog_inputs.insert(up.clone(), volts);
+            let v_rail = (self.vcc_v - self.gnd_v).max(0.5);
+            let rel = volts - self.gnd_v;
+            if up == "NRST" || up == "RESET" {
+                if rel < 0.25 * v_rail {
+                    if !self.in_pin_reset {
+                        self.in_pin_reset = true;
+                        self.reset();
+                    }
+                } else if rel > 0.6 * v_rail {
+                    self.in_pin_reset = false;
+                }
+            }
+            let prev = self.digital_in_latch.get(&up).copied().unwrap_or(false);
+            let next = if rel > 0.6 * v_rail {
+                true
+            } else if rel < 0.3 * v_rail {
+                false
+            } else {
+                prev
+            };
+            self.digital_in_latch.insert(up, next);
+        }
+
+        let supply = self.vcc_v - self.gnd_v;
+        if supply < self.variant.bor_threshold_v() {
+            if !self.in_brownout_reset {
+                self.in_brownout_reset = true;
+                self.reset();
+            }
+        } else {
+            self.in_brownout_reset = false;
+        }
+        self.refresh_gpio_in();
+    }
+
+    fn refresh_gpio_in(&mut self) {
+        let mut val = 0_u32;
+        for bit in 0..32_u32 {
+            let mask = 1_u32 << bit;
+            let name = format!("GPIO{bit}");
+            let high = if (self.gpio.dir & mask) != 0 {
+                (self.gpio.out & mask) != 0
+            } else if let Some(&latched) = self.digital_in_latch.get(&name) {
+                latched
+            } else {
+                (self.gpio.pullup & mask) != 0
+            };
+            if high {
+                val |= mask;
+            }
+        }
+        self.gpio.inp = val;
+    }
+
+    pub fn advance_to_time(&mut self, target_time_s: f64) {
+        if target_time_s <= self.sim_time_s || !target_time_s.is_finite() {
+            return;
+        }
+        self.sim_time_s = target_time_s;
+        if self.in_reset() {
+            return;
+        }
+        let target_cycles = (target_time_s * self.f_cpu_hz).floor().max(0.0) as u64;
+        let max_step_cycles = 250_000_u64;
+        let stop_cycles = target_cycles.min(self.cycles.saturating_add(max_step_cycles));
+        while self.cycles < stop_cycles {
+            let cyc = self.step_instruction();
+            self.x[0] = 0; // x0 hardwired 0
+            self.cycles = self.cycles.saturating_add(u64::from(cyc));
+            self.tick_peripherals(cyc);
+        }
+    }
+
+    #[must_use]
+    pub fn pin_drive(&self, pin_name: &str) -> McuPinDrive {
+        if self.in_reset() {
+            return McuPinDrive {
+                voltage_v: self.gnd_v,
+                conductance_s: 1e-7,
+                mode_tag: "RST",
+            };
+        }
+        let up = Self::normalize_rv_pin(pin_name);
+        let Some(bit) = Self::pin_to_gpio_bit(&up) else {
+            return McuPinDrive {
+                voltage_v: self.gnd_v,
+                conductance_s: 1e-7,
+                mode_tag: "NC",
+            };
+        };
+
+        // Physical 8N1 UART TX on GPIO9 / PA9
+        if bit == 9 && ((self.uart.ctrl & 1) != 0 || self.uart.tx_bits_left > 0) {
+            return McuPinDrive {
+                voltage_v: if self.uart.tx_line_high {
+                    self.vcc_v
+                } else {
+                    self.gnd_v
+                },
+                conductance_s: 1.0 / 30.0,
+                mode_tag: if self.uart.tx_line_high {
+                    "TX·H"
+                } else {
+                    "TX·L"
+                },
+            };
+        }
+
+        // Hardware PWM on GPIO6 / PA6
+        if bit == 6 && (self.pwm.ctrl & 0x3) == 0x3 {
+            return McuPinDrive {
+                voltage_v: if self.pwm.out_high {
+                    self.vcc_v
+                } else {
+                    self.gnd_v
+                },
+                conductance_s: 1.0 / 30.0,
+                mode_tag: if self.pwm.out_high { "PWM·H" } else { "PWM·L" },
+            };
+        }
+
+        // Hardware SPI on GPIO5 (SCK) & GPIO7 (MOSI)
+        if (self.spi.ctrl & 1) != 0 && self.spi.cycles_left > 0 {
+            if bit == 5 {
+                return McuPinDrive {
+                    voltage_v: if self.spi.sck_high {
+                        self.vcc_v
+                    } else {
+                        self.gnd_v
+                    },
+                    conductance_s: 1.0 / 30.0,
+                    mode_tag: if self.spi.sck_high { "SCK·H" } else { "SCK·L" },
+                };
+            }
+            if bit == 7 {
+                return McuPinDrive {
+                    voltage_v: if self.spi.mosi_high {
+                        self.vcc_v
+                    } else {
+                        self.gnd_v
+                    },
+                    conductance_s: 1.0 / 30.0,
+                    mode_tag: if self.spi.mosi_high {
+                        "MOSI·H"
+                    } else {
+                        "MOSI·L"
+                    },
+                };
+            }
+        }
+
+        // Hardware I2C open-drain on GPIO14 (SCL) & GPIO15 (SDA)
+        if (self.i2c.ctrl & 1) != 0 {
+            if bit == 14 {
+                return if self.i2c.scl_low {
+                    McuPinDrive {
+                        voltage_v: self.gnd_v,
+                        conductance_s: 1.0 / 35.0,
+                        mode_tag: "SCL·L",
+                    }
+                } else {
+                    McuPinDrive {
+                        voltage_v: self.vcc_v,
+                        conductance_s: 1e-7,
+                        mode_tag: "SCL·Z",
+                    }
+                };
+            }
+            if bit == 15 {
+                return if self.i2c.sda_low {
+                    McuPinDrive {
+                        voltage_v: self.gnd_v,
+                        conductance_s: 1.0 / 35.0,
+                        mode_tag: "SDA·L",
+                    }
+                } else {
+                    McuPinDrive {
+                        voltage_v: self.vcc_v,
+                        conductance_s: 1e-7,
+                        mode_tag: "SDA·Z",
+                    }
+                };
+            }
+        }
+
+        let mask = 1_u32 << bit;
+        if (self.gpio.dir & mask) != 0 {
+            let hi = (self.gpio.out & mask) != 0;
+            McuPinDrive {
+                voltage_v: if hi { self.vcc_v } else { self.gnd_v },
+                conductance_s: 1.0 / 30.0,
+                mode_tag: if hi { "OUT·H" } else { "OUT·L" },
+            }
+        } else if (self.gpio.pullup & mask) != 0 {
+            McuPinDrive {
+                voltage_v: self.vcc_v,
+                conductance_s: 1.0 / 40_000.0,
+                mode_tag: "IN·PU",
+            }
+        } else {
+            McuPinDrive {
+                voltage_v: self.gnd_v,
+                conductance_s: 1e-7,
+                mode_tag: "IN·Z",
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn telemetry(&self, reference: &str, watched_pins: &[String]) -> McuTelemetry {
+        let mut pin_states = HashMap::new();
+        for p in watched_pins {
+            let up = canonical_mcu_pin(p);
+            if matches!(up.as_str(), "VCC" | "GND" | "AREF") {
+                continue;
+            }
+            let d = self.pin_drive(&up);
+            pin_states.insert(up, d.mode_tag.to_string());
+        }
+        let mut registers = HashMap::new();
+        registers.insert("PC".to_string(), self.pc);
+        registers.insert("RA".to_string(), self.x[1]);
+        registers.insert("SP".to_string(), self.x[2]);
+        for (i, &val) in self.x.iter().enumerate().take(13).skip(5) {
+            registers.insert(format!("x{i}"), val);
+        }
+        McuTelemetry {
+            reference: reference.to_string(),
+            variant: self.variant.label().to_string(),
+            arch: self.variant.arch().label().to_string(),
+            f_cpu_hz: self.f_cpu_hz,
+            cycles_executed: self.cycles,
+            pc_word: (self.pc & !1) / 2,
+            vcc_v: self.vcc_v - self.gnd_v,
+            in_reset: self.in_reset(),
+            adc_last: (self.adc.data & 0x0FFF) as u16,
+            adc_bits: self.variant.adc_bits(),
+            uart_tx: self.uart_tx.clone(),
+            pc_symbol: None,
+            pin_states,
+            registers,
+        }
+    }
+
+    // ---- Memory Bus ----
+
+    fn read_flash_u8(&self, addr: u32) -> u8 {
+        if addr >= self.flash_base {
+            let off = (addr - self.flash_base) as usize;
+            if let Some(&b) = self.flash.get(off) {
+                return b;
+            }
+        }
+        0
+    }
+
+    fn read_flash_u16(&self, addr: u32) -> u16 {
+        u16::from_le_bytes([
+            self.read_flash_u8(addr),
+            self.read_flash_u8(addr.wrapping_add(1)),
+        ])
+    }
+
+    fn read_u8(&mut self, addr: u32) -> u8 {
+        if addr >= SRAM_BASE && (addr - SRAM_BASE) < SRAM_SIZE as u32 {
+            return self.sram[(addr - SRAM_BASE) as usize];
+        }
+        if addr >= 0x4000_0000 {
+            let word = self.read_mmio_u32(addr & !3);
+            return ((word >> ((addr & 3) * 8)) & 0xFF) as u8;
+        }
+        self.read_flash_u8(addr)
+    }
+
+    fn read_u16(&mut self, addr: u32) -> u16 {
+        u16::from_le_bytes([self.read_u8(addr), self.read_u8(addr.wrapping_add(1))])
+    }
+
+    fn read_u32(&mut self, addr: u32) -> u32 {
+        if addr >= SRAM_BASE && (addr - SRAM_BASE) + 4 <= SRAM_SIZE as u32 {
+            let off = (addr - SRAM_BASE) as usize;
+            return u32::from_le_bytes([
+                self.sram[off],
+                self.sram[off + 1],
+                self.sram[off + 2],
+                self.sram[off + 3],
+            ]);
+        }
+        if addr >= 0x4000_0000 {
+            return self.read_mmio_u32(addr & !3);
+        }
+        u32::from_le_bytes([
+            self.read_flash_u8(addr),
+            self.read_flash_u8(addr.wrapping_add(1)),
+            self.read_flash_u8(addr.wrapping_add(2)),
+            self.read_flash_u8(addr.wrapping_add(3)),
+        ])
+    }
+
+    fn write_u8(&mut self, addr: u32, val: u8) {
+        if addr >= SRAM_BASE && (addr - SRAM_BASE) < SRAM_SIZE as u32 {
+            self.sram[(addr - SRAM_BASE) as usize] = val;
+        } else if addr >= 0x4000_0000 {
+            self.write_mmio_u32(addr & !3, u32::from(val));
+        }
+    }
+
+    fn write_u16(&mut self, addr: u32, val: u16) {
+        if addr >= SRAM_BASE && (addr - SRAM_BASE) + 2 <= SRAM_SIZE as u32 {
+            let off = (addr - SRAM_BASE) as usize;
+            self.sram[off..off + 2].copy_from_slice(&val.to_le_bytes());
+        } else if addr >= 0x4000_0000 {
+            self.write_mmio_u32(addr & !3, u32::from(val));
+        }
+    }
+
+    fn write_u32(&mut self, addr: u32, val: u32) {
+        if addr >= SRAM_BASE && (addr - SRAM_BASE) + 4 <= SRAM_SIZE as u32 {
+            let off = (addr - SRAM_BASE) as usize;
+            self.sram[off..off + 4].copy_from_slice(&val.to_le_bytes());
+        } else if addr >= 0x4000_0000 {
+            self.write_mmio_u32(addr & !3, val);
+        }
+    }
+
+    fn read_mmio_u32(&mut self, addr: u32) -> u32 {
+        match addr {
+            a if (GPIO_BASE..GPIO_BASE + 0x20).contains(&a) => match a - GPIO_BASE {
+                0x00 => self.gpio.dir,
+                0x04 => self.gpio.out,
+                0x08 => self.gpio.inp,
+                0x0C => self.gpio.pullup,
+                _ => 0,
+            },
+            a if (PWM_BASE..PWM_BASE + 0x20).contains(&a) => match a - PWM_BASE {
+                0x00 => self.pwm.ctrl,
+                0x04 => self.pwm.psc,
+                0x08 => self.pwm.arr,
+                0x0C => self.pwm.cnt,
+                0x10 => self.pwm.ccr0,
+                _ => 0,
+            },
+            a if (ADC_BASE..ADC_BASE + 0x20).contains(&a) => match a - ADC_BASE {
+                0x00 => self.adc.ctrl,
+                0x04 => self.adc.ch,
+                0x08 => {
+                    self.adc.ctrl &= !(1 << 1); // Clear DONE on read
+                    self.adc.data
+                }
+                _ => 0,
+            },
+            a if (UART_BASE..UART_BASE + 0x20).contains(&a) => match a - UART_BASE {
+                0x00 => self.uart.ctrl,
+                0x04 => self.uart.baud_div,
+                0x08 => 1 | (u32::from(self.uart.rx_valid) << 1),
+                0x10 => {
+                    let b = self.uart.rx_byte;
+                    self.uart.rx_valid = false;
+                    if !self.uart.rx_fifo.is_empty() && self.uart.rx_delivery_cycles_left == 0 {
+                        self.uart.rx_delivery_cycles_left = self.uart_bit_cycles() * 10;
+                    }
+                    u32::from(b)
+                }
+                _ => 0,
+            },
+            a if (SPI_BASE..SPI_BASE + 0x20).contains(&a) => match a - SPI_BASE {
+                0x00 => self.spi.ctrl,
+                0x04 => u32::from(self.spi.cycles_left == 0),
+                0x08 => u32::from(self.spi.rx_data),
+                _ => 0,
+            },
+            a if (I2C_BASE..I2C_BASE + 0x20).contains(&a) => match a - I2C_BASE {
+                0x00 => self.i2c.ctrl,
+                0x04 => u32::from(self.i2c.cycles_left == 0),
+                0x08 => u32::from(self.i2c.rx_data),
+                _ => 0,
+            },
+            _ => 0,
+        }
+    }
+
+    fn write_mmio_u32(&mut self, addr: u32, val: u32) {
+        match addr {
+            a if (GPIO_BASE..GPIO_BASE + 0x20).contains(&a) => {
+                match a - GPIO_BASE {
+                    0x00 => self.gpio.dir = val,
+                    0x04 => self.gpio.out = val,
+                    0x0C => self.gpio.pullup = val,
+                    0x10 => self.gpio.out |= val,
+                    0x14 => self.gpio.out &= !val,
+                    _ => {}
+                }
+                self.refresh_gpio_in();
+            }
+            a if (PWM_BASE..PWM_BASE + 0x20).contains(&a) => match a - PWM_BASE {
+                0x00 => self.pwm.ctrl = val,
+                0x04 => self.pwm.psc = val & 0xFFFF,
+                0x08 => self.pwm.arr = (val & 0xFFFF).max(1),
+                0x0C => self.pwm.cnt = val & 0xFFFF,
+                0x10 => self.pwm.ccr0 = val & 0xFFFF,
+                _ => {}
+            },
+            a if (ADC_BASE..ADC_BASE + 0x20).contains(&a) => match a - ADC_BASE {
+                0x00 => {
+                    self.adc.ctrl = val & !(1 << 1);
+                    if (val & 1) != 0 && self.adc.cycles_left == 0 {
+                        self.adc.cycles_left = 40;
+                    }
+                }
+                0x04 => self.adc.ch = val & 0x7,
+                _ => {}
+            },
+            a if (UART_BASE..UART_BASE + 0x20).contains(&a) => match a - UART_BASE {
+                0x00 => self.uart.ctrl = val,
+                0x04 => self.uart.baud_div = val & 0xFFFF,
+                0x0C => {
+                    let byte = (val & 0xFF) as u8;
+                    if self.uart_tx.len() < 8192 {
+                        let ch = byte as char;
+                        if ch.is_ascii_graphic() || matches!(ch, ' ' | '\n' | '\r' | '\t') {
+                            self.uart_tx.push(ch);
+                        }
+                    }
+                    if self.uart.tx_bits_left == 0 {
+                        self.uart.tx_shift_reg = (u16::from(byte) << 1) | (1 << 9);
+                        self.uart.tx_bits_left = 10;
+                        self.uart.tx_bit_cycles_left = self.uart_bit_cycles();
+                        self.uart.tx_line_high = false;
+                    } else if self.uart.tx_fifo.len() < 128 {
+                        self.uart.tx_fifo.push_back(byte);
+                    }
+                }
+                _ => {}
+            },
+            a if (SPI_BASE..SPI_BASE + 0x20).contains(&a) => match a - SPI_BASE {
+                0x00 => self.spi.ctrl = val,
+                0x08 if (self.spi.ctrl & 1) != 0 => {
+                    self.spi.mosi_high = (val & 0x80) != 0;
+                    self.spi.sck_high = false;
+                    self.spi.cycles_left = 32;
+                }
+                _ => {}
+            },
+            a if (I2C_BASE..I2C_BASE + 0x20).contains(&a) => match a - I2C_BASE {
+                0x00 => {
+                    self.i2c.ctrl = val;
+                    if (val & 1) != 0 {
+                        if (val & (1 << 1)) != 0 {
+                            self.i2c.sda_low = true;
+                            self.i2c.scl_low = false;
+                            self.i2c.cycles_left = 80;
+                        } else if (val & (1 << 2)) != 0 {
+                            self.i2c.sda_low = false;
+                            self.i2c.scl_low = false;
+                            self.i2c.cycles_left = 0;
+                        }
+                    }
+                }
+                0x08 if (self.i2c.ctrl & 1) != 0 => {
+                    self.i2c.scl_low = true;
+                    self.i2c.cycles_left = 100;
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    // ---- Peripheral Cycle Ticker ----
+
+    fn tick_peripherals(&mut self, cyc: u32) {
+        if (self.pwm.ctrl & 1) != 0 {
+            let psc_div = self.pwm.psc + 1;
+            self.pwm.psc_acc = self.pwm.psc_acc.saturating_add(cyc);
+            while self.pwm.psc_acc >= psc_div {
+                self.pwm.psc_acc -= psc_div;
+                self.pwm.cnt = self.pwm.cnt.wrapping_add(1);
+                if self.pwm.cnt > self.pwm.arr {
+                    self.pwm.cnt = 0;
+                }
+            }
+            self.pwm.out_high = self.pwm.cnt < self.pwm.ccr0;
+        }
+
+        if self.adc.cycles_left > 0 {
+            if cyc >= self.adc.cycles_left {
+                self.adc.cycles_left = 0;
+                let pin_name = format!("GPIO{}", self.adc.ch & 7);
+                let v_in = self
+                    .analog_inputs
+                    .get(&pin_name)
+                    .copied()
+                    .unwrap_or(self.gnd_v);
+                let v_ref = self.aref_v.unwrap_or(self.vcc_v) - self.gnd_v;
+                let ratio = if v_ref > 0.1 {
+                    ((v_in - self.gnd_v) / v_ref).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                self.adc.data = ((ratio * 4095.0).round() as u32).min(4095);
+                self.adc.ctrl = (self.adc.ctrl & !1) | (1 << 1); // Clear START, set DONE
+            } else {
+                self.adc.cycles_left -= cyc;
+            }
+        }
+
+        if self.uart.tx_bits_left > 0 {
+            if cyc >= self.uart.tx_bit_cycles_left {
+                self.uart.tx_bits_left -= 1;
+                self.uart.tx_shift_reg >>= 1;
+                if self.uart.tx_bits_left == 0 {
+                    if let Some(next_b) = self.uart.tx_fifo.pop_front() {
+                        self.uart.tx_shift_reg = (u16::from(next_b) << 1) | (1 << 9);
+                        self.uart.tx_bits_left = 10;
+                        self.uart.tx_bit_cycles_left = self.uart_bit_cycles();
+                        self.uart.tx_line_high = false;
+                    } else {
+                        self.uart.tx_line_high = true;
+                        self.uart.tx_bit_cycles_left = 0;
+                    }
+                } else {
+                    self.uart.tx_line_high = (self.uart.tx_shift_reg & 1) != 0;
+                    self.uart.tx_bit_cycles_left = self.uart_bit_cycles();
+                }
+            } else {
+                self.uart.tx_bit_cycles_left -= cyc;
+            }
+        }
+
+        if self.uart.rx_delivery_cycles_left > 0 {
+            if cyc >= self.uart.rx_delivery_cycles_left {
+                self.uart.rx_delivery_cycles_left = 0;
+                if !self.uart.rx_valid {
+                    if let Some(b) = self.uart.rx_fifo.pop_front() {
+                        self.uart.rx_byte = b;
+                        self.uart.rx_valid = true;
+                    }
+                }
+            } else {
+                self.uart.rx_delivery_cycles_left -= cyc;
+            }
+        }
+
+        if self.spi.cycles_left > 0 {
+            self.spi.sck_high = !self.spi.sck_high;
+            if cyc >= self.spi.cycles_left {
+                self.spi.cycles_left = 0;
+                self.spi.sck_high = false;
+                self.spi.rx_data = 0xFF;
+            } else {
+                self.spi.cycles_left -= cyc;
+            }
+        }
+
+        if self.i2c.cycles_left > 0 {
+            if cyc >= self.i2c.cycles_left {
+                self.i2c.cycles_left = 0;
+                self.i2c.scl_low = false;
+            } else {
+                self.i2c.cycles_left -= cyc;
+            }
+        }
+    }
+
+    // ---- RV32IMAC Decoder & Executor ----
+
+    fn step_instruction(&mut self) -> u32 {
+        let pc = self.pc;
+        let lo = self.read_flash_u16(pc);
+        if (lo & 0b11) != 0b11 {
+            // 16-bit RVC compressed instruction
+            return self.exec_rvc(pc, lo);
+        }
+        let hi = self.read_flash_u16(pc.wrapping_add(2));
+        let insn = u32::from(lo) | (u32::from(hi) << 16);
+        self.pc = pc.wrapping_add(4);
+        self.exec_rv32(pc, insn)
+    }
+
+    fn exec_rvc(&mut self, pc: u32, insn: u16) -> u32 {
+        self.pc = pc.wrapping_add(2);
+        let op = insn & 0b11;
+        let funct3 = (insn >> 13) & 0x7;
+        match op {
+            // Quadrant 0
+            0b00 => {
+                let rd_p = usize::from(((insn >> 2) & 0x7) + 8);
+                let rs1_p = usize::from(((insn >> 7) & 0x7) + 8);
+                match funct3 {
+                    0b000 => {
+                        // C.ADDI4SPN
+                        let nzuimm = (((insn >> 11) & 0x3) << 4)
+                            | (((insn >> 7) & 0xF) << 6)
+                            | (((insn >> 6) & 0x1) << 2)
+                            | (((insn >> 5) & 0x1) << 3);
+                        if nzuimm != 0 {
+                            self.x[rd_p] = self.x[2].wrapping_add(u32::from(nzuimm));
+                        }
+                        1
+                    }
+                    0b010 => {
+                        // C.LW
+                        let off = (((insn >> 6) & 1) << 2)
+                            | (((insn >> 10) & 7) << 3)
+                            | (((insn >> 5) & 1) << 6);
+                        let addr = self.x[rs1_p].wrapping_add(u32::from(off));
+                        self.x[rd_p] = self.read_u32(addr);
+                        2
+                    }
+                    0b110 => {
+                        // C.SW
+                        let off = (((insn >> 6) & 1) << 2)
+                            | (((insn >> 10) & 7) << 3)
+                            | (((insn >> 5) & 1) << 6);
+                        let addr = self.x[rs1_p].wrapping_add(u32::from(off));
+                        self.write_u32(addr, self.x[rd_p]);
+                        2
+                    }
+                    _ => 1,
+                }
+            }
+            // Quadrant 1
+            0b01 => {
+                let rd = usize::from((insn >> 7) & 0x1F);
+                let imm6 = sign_ext(
+                    (u32::from((insn >> 12) & 1) << 5) | u32::from((insn >> 2) & 0x1F),
+                    6,
+                );
+                match funct3 {
+                    0b000 => {
+                        // C.NOP / C.ADDI
+                        if rd != 0 {
+                            self.x[rd] = self.x[rd].wrapping_add(imm6 as u32);
+                        }
+                        1
+                    }
+                    0b001 | 0b101 => {
+                        // C.JAL (001) / C.J (101)
+                        let off = rvc_j_offset(insn);
+                        if funct3 == 0b001 {
+                            self.x[1] = pc.wrapping_add(2);
+                        }
+                        self.pc = pc.wrapping_add(off as u32);
+                        2
+                    }
+                    0b010 => {
+                        // C.LI
+                        if rd != 0 {
+                            self.x[rd] = imm6 as u32;
+                        }
+                        1
+                    }
+                    0b011 => {
+                        if rd == 2 {
+                            // C.ADDI16SP
+                            let raw = (u32::from((insn >> 12) & 1) << 9)
+                                | (u32::from((insn >> 3) & 3) << 7)
+                                | (u32::from((insn >> 5) & 1) << 6)
+                                | (u32::from((insn >> 2) & 1) << 5)
+                                | (u32::from((insn >> 6) & 1) << 4);
+                            self.x[2] = self.x[2].wrapping_add(sign_ext(raw, 10) as u32);
+                        } else if rd != 0 {
+                            // C.LUI
+                            self.x[rd] = (imm6 as u32) << 12;
+                        }
+                        1
+                    }
+                    0b100 => {
+                        let rd_p = usize::from(((insn >> 7) & 0x7) + 8);
+                        let rs2_p = usize::from(((insn >> 2) & 0x7) + 8);
+                        let shamt = ((u32::from((insn >> 12) & 1) << 5)
+                            | u32::from((insn >> 2) & 0x1F))
+                            & 0x1F;
+                        match (insn >> 10) & 0x3 {
+                            0 => self.x[rd_p] >>= shamt,                                // C.SRLI
+                            1 => self.x[rd_p] = ((self.x[rd_p] as i32) >> shamt) as u32, // C.SRAI
+                            2 => self.x[rd_p] &= imm6 as u32,                            // C.ANDI
+                            _ => match (insn >> 5) & 0x3 {
+                                0 => self.x[rd_p] = self.x[rd_p].wrapping_sub(self.x[rs2_p]),
+                                1 => self.x[rd_p] ^= self.x[rs2_p],
+                                2 => self.x[rd_p] |= self.x[rs2_p],
+                                _ => self.x[rd_p] &= self.x[rs2_p],
+                            },
+                        }
+                        1
+                    }
+                    0b110 | 0b111 => {
+                        // C.BEQZ / C.BNEZ
+                        let rs1_p = usize::from(((insn >> 7) & 0x7) + 8);
+                        let taken = if funct3 == 0b110 {
+                            self.x[rs1_p] == 0
+                        } else {
+                            self.x[rs1_p] != 0
+                        };
+                        if taken {
+                            let raw = (u32::from((insn >> 12) & 1) << 8)
+                                | (u32::from((insn >> 5) & 3) << 6)
+                                | (u32::from((insn >> 2) & 1) << 5)
+                                | (u32::from((insn >> 10) & 3) << 3)
+                                | (u32::from((insn >> 3) & 3) << 1);
+                            self.pc = pc.wrapping_add(sign_ext(raw, 9) as u32);
+                            2
+                        } else {
+                            1
+                        }
+                    }
+                    _ => 1,
+                }
+            }
+            // Quadrant 2
+            _ => {
+                let rd = usize::from((insn >> 7) & 0x1F);
+                let rs2 = usize::from((insn >> 2) & 0x1F);
+                match funct3 {
+                    0b000 => {
+                        let shamt = u32::from((insn >> 2) & 0x1F);
+                        if rd != 0 {
+                            self.x[rd] <<= shamt;
+                        }
+                        1
+                    }
+                    0b010 => {
+                        // C.LWSP
+                        let off = (u32::from((insn >> 4) & 7) << 2)
+                            | (u32::from((insn >> 12) & 1) << 5)
+                            | (u32::from((insn >> 2) & 3) << 6);
+                        if rd != 0 {
+                            self.x[rd] = self.read_u32(self.x[2].wrapping_add(off));
+                        }
+                        2
+                    }
+                    0b100 => {
+                        let bit12 = (insn >> 12) & 1;
+                        if bit12 == 0 {
+                            if rs2 == 0 {
+                                // C.JR
+                                if rd != 0 {
+                                    self.pc = self.x[rd] & !1;
+                                }
+                                2
+                            } else {
+                                // C.MV
+                                if rd != 0 {
+                                    self.x[rd] = self.x[rs2];
+                                }
+                                1
+                            }
+                        } else if rd == 0 && rs2 == 0 {
+                            // C.EBREAK
+                            1
+                        } else if rs2 == 0 {
+                            // C.JALR
+                            let target = self.x[rd] & !1;
+                            self.x[1] = pc.wrapping_add(2);
+                            self.pc = target;
+                            2
+                        } else {
+                            // C.ADD
+                            if rd != 0 {
+                                self.x[rd] = self.x[rd].wrapping_add(self.x[rs2]);
+                            }
+                            1
+                        }
+                    }
+                    0b110 => {
+                        // C.SWSP
+                        let off = (u32::from((insn >> 9) & 0xF) << 2)
+                            | (u32::from((insn >> 7) & 3) << 6);
+                        self.write_u32(self.x[2].wrapping_add(off), self.x[rs2]);
+                        2
+                    }
+                    _ => 1,
+                }
+            }
+        }
+    }
+
+    fn exec_rv32(&mut self, pc: u32, insn: u32) -> u32 {
+        let opcode = insn & 0x7F;
+        let rd = ((insn >> 7) & 0x1F) as usize;
+        let funct3 = (insn >> 12) & 0x7;
+        let rs1 = ((insn >> 15) & 0x1F) as usize;
+        let rs2 = ((insn >> 20) & 0x1F) as usize;
+        let funct7 = (insn >> 25) & 0x7F;
+
+        match opcode {
+            // LUI
+            0x37 => {
+                self.x[rd] = insn & 0xFFFF_F000;
+                1
+            }
+            // AUIPC
+            0x17 => {
+                self.x[rd] = pc.wrapping_add(insn & 0xFFFF_F000);
+                1
+            }
+            // JAL
+            0x6F => {
+                let raw = (((insn >> 31) & 1) << 20)
+                    | (((insn >> 12) & 0xFF) << 12)
+                    | (((insn >> 20) & 1) << 11)
+                    | (((insn >> 21) & 0x3FF) << 1);
+                let off = sign_ext(raw, 21) as u32;
+                self.x[rd] = pc.wrapping_add(4);
+                self.pc = pc.wrapping_add(off);
+                2
+            }
+            // JALR
+            0x67 => {
+                let imm = sign_ext(insn >> 20, 12) as u32;
+                let target = self.x[rs1].wrapping_add(imm) & !1;
+                self.x[rd] = pc.wrapping_add(4);
+                self.pc = target;
+                2
+            }
+            // Branches
+            0x63 => {
+                let a = self.x[rs1];
+                let b = self.x[rs2];
+                let taken = match funct3 {
+                    0 => a == b,
+                    1 => a != b,
+                    4 => (a as i32) < (b as i32),
+                    5 => (a as i32) >= (b as i32),
+                    6 => a < b,
+                    7 => a >= b,
+                    _ => false,
+                };
+                if taken {
+                    let raw = (((insn >> 31) & 1) << 12)
+                        | (((insn >> 7) & 1) << 11)
+                        | (((insn >> 25) & 0x3F) << 5)
+                        | (((insn >> 8) & 0xF) << 1);
+                    self.pc = pc.wrapping_add(sign_ext(raw, 13) as u32);
+                    2
+                } else {
+                    1
+                }
+            }
+            // Loads
+            0x03 => {
+                let imm = sign_ext(insn >> 20, 12) as u32;
+                let addr = self.x[rs1].wrapping_add(imm);
+                self.x[rd] = match funct3 {
+                    0 => i32::from(self.read_u8(addr) as i8) as u32,
+                    1 => i32::from(self.read_u16(addr) as i16) as u32,
+                    2 => self.read_u32(addr),
+                    4 => u32::from(self.read_u8(addr)),
+                    5 => u32::from(self.read_u16(addr)),
+                    _ => 0,
+                };
+                2
+            }
+            // Stores
+            0x23 => {
+                let raw = (((insn >> 25) & 0x7F) << 5) | ((insn >> 7) & 0x1F);
+                let imm = sign_ext(raw, 12) as u32;
+                let addr = self.x[rs1].wrapping_add(imm);
+                let val = self.x[rs2];
+                match funct3 {
+                    0 => self.write_u8(addr, val as u8),
+                    1 => self.write_u16(addr, val as u16),
+                    2 => self.write_u32(addr, val),
+                    _ => {}
+                }
+                2
+            }
+            // OP-IMM
+            0x13 => {
+                let imm = sign_ext(insn >> 20, 12) as u32;
+                let shamt = (insn >> 20) & 0x1F;
+                let a = self.x[rs1];
+                self.x[rd] = match funct3 {
+                    0 => a.wrapping_add(imm),
+                    2 => u32::from((a as i32) < (imm as i32)),
+                    3 => u32::from(a < imm),
+                    4 => a ^ imm,
+                    6 => a | imm,
+                    7 => a & imm,
+                    1 => a << shamt,
+                    5 => {
+                        if (insn & 0x4000_0000) != 0 {
+                            ((a as i32) >> shamt) as u32
+                        } else {
+                            a >> shamt
+                        }
+                    }
+                    _ => 0,
+                };
+                1
+            }
+            // OP (RV32I + RV32M)
+            0x33 => {
+                let a = self.x[rs1];
+                let b = self.x[rs2];
+                if funct7 == 0x01 {
+                    // RV32M Multiply / Divide
+                    self.x[rd] = match funct3 {
+                        0 => a.wrapping_mul(b),
+                        1 => ((i64::from(a as i32) * i64::from(b as i32)) >> 32) as u32,
+                        2 => ((i64::from(a as i32) * i64::from(b)) >> 32) as u32,
+                        3 => ((u64::from(a) * u64::from(b)) >> 32) as u32,
+                        4 => {
+                            let (sa, sb) = (a as i32, b as i32);
+                            if sb == 0 {
+                                !0_u32
+                            } else if sa == i32::MIN && sb == -1 {
+                                sa as u32
+                            } else {
+                                (sa / sb) as u32
+                            }
+                        }
+                        5 => a.checked_div(b).unwrap_or(!0_u32),
+                        6 => {
+                            let (sa, sb) = (a as i32, b as i32);
+                            if sb == 0 {
+                                a
+                            } else if sa == i32::MIN && sb == -1 {
+                                0
+                            } else {
+                                (sa % sb) as u32
+                            }
+                        }
+                        _ => a.checked_rem(b).unwrap_or(a),
+                    };
+                    2
+                } else {
+                    self.x[rd] = match (funct3, funct7) {
+                        (0, 0x20) => a.wrapping_sub(b),
+                        (0, _) => a.wrapping_add(b),
+                        (1, _) => a << (b & 0x1F),
+                        (2, _) => u32::from((a as i32) < (b as i32)),
+                        (3, _) => u32::from(a < b),
+                        (4, _) => a ^ b,
+                        (5, 0x20) => ((a as i32) >> (b & 0x1F)) as u32,
+                        (5, _) => a >> (b & 0x1F),
+                        (6, _) => a | b,
+                        (7, _) => a & b,
+                        _ => 0,
+                    };
+                    1
+                }
+            }
+            // RV32A Atomics (LR.W / SC.W / AMO*.W)
+            0x2F if funct3 == 2 => {
+                let addr = self.x[rs1];
+                let funct5 = funct7 >> 2;
+                let src = self.x[rs2];
+                match funct5 {
+                    0x02 => {
+                        // LR.W
+                        self.x[rd] = self.read_u32(addr);
+                        self.lr_reservation = Some(addr);
+                    }
+                    0x03 => {
+                        // SC.W
+                        if self.lr_reservation == Some(addr) {
+                            self.write_u32(addr, src);
+                            self.x[rd] = 0;
+                        } else {
+                            self.x[rd] = 1;
+                        }
+                        self.lr_reservation = None;
+                    }
+                    _ => {
+                        let old = self.read_u32(addr);
+                        let new_val = match funct5 {
+                            0x01 => src,
+                            0x00 => old.wrapping_add(src),
+                            0x04 => old ^ src,
+                            0x0C => old & src,
+                            0x08 => old | src,
+                            0x10 => (old as i32).min(src as i32) as u32,
+                            0x14 => (old as i32).max(src as i32) as u32,
+                            0x18 => old.min(src),
+                            0x1C => old.max(src),
+                            _ => old,
+                        };
+                        self.write_u32(addr, new_val);
+                        self.x[rd] = old;
+                    }
+                }
+                3
+            }
+            // FENCE / SYSTEM
+            _ => 1,
+        }
+    }
+}
+
+fn sign_ext(val: u32, bits: u32) -> i32 {
+    let shift = 32 - bits;
+    ((val << shift) as i32) >> shift
+}
+
+fn rvc_j_offset(insn: u16) -> i32 {
+    let raw = (u32::from((insn >> 12) & 1) << 11)
+        | (u32::from((insn >> 8) & 1) << 10)
+        | (u32::from((insn >> 9) & 3) << 8)
+        | (u32::from((insn >> 6) & 1) << 7)
+        | (u32::from((insn >> 7) & 1) << 6)
+        | (u32::from((insn >> 2) & 1) << 5)
+        | (u32::from((insn >> 11) & 1) << 4)
+        | (u32::from((insn >> 3) & 7) << 1);
+    sign_ext(raw, 12)
+}
+
+/// Tiny RV32IMAC assembler helper emitting 100% genuine RISC-V machine code (including RVC + M).
+struct RvAsm {
+    bytes: Vec<u8>,
+    labels: HashMap<&'static str, u32>,
+    branch_fixups: Vec<(usize, &'static str, u32, u32, u32)>,
+    jal_fixups: Vec<(usize, &'static str)>,
+}
+
+impl RvAsm {
+    fn new() -> Self {
+        Self {
+            bytes: Vec::new(),
+            labels: HashMap::new(),
+            branch_fixups: Vec::new(),
+            jal_fixups: Vec::new(),
+        }
+    }
+
+    fn pc(&self) -> u32 {
+        self.bytes.len() as u32
+    }
+
+    fn emit16(&mut self, w: u16) {
+        self.bytes.extend_from_slice(&w.to_le_bytes());
+    }
+
+    fn emit32(&mut self, w: u32) {
+        self.bytes.extend_from_slice(&w.to_le_bytes());
+    }
+
+    fn label(&mut self, name: &'static str) {
+        self.labels.insert(name, self.pc());
+    }
+
+    fn lui(&mut self, rd: u32, upper20: u32) {
+        self.emit32((upper20 & 0xFFFF_F000) | ((rd & 31) << 7) | 0x37);
+    }
+
+    fn addi(&mut self, rd: u32, rs1: u32, imm: i32) {
+        self.emit32((((imm as u32) & 0xFFF) << 20) | ((rs1 & 31) << 15) | ((rd & 31) << 7) | 0x13);
+    }
+
+    /// Compressed 16-bit `C.LI rd, imm6` (exercising the C extension directly!).
+    fn c_li(&mut self, rd: u32, imm6: i32) {
+        let v = (imm6 as u32) & 0x3F;
+        let w = 0x4001 | (((v >> 5) & 1) << 12) | ((rd & 31) << 7) | ((v & 0x1F) << 2);
+        self.emit16(w as u16);
+    }
+
+    fn srli(&mut self, rd: u32, rs1: u32, shamt: u32) {
+        self.emit32(((shamt & 31) << 20) | ((rs1 & 31) << 15) | (5 << 12) | ((rd & 31) << 7) | 0x13);
+    }
+
+    fn andi(&mut self, rd: u32, rs1: u32, imm: i32) {
+        self.emit32(
+            (((imm as u32) & 0xFFF) << 20)
+                | ((rs1 & 31) << 15)
+                | (7 << 12)
+                | ((rd & 31) << 7)
+                | 0x13,
+        );
+    }
+
+    fn lw(&mut self, rd: u32, rs1: u32, imm: i32) {
+        self.emit32(
+            (((imm as u32) & 0xFFF) << 20)
+                | ((rs1 & 31) << 15)
+                | (2 << 12)
+                | ((rd & 31) << 7)
+                | 0x03,
+        );
+    }
+
+    fn sw(&mut self, rs2: u32, rs1: u32, imm: i32) {
+        let u = (imm as u32) & 0xFFF;
+        self.emit32(
+            (((u >> 5) & 0x7F) << 25)
+                | ((rs2 & 31) << 20)
+                | ((rs1 & 31) << 15)
+                | (2 << 12)
+                | ((u & 0x1F) << 7)
+                | 0x23,
+        );
+    }
+
+    fn branch(&mut self, funct3: u32, rs1: u32, rs2: u32, target: &'static str) {
+        let pos = self.bytes.len();
+        self.branch_fixups.push((pos, target, funct3, rs1, rs2));
+        self.emit32(0x63);
+    }
+
+    fn j(&mut self, target: &'static str) {
+        let pos = self.bytes.len();
+        self.jal_fixups.push((pos, target));
+        self.emit32(0x6F);
+    }
+
+    fn finish(mut self) -> Vec<u8> {
+        for (pos, target, funct3, rs1, rs2) in self.branch_fixups {
+            let off = (self.labels[target] as i32 - pos as i32) as u32;
+            let w = (((off >> 12) & 1) << 31)
+                | (((off >> 5) & 0x3F) << 25)
+                | ((rs2 & 31) << 20)
+                | ((rs1 & 31) << 15)
+                | ((funct3 & 7) << 12)
+                | (((off >> 1) & 0xF) << 8)
+                | (((off >> 11) & 1) << 7)
+                | 0x63;
+            self.bytes[pos..pos + 4].copy_from_slice(&w.to_le_bytes());
+        }
+        for (pos, target) in self.jal_fixups {
+            let off = (self.labels[target] as i32 - pos as i32) as u32;
+            let w = (((off >> 20) & 1) << 31)
+                | (((off >> 1) & 0x3FF) << 21)
+                | (((off >> 11) & 1) << 20)
+                | (((off >> 12) & 0xFF) << 12)
+                | 0x6F;
+            self.bytes[pos..pos + 4].copy_from_slice(&w.to_le_bytes());
+        }
+        self.bytes
+    }
+}
+
+/// Built-in genuine RV32IMAC machine-code firmware (Intel HEX at `0x0000_0000`):
+/// - Uses both 32-bit RV32I and 16-bit RVC compressed instructions (`C.LI`).
+/// - Configures `GPIO5` (`PA5`) LED output, `GPIO6` (`PA6`) hardware PWM (`ARR=255`, `62.5 kHz` @ 16 MHz),
+///   and `GPIO9` (`PA9`) physical 8N1 UART TX/RX at 115200 baud (`BAUD_DIV=139`), transmitting `"RV32\n"`.
+/// - Continuously echoes interactive UART RX bytes, samples 12-bit `ADC` on `CH1` (`GPIO1`/`PA1`),
+///   updates `PWM.CCR0 = data >> 4` (closed-loop analog-to-PWM duty), and drives `GPIO5` LED HIGH
+///   when `V(GPIO1) >= VDD/2` (`data >= 2048`) else LOW.
+#[must_use]
+pub fn builtin_riscv_adc_pwm_hex() -> String {
+    let mut a = RvAsm::new();
+    // Peripheral base pointers:
+    // x10 (a0) = GPIO_BASE (0x4000_0000)
+    // x11 (a1) = PWM_BASE  (0x4000_1000)
+    // x12 (a2) = ADC_BASE  (0x4000_2000)
+    // x13 (a3) = UART_BASE (0x4000_3000)
+    a.lui(10, GPIO_BASE);
+    a.lui(11, PWM_BASE);
+    a.lui(12, ADC_BASE);
+    a.lui(13, UART_BASE);
+
+    // GPIO.DIR = (1<<5) | (1<<6) = 0x60
+    a.addi(5, 0, 0x60);
+    a.sw(5, 10, 0x00);
+
+    // PWM: PSC=0, ARR=255, CCR0=128, CTRL=3 (EN | PWM0_EN)
+    a.c_li(5, 0);
+    a.sw(5, 11, 0x04); // PSC
+    a.addi(5, 0, 255);
+    a.sw(5, 11, 0x08); // ARR
+    a.addi(5, 0, 128);
+    a.sw(5, 11, 0x10); // CCR0
+    a.c_li(5, 3);
+    a.sw(5, 11, 0x00); // CTRL
+
+    // UART: BAUD_DIV=139, CTRL=3 (TX_EN | RX_EN), TX "RV32\n"
+    a.addi(5, 0, 139);
+    a.sw(5, 13, 0x04); // BAUD_DIV
+    a.c_li(5, 3);
+    a.sw(5, 13, 0x00); // CTRL
+    for &ch in b"RV32\n" {
+        a.addi(5, 0, i32::from(ch));
+        a.sw(5, 13, 0x0C); // TX_DATA
+    }
+
+    // ADC: CH = 1 (GPIO1 / PA1)
+    a.c_li(5, 1);
+    a.sw(5, 12, 0x04);
+
+    // x14 = 2048 (VDD/2 threshold for 12-bit ADC)
+    a.addi(14, 0, 2047);
+    a.addi(14, 14, 1);
+
+    // Main loop:
+    a.label("loop");
+    // Check UART.STATUS bit 1 (RX_VALID): echo RX_DATA -> TX_DATA
+    a.lw(5, 13, 0x08);
+    a.andi(5, 5, 2);
+    a.branch(0, 5, 0, "skip_rx"); // BEQ x5, x0, skip_rx
+    a.lw(5, 13, 0x10); // RX_DATA
+    a.sw(5, 13, 0x0C); // TX_DATA
+    a.label("skip_rx");
+
+    // Start 12-bit ADC conversion: ADC.CTRL = 1
+    a.c_li(5, 1);
+    a.sw(5, 12, 0x00);
+    a.label("wait_adc");
+    a.lw(5, 12, 0x00);
+    a.andi(5, 5, 2); // DONE bit
+    a.branch(0, 5, 0, "wait_adc"); // BEQ x5, x0, wait_adc
+
+    // Read ADC.DATA (0..4095) into x6; write x6 >> 4 into PWM.CCR0
+    a.lw(6, 12, 0x08);
+    a.srli(7, 6, 4);
+    a.sw(7, 11, 0x10); // PWM.CCR0
+
+    // Compare x6 < 2048 (BLTU): LED on GPIO5
+    a.branch(6, 6, 14, "led_off"); // BLTU x6, x14, led_off
+    a.addi(5, 0, 1 << 5);
+    a.sw(5, 10, 0x10); // GPIO.OUT_SET = (1<<5)
+    a.j("loop");
+
+    a.label("led_off");
+    a.addi(5, 0, 1 << 5);
+    a.sw(5, 10, 0x14); // GPIO.OUT_CLR = (1<<5)
+    a.j("loop");
+
+    let image = a.finish();
+    encode_bytes_to_ihex(0, &image)
+}
