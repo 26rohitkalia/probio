@@ -7,6 +7,7 @@ pub mod deck;
 pub mod instruments;
 pub mod sanitizer;
 pub mod worker_client;
+pub mod worker_pool;
 
 use probio_core::signal::SignalDatabase;
 use probio_core::ComponentId;
@@ -33,9 +34,11 @@ pub use instruments::{
 };
 pub use sanitizer::{sanitize_spice_deck, sanitize_spice_token, SanitizeError, SanitizePolicy};
 pub use worker_client::{
-    read_heartbeat_slot, write_heartbeat_slot, HeartbeatSnapshot, WarmWorkerClient, WorkerCommand,
-    WorkerCrashReport, WorkerError, WorkerResponse,
+    read_heartbeat_slot, read_worker_response_frame, write_heartbeat_slot,
+    write_worker_response_frame, HeartbeatSnapshot, WarmWorkerClient, WorkerCommand,
+    WorkerCrashReport, WorkerError, WorkerResponse, WORKER_FRAME_MAGIC,
 };
+pub use worker_pool::{default_pool_size, WarmWorkerPool};
 
 /// Supported SPICE simulation analysis kinds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

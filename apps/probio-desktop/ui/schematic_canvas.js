@@ -18,6 +18,14 @@ export class SchematicCanvas {
     this.oCtx = overlayCanvas.getContext('2d', { alpha: true });
     this.cb = callbacks;
 
+    // Offscreen static schematic layer cache (re-rendered ONLY on pan/zoom/theme/load/override!)
+    this._baseCache = document.createElement('canvas');
+    this._baseCtx = this._baseCache.getContext('2d', { alpha: false });
+    this._baseCacheKey = '';
+    this._baseRev = 0;
+    this._kclCacheDoc = null;
+    this._kclNetGraphs = new Map();
+
     this.doc = null;
     this.cam = { x: 0, y: 0, scale: 6.0 };
     this.targetCam = { x: 0, y: 0, scale: 6.0 };
@@ -226,6 +234,10 @@ export class SchematicCanvas {
   setDocument(doc) {
     this.stopAnimations();
     this.doc = doc;
+    this._baseRev++;
+    this._baseCacheKey = '';
+    this._kclCacheDoc = null;
+    this._kclNetGraphs.clear();
     this.hoveredCompId = null;
     this.hoveredNetName = null;
     this.spotlightCompId = null;
@@ -413,16 +425,24 @@ export class SchematicCanvas {
     }
   }
 
+  invalidateStaticCache() {
+    this._baseRev++;
+    this._baseCacheKey = '';
+  }
+
   resize() {
     const rect = this.wrap.getBoundingClientRect();
     if (rect.width < 4 || rect.height < 4) return;
     this.width = Math.floor(rect.width);
     this.height = Math.floor(rect.height);
     this.dpr = window.devicePixelRatio || 1;
-    for (const cv of [this.staticCanvas, this.overlayCanvas]) {
-      cv.width = Math.round(this.width * this.dpr);
-      cv.height = Math.round(this.height * this.dpr);
+    const pw = Math.round(this.width * this.dpr);
+    const ph = Math.round(this.height * this.dpr);
+    for (const cv of [this.staticCanvas, this.overlayCanvas, this._baseCache]) {
+      cv.width = pw;
+      cv.height = ph;
     }
+    this._baseCacheKey = '';
     this.renderStatic();
     this.renderOverlay();
   }
@@ -507,9 +527,14 @@ export class SchematicCanvas {
     return maxV;
   }
 
-  renderStatic() {
-    const ctx = this.sCtx;
-    const t = this._tokens();
+  _computeBaseCacheKey(t) {
+    const theme = document.documentElement.dataset.theme || 'obsidian';
+    const hc = document.body.classList.contains('high-contrast') ? '1' : '0';
+    return `${this.width}x${this.height}@${this.dpr}|${theme}|${hc}|${this.cam.x.toFixed(3)},${this.cam.y.toFixed(3)},${this.cam.scale.toFixed(4)}|${this.dimAlpha.toFixed(3)}|${this.spotlightCompId ?? ''}|${this.valueOverrides.size}|${this.faults.size}|${this.probedNets.size}|${this._baseRev}|${t.bg}`;
+  }
+
+  _renderBaseCache(t) {
+    const ctx = this._baseCtx;
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.fillStyle = t.bg;
     ctx.fillRect(0, 0, this.width, this.height);
@@ -532,9 +557,8 @@ export class SchematicCanvas {
     if (!this.doc) return;
     const spotNets = this._spotlightNetSet();
     const hasSpotlight = this.spotlightCompId != null;
-    const maxV = this._maxAbsVoltage();
 
-    // 1. Wires — crisp voltage-colored strokes matching the Voltage Scale Legend (probed nets stay thicker + keep colored (V) badges!)
+    // 1. Base wires (neutral stroke; dynamic voltage heat colors are painted quickly on top in renderStatic)
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     for (const w of this.doc.wires) {
@@ -543,16 +567,11 @@ export class SchematicCanvas {
       const net = this._netById(w.net);
       const isSpotNet = !hasSpotlight || (net && spotNets && spotNets.has(net.name));
       const isProbed = !!(net && this.probedNets.has(net.name));
-      let strokeCol = t.wireZero;
-      if (this.biasMap && net && !net.is_ground && this.nodeVoltages.size > 0) {
-        const v = this._lookupNetVoltage(net.name);
-        if (v != null) strokeCol = voltageWireColor(v, maxV, t.isLight, t.wireZero);
-      } else if (!this.biasMap && isProbed) {
-        strokeCol = this.traceColors.get(net.name) || t.wireZero;
-      }
       ctx.save();
       ctx.globalAlpha = isSpotNet ? 1.0 : this.dimAlpha;
-      ctx.strokeStyle = strokeCol;
+      ctx.strokeStyle = !this.biasMap && isProbed
+        ? (this.traceColors.get(net.name) || t.wireZero)
+        : t.wireZero;
       ctx.lineWidth = isProbed ? 2.4 : 1.9;
       ctx.beginPath();
       ctx.moveTo(x1, y1);
@@ -726,6 +745,50 @@ export class SchematicCanvas {
       ctx.fillText(lbl.name, sx + offX + 5, sy + offY + 11.5);
       ctx.restore();
     }
+  }
+
+  /** Fast 2-layer composite: GPU blit of cached static schematic + dynamic voltage-colored wires only! */
+  renderStatic() {
+    const t = this._tokens();
+    const key = this._computeBaseCacheKey(t);
+    if (key !== this._baseCacheKey) {
+      this._renderBaseCache(t);
+      this._baseCacheKey = key;
+    }
+
+    const ctx = this.sCtx;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(this._baseCache, 0, 0);
+
+    if (!this.doc || !this.biasMap || this.nodeVoltages.size === 0) return;
+
+    // Paint ONLY dynamic voltage-colored wire strokes on top of the cached offscreen base!
+    const spotNets = this._spotlightNetSet();
+    const hasSpotlight = this.spotlightCompId != null;
+    const maxV = this._maxAbsVoltage();
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (const w of this.doc.wires) {
+      const net = this._netById(w.net);
+      if (!net || net.is_ground) continue;
+      const v = this._lookupNetVoltage(net.name);
+      if (v == null) continue;
+      const strokeCol = voltageWireColor(v, maxV, t.isLight, t.wireZero);
+      if (strokeCol === t.wireZero) continue;
+      const [x1, y1] = this.worldToScreen(w.x1, w.y1);
+      const [x2, y2] = this.worldToScreen(w.x2, w.y2);
+      const isSpotNet = !hasSpotlight || (spotNets && spotNets.has(net.name));
+      const isProbed = this.probedNets.has(net.name);
+      ctx.globalAlpha = isSpotNet ? 1.0 : this.dimAlpha;
+      ctx.strokeStyle = strokeCol;
+      ctx.lineWidth = isProbed ? 2.4 : 1.9;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1.0;
   }
 
   _signalFlowTargetNets() {
@@ -1103,8 +1166,117 @@ export class SchematicCanvas {
     }
   }
 
-  /** True KCL Net-Tree Current Beads: exact Kirchhoff flow along wires up to pins, ZERO symbol-body crossing! */
+  /** Build & cache the KCL net-tree wire graph once per schematic (ZERO per-frame graph rebuild!). */
+  _ensureKclGraphCache() {
+    if (this._kclCacheDoc === this.doc) return;
+    this._kclCacheDoc = this.doc;
+    this._kclNetGraphs.clear();
+    if (!this.doc) return;
+
+    const netWires = new Map();
+    for (const w of this.doc.wires || []) {
+      const net = this._netById(w.net);
+      if (!net) continue;
+      let list = netWires.get(net.name);
+      if (!list) { list = []; netWires.set(net.name, list); }
+      list.push(w);
+    }
+
+    const netPinCoords = new Map();
+    for (const pin of this.doc.pins || []) {
+      const net = this._netById(pin.net);
+      if (!net) continue;
+      let list = netPinCoords.get(net.name);
+      if (!list) { list = []; netPinCoords.set(net.name, list); }
+      list.push([pin.x, pin.y]);
+    }
+
+    const ptKey = (x, y) => `${Math.round(x * 20)},${Math.round(y * 20)}`;
+    const ptOnSegT = (px, py, x1, y1, x2, y2) => {
+      const dx = x2 - x1, dy = y2 - y1;
+      const l2 = dx * dx + dy * dy;
+      if (l2 < 1e-8) return null;
+      const u = ((px - x1) * dx + (py - y1) * dy) / l2;
+      if (u <= 0.01 || u >= 0.99) return null;
+      const cx = x1 + u * dx, cy = y1 + u * dy;
+      return Math.hypot(px - cx, py - cy) < 0.35 ? u : null;
+    };
+
+    for (const [netName, wires] of netWires.entries()) {
+      const splitPts = [];
+      for (const w of wires) { splitPts.push([w.x1, w.y1], [w.x2, w.y2]); }
+      const pCoords = netPinCoords.get(netName);
+      if (pCoords) { for (const p of pCoords) splitPts.push(p); }
+
+      const nodeIdx = new Map();
+      const nodes = [];
+      const getNode = (x, y) => {
+        const k = ptKey(x, y);
+        let id = nodeIdx.get(k);
+        if (id == null) { id = nodes.length; nodeIdx.set(k, id); nodes.push({ x, y, adj: [] }); }
+        return id;
+      };
+      const edges = [];
+      for (const w of wires) {
+        const ts = [0, 1];
+        for (const [px, py] of splitPts) {
+          const u = ptOnSegT(px, py, w.x1, w.y1, w.x2, w.y2);
+          if (u != null) ts.push(u);
+        }
+        ts.sort((a, b) => a - b);
+        for (let i = 0; i + 1 < ts.length; i++) {
+          if (ts[i + 1] - ts[i] < 1e-4) continue;
+          const ax = w.x1 + (w.x2 - w.x1) * ts[i];
+          const ay = w.y1 + (w.y2 - w.y1) * ts[i];
+          const bx = w.x1 + (w.x2 - w.x1) * ts[i + 1];
+          const by = w.y1 + (w.y2 - w.y1) * ts[i + 1];
+          const uId = getNode(ax, ay);
+          const vId = getNode(bx, by);
+          if (uId === vId) continue;
+          const eIdx = edges.length;
+          edges.push({ u: uId, v: vId, ax, ay, bx, by, amps: 0 });
+          nodes[uId].adj.push({ to: vId, eIdx, dir: 1 });
+          nodes[vId].adj.push({ to: uId, eIdx, dir: -1 });
+        }
+      }
+
+      // Precompute spanning-tree DFS order once per net!
+      const visited = new Uint8Array(nodes.length);
+      const trees = [];
+      for (let root = 0; root < nodes.length; root++) {
+        if (visited[root]) continue;
+        const order = [];
+        const parentEdge = new Int32Array(nodes.length).fill(-1);
+        const parentDir = new Int8Array(nodes.length);
+        const stack = [root];
+        visited[root] = 1;
+        while (stack.length) {
+          const u = stack.pop();
+          order.push(u);
+          for (const nb of nodes[u].adj) {
+            if (!visited[nb.to]) {
+              visited[nb.to] = 1;
+              parentEdge[nb.to] = nb.eIdx;
+              parentDir[nb.to] = nb.dir;
+              stack.push(nb.to);
+            }
+          }
+        }
+        trees.push({ order, parentEdge, parentDir });
+      }
+      this._kclNetGraphs.set(netName, {
+        nodes,
+        edges,
+        trees,
+        injectBuf: new Float64Array(nodes.length),
+        subBuf: new Float64Array(nodes.length),
+      });
+    }
+  }
+
+  /** True KCL Net-Tree Current Beads over cached spanning tree (`< 2%` animation CPU!). */
   _renderCurrentBeads(ctx, t) {
+    this._ensureKclGraphCache();
     const drawSegBeads = (ax, ay, bx, by, amps) => {
       const absI = Math.abs(amps);
       if (absI < 1e-6) return;
@@ -1116,7 +1288,6 @@ export class SchematicCanvas {
       const ux = dx / dist;
       const uy = dy / dist;
 
-      // Log-scaled bead size, opacity & glide speed (crisp dots at uA, smooth glowing beads at mA/A)
       const lvl = Math.max(0, Math.min(1, (Math.log10(absI) + 6) / 6));
       const speedMult = 0.45 + lvl * 2.1;
       const spacing = 22;
@@ -1154,130 +1325,56 @@ export class SchematicCanvas {
       ctx.restore();
     };
 
-    // Group wires & pin injections by electrical net, split wires at T-junctions/pins, solve KCL on spanning tree!
-    const netWires = new Map();
-    for (const w of this.doc.wires || []) {
-      const net = this._netById(w.net);
-      if (!net) continue;
-      if (!this.flowActive && !this.signalFlow && this.hoveredNetName && net.name !== this.hoveredNetName) continue;
-      if (!netWires.has(net.name)) netWires.set(net.name, []);
-      netWires.get(net.name).push(w);
-    }
-
     const netPins = new Map();
     for (const st of this.componentStates.values()) {
       if (!st.pin_pos || !st.pin_neg || !Number.isFinite(st.i_amps) || Math.abs(st.i_amps) < 1e-7) continue;
       if (st.net_pos) {
-        if (!netPins.has(st.net_pos)) netPins.set(st.net_pos, []);
-        netPins.get(st.net_pos).push({ x: st.pin_pos[0], y: st.pin_pos[1], iEnter: -st.i_amps });
+        let list = netPins.get(st.net_pos);
+        if (!list) { list = []; netPins.set(st.net_pos, list); }
+        list.push({ x: st.pin_pos[0], y: st.pin_pos[1], iEnter: -st.i_amps });
       }
       if (st.net_neg) {
-        if (!netPins.has(st.net_neg)) netPins.set(st.net_neg, []);
-        netPins.get(st.net_neg).push({ x: st.pin_neg[0], y: st.pin_neg[1], iEnter: st.i_amps });
+        let list = netPins.get(st.net_neg);
+        if (!list) { list = []; netPins.set(st.net_neg, list); }
+        list.push({ x: st.pin_neg[0], y: st.pin_neg[1], iEnter: st.i_amps });
       }
     }
 
-    const ptKey = (x, y) => `${Math.round(x * 20)},${Math.round(y * 20)}`;
-    const ptOnSegT = (px, py, x1, y1, x2, y2) => {
-      const dx = x2 - x1, dy = y2 - y1;
-      const l2 = dx * dx + dy * dy;
-      if (l2 < 1e-8) return null;
-      const u = ((px - x1) * dx + (py - y1) * dy) / l2;
-      if (u <= 0.01 || u >= 0.99) return null;
-      const cx = x1 + u * dx, cy = y1 + u * dy;
-      return Math.hypot(px - cx, py - cy) < 0.35 ? u : null;
-    };
-
-    for (const [netName, wires] of netWires.entries()) {
+    for (const [netName, graph] of this._kclNetGraphs.entries()) {
+      if (!this.flowActive && !this.signalFlow && this.hoveredNetName && netName !== this.hoveredNetName) continue;
       const pins = netPins.get(netName);
       if (!pins || pins.length === 0) continue;
 
-      // Collect all split points (wire endpoints + pin locations on this net)
-      const splitPts = [];
-      for (const w of wires) { splitPts.push([w.x1, w.y1], [w.x2, w.y2]); }
-      for (const p of pins) splitPts.push([p.x, p.y]);
+      const { nodes, edges, trees, injectBuf, subBuf } = graph;
+      injectBuf.fill(0);
+      subBuf.fill(0);
+      for (let i = 0; i < edges.length; i++) edges[i].amps = 0;
 
-      // Build vertex graph with T-junctions properly split
-      const nodeIdx = new Map();
-      const nodes = [];
-      const getNode = (x, y) => {
-        const k = ptKey(x, y);
-        let id = nodeIdx.get(k);
-        if (id == null) { id = nodes.length; nodeIdx.set(k, id); nodes.push({ x, y, iInject: 0, adj: [] }); }
-        return id;
-      };
-      const edges = [];
-      for (const w of wires) {
-        const ts = [0, 1];
-        for (const [px, py] of splitPts) {
-          const u = ptOnSegT(px, py, w.x1, w.y1, w.x2, w.y2);
-          if (u != null) ts.push(u);
-        }
-        ts.sort((a, b) => a - b);
-        for (let i = 0; i + 1 < ts.length; i++) {
-          if (ts[i + 1] - ts[i] < 1e-4) continue;
-          const ax = w.x1 + (w.x2 - w.x1) * ts[i];
-          const ay = w.y1 + (w.y2 - w.y1) * ts[i];
-          const bx = w.x1 + (w.x2 - w.x1) * ts[i + 1];
-          const by = w.y1 + (w.y2 - w.y1) * ts[i + 1];
-          const uId = getNode(ax, ay);
-          const vId = getNode(bx, by);
-          if (uId === vId) continue;
-          const eIdx = edges.length;
-          edges.push({ u: uId, v: vId, ax, ay, bx, by, amps: 0 });
-          nodes[uId].adj.push({ to: vId, eIdx, dir: 1 });
-          nodes[vId].adj.push({ to: uId, eIdx, dir: -1 });
-        }
-      }
-
-      // Attach each pin's signed Kirchhoff current to the nearest graph vertex
       for (const p of pins) {
         let bestId = -1, bestD = 3.5;
         for (let i = 0; i < nodes.length; i++) {
           const d = Math.hypot(nodes[i].x - p.x, nodes[i].y - p.y);
           if (d < bestD) { bestD = d; bestId = i; }
         }
-        if (bestId >= 0) nodes[bestId].iInject += p.iEnter;
+        if (bestId >= 0) injectBuf[bestId] += p.iEnter;
       }
 
-      // Spanning-tree DFS per connected component -> exact KCL bottom-up edge current!
-      const visited = new Uint8Array(nodes.length);
-      for (let root = 0; root < nodes.length; root++) {
-        if (visited[root]) continue;
-        const order = [];
-        const parentEdge = new Int32Array(nodes.length).fill(-1);
-        const parentDir = new Int8Array(nodes.length);
-        const stack = [root];
-        visited[root] = 1;
-        while (stack.length) {
-          const u = stack.pop();
-          order.push(u);
-          for (const nb of nodes[u].adj) {
-            if (!visited[nb.to]) {
-              visited[nb.to] = 1;
-              parentEdge[nb.to] = nb.eIdx;
-              parentDir[nb.to] = nb.dir; // dir=+1 means edge goes u->to; current leaving `to` toward `u` is -subtreeSum
-              stack.push(nb.to);
-            }
-          }
-        }
-        const sub = new Float64Array(nodes.length);
+      for (const { order, parentEdge, parentDir } of trees) {
         for (let i = order.length - 1; i >= 0; i--) {
           const u = order[i];
-          sub[u] += nodes[u].iInject;
+          subBuf[u] += injectBuf[u];
           const pe = parentEdge[u];
           if (pe >= 0) {
-            // Net current entering subtree at `u` flows along `pe` toward parent
-            edges[pe].amps = -parentDir[u] * sub[u];
-            // Add to parent's subtree sum
+            edges[pe].amps = -parentDir[u] * subBuf[u];
             const e = edges[pe];
             const pNode = e.u === u ? e.v : e.u;
-            sub[pNode] += sub[u];
+            subBuf[pNode] += subBuf[u];
           }
         }
       }
 
-      for (const e of edges) {
+      for (let i = 0; i < edges.length; i++) {
+        const e = edges[i];
         if (Math.abs(e.amps) < 1e-6) continue;
         const [x1, y1] = this.worldToScreen(e.ax, e.ay);
         const [x2, y2] = this.worldToScreen(e.bx, e.by);

@@ -9,15 +9,15 @@
 //!   and `Suspect` even on `SIGSEGV`/`SIGABRT`/`SIGKILL`.
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, BufWriter};
 use std::path::PathBuf;
 use std::time::Instant;
 
 use probio_core::signal::{PlotData, SignalDatabase, Trace, TraceValues};
 use probio_core::{TraceId, Unit};
 use probio_sim::{
-    discover_environment, sanitize_spice_deck, write_heartbeat_slot, SanitizePolicy, WorkerCommand,
-    WorkerResponse,
+    discover_environment, sanitize_spice_deck, write_heartbeat_slot, write_worker_response_frame,
+    SanitizePolicy, WorkerCommand, WorkerResponse,
 };
 
 #[allow(unsafe_code)]
@@ -906,7 +906,7 @@ fn main() {
     let mut runs_completed: u64 = 0;
 
     let stdin = io::stdin();
-    let mut stdout = io::stdout();
+    let mut stdout = BufWriter::with_capacity(128 * 1024, io::stdout());
 
     for line_res in stdin.lock().lines() {
         let Ok(line) = line_res else { break };
@@ -920,12 +920,9 @@ fn main() {
                     message: format!("invalid worker command JSON: {e}"),
                     console_log: String::new(),
                 };
-                let _ = writeln!(
-                    stdout,
-                    "{}",
-                    serde_json::to_string(&resp).unwrap_or_default()
-                );
-                let _ = stdout.flush();
+                if write_worker_response_frame(&mut stdout, &resp).is_err() {
+                    break;
+                }
                 continue;
             }
         };
@@ -1058,10 +1055,7 @@ fn main() {
             WorkerCommand::Quit => break,
         };
 
-        let serialized = serde_json::to_string(&response).unwrap_or_else(|_| {
-            "{\"status\":\"err\",\"message\":\"serialize error\",\"console_log\":\"\"}".to_string()
-        });
-        if writeln!(stdout, "{serialized}").is_err() || stdout.flush().is_err() {
+        if write_worker_response_frame(&mut stdout, &response).is_err() {
             break;
         }
     }

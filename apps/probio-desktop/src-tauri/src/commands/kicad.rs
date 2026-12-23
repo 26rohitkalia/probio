@@ -1,0 +1,660 @@
+//! KiCad project loading, environment discovery, vendor SPICE library import, Lab Notebook,
+//! lossless CST diff/sync, file exports, and popout windows.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command as StdCommand;
+use std::sync::Arc;
+
+use probio_kicad::{
+    apply_symbol_patches_in_memory, audit_component_parameters, compute_contextual_diff,
+    load_hierarchical_schematic, parse_kicad_sch_str, parse_vendor_lib, search_curated_models,
+    write_symbol_patches_atomic, DiffLine, ImportedSpiceModel, SymbolPatch,
+};
+use probio_sim::{discover_environment, sanitize_spice_deck, SanitizePolicy};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
+
+use crate::demos::{demo_schematic_source, DemoMetadata, DEMOS};
+use crate::state::{
+    compute_readiness_summary, infer_default_stop_s, AppRuntimeState, DesktopEnvironmentPayload,
+    LoadedProjectPayload,
+};
+use crate::worker_pool::ensure_primary_worker;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ModelSearchItem {
+    pub name: String,
+    pub summary: String,
+    pub pins: Vec<String>,
+    pub from_vendor_lib: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PatchRequest {
+    pub symbol_uuid: String,
+    pub property_name: String,
+    pub new_value: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DiffPreviewPayload {
+    pub diff: Vec<DiffLine>,
+    pub can_write_disk: bool,
+    pub target_file: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct NotebookPayload {
+    pub content: String,
+    pub backing_path: Option<String>,
+}
+
+#[tauri::command]
+pub async fn get_environment(
+    state: State<'_, AppRuntimeState>,
+) -> Result<DesktopEnvironmentPayload, String> {
+    let rt_arc = Arc::clone(&state.rt);
+    let worker_arc = Arc::clone(&state.primary_worker);
+    tauri::async_runtime::spawn_blocking(move || {
+        let env = discover_environment();
+        let (cached_ver, cur_path) = {
+            let rt = rt_arc.lock().map_err(|_| "state lock poisoned".to_string())?;
+            (rt.engine_version.clone(), rt.current_path.clone())
+        };
+        let version = if cached_ver.is_some() {
+            cached_ver
+        } else if env.libngspice_path.is_some() {
+            let queried = if let Ok(mut w_slot) = worker_arc.lock() {
+                ensure_primary_worker(&mut w_slot, cur_path.as_deref())
+                    .ok()
+                    .and_then(probio_sim::WarmWorkerClient::query_engine_version)
+            } else {
+                None
+            };
+            if let Ok(mut rt) = rt_arc.lock() {
+                rt.engine_version.clone_from(&queried);
+            }
+            queried
+        } else {
+            None
+        };
+        Ok(DesktopEnvironmentPayload {
+            env,
+            engine_version: version,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn list_demos() -> Vec<DemoMetadata> {
+    DEMOS.to_vec()
+}
+
+#[tauri::command]
+pub fn get_current_project(
+    state: State<'_, AppRuntimeState>,
+) -> Result<Option<LoadedProjectPayload>, String> {
+    let rt = state
+        .rt
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?;
+    let Some(doc) = rt.doc.clone() else {
+        return Ok(None);
+    };
+    let issues = audit_component_parameters(&doc.components);
+    let readiness = compute_readiness_summary(&doc, &issues);
+    Ok(Some(LoadedProjectPayload {
+        title: rt.project_title.clone(),
+        path: rt.current_path.as_ref().map(|p| p.display().to_string()),
+        is_demo: rt.is_demo,
+        schematic: doc,
+        issues,
+        readiness,
+        default_analysis: if rt.default_analysis.is_empty() {
+            "tran".to_string()
+        } else {
+            rt.default_analysis.clone()
+        },
+        default_stop_s: if rt.last_stop_s > 0.0 {
+            rt.last_stop_s
+        } else {
+            rt.default_stop_s.max(1e-6)
+        },
+        default_probes: rt.default_probes.clone(),
+    }))
+}
+
+#[tauri::command]
+pub async fn pick_kicad_file() -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        #[cfg(target_os = "macos")]
+        {
+            let out = StdCommand::new("osascript")
+                .args([
+                    "-e",
+                    "POSIX path of (choose file with prompt \"Open KiCad Schematic or Project (.kicad_sch / .kicad_pro)\" of type {\"kicad_sch\", \"kicad_pro\", \"public.item\"})",
+                ])
+                .output()
+                .map_err(|e| format!("failed to open file picker: {e}"))?;
+            if !out.status.success() {
+                return Ok(None);
+            }
+            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if p.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(p))
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Ok(None)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn load_demo(
+    demo_id: String,
+    state: State<'_, AppRuntimeState>,
+) -> Result<LoadedProjectPayload, String> {
+    let meta = DEMOS
+        .iter()
+        .find(|d| d.id == demo_id)
+        .ok_or_else(|| format!("unknown demo `{demo_id}`"))?;
+    let src = demo_schematic_source(&demo_id).ok_or_else(|| "missing demo source".to_string())?;
+    let fake_path = PathBuf::from(format!("{demo_id}.kicad_sch"));
+    let doc = parse_kicad_sch_str(src, &fake_path).map_err(|e| e.to_string())?;
+    let issues = audit_component_parameters(&doc.components);
+    let readiness = compute_readiness_summary(&doc, &issues);
+    let default_probes: Vec<String> = meta
+        .default_probes
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+
+    let mut rt = state
+        .rt
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?;
+    rt.project_title = meta.name.to_string();
+    rt.is_demo = true;
+    rt.current_path = None;
+    rt.current_source = src.to_string();
+    rt.doc = Some(doc.clone());
+    rt.default_analysis = meta.default_analysis.to_string();
+    rt.default_stop_s = meta.default_stop_s;
+    rt.last_stop_s = meta.default_stop_s;
+    rt.default_probes.clone_from(&default_probes);
+    rt.last_plot = None;
+    rt.mcu_firmware_overrides.clear();
+    rt.mcu_uart_rx.clear();
+    rt.mcu_symbols.clear();
+    rt.mcu_firmware_watch.clear();
+    rt.pot_wipers.clear();
+    rt.switch_states.clear();
+    rt.last_mcu_telemetry.clear();
+    rt.last_value_overrides.clear();
+    rt.last_faults.clear();
+    rt.last_scope_probe_nets.clear();
+
+    Ok(LoadedProjectPayload {
+        title: meta.name.to_string(),
+        path: None,
+        is_demo: true,
+        schematic: doc,
+        issues,
+        readiness,
+        default_analysis: meta.default_analysis.to_string(),
+        default_stop_s: meta.default_stop_s,
+        default_probes,
+    })
+}
+
+#[tauri::command]
+pub fn load_project(
+    path: String,
+    state: State<'_, AppRuntimeState>,
+) -> Result<LoadedProjectPayload, String> {
+    let p = PathBuf::from(&path);
+    let sch_path = if p
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("kicad_pro"))
+    {
+        p.with_extension("kicad_sch")
+    } else {
+        p
+    };
+    let raw_src = fs::read_to_string(&sch_path)
+        .map_err(|e| format!("failed to read `{}`: {e}", sch_path.display()))?;
+    let doc = load_hierarchical_schematic(&sch_path).map_err(|e| e.to_string())?;
+    let issues = audit_component_parameters(&doc.components);
+    let readiness = compute_readiness_summary(&doc, &issues);
+    let title = sch_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("KiCad Project")
+        .to_string();
+    let mut default_probes: Vec<String> = doc
+        .nets
+        .iter()
+        .filter(|n| !n.is_ground && !n.name.starts_with("Net_"))
+        .take(4)
+        .map(|n| n.name.clone())
+        .collect();
+    if default_probes.is_empty() {
+        default_probes = doc
+            .nets
+            .iter()
+            .filter(|n| !n.is_ground)
+            .take(4)
+            .map(|n| n.name.clone())
+            .collect();
+    }
+    let inferred_stop = infer_default_stop_s(&doc);
+
+    let mut rt = state
+        .rt
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?;
+    rt.project_title.clone_from(&title);
+    rt.is_demo = false;
+    rt.current_path = Some(sch_path.clone());
+    rt.current_source = raw_src;
+    rt.doc = Some(doc.clone());
+    rt.default_analysis = "tran".to_string();
+    rt.default_stop_s = inferred_stop;
+    rt.last_stop_s = inferred_stop;
+    rt.default_probes.clone_from(&default_probes);
+    rt.last_plot = None;
+    rt.mcu_firmware_overrides.clear();
+    rt.mcu_uart_rx.clear();
+    rt.mcu_symbols.clear();
+    rt.mcu_firmware_watch.clear();
+    rt.pot_wipers.clear();
+    rt.switch_states.clear();
+    rt.last_mcu_telemetry.clear();
+    rt.last_value_overrides.clear();
+    rt.last_faults.clear();
+    rt.last_scope_probe_nets.clear();
+
+    Ok(LoadedProjectPayload {
+        title,
+        path: Some(sch_path.display().to_string()),
+        is_demo: false,
+        schematic: doc,
+        issues,
+        readiness,
+        default_analysis: "tran".to_string(),
+        default_stop_s: inferred_stop,
+        default_probes,
+    })
+}
+
+#[tauri::command]
+pub fn search_models(
+    query: String,
+    state: State<'_, AppRuntimeState>,
+) -> Result<Vec<ModelSearchItem>, String> {
+    let q_low = query.trim().to_ascii_lowercase();
+    let mut out = Vec::new();
+    {
+        let rt = state
+            .rt
+            .lock()
+            .map_err(|_| "state lock poisoned".to_string())?;
+        for m in &rt.imported_models {
+            let hay = format!(
+                "{} {} {}",
+                m.name.to_ascii_lowercase(),
+                m.pins.join(" ").to_ascii_lowercase(),
+                m.header_comments.to_ascii_lowercase()
+            );
+            if q_low.is_empty() || q_low.split_whitespace().all(|tok| hay.contains(tok)) {
+                out.push(ModelSearchItem {
+                    name: m.name.clone(),
+                    summary: format!(
+                        "Vendor {} ({})",
+                        if m.is_subckt { ".subckt" } else { ".model" },
+                        if m.pins.is_empty() {
+                            "device".to_string()
+                        } else {
+                            format!("pins: {}", m.pins.join(" "))
+                        }
+                    ),
+                    pins: m.pins.clone(),
+                    from_vendor_lib: true,
+                });
+            }
+        }
+    }
+    for m in search_curated_models(&query) {
+        out.push(ModelSearchItem {
+            name: m.name.to_string(),
+            summary: m.summary.to_string(),
+            pins: m.pins.iter().map(|s| (*s).to_string()).collect(),
+            from_vendor_lib: false,
+        });
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub async fn pick_spice_lib_file() -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        #[cfg(target_os = "macos")]
+        {
+            let script = r#"POSIX path of (choose file with prompt "Import Vendor SPICE Library (.lib / .mod / .cir / .sub)")"#;
+            let out = StdCommand::new("osascript")
+                .args(["-e", script])
+                .output()
+                .map_err(|e| format!("failed to launch native file dialog: {e}"))?;
+            if !out.status.success() {
+                return Ok(None);
+            }
+            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if p.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(p))
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Ok(None)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn import_vendor_library(
+    path: String,
+    state: State<'_, AppRuntimeState>,
+) -> Result<Vec<ImportedSpiceModel>, String> {
+    let p = PathBuf::from(&path);
+    let raw = fs::read_to_string(&p)
+        .map_err(|e| format!("failed to read SPICE library `{}`: {e}", p.display()))?;
+    let parsed = parse_vendor_lib(&raw);
+    if parsed.is_empty() {
+        return Err(format!(
+            "no `.subckt` or `.model` cards found in `{}`",
+            p.display()
+        ));
+    }
+    let policy = SanitizePolicy::default();
+    let mut sanitized_blocks = Vec::with_capacity(parsed.len());
+    for m in &parsed {
+        let probe_deck = format!("* vendor import\n{}\n.end\n", m.raw_block);
+        let clean = sanitize_spice_deck(&probe_deck, &policy)
+            .map_err(|e| format!("vendor model `{}` rejected by sanitizer: {e}", m.name))?;
+        let body: String = clean
+            .lines()
+            .skip(1)
+            .take_while(|l| !l.trim().eq_ignore_ascii_case(".end"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        sanitized_blocks.push(body);
+    }
+
+    let mut rt = state
+        .rt
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?;
+    for (m, block) in parsed.iter().zip(sanitized_blocks) {
+        if let Some(pos) = rt
+            .imported_models
+            .iter()
+            .position(|e| e.name.eq_ignore_ascii_case(&m.name))
+        {
+            rt.imported_models[pos] = m.clone();
+            if pos < rt.extra_models.len() {
+                rt.extra_models[pos] = block;
+            }
+        } else {
+            rt.imported_models.push(m.clone());
+            rt.extra_models.push(block);
+        }
+    }
+    Ok(parsed)
+}
+
+#[tauri::command]
+pub fn read_lab_notebook(state: State<'_, AppRuntimeState>) -> Result<NotebookPayload, String> {
+    let rt = state
+        .rt
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?;
+    let default_net = rt
+        .default_probes
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "net".to_string());
+    let default_md = format!(
+        "# Lab Notebook — {}\n\n- Design goal: verify operating margins, dynamics, and SOA stress.\n- Live libngspice metrics: V({default_net}) max={{{{{default_net}.max}}}}, rms={{{{{default_net}.rms}}}}, vpp={{{{{default_net}.vpp}}}}\n",
+        rt.project_title
+    );
+    if let Some(ref sch_path) = rt.current_path {
+        let notes_path = sch_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("probio-notes.md");
+        let content = fs::read_to_string(&notes_path).unwrap_or(default_md);
+        return Ok(NotebookPayload {
+            content,
+            backing_path: Some(notes_path.display().to_string()),
+        });
+    }
+    let key = rt.project_title.clone();
+    let content = rt.demo_notes.get(&key).cloned().unwrap_or(default_md);
+    Ok(NotebookPayload {
+        content,
+        backing_path: None,
+    })
+}
+
+#[tauri::command]
+pub fn write_lab_notebook(
+    content: String,
+    state: State<'_, AppRuntimeState>,
+) -> Result<String, String> {
+    let mut rt = state
+        .rt
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?;
+    if let Some(ref sch_path) = rt.current_path {
+        let notes_path = sch_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("probio-notes.md");
+        fs::write(&notes_path, &content)
+            .map_err(|e| format!("failed to save `{}`: {e}", notes_path.display()))?;
+        return Ok(format!("Saved {}", notes_path.display()));
+    }
+    let key = rt.project_title.clone();
+    rt.demo_notes.insert(key, content);
+    Ok("Saved in session".to_string())
+}
+
+#[tauri::command]
+pub fn preview_kicad_diff(
+    patches: Vec<PatchRequest>,
+    state: State<'_, AppRuntimeState>,
+) -> Result<DiffPreviewPayload, String> {
+    let rt = state
+        .rt
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?;
+    let sym_patches: Vec<SymbolPatch> = patches
+        .into_iter()
+        .map(|p| SymbolPatch::SetProperty {
+            symbol_uuid: p.symbol_uuid,
+            property_name: p.property_name,
+            new_value: p.new_value,
+        })
+        .collect();
+    let patched = apply_symbol_patches_in_memory(&rt.current_source, &sym_patches)
+        .map_err(|e| e.to_string())?;
+    let diff = compute_contextual_diff(&rt.current_source, &patched, 3);
+    Ok(DiffPreviewPayload {
+        diff,
+        can_write_disk: rt.current_path.is_some(),
+        target_file: rt.current_path.as_deref().map_or_else(
+            || "Built-in Demo (in-memory)".to_string(),
+            |p| p.display().to_string(),
+        ),
+    })
+}
+
+#[tauri::command]
+pub fn apply_kicad_diff(
+    patches: Vec<PatchRequest>,
+    state: State<'_, AppRuntimeState>,
+) -> Result<String, String> {
+    let mut rt = state
+        .rt
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?;
+    let sym_patches: Vec<SymbolPatch> = patches
+        .into_iter()
+        .map(|p| SymbolPatch::SetProperty {
+            symbol_uuid: p.symbol_uuid,
+            property_name: p.property_name,
+            new_value: p.new_value,
+        })
+        .collect();
+    if let Some(ref sch_path) = rt.current_path.clone() {
+        let project_root = sch_path.parent().unwrap_or_else(|| Path::new("."));
+        let expected_hash = rt.doc.as_ref().map_or(0, |d| d.source_hash);
+        let outcome =
+            write_symbol_patches_atomic(sch_path, project_root, expected_hash, &sym_patches)
+                .map_err(|e| e.to_string())?;
+        let new_src = fs::read_to_string(sch_path).map_err(|e| e.to_string())?;
+        let new_doc = load_hierarchical_schematic(sch_path).map_err(|e| e.to_string())?;
+        rt.current_source = new_src;
+        rt.doc = Some(new_doc);
+        Ok(format!(
+            "Synced to KiCad · Backup saved at {}",
+            outcome.backup_path.display()
+        ))
+    } else {
+        let patched = apply_symbol_patches_in_memory(&rt.current_source, &sym_patches)
+            .map_err(|e| e.to_string())?;
+        rt.current_source = patched;
+        Ok(
+            "Applied to in-memory demo session (open a local .kicad_sch to write back to disk)"
+                .to_string(),
+        )
+    }
+}
+
+#[tauri::command]
+pub async fn save_export_file(
+    default_name: String,
+    content: String,
+    is_base64: Option<bool>,
+) -> Result<Option<String>, String> {
+    let safe_name = default_name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        .collect::<String>();
+    let target_name = if safe_name.is_empty() {
+        "probio_export.txt".to_string()
+    } else {
+        safe_name
+    };
+    let chosen: Option<PathBuf> = tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "macos")]
+        {
+            let script = format!(
+                "POSIX path of (choose file name with prompt \"Export from Probio\" default name \"{target_name}\")"
+            );
+            let out = std::process::Command::new("osascript")
+                .args(["-e", &script])
+                .output()
+                .map_err(|e| e.to_string())?;
+            if !out.status.success() {
+                return Ok::<Option<PathBuf>, String>(None);
+            }
+            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if p.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(PathBuf::from(p)))
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Ok::<Option<PathBuf>, String>(Some(std::env::temp_dir().join(target_name)))
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    let Some(path) = chosen else {
+        return Ok(None);
+    };
+    if is_base64.unwrap_or(false) {
+        let bytes = decode_base64_str(&content)?;
+        fs::write(&path, bytes).map_err(|e| format!("failed to write {}: {e}", path.display()))?;
+    } else {
+        fs::write(&path, content.as_bytes())
+            .map_err(|e| format!("failed to write {}: {e}", path.display()))?;
+    }
+    Ok(Some(path.display().to_string()))
+}
+
+fn decode_base64_str(input: &str) -> Result<Vec<u8>, String> {
+    let clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    let val = |b: u8| -> Result<u8, String> {
+        match b {
+            b'A'..=b'Z' => Ok(b - b'A'),
+            b'a'..=b'z' => Ok(b - b'a' + 26),
+            b'0'..=b'9' => Ok(b - b'0' + 52),
+            b'+' => Ok(62),
+            b'/' => Ok(63),
+            _ => Err(format!("invalid base64 byte {b}")),
+        }
+    };
+    let mut out = Vec::with_capacity(clean.len() * 3 / 4);
+    for chunk in clean.chunks(4) {
+        if chunk.len() < 2 {
+            break;
+        }
+        let a = val(chunk[0])?;
+        let b = val(chunk[1])?;
+        out.push((a << 2) | (b >> 4));
+        if chunk.len() > 2 && chunk[2] != b'=' {
+            let c = val(chunk[2])?;
+            out.push((b << 4) | (c >> 2));
+            if chunk.len() > 3 && chunk[3] != b'=' {
+                let d = val(chunk[3])?;
+                out.push((c << 6) | d);
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub async fn open_popout_window(app: AppHandle, tab: String) -> Result<(), String> {
+    let label = format!("popout-{tab}");
+    if let Some(win) = app.get_webview_window(&label) {
+        let _ = win.set_focus();
+        return Ok(());
+    }
+    let url = WebviewUrl::App(PathBuf::from(format!("index.html?popout={tab}")));
+    WebviewWindowBuilder::new(&app, &label, url)
+        .title(format!("Probio — {tab}"))
+        .inner_size(960.0, 620.0)
+        .build()
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}

@@ -318,9 +318,28 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
       const metric = document.getElementById('mc-metric-sel').value;
       const specTolPct = parseFloat(document.getElementById('mc-tol-pct').value) || 10;
       btn.disabled = true;
-      btn.textContent = `Running ${runs} SPICE trials…`;
+      btn.textContent = `Running ${runs} parallel SPICE trials…`;
+      const liveSamples = [];
+      const host = document.getElementById('mc-results-host');
+      host.innerHTML = `
+        <div class="inst-card">
+          <h3><span>Live Monte Carlo Histogram (Parallel WarmWorkerPool)</span><span id="mc-live-count" class="step-badge ok mono">0 / ${runs}</span></h3>
+          <canvas id="mc-live-hist-cv" class="inst-canvas"></canvas>
+        </div>`;
+      const liveCountEl = document.getElementById('mc-live-count');
+      let unlisten = null;
+      if (window.__TAURI__?.event?.listen) {
+        unlisten = await window.__TAURI__.event.listen('mc-trial-progress', (ev) => {
+          const p = ev.payload;
+          if (!p || !Number.isFinite(p.sample)) return;
+          liveSamples.push(p.sample);
+          if (liveCountEl) liveCountEl.textContent = `${p.completed} / ${p.total}`;
+          if (liveSamples.length >= 2) drawHistogramCanvas('mc-live-hist-cv', liveSamples, '#00E676');
+        }).catch(() => null);
+      }
       try {
         const b = await api.runMonteCarlo({ runs, targetNet, metric, specTolPct, stopS: state.stopS });
+        if (typeof unlisten === 'function') unlisten();
         const y = b.mc.yield_summary;
         const rows = b.tornado
           .map((t) => `<tr><td class="mono" style="font-weight:700">${escapeHtml(t.reference)}</td><td class="mono">${formatEngUnit(t.metric_at_low, 'V')}</td><td class="mono">${formatEngUnit(t.metric_at_high, 'V')}</td><td class="mono" style="color:var(--emerald-bright)">${formatEngUnit(t.span, 'V')}</td></tr>`)
@@ -352,6 +371,7 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
         drawSpaghettiCanvas('mc-spaghetti-cv', b.spaghetti_x, b.spaghetti_runs, '#2CF296');
         drawHistogramCanvas('mc-hist-cv', b.mc.samples, '#00E676');
       } catch (err) {
+        if (typeof unlisten === 'function') unlisten();
         document.getElementById('mc-results-host').innerHTML = `<div style="color:var(--crimson)">SPICE MC failed: ${escapeHtml(err)}</div>`;
       } finally {
         btn.disabled = false;
@@ -385,9 +405,50 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
       const metric = document.getElementById('pvt-metric-sel').value;
       const specTolPct = parseFloat(document.getElementById('pvt-tol-pct').value) || 15;
       btn.disabled = true;
-      btn.textContent = 'Solving 27 corners…';
+      btn.textContent = 'Solving 27 corners in parallel…';
+      const pvtHost = document.getElementById('pvt-host');
+      pvtHost.innerHTML = `
+        <div id="pvt-live-status" style="font-size:11px;color:var(--ink-2);margin-bottom:6px">Streaming corners from WarmWorkerPool…</div>
+        <table class="data-table">
+          <thead><tr><th>Process (.model)</th><th>Supply</th><th>Temp (.temp)</th><th>SPICE Value</th><th>Status (±${specTolPct.toFixed(0)}%)</th></tr></thead>
+          <tbody id="pvt-live-tbody"></tbody>
+        </table>`;
+      const liveTbody = document.getElementById('pvt-live-tbody');
+      const liveStatus = document.getElementById('pvt-live-status');
+      let streamedCount = 0;
+      let unlistenPvt = null;
+      if (window.__TAURI__?.event?.listen) {
+        unlistenPvt = await window.__TAURI__.event.listen('pvt-corner-progress', (ev) => {
+          const c = ev.payload;
+          if (!c || !liveTbody) return;
+          streamedCount++;
+          if (liveStatus) liveStatus.textContent = `Solved ${streamedCount} / 27 real libngspice corners…`;
+          const tr = document.createElement('tr');
+          const cells = [
+            { text: c.process, cls: 'mono', bold: true },
+            { text: `${c.supply_v.toFixed(0)}% Vdd`, cls: 'mono' },
+            { text: `${c.temp_c.toFixed(0)} °C`, cls: 'mono' },
+            { text: formatEngUnit(c.metric, 'V'), cls: 'mono' },
+          ];
+          for (const cell of cells) {
+            const td = document.createElement('td');
+            td.className = cell.cls;
+            if (cell.bold) td.style.fontWeight = '700';
+            td.textContent = cell.text;
+            tr.appendChild(td);
+          }
+          const tdS = document.createElement('td');
+          const sp = document.createElement('span');
+          sp.className = `step-badge ${c.pass ? 'ok' : 'err'}`;
+          sp.textContent = c.pass ? 'PASS' : 'FAIL';
+          tdS.appendChild(sp);
+          tr.appendChild(tdS);
+          liveTbody.appendChild(tr);
+        }).catch(() => null);
+      }
       try {
         const res = await api.runPvt({ targetNet, metric, specTolPct, stopS: state.stopS });
+        if (typeof unlistenPvt === 'function') unlistenPvt();
         const rows = res.corners
           .map((c) => `<tr>
             <td class="mono" style="font-weight:700">${escapeHtml(c.process)}</td>
@@ -404,6 +465,7 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
             <tbody>${rows}</tbody>
           </table>`;
       } catch (err) {
+        if (typeof unlistenPvt === 'function') unlistenPvt();
         document.getElementById('pvt-host').innerHTML = `<div style="color:var(--crimson)">${escapeHtml(err)}</div>`;
       } finally {
         btn.disabled = false;

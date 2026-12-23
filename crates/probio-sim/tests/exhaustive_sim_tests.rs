@@ -344,3 +344,154 @@ fn statistical_reliability_thermal_bh_ibis_optimizer_and_linter_suites() {
 
     let _lint = lint_circuit_operating_point(&doc, &HashMap::new());
 }
+
+#[test]
+fn binary_worker_ipc_roundtrip_and_precision() {
+    use probio_core::signal::{PlotData, SignalDatabase, Trace, TraceValues};
+    use probio_core::{TraceId, Unit};
+    use probio_sim::{read_worker_response_frame, write_worker_response_frame};
+
+    let n = 50_000_u32;
+    let x: Vec<f64> = (0..n).map(|i| f64::from(i) * 1e-7).collect();
+    let v_real: Vec<f64> = x
+        .iter()
+        .map(|&t| 3.3 * (std::f64::consts::TAU * 1000.0 * t).sin())
+        .collect();
+    let v_complex: Vec<(f64, f64)> = (0..128)
+        .map(|i| (f64::from(i) * 0.1, -f64::from(i) * 0.05))
+        .collect();
+
+    let resp = WorkerResponse::Ok {
+        database: SignalDatabase {
+            plots: vec![PlotData {
+                title: "Binary IPC Test".to_string(),
+                plot_name: "tran1".to_string(),
+                is_complex: false,
+                x_name: "time".to_string(),
+                x_unit: Unit::Second,
+                x: x.clone(),
+                traces: vec![
+                    Trace {
+                        id: TraceId(0),
+                        name: "vout".to_string(),
+                        unit: Unit::Volt,
+                        values: TraceValues::Real(v_real.clone()),
+                    },
+                    Trace {
+                        id: TraceId(1),
+                        name: "ac_h".to_string(),
+                        unit: Unit::Volt,
+                        values: TraceValues::Complex(v_complex.clone()),
+                    },
+                ],
+            }],
+        },
+        console_log: "ok".to_string(),
+        elapsed_ms: 4.25,
+        runs_completed: 7,
+        mcu_telemetry: Vec::new(),
+    };
+
+    let mut bin_buf = Vec::new();
+    write_worker_response_frame(&mut bin_buf, &resp).expect("write binary frame");
+    let json_buf = serde_json::to_vec(&resp).expect("serialize JSON baseline");
+    assert!(
+        bin_buf.len() < json_buf.len(),
+        "binary frame ({} B) must be smaller than ASCII JSON ({} B)",
+        bin_buf.len(),
+        json_buf.len()
+    );
+
+    let mut cursor = std::io::Cursor::new(bin_buf);
+    let decoded = read_worker_response_frame(&mut cursor)
+        .expect("read binary frame")
+        .expect("present frame");
+    match decoded {
+        WorkerResponse::Ok {
+            database,
+            elapsed_ms,
+            runs_completed,
+            ..
+        } => {
+            assert!((elapsed_ms - 4.25).abs() < 1e-12);
+            assert_eq!(runs_completed, 7);
+            assert_eq!(database.plots[0].x, x);
+            assert_eq!(
+                database.plots[0].traces[0].values,
+                TraceValues::Real(v_real)
+            );
+            assert_eq!(
+                database.plots[0].traces[1].values,
+                TraceValues::Complex(v_complex)
+            );
+        }
+        other => panic!("expected Ok frame, got {other:?}"),
+    }
+}
+
+#[test]
+fn live_warm_worker_pool_parallel_sweep_and_cancellation() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use probio_sim::WarmWorkerPool;
+
+    let env = discover_environment();
+    let Some(lib_path) = env.libngspice_path else {
+        return;
+    };
+    let Some(worker_bin) = env.worker_bin_path else {
+        return;
+    };
+
+    let pool = WarmWorkerPool::spawn(&worker_bin, Some(&lib_path), None, &[], Some(4))
+        .expect("spawn 4-worker pool");
+    assert_eq!(pool.size(), 4);
+
+    // 16 distinct voltage dividers executed in parallel across 4 isolated libngspice processes!
+    let jobs: Vec<(f64, String)> = (1..=16)
+        .map(|k| {
+            let r2 = f64::from(k) * 1000.0;
+            let expected = 10.0 * r2 / (10_000.0 + r2);
+            let deck = format!(
+                "* parallel pool test {k}\nV1 in 0 10\nR1 in out 10k\nR2 out 0 {r2}\n.op\n.end\n"
+            );
+            (expected, deck)
+        })
+        .collect();
+
+    let cancel = AtomicBool::new(false);
+    let progress_hits = AtomicUsize::new(0);
+    let results = pool
+        .execute_batch(
+            &jobs,
+            &cancel,
+            |w, idx, (_, deck), c| {
+                let (db, _, _, _) =
+                    w.run_deck_with_mcus_cancellable(deck, &[], &format!("j{idx}"), Some(c))?;
+                let v = db.plots[0].trace_real("out").expect("out node")[0];
+                Ok(v)
+            },
+            |_, _, _| {
+                progress_hits.fetch_add(1, Ordering::Relaxed);
+            },
+        )
+        .expect("parallel batch must succeed");
+
+    assert_eq!(results.len(), 16);
+    assert_eq!(progress_hits.load(Ordering::Relaxed), 16);
+    for (i, ((expected, _), got)) in jobs.iter().zip(results.iter()).enumerate() {
+        assert!(
+            (got - expected).abs() < 1e-4,
+            "job {i}: expected {expected} V, got {got} V"
+        );
+    }
+
+    // Immediate cancellation test: pre-set cancel flag -> returns WorkerError::Cancelled immediately!
+    cancel.store(true, Ordering::SeqCst);
+    let cancelled = pool.execute_batch(
+        &jobs,
+        &cancel,
+        |w, _, (_, deck), c| w.run_deck_with_mcus_cancellable(deck, &[], "cancel", Some(c)),
+        |_, _, _| {},
+    );
+    assert!(matches!(cancelled, Err(WorkerError::Cancelled)));
+}

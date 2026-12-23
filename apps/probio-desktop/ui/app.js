@@ -397,11 +397,19 @@ const scopeCanvas = new ScopeCanvas(
       return new Float32Array(buf);
     },
     fetchRawWindow: async (xMin, xMax) => {
-      return invoke('get_plot_raw_traces', {
-        maxPoints: 2200,
-        xMin: xMin ?? null,
-        xMax: xMax ?? null,
-      });
+      try {
+        return await invoke('get_plot_raw_traces_bin', {
+          maxPoints: 1_000_000,
+          xMin: xMin ?? null,
+          xMax: xMax ?? null,
+        });
+      } catch (_) {
+        return invoke('get_plot_raw_traces', {
+          maxPoints: 2200,
+          xMin: xMin ?? null,
+          xMax: xMax ?? null,
+        });
+      }
     },
     onNeedMoreLiveData: () => {
       requestNextLiveChunk();
@@ -581,11 +589,35 @@ function selectRailPanel(panel) {
 // ============================================================================
 // Synchronized Sweep Playback & TRUE Continuous Rolling Live Bench (120Hz Beads!)
 // ============================================================================
+// Pre-bound zero-thrash DOM pool for hot cursor/scrub/animation loops (ZERO innerHTML rebuilds!)
+const _playPillPool = [];
+function _updatePlayPillsZeroThrash(items) {
+  const count = Math.min(3, items.length);
+  while (_playPillPool.length < count) {
+    const sp = document.createElement('span');
+    elPlayPills.appendChild(sp);
+    _playPillPool.push(sp);
+  }
+  for (let i = 0; i < _playPillPool.length; i++) {
+    const sp = _playPillPool[i];
+    if (i < count) {
+      const it = items[i];
+      sp.className = it.isOn ? 'tag-flat ok' : 'tag-flat';
+      sp.textContent = it.text;
+      sp.style.display = '';
+    } else {
+      sp.style.display = 'none';
+    }
+  }
+}
+
 function applyFramePayload(frame) {
   if (!frame) return;
   elReadTimeVal.textContent = frame.x_formatted;
-  schCanvas.nodeVoltages = new Map(Object.entries(frame.net_voltages || {}));
-  state.liveNodeVoltages = frame.net_voltages || {};
+  schCanvas.nodeVoltages.clear();
+  const netObj = frame.net_voltages || {};
+  for (const k in netObj) schCanvas.nodeVoltages.set(k, netObj[k]);
+  state.liveNodeVoltages = netObj;
   schCanvas.componentStates.clear();
   const pills = [];
   for (const c of frame.components || []) {
@@ -599,10 +631,10 @@ function applyFramePayload(frame) {
       const isOn = c.state_tag.startsWith('ON') || c.state_tag === 'FWD·ON' ||
         c.state_tag === 'ZENER·BRK' || c.state_tag === 'SAT' ||
         c.state_tag === 'ACTIVE' || c.state_tag === 'CHRG';
-      pills.push(`<span class="tag-flat ${isOn ? 'ok' : ''}">${escapeHtml(c.reference)}: ${escapeHtml(c.state_tag)}</span>`);
+      pills.push({ isOn, text: `${c.reference}: ${c.state_tag}` });
     }
   }
-  elPlayPills.innerHTML = pills.slice(0, 3).join('');
+  _updatePlayPillsZeroThrash(pills);
   schCanvas.renderStatic();
   schCanvas.renderOverlay();
   if (state.selectedComp) updateInspectorLiveStats(state.selectedComp);
@@ -971,9 +1003,11 @@ async function applySimulationSummary(summary, isWarm) {
   state.simSummary = summary;
   schCanvas.nodeVoltages = new Map(Object.entries(summary.node_dc_voltages || {}));
   syncTraceColors();
+  schCanvas.invalidateStaticCache();
   schCanvas.renderStatic();
-  // Fetch raw plot FIRST so ScopeCanvas renders in ONE crisp pass with zero blank-frame flash!
-  const raw = await invoke('get_plot_raw_traces', { maxPoints: 1800, xMin: null, xMax: null }).catch(() => null);
+  // Zero-copy binary waveform IPC (`PRBW` -> Float64Array views) with JSON fallback!
+  const raw = await invoke('get_plot_raw_traces_bin', { maxPoints: 1_000_000, xMin: null, xMax: null })
+    .catch(() => invoke('get_plot_raw_traces', { maxPoints: 1800, xMin: null, xMax: null }).catch(() => null));
   await scopeCanvas.setSummary(summary, state.probedNets, { rawPlot: raw });
   renderScopeLegend();
   renderSuggestedProbes();
@@ -1059,7 +1093,7 @@ async function applyLocalEdit(comp, newVal, tryWarm, opts = {}) {
   if (tryWarm && state.simSummary) {
     try {
       const summary = await invoke('warm_tune_component', { reference: comp.reference, newValue: newVal });
-      await applySimulationSummary(summary, true);
+      if (summary) await applySimulationSummary(summary, true);
       return;
     } catch (_) {}
   }
@@ -1982,9 +2016,9 @@ function renderCursorHud(ro) {
   const parts = ro.values
     .filter(([name]) => state.probedNets.size === 0 || state.probedNets.has(name))
     .slice(0, 3)
-    .map(([name, _v, fmt]) => `${escapeHtml(name)} ${escapeHtml(fmt)}`)
+    .map(([name, _v, fmt]) => `${name} ${fmt}`)
     .join(' · ');
-  elCursorHud.innerHTML = `<strong style="color:var(--accent-text)">${escapeHtml(ro.x_formatted)}</strong> · <span style="color:var(--ink-1)">${parts}</span>`;
+  elCursorHud.textContent = `${ro.x_formatted} · ${parts}`;
 }
 
 function renderConsoleAndLinter() {

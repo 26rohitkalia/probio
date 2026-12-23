@@ -1,0 +1,794 @@
+//! Shared desktop runtime state, lock-free cancellation & latest-wins live-tune coordination,
+//! IPC payloads, and plot analysis/summarization helpers.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::{Arc, Mutex};
+
+use probio_core::dsp::{analyze_bode_stability, compute_fft, measure_waveform, BodeStability, FftResult, WaveformMeasurements, WindowKind};
+use probio_core::signal::{PlotData, TraceValues};
+use probio_core::value::{format_engineering, parse_engineering_value, parse_kicad_component_value};
+use probio_kicad::{
+    find_curated_model, harvest_ratings, ComponentClass, ImportedSpiceModel, ParameterIssue,
+    SchematicDocument,
+};
+use probio_mcu::{ElfSymbol, McuRunSpec, McuTelemetry};
+use probio_sim::{
+    audit_mcu_pin_stress, audit_soa_stress, extract_real_component_vi, lint_circuit_operating_point,
+    pin_voltage_at_idx, resolve_ordered_pin_ids, sanitize_node_name, CircuitLintFinding,
+    EnvironmentReport, SoaComponentReport, WarmWorkerClient,
+};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter};
+
+/// Pure metadata & simulation results state. NEVER locked across SPICE solver execution!
+#[derive(Default)]
+pub struct DesktopRuntime {
+    pub project_title: String,
+    pub is_demo: bool,
+    pub current_path: Option<PathBuf>,
+    pub current_source: String,
+    pub doc: Option<SchematicDocument>,
+    pub default_analysis: String,
+    pub default_stop_s: f64,
+    pub default_probes: Vec<String>,
+    pub last_stop_s: f64,
+    pub param_bindings: HashMap<String, String>,
+    pub ammeter_branches: HashMap<String, String>,
+    pub last_plot: Option<PlotData>,
+    pub last_deck: String,
+    pub last_log: String,
+    pub engine_version: Option<String>,
+    pub demo_notes: HashMap<String, String>,
+    pub imported_models: Vec<ImportedSpiceModel>,
+    pub extra_models: Vec<String>,
+    pub mcu_firmware_overrides: HashMap<u32, String>,
+    pub mcu_uart_rx: HashMap<u32, String>,
+    pub mcu_symbols: HashMap<u32, Vec<ElfSymbol>>,
+    pub mcu_firmware_watch: HashMap<u32, (PathBuf, Option<std::time::SystemTime>)>,
+    pub pot_wipers: HashMap<u32, f64>,
+    pub switch_states: HashMap<u32, bool>,
+    pub last_mcu_telemetry: Vec<McuTelemetry>,
+    /// Last full simulation arguments snapshot so live-tuning MCU circuits can perform a fast
+    /// coalesced full re-simulation without failing.
+    pub last_value_overrides: HashMap<u32, String>,
+    pub last_faults: HashMap<u32, String>,
+    pub last_scope_probe_nets: Vec<String>,
+    pub last_gshunt: Option<f64>,
+    pub last_uic: bool,
+    pub last_analysis: String,
+    pub last_f_start_hz: Option<f64>,
+    pub last_f_stop_hz: Option<f64>,
+}
+
+/// Pending latest-wins live-tune request for debounced 60 Hz slider/pot drags.
+#[derive(Debug, Clone)]
+pub struct PendingTune {
+    pub seq: u64,
+    pub reference: String,
+    pub new_value: String,
+}
+
+/// Top-level Tauri managed state with decoupled runtime state, primary warm worker, lock-free
+/// cancellation token, and latest-wins live-tune queue.
+pub struct AppRuntimeState {
+    pub rt: Arc<Mutex<DesktopRuntime>>,
+    pub primary_worker: Arc<Mutex<Option<WarmWorkerClient>>>,
+    pub cancel_flag: Arc<AtomicBool>,
+    pub tune_seq: Arc<AtomicU64>,
+    pub latest_tune: Arc<Mutex<Option<PendingTune>>>,
+    pub tune_worker_gate: Arc<Mutex<()>>,
+}
+
+impl Default for AppRuntimeState {
+    fn default() -> Self {
+        Self {
+            rt: Arc::new(Mutex::new(DesktopRuntime::default())),
+            primary_worker: Arc::new(Mutex::new(None)),
+            cancel_flag: Arc::new(AtomicBool::new(false)),
+            tune_seq: Arc::new(AtomicU64::new(0)),
+            latest_tune: Arc::new(Mutex::new(None)),
+            tune_worker_gate: Arc::new(Mutex::new(())),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DesktopEnvironmentPayload {
+    #[serde(flatten)]
+    pub env: EnvironmentReport,
+    pub engine_version: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SimProgressEvent {
+    pub task: String,
+    pub current: usize,
+    pub total: usize,
+    pub detail: String,
+    pub done: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SimulationReadinessSummary {
+    pub total_sim_components: usize,
+    pub mapped_components: usize,
+    pub missing_required: usize,
+    pub missing_optional: usize,
+    pub headline: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LoadedProjectPayload {
+    pub title: String,
+    pub path: Option<String>,
+    pub is_demo: bool,
+    pub schematic: SchematicDocument,
+    pub issues: Vec<ParameterIssue>,
+    pub readiness: SimulationReadinessSummary,
+    pub default_analysis: String,
+    pub default_stop_s: f64,
+    pub default_probes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TraceSummary {
+    pub name: String,
+    pub unit_symbol: String,
+    pub is_complex: bool,
+    pub point_count: usize,
+    pub measurements: Option<WaveformMeasurements>,
+    pub min_formatted: String,
+    pub max_formatted: String,
+    pub rms_formatted: String,
+    pub vpp_formatted: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ComponentFrameState {
+    pub reference: String,
+    pub v_across: f64,
+    pub i_amps: f64,
+    pub power_w: f64,
+    pub state_tag: String,
+    pub pin_pos: Option<[f64; 2]>,
+    pub pin_neg: Option<[f64; 2]>,
+    pub net_pos: Option<String>,
+    pub net_neg: Option<String>,
+    pub led_brightness: Option<f64>,
+    pub switch_closed: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TimeFramePayload {
+    pub index: usize,
+    pub total_points: usize,
+    pub x_value: f64,
+    pub x_formatted: String,
+    pub net_voltages: HashMap<String, f64>,
+    pub components: Vec<ComponentFrameState>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SimulationSummaryPayload {
+    pub plot_name: String,
+    pub is_complex: bool,
+    pub x_name: String,
+    pub x_unit: String,
+    pub x_min: f64,
+    pub x_max: f64,
+    pub point_count: usize,
+    pub elapsed_ms: f64,
+    pub traces: Vec<TraceSummary>,
+    pub fft: Option<FftResult>,
+    pub bode: Option<BodeStability>,
+    pub soa: Vec<SoaComponentReport>,
+    pub lint_findings: Vec<CircuitLintFinding>,
+    pub spice_deck: String,
+    pub console_log: String,
+    pub node_dc_voltages: HashMap<String, f64>,
+    pub mcu_telemetry: Vec<McuTelemetry>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SimRunArgs {
+    pub analysis: String,
+    pub stop_s: Option<f64>,
+    #[serde(default)]
+    pub start_s: Option<f64>,
+    #[serde(default)]
+    pub max_step_s: Option<f64>,
+    #[serde(default)]
+    pub uic: Option<bool>,
+    pub f_start_hz: Option<f64>,
+    pub f_stop_hz: Option<f64>,
+    #[serde(default)]
+    pub ac_source_ref: Option<String>,
+    pub value_overrides: HashMap<u32, String>,
+    pub faults: HashMap<u32, String>,
+    pub scope_probe_nets: Vec<String>,
+    pub gshunt: Option<f64>,
+    #[serde(default)]
+    pub initial_node_voltages: HashMap<String, f64>,
+    #[serde(default)]
+    pub initial_inductor_currents: HashMap<String, f64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CursorReadoutPayload {
+    pub x_value: f64,
+    pub x_formatted: String,
+    pub values: Vec<(String, f64, String)>,
+}
+
+pub fn emit_progress(
+    app: &AppHandle,
+    task: &str,
+    current: usize,
+    total: usize,
+    detail: &str,
+    done: bool,
+) {
+    let _ = app.emit(
+        "sim-progress",
+        SimProgressEvent {
+            task: task.to_string(),
+            current,
+            total,
+            detail: detail.to_string(),
+            done,
+        },
+    );
+}
+
+pub fn infer_default_stop_s(doc: &SchematicDocument) -> f64 {
+    let mut best_period: Option<f64> = None;
+    for comp in &doc.components {
+        if ComponentClass::classify(comp) != ComponentClass::Source {
+            continue;
+        }
+        let v_up = comp.value.to_ascii_uppercase();
+        if v_up.starts_with("PULSE") {
+            if let Some(inner) = comp
+                .value
+                .split('(')
+                .nth(1)
+                .and_then(|s| s.split(')').next())
+            {
+                let toks: Vec<&str> = inner.split_whitespace().collect();
+                if let Some(per_s) = toks.get(6) {
+                    if let Ok(p) = parse_engineering_value(per_s) {
+                        if p.value > 0.0 {
+                            best_period = Some(best_period.map_or(p.value, |cur| cur.max(p.value)));
+                        }
+                    }
+                }
+            }
+        } else if v_up.starts_with("SIN") {
+            if let Some(inner) = comp
+                .value
+                .split('(')
+                .nth(1)
+                .and_then(|s| s.split(')').next())
+            {
+                let toks: Vec<&str> = inner.split_whitespace().collect();
+                if let Some(freq_s) = toks.get(2) {
+                    if let Ok(p) = parse_engineering_value(freq_s) {
+                        if p.value > 0.0 {
+                            let per = 1.0 / p.value;
+                            best_period = Some(best_period.map_or(per, |cur| cur.max(per)));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(per) = best_period {
+        return (per * 3.0).clamp(1e-7, 2.0);
+    }
+
+    let mut r_vals = Vec::new();
+    let mut c_vals = Vec::new();
+    for comp in &doc.components {
+        match ComponentClass::classify(comp) {
+            ComponentClass::Resistor => {
+                if let Ok(p) = parse_kicad_component_value(&comp.value, true) {
+                    if p.value > 0.0 {
+                        r_vals.push(p.value);
+                    }
+                }
+            }
+            ComponentClass::Capacitor => {
+                if let Ok(p) = parse_kicad_component_value(&comp.value, false) {
+                    if p.value > 0.0 {
+                        c_vals.push(p.value);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if !r_vals.is_empty() && !c_vals.is_empty() {
+        r_vals.sort_by(f64::total_cmp);
+        c_vals.sort_by(f64::total_cmp);
+        let tau = r_vals[r_vals.len() / 2] * c_vals[c_vals.len() / 2];
+        return (tau * 8.0).clamp(1e-6, 1.0);
+    }
+    2.0e-3
+}
+
+pub fn resolve_target_trace_name(plot: &PlotData, requested: Option<&str>) -> String {
+    if let Some(req) = requested.map(str::trim).filter(|s| !s.is_empty()) {
+        let sp = sanitize_node_name(req);
+        if let Some(tr) = plot
+            .find_trace(req)
+            .or_else(|| plot.find_trace(&sp))
+            .or_else(|| plot.find_trace(&format!("v({sp})")))
+        {
+            return tr.name.clone();
+        }
+    }
+    for pref in ["vout", "out", "vo", "vgate", "vsw", "vmid"] {
+        if let Some(tr) = plot.find_trace(pref) {
+            return tr.name.clone();
+        }
+    }
+    plot.traces
+        .iter()
+        .find(|t| {
+            !t.name.ends_with("#branch")
+                && !t.name.starts_with("am_")
+                && !t.name.starts_with("int_")
+                && !t.name.starts_with("pcb_")
+        })
+        .or_else(|| plot.traces.first())
+        .map_or_else(|| "vout".to_string(), |t| t.name.clone())
+}
+
+pub fn extract_waveform_metric(x: &[f64], ys: &[f64], metric: &str) -> Result<f64, String> {
+    if ys.is_empty() {
+        return Err("empty trace".to_string());
+    }
+    if ys.len() == 1 {
+        return Ok(ys[0]);
+    }
+    let m = measure_waveform(x, ys).map_err(|e| e.to_string())?;
+    Ok(match metric.to_ascii_lowercase().as_str() {
+        "vpp" | "pp" => m.vpp,
+        "max" => m.max,
+        "min" => m.min,
+        "avg" | "mean" | "dc" => m.mean,
+        _ => m.rms,
+    })
+}
+
+pub fn is_internal_trace_name(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    low.starts_with("am_")
+        || low.starts_with("int_")
+        || low.starts_with("pcb_")
+        || low.starts_with("mcu_v_")
+        || low.starts_with("mcu_vr_")
+        || low.starts_with("mcu_g_")
+        || low.starts_with("mcu_gr_")
+        || low.starts_with("v_mcu_")
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn summarize_plot(
+    doc: &SchematicDocument,
+    plot: &PlotData,
+    ammeter_branches: &HashMap<String, String>,
+    elapsed_ms: f64,
+    deck: String,
+    log: String,
+    mcu_telemetry: Vec<McuTelemetry>,
+    mcu_specs: &[McuRunSpec],
+) -> SimulationSummaryPayload {
+    let x_min = plot.x.first().copied().unwrap_or(0.0);
+    let x_max = plot.x.last().copied().unwrap_or(1.0);
+    let mut traces = Vec::new();
+    let mut node_dc_voltages = HashMap::new();
+
+    for tr in &plot.traces {
+        if is_internal_trace_name(&tr.name) {
+            continue;
+        }
+        let ys = tr.values.magnitude();
+        if let Some(&v0) = ys.last() {
+            node_dc_voltages.insert(tr.name.clone(), v0);
+        }
+        let meas = if ys.len() >= 2 {
+            measure_waveform(&plot.x, &ys).ok()
+        } else {
+            None
+        };
+        let (min_f, max_f, rms_f, vpp_f) = meas.as_ref().map_or_else(
+            || {
+                let v = ys.first().copied().unwrap_or(0.0);
+                let s = format_engineering(v, tr.unit);
+                (s.clone(), s.clone(), s.clone(), "0".to_string())
+            },
+            |m| {
+                (
+                    format_engineering(m.min, tr.unit),
+                    format_engineering(m.max, tr.unit),
+                    format_engineering(m.rms, tr.unit),
+                    format_engineering(m.vpp, tr.unit),
+                )
+            },
+        );
+        traces.push(TraceSummary {
+            name: tr.name.clone(),
+            unit_symbol: tr.unit.symbol().to_string(),
+            is_complex: matches!(tr.values, TraceValues::Complex(_)),
+            point_count: tr.values.len(),
+            measurements: meas,
+            min_formatted: min_f,
+            max_formatted: max_f,
+            rms_formatted: rms_f,
+            vpp_formatted: vpp_f,
+        });
+    }
+
+    let primary_name = resolve_target_trace_name(plot, None);
+    let primary_trace = plot
+        .find_trace(&primary_name)
+        .or_else(|| plot.traces.first());
+
+    let fft = if !plot.is_complex && plot.x.len() >= 64 {
+        primary_trace.and_then(|tr| {
+            let ys = tr.values.magnitude();
+            compute_fft(&plot.x, &ys, 1024, WindowKind::Hann).ok()
+        })
+    } else {
+        None
+    };
+
+    let bode = if plot.is_complex {
+        primary_trace.map(|tr| {
+            let mag_db = tr.values.magnitude_db();
+            let phase_deg = tr.values.phase_deg_unwrapped();
+            analyze_bode_stability(&plot.x, &mag_db, &phase_deg)
+        })
+    } else {
+        None
+    };
+
+    let mut soa = Vec::new();
+    if !plot.is_complex && plot.x.len() >= 4 {
+        for comp in &doc.components {
+            if comp.is_power_symbol() || comp.is_pwr_flag() {
+                continue;
+            }
+            let (v_across, i_through) =
+                extract_real_component_vi(doc, comp, plot, ammeter_branches);
+            soa.push(audit_soa_stress(comp, &plot.x, &v_across, &i_through));
+        }
+    }
+
+    let mut lint_findings = lint_circuit_operating_point(doc, &node_dc_voltages);
+    if !plot.is_complex && !mcu_specs.is_empty() {
+        lint_findings.extend(audit_mcu_pin_stress(plot, mcu_specs));
+    }
+
+    SimulationSummaryPayload {
+        plot_name: plot.plot_name.clone(),
+        is_complex: plot.is_complex,
+        x_name: plot.x_name.clone(),
+        x_unit: plot.x_unit.symbol().to_string(),
+        x_min,
+        x_max,
+        point_count: plot.x.len(),
+        elapsed_ms,
+        traces,
+        fft,
+        bode,
+        soa,
+        lint_findings,
+        spice_deck: deck,
+        console_log: log,
+        node_dc_voltages,
+        mcu_telemetry,
+    }
+}
+
+pub fn compute_readiness_summary(
+    doc: &SchematicDocument,
+    issues: &[ParameterIssue],
+) -> SimulationReadinessSummary {
+    let mut total_sim_components = 0_usize;
+    let mut blocking_comp_ids = std::collections::BTreeSet::new();
+    let mut missing_required = 0_usize;
+    let mut missing_optional = 0_usize;
+
+    for iss in issues {
+        match iss.severity {
+            probio_kicad::ParameterSeverity::RequiredBeforeRun => {
+                missing_required += 1;
+                blocking_comp_ids.insert(iss.component);
+            }
+            probio_kicad::ParameterSeverity::RequiredForMcSoa
+            | probio_kicad::ParameterSeverity::OptionalParasitic => {
+                missing_optional += 1;
+            }
+        }
+    }
+
+    for comp in &doc.components {
+        if comp.is_power_symbol()
+            || comp.is_pwr_flag()
+            || ComponentClass::classify(comp) == ComponentClass::DnpMechanical
+        {
+            continue;
+        }
+        total_sim_components += 1;
+    }
+
+    let mapped_components = total_sim_components.saturating_sub(blocking_comp_ids.len());
+    let headline = if missing_required == 0 {
+        format!(
+            "{mapped_components}/{total_sim_components} parts ready · real SPICE models verified"
+        )
+    } else {
+        format!(
+            "{mapped_components}/{total_sim_components} mapped · {missing_required} blocking item(s)"
+        )
+    };
+    SimulationReadinessSummary {
+        total_sim_components,
+        mapped_components,
+        missing_required,
+        missing_optional,
+        headline,
+    }
+}
+
+pub fn build_time_frame(
+    doc: &SchematicDocument,
+    plot: &PlotData,
+    ammeter_branches: &HashMap<String, String>,
+    switch_states: &HashMap<u32, bool>,
+    frac: f64,
+) -> Result<TimeFramePayload, String> {
+    let n = plot.x.len();
+    if n == 0 {
+        return Err("empty plot".to_string());
+    }
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
+    let idx = ((frac.clamp(0.0, 1.0)) * (n.saturating_sub(1) as f64)).round() as usize;
+    let idx = idx.min(n - 1);
+
+    let mut net_voltages = HashMap::new();
+    for tr in &plot.traces {
+        if is_internal_trace_name(&tr.name) {
+            continue;
+        }
+        let v = match &tr.values {
+            TraceValues::Real(vec) => vec.get(idx).copied().unwrap_or(0.0),
+            TraceValues::Complex(_) => tr.values.magnitude().get(idx).copied().unwrap_or(0.0),
+        };
+        net_voltages.insert(tr.name.clone(), v);
+    }
+
+    let mut components = Vec::new();
+    for comp in &doc.components {
+        if comp.is_power_symbol() || comp.is_pwr_flag() {
+            continue;
+        }
+        let ordered = resolve_ordered_pin_ids(doc, comp);
+        if ordered.len() < 2 {
+            continue;
+        }
+        let class = ComponentClass::classify(comp);
+        let ratings = harvest_ratings(comp);
+        let (v_across, i_amps) = {
+            let v0 = pin_voltage_at_idx(doc, plot, ordered[0].0 as usize, idx);
+            let v_neg = if matches!(
+                class,
+                ComponentClass::Mosfet | ComponentClass::Bjt | ComponentClass::Jfet
+            ) && ordered.len() >= 3
+            {
+                pin_voltage_at_idx(doc, plot, ordered[2].0 as usize, idx)
+            } else {
+                pin_voltage_at_idx(doc, plot, ordered[1].0 as usize, idx)
+            };
+            let fallback_key = format!(
+                "v_am_{}#branch",
+                sanitize_node_name(&comp.reference).to_ascii_lowercase()
+            );
+            let b_key = ammeter_branches
+                .get(&comp.reference)
+                .map_or(fallback_key.as_str(), String::as_str);
+            let i = plot
+                .find_trace(b_key)
+                .or_else(|| {
+                    plot.find_trace(&format!("{}#branch", comp.reference.to_ascii_lowercase()))
+                })
+                .map_or(0.0, |tr| match &tr.values {
+                    TraceValues::Real(v) => v.get(idx).copied().unwrap_or(0.0),
+                    TraceValues::Complex(_) => {
+                        tr.values.magnitude().get(idx).copied().unwrap_or(0.0)
+                    }
+                });
+            (v0 - v_neg, i)
+        };
+        let power_w = (v_across * i_amps).abs();
+        let i_cutoff_thresh = ratings
+            .i_max_a
+            .map_or(1e-5, |im| (im * 1e-4).clamp(1e-7, 1e-4));
+        let p_warm_thresh = ratings.p_max_w.map_or(0.125, |pm| pm * 0.5);
+
+        let state_tag = match class {
+            ComponentClass::Mosfet if ordered.len() >= 3 => {
+                let vg = pin_voltage_at_idx(doc, plot, ordered[1].0 as usize, idx);
+                let vs = pin_voltage_at_idx(doc, plot, ordered[2].0 as usize, idx);
+                let is_pmos = comp.lib_id.to_ascii_uppercase().contains("PMOS")
+                    || comp.value.to_ascii_uppercase().contains("PMOS")
+                    || find_curated_model(comp.prop("Sim.Name").unwrap_or(&comp.value))
+                        .is_some_and(|m| m.spice_card.to_ascii_uppercase().contains("PMOS"));
+                let vgs_eff = if is_pmos { vs - vg } else { vg - vs };
+                if i_amps.abs() < i_cutoff_thresh {
+                    "CUTOFF"
+                } else if v_across.abs() < (vgs_eff - 0.8).max(0.15) {
+                    "ON·TRIODE"
+                } else {
+                    "ON·SAT"
+                }
+            }
+            ComponentClass::Bjt => {
+                if i_amps.abs() < i_cutoff_thresh {
+                    "CUTOFF"
+                } else if v_across.abs() < 0.35 {
+                    "SAT"
+                } else {
+                    "ACTIVE"
+                }
+            }
+            ComponentClass::Diode | ComponentClass::Zener | ComponentClass::Led => {
+                if i_amps.abs() > i_cutoff_thresh {
+                    if v_across < -0.5 {
+                        "ZENER·BRK"
+                    } else {
+                        "FWD·ON"
+                    }
+                } else {
+                    "REV·OFF"
+                }
+            }
+            ComponentClass::Capacitor => {
+                if i_amps > 1e-6 {
+                    "CHRG"
+                } else if i_amps < -1e-6 {
+                    "DISCH"
+                } else {
+                    "HOLD"
+                }
+            }
+            ComponentClass::Inductor => {
+                if i_amps.abs() > 1e-4 {
+                    "ENERGIZED"
+                } else {
+                    "IDLE"
+                }
+            }
+            ComponentClass::Resistor => {
+                if power_w > p_warm_thresh {
+                    "WARM"
+                } else {
+                    "LIN"
+                }
+            }
+            _ => "ACTIVE",
+        };
+        let pin_pos = doc.pins.get(ordered[0].0 as usize).map(|p| [p.x, p.y]);
+        let neg_pin_id = if matches!(
+            class,
+            ComponentClass::Mosfet | ComponentClass::Bjt | ComponentClass::Jfet
+        ) && ordered.len() >= 3
+        {
+            ordered[2]
+        } else {
+            ordered[1]
+        };
+        let pin_neg = doc.pins.get(neg_pin_id.0 as usize).map(|p| [p.x, p.y]);
+        let net_pos = doc
+            .pins
+            .get(ordered[0].0 as usize)
+            .and_then(|p| p.net)
+            .and_then(|nid| doc.nets.get(nid.0 as usize))
+            .map(|n| n.name.clone());
+        let net_neg = doc
+            .pins
+            .get(neg_pin_id.0 as usize)
+            .and_then(|p| p.net)
+            .and_then(|nid| doc.nets.get(nid.0 as usize))
+            .map(|n| n.name.clone());
+
+        let led_brightness = if class == ComponentClass::Led {
+            if v_across > 1.2 && i_amps.abs() > 5e-5 {
+                Some((i_amps.abs() / 0.015).clamp(0.08, 1.0))
+            } else {
+                Some(0.0)
+            }
+        } else {
+            None
+        };
+        let switch_closed = if class == ComponentClass::Switch {
+            Some(switch_states.get(&comp.id.0).copied().unwrap_or_else(|| {
+                let s = comp
+                    .prop("Sim.Params")
+                    .unwrap_or(&comp.value)
+                    .to_ascii_lowercase();
+                s.contains("closed") || s.contains("state=1") || s.contains("on")
+            }))
+        } else {
+            None
+        };
+
+        components.push(ComponentFrameState {
+            reference: comp.reference.clone(),
+            v_across,
+            i_amps,
+            power_w,
+            state_tag: state_tag.to_string(),
+            pin_pos,
+            pin_neg,
+            net_pos,
+            net_neg,
+            led_brightness,
+            switch_closed,
+        });
+    }
+
+    Ok(TimeFramePayload {
+        index: idx,
+        total_points: n,
+        x_value: plot.x[idx],
+        x_formatted: format_engineering(plot.x[idx], plot.x_unit),
+        net_voltages,
+        components,
+    })
+}
+
+pub fn format_spice_safe_eng(val: f64) -> String {
+    let abs = val.abs();
+    if abs >= 1e9 {
+        format!("{:.3}G", val / 1e9)
+    } else if abs >= 1e6 {
+        format!("{:.3}Meg", val / 1e6)
+    } else if abs >= 1e3 {
+        format!("{:.3}k", val / 1e3)
+    } else if abs >= 1.0 || abs == 0.0 {
+        format!("{val:.3}")
+    } else if abs >= 1e-3 {
+        format!("{:.3}m", val / 1e-3)
+    } else if abs >= 1e-6 {
+        format!("{:.3}u", val / 1e-6)
+    } else if abs >= 1e-9 {
+        format!("{:.3}n", val / 1e-9)
+    } else {
+        format!("{:.3}p", val / 1e-12)
+    }
+    .replace(".000", "")
+}
+
+pub fn downsample_uniform(x: &[f64], y: &[f64], max_pts: usize) -> (Vec<f64>, Vec<f64>) {
+    let n = x.len().min(y.len());
+    if n <= max_pts {
+        return (x[..n].to_vec(), y[..n].to_vec());
+    }
+    let mut ox = Vec::with_capacity(max_pts);
+    let mut oy = Vec::with_capacity(max_pts);
+    for i in 0..max_pts {
+        let idx = i * (n - 1) / (max_pts - 1);
+        ox.push(x[idx]);
+        oy.push(y[idx]);
+    }
+    (ox, oy)
+}
