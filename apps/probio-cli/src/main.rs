@@ -296,8 +296,8 @@ fn run_sim_for_doc(
     let mut client = WarmWorkerClient::spawn(worker_bin, env.libngspice_path)
         .map_err(|e| format!("failed to spawn worker: {e}"))?;
     client.set_include_policy(project_dir, allowed_roots);
-    let (db, _log, elapsed_ms) = client
-        .run_deck(&gen.spice_deck, "cli_run")
+    let (db, _log, elapsed_ms, _mcu_telemetry) = client
+        .run_deck_with_mcus(&gen.spice_deck, &gen.mcu_specs, "cli_run")
         .map_err(|e| format!("simulation failed: {e}"))?;
     let plot = db
         .plots

@@ -2261,6 +2261,7 @@ dependencies = [
  "probio-app-core",
  "probio-core",
  "probio-kicad",
+ "probio-mcu",
  "probio-sim",
  "serde",
  "serde_json",

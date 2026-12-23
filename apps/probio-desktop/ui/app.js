@@ -46,10 +46,11 @@ const state = {
   pinnedCallouts: [],
   valueOverrides: new Map(),
   faults: new Map(),
+  mcuFirmwareNames: new Map(),
   selectedComp: null,
   focusLockedComp: null,
   knobBaseVal: 1000,
-  inspOpen: { params: true, bypass: true, meta: true, model: null }, // model null = auto by component class
+  inspOpen: { mcu: true, params: true, bypass: true, meta: true, model: null }, // model null = auto by component class
   simSummary: null,
   history: [],
   pinnedCandidateId: null,
@@ -858,6 +859,7 @@ function applyLoadedProject(payload) {
   state.pinnedCallouts = [];
   state.valueOverrides.clear();
   state.faults.clear();
+  state.mcuFirmwareNames.clear();
   state.undoStack = [];
   state.redoStack = [];
   state.selectedComp = null;
@@ -875,6 +877,8 @@ function applyLoadedProject(payload) {
   syncRangeInputFromState();
 
   const firstPart = state.schematic.components.find(
+    (c) => !c.reference.startsWith('#') && !c.exclude_from_sim && isMcuComponent(c)
+  ) || state.schematic.components.find(
     (c) => !c.reference.startsWith('#') && !c.exclude_from_sim && isPassiveTunable(c)
   ) || state.schematic.components.find((c) => !c.reference.startsWith('#') && !c.exclude_from_sim);
 
@@ -965,6 +969,9 @@ async function applySimulationSummary(summary, isWarm) {
   renderConsoleAndLinter();
   syncRunBeacon(0);
   await applyTimeFrame(state.playFrac, true);
+  if (state.selectedComp && isMcuComponent(state.selectedComp)) {
+    renderInspector(state.selectedComp);
+  }
 
   document.getElementById('lint-count').textContent = String(summary.lint_findings.length);
   elReadSolveVal.textContent = `${summary.elapsed_ms.toFixed(1)} ms`;
@@ -2056,6 +2063,28 @@ function buildFuncGenSvg(fg) {
   </svg>`;
 }
 
+function isMcuComponent(comp) {
+  if (!comp) return false;
+  const props = comp.properties || {};
+  if (String(props['Sim.Device'] || '').toUpperCase() === 'MCU') return true;
+  if (props['Sim.Firmware']) return true;
+  const hay = `${comp.lib_id || ''} ${comp.value || ''}`.toUpperCase();
+  return /ATMEGA|ATTINY|MCU_/.test(hay);
+}
+
+async function loadHexFirmwarePath(comp, path) {
+  if (!comp || !path) return;
+  try {
+    const res = await invoke('load_mcu_firmware', { componentId: comp.id, path });
+    state.mcuFirmwareNames.set(comp.id, res.filename);
+    setStatus(`Flashed ${res.filename} (${res.byte_count} B / ${res.word_count} words) → ${comp.reference}`);
+    renderInspector(comp);
+    await runSimulation();
+  } catch (err) {
+    setStatus(`Firmware load failed: ${err}`);
+  }
+}
+
 function renderInspector(comp) {
   if (!comp) {
     elInspector.innerHTML = `<div class="insp-pad" style="color:var(--ink-3)">Click any component on the schematic to inspect live voltage, current, power, tune parameters, and control bypass state.</div>`;
@@ -2071,12 +2100,57 @@ function renderInspector(comp) {
   const fp = props.Footprint || '—';
   const prefix = (comp.reference.match(/^[A-Za-z]+/) || ['?'])[0].slice(0, 2).toUpperCase();
   const st = schCanvas.componentStates.get(comp.reference);
-  const tunable = isPassiveTunable(comp);
-  const isSource = /^[VI]\d/i.test(comp.reference) || (comp.lib_id || '').toUpperCase().includes('SOURCE');
+  const isMcu = isMcuComponent(comp);
+  const tunable = !isMcu && isPassiveTunable(comp);
+  const isSource = !isMcu && (/^[VI]\d/i.test(comp.reference) || (comp.lib_id || '').toUpperCase().includes('SOURCE'));
   const fg = isSource ? parseSourceFuncGen(curVal) : null;
   const modelQuery = defaultModelQueryFor(comp);
-  const isActiveSemi = !tunable && !isSource;
+  const isActiveSemi = !isMcu && !tunable && !isSource;
   const modelOpen = state.inspOpen.model != null ? state.inspOpen.model : isActiveSemi;
+  const mcuTel = isMcu && state.simSummary && Array.isArray(state.simSummary.mcu_telemetry)
+    ? state.simSummary.mcu_telemetry.find((m) => m.reference === comp.reference) || null
+    : null;
+  const fwLabel = state.mcuFirmwareNames.get(comp.id) || props['Sim.Firmware'] || 'Built-in ADC→PWM (.hex)';
+  const mcuOpen = state.inspOpen.mcu != null ? state.inspOpen.mcu : true;
+
+  const mcuSectionHtml = isMcu ? (() => {
+    const clkMhz = mcuTel ? (mcuTel.f_cpu_hz / 1e6).toFixed(1) : '16.0';
+    const adcCode = mcuTel ? mcuTel.adc_last : 0;
+    const adcPct = Math.min(100, Math.max(0, (adcCode / 1023) * 100));
+    const adcEstV = mcuTel ? ((adcCode / 1023) * mcuTel.vcc_v).toFixed(2) : '0.00';
+    const pinEntries = mcuTel ? Object.entries(mcuTel.pin_states || {}).sort(([a], [b]) => a.localeCompare(b)) : [];
+    const pinPills = pinEntries.length
+      ? pinEntries.map(([pin, mode]) => {
+          const isHigh = /·H$/.test(mode);
+          const isOut = /^(OUT|PWM)/.test(mode);
+          const cls = isHigh ? 'ok' : isOut ? 'warn' : '';
+          return `<span class="tag-flat ${cls} mono" style="font-size:10.5px">${escapeHtml(pin)}: ${escapeHtml(mode)}</span>`;
+        }).join('')
+      : `<span style="color:var(--ink-3);font-size:11px">Run simulation to capture live GPIO states</span>`;
+    const uartText = mcuTel && mcuTel.uart_tx ? mcuTel.uart_tx : '(no UART TX bytes yet)';
+    return `
+    <section class="insp-sec ${mcuOpen ? 'open' : ''}" data-sec="mcu">
+      <button class="insp-sec-head" type="button">${CHEV_SVG}<span>AVR Microcontroller</span><span class="insp-aside mono">${escapeHtml(mcuTel ? mcuTel.variant : 'AVR8')} · ${clkMhz} MHz</span></button>
+      <div class="insp-sec-body">
+        <div class="kv-row"><span style="color:var(--ink-3)">Firmware</span><span class="mono" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:170px" title="${escapeHtml(fwLabel)}">${escapeHtml(fwLabel)}</span></div>
+        <div class="kv-row"><span style="color:var(--ink-3)">CPU Cycles</span><strong class="mono">${mcuTel ? mcuTel.cycles_executed.toLocaleString() : '—'}</strong></div>
+        <div class="kv-row"><span style="color:var(--ink-3)">Supply / BOR</span><strong class="mono" style="color:${mcuTel && mcuTel.in_reset ? 'var(--crimson)' : 'var(--accent-text)'}">${mcuTel ? `${mcuTel.vcc_v.toFixed(2)} V · ${mcuTel.in_reset ? 'RESET' : 'RUN'}` : '—'}</strong></div>
+        <div style="display:flex;flex-direction:column;gap:4px;margin-top:2px">
+          <div class="kv-row"><span style="color:var(--ink-3)">10-bit ADC</span><strong class="mono">${adcCode} / 1023 (${adcEstV} V)</strong></div>
+          <div class="cand-bar"><div class="cand-bar-fill" style="width:${adcPct.toFixed(1)}%"></div></div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:4px;margin-top:2px">
+          <span style="color:var(--ink-3);font-size:11px">Live GPIO Pins</span>
+          <div style="display:flex;flex-wrap:wrap;gap:5px">${pinPills}</div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:4px;margin-top:2px">
+          <span style="color:var(--ink-3);font-size:11px">UART0 Serial TX</span>
+          <pre class="mono" style="margin:0;padding:6px 8px;background:var(--ground);border:1px solid var(--rule);border-radius:3px;font-size:11px;color:var(--accent-text);max-height:76px;overflow:auto;white-space:pre-wrap">${escapeHtml(uartText)}</pre>
+        </div>
+        <button id="insp-load-hex" class="btn-flat accent" style="width:100%;margin-top:2px">Load .hex Firmware…</button>
+      </div>
+    </section>`;
+  })() : '';
 
   const funcGenHtml = isSource ? `
     <div class="funcgen-box" id="funcgen-box">
@@ -2137,6 +2211,8 @@ function renderInspector(comp) {
         <span class="figure" id="insp-stat-p">${st ? escapeHtml(formatEngUnit(st.power_w, 'W', 3)) : '—'}</span>
       </div>
     </div>
+
+    ${mcuSectionHtml}
 
     <section class="insp-sec ${state.inspOpen.params ? 'open' : ''}" data-sec="params">
       <button class="insp-sec-head" type="button">${CHEV_SVG}<span>${isSource ? 'Function Generator' : 'Parameters'}</span><span class="insp-aside">${isSource ? '↑/↓ 1-2-5' : '↑/↓ E24'}</span></button>
@@ -2201,6 +2277,14 @@ function renderInspector(comp) {
   });
 
   document.getElementById('insp-pin-btn').addEventListener('click', () => togglePinCallout(comp));
+
+  const hexBtn = document.getElementById('insp-load-hex');
+  if (hexBtn) {
+    hexBtn.addEventListener('click', async () => {
+      const path = await invoke('pick_hex_firmware_file').catch(() => null);
+      if (path) await loadHexFirmwarePath(comp, path);
+    });
+  }
 
   const inp = document.getElementById('insp-val-input');
   const commitVal = async (openSync = false) => {
@@ -2667,8 +2751,16 @@ listenEvent('tauri://drag-drop', (ev) => {
   const paths = (ev.payload && ev.payload.paths) || [];
   const kicad = paths.find((p) => /\.(kicad_sch|kicad_pro)$/i.test(p));
   const lib = paths.find((p) => /\.(lib|mod|cir|sub|sp)$/i.test(p));
+  const hex = paths.find((p) => /\.hex$/i.test(p));
   if (kicad) loadLocalProject(kicad);
   else if (lib) importVendorLibPath(lib);
+  else if (hex) {
+    const targetMcu = (state.selectedComp && isMcuComponent(state.selectedComp))
+      ? state.selectedComp
+      : (state.schematic && state.schematic.components.find(isMcuComponent));
+    if (targetMcu) loadHexFirmwarePath(targetMcu, hex);
+    else setStatus('Open a circuit containing an AVR MCU before dropping a .hex firmware file');
+  }
 });
 window.addEventListener('dragover', (e) => { e.preventDefault(); elDropScrim.classList.remove('hidden'); });
 window.addEventListener('dragleave', (e) => { if (e.relatedTarget == null) elDropScrim.classList.add('hidden'); });
@@ -2680,6 +2772,12 @@ window.addEventListener('drop', (e) => {
     loadLocalProject(file.path);
   } else if (file && file.path && /\.(lib|mod|cir|sub|sp)$/i.test(file.path)) {
     importVendorLibPath(file.path);
+  } else if (file && file.path && /\.hex$/i.test(file.path)) {
+    const targetMcu = (state.selectedComp && isMcuComponent(state.selectedComp))
+      ? state.selectedComp
+      : (state.schematic && state.schematic.components.find(isMcuComponent));
+    if (targetMcu) loadHexFirmwarePath(targetMcu, file.path);
+    else setStatus('Open a circuit containing an AVR MCU before dropping a .hex firmware file');
   }
 });
 

@@ -15,6 +15,7 @@ tauri-build = { version = "2", features = [] }
 probio-app-core = { path = "../../../crates/probio-app-core" }
 probio-core = { path = "../../../crates/probio-core" }
 probio-kicad = { path = "../../../crates/probio-kicad" }
+probio-mcu = { path = "../../../crates/probio-mcu" }
 probio-sim = { path = "../../../crates/probio-sim" }
 serde = { workspace = true }
 serde_json = { workspace = true }

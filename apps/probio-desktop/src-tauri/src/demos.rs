@@ -38,6 +38,14 @@ pub const DEMOS: &[DemoMetadata] = &[
         default_stop_s: 2.0e-3,
         default_probes: &["vout", "vmid"],
     },
+    DemoMetadata {
+        id: "avr-adc-pwm",
+        name: "ATmega328P ADC→PWM Controller",
+        subtitle: "Real 16 MHz AVR8 core · 10-bit ADC, Timer0 Fast PWM, PB5 LED & UART",
+        default_analysis: "tran",
+        default_stop_s: 450.0e-6,
+        default_probes: &["vadc", "vpwm", "vfilt", "vled"],
+    },
 ];
 
 /// Return the authentic KiCad 9 S-expression schematic text for a built-in demo ID.
@@ -47,6 +55,7 @@ pub fn demo_schematic_source(id: &str) -> Option<&'static str> {
         "rc-mosfet" => Some(DEMO_RC_MOSFET_SCH),
         "buck-12v-5v" => Some(DEMO_BUCK_SCH),
         "rlc-bode" => Some(DEMO_RLC_BODE_SCH),
+        "avr-adc-pwm" => Some(DEMO_AVR_ADC_PWM_SCH),
         _ => None,
     }
 }
@@ -277,3 +286,143 @@ const DEMO_RLC_BODE_SCH: &str = concat!(
 )
 "##
 );
+
+const DEMO_AVR_ADC_PWM_SCH: &str = concat!(
+    "(kicad_sch (version 20231120) (generator \"eeschema\")\n",
+    r##"  (lib_symbols
+    (symbol "MCU_Microchip_ATmega:ATmega328P-P"
+      (symbol "ATmega328P_0_1"
+        (rectangle (start -7.62 -7.62) (end 7.62 7.62) (stroke (width 0.3048) (type default)) (fill (type background)))
+        (arc (start -1.27 7.62) (mid 0 6.35) (end 1.27 7.62) (stroke (width 0.254) (type default))))
+      (symbol "ATmega328P_1_1"
+        (pin power_in line (at -10.16 5.08 0) (length 2.54) (name "VCC") (number "7"))
+        (pin power_in line (at -10.16 -5.08 0) (length 2.54) (name "GND") (number "8"))
+        (pin bidirectional line (at -10.16 0 0) (length 2.54) (name "PC0/ADC0") (number "23"))
+        (pin bidirectional line (at 10.16 2.54 180) (length 2.54) (name "PD6/OC0A") (number "12"))
+        (pin bidirectional line (at 10.16 -2.54 180) (length 2.54) (name "PB5/SCK") (number "19"))))
+    (symbol "Device:R"
+      (symbol "R_0_1"
+        (rectangle (start -1.016 -2.54) (end 1.016 2.54) (stroke (width 0.254) (type default)) (fill (type none))))
+      (symbol "R_1_1"
+        (pin passive line (at 0 3.81 270) (length 1.27) (name "~") (number "1"))
+        (pin passive line (at 0 -3.81 90) (length 1.27) (name "~") (number "2"))))
+    (symbol "Device:C"
+      (symbol "C_0_1"
+        (polyline (pts (xy -2.032 -0.762) (xy 2.032 -0.762)) (stroke (width 0.508) (type default)) (fill (type none)))
+        (polyline (pts (xy -2.032 0.762) (xy 2.032 0.762)) (stroke (width 0.508) (type default)) (fill (type none))))
+      (symbol "C_1_1"
+        (pin passive line (at 0 3.81 270) (length 3.048) (name "~") (number "1"))
+        (pin passive line (at 0 -3.81 90) (length 3.048) (name "~") (number "2"))))
+    (symbol "Simulation_SPICE:VDC"
+      (symbol "VDC_0_1"
+        (circle (center 0 0) (radius 2.54) (stroke (width 0.254) (type default)) (fill (type none))))
+      (symbol "VDC_1_1"
+        (pin passive line (at 0 5.08 270) (length 2.54) (name "+") (number "1"))
+        (pin passive line (at 0 -5.08 90) (length 2.54) (name "-") (number "2"))))
+    (symbol "Simulation_SPICE:0"
+      (power)
+      (symbol "0_0_1"
+        (polyline (pts (xy 0 0) (xy 0 -1.27) (xy 1.27 -1.27) (xy 0 -2.54) (xy -1.27 -1.27) (xy 0 -1.27)) (stroke (width 0.254) (type default)) (fill (type none))))
+      (symbol "0_1_1"
+        (pin power_in line (at 0 0 270) (length 0) (name "0") (number "1")))))
+  (symbol (lib_id "Simulation_SPICE:VDC") (at 55.88 86.36 0) (uuid "d0000001")
+    (property "Reference" "V1" (at 48 84 0))
+    (property "Value" "5V" (at 48 89 0)))
+  (symbol (lib_id "Device:R") (at 76.2 81.28 0) (uuid "d0000002")
+    (property "Reference" "R1" (at 70 79 0))
+    (property "Value" "2.5k" (at 70 83 0))
+    (property "Tolerance" "1%" (at 0 0 0))
+    (property "Power_Rating" "0.25W" (at 0 0 0)))
+  (symbol (lib_id "Device:R") (at 76.2 91.44 0) (uuid "d0000003")
+    (property "Reference" "R2" (at 70 90 0))
+    (property "Value" "7.5k" (at 70 94 0))
+    (property "Tolerance" "1%" (at 0 0 0))
+    (property "Power_Rating" "0.25W" (at 0 0 0)))
+  (symbol (lib_id "MCU_Microchip_ATmega:ATmega328P-P") (at 101.6 86.36 0) (uuid "d0000004")
+    (property "Reference" "U1" (at 101.6 76.2 0))
+    (property "Value" "ATmega328P" (at 101.6 96.52 0))
+    (property "Sim.Clock" "16Meg" (at 0 0 0)))
+  (symbol (lib_id "Device:R") (at 121.92 83.82 90) (uuid "d0000005")
+    (property "Reference" "R3" (at 121.92 79 0))
+    (property "Value" "10k" (at 121.92 88 0))
+    (property "Tolerance" "1%" (at 0 0 0))
+    (property "Power_Rating" "0.25W" (at 0 0 0)))
+  (symbol (lib_id "Device:C") (at 132.08 91.44 0) (uuid "d0000006")
+    (property "Reference" "C1" (at 136 90 0))
+    (property "Value" "10n" (at 136 94 0))
+    (property "Tolerance" "5%" (at 0 0 0)))
+  (symbol (lib_id "Device:R") (at 121.92 93.98 0) (uuid "d0000007")
+    (property "Reference" "R4" (at 126 92 0))
+    (property "Value" "1k" (at 126 96 0))
+    (property "Tolerance" "1%" (at 0 0 0))
+    (property "Power_Rating" "0.25W" (at 0 0 0)))
+  (symbol (lib_id "Simulation_SPICE:0") (at 55.88 97.79 0) (uuid "d0000008") (property "Reference" "#GND1" (at 0 0 0)) (property "Value" "0" (at 0 0 0)))
+  (symbol (lib_id "Simulation_SPICE:0") (at 76.2 97.79 0) (uuid "d0000009") (property "Reference" "#GND2" (at 0 0 0)) (property "Value" "0" (at 0 0 0)))
+  (symbol (lib_id "Simulation_SPICE:0") (at 91.44 97.79 0) (uuid "d0000010") (property "Reference" "#GND3" (at 0 0 0)) (property "Value" "0" (at 0 0 0)))
+  (symbol (lib_id "Simulation_SPICE:0") (at 121.92 97.79 0) (uuid "d0000011") (property "Reference" "#GND4" (at 0 0 0)) (property "Value" "0" (at 0 0 0)))
+  (symbol (lib_id "Simulation_SPICE:0") (at 132.08 97.79 0) (uuid "d0000012") (property "Reference" "#GND5" (at 0 0 0)) (property "Value" "0" (at 0 0 0)))
+  (wire (pts (xy 55.88 81.28) (xy 55.88 76.2) (xy 76.2 76.2) (xy 91.44 76.2) (xy 91.44 81.28)))
+  (wire (pts (xy 76.2 76.2) (xy 76.2 77.47)))
+  (wire (pts (xy 55.88 91.44) (xy 55.88 97.79)))
+  (wire (pts (xy 76.2 85.09) (xy 76.2 87.63)))
+  (wire (pts (xy 76.2 86.36) (xy 91.44 86.36)))
+  (wire (pts (xy 76.2 95.25) (xy 76.2 97.79)))
+  (wire (pts (xy 91.44 91.44) (xy 91.44 97.79)))
+  (wire (pts (xy 111.76 83.82) (xy 118.11 83.82)))
+  (wire (pts (xy 125.73 83.82) (xy 132.08 83.82) (xy 132.08 87.63)))
+  (wire (pts (xy 132.08 95.25) (xy 132.08 97.79)))
+  (wire (pts (xy 111.76 88.9) (xy 121.92 88.9) (xy 121.92 90.17)))
+  (junction (at 76.2 76.2))
+  (junction (at 76.2 86.36))
+  (label "vcc" (at 63.5 76.2 0))
+  (label "vadc" (at 82.55 86.36 0))
+  (label "vpwm" (at 114.3 83.82 0))
+  (label "vfilt" (at 129.54 83.82 0))
+  (label "vled" (at 115.57 88.9 0))
+)
+"##
+);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use probio_kicad::{audit_component_parameters, parse_kicad_sch_str, ParameterSeverity};
+    use probio_sim::{build_spice_deck, suggest_tran_step, AnalysisConfig, DeckOptions};
+    use std::path::Path;
+
+    #[test]
+    fn all_builtin_demos_parse_cleanly_and_avr_demo_wires_all_pins() {
+        for demo in DEMOS {
+            let src = demo_schematic_source(demo.id).expect("demo source");
+            let doc = parse_kicad_sch_str(src, Path::new(demo.id)).expect("parse demo");
+            let blocking = audit_component_parameters(&doc.components)
+                .into_iter()
+                .filter(|i| i.severity == ParameterSeverity::RequiredBeforeRun)
+                .count();
+            assert_eq!(
+                blocking, 0,
+                "demo `{}` must have 0 blocking issues",
+                demo.id
+            );
+
+            let analysis = AnalysisConfig::Transient {
+                step_s: suggest_tran_step(demo.default_stop_s, None),
+                stop_s: demo.default_stop_s,
+                start_s: 0.0,
+                max_step_s: None,
+                uic: false,
+            };
+            let gen = build_spice_deck(&doc, &analysis, &DeckOptions::default())
+                .expect("demo spice deck");
+            if demo.id == "avr-adc-pwm" {
+                assert_eq!(gen.mcu_specs.len(), 1);
+                let pins = &gen.mcu_specs[0].pin_nodes;
+                assert_eq!(pins.get("VCC").map(String::as_str), Some("vcc"));
+                assert_eq!(pins.get("GND").map(String::as_str), Some("0"));
+                assert_eq!(pins.get("PC0").map(String::as_str), Some("vadc"));
+                assert_eq!(pins.get("PD6").map(String::as_str), Some("vpwm"));
+                assert_eq!(pins.get("PB5").map(String::as_str), Some("vled"));
+            }
+        }
+    }
+}

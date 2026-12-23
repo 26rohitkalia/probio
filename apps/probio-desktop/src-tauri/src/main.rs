@@ -38,6 +38,7 @@ use probio_kicad::{
     parse_vendor_lib, search_curated_models, write_symbol_patches_atomic, ComponentClass, DiffLine,
     ImportedSpiceModel, ParameterIssue, SchematicDocument, SymbolPatch,
 };
+use probio_mcu::{parse_ihex_to_avr_flash, McuTelemetry};
 use probio_sim::{
     audit_soa_stress, build_spice_deck, discover_environment, extract_real_component_vi,
     harvest_toleranced_parts, lint_circuit_operating_point, pin_voltage_at_idx,
@@ -75,6 +76,8 @@ struct DesktopRuntime {
     demo_notes: HashMap<String, String>,
     imported_models: Vec<ImportedSpiceModel>,
     extra_models: Vec<String>,
+    mcu_firmware_overrides: HashMap<u32, String>,
+    last_mcu_telemetry: Vec<McuTelemetry>,
 }
 
 struct AppRuntimeState(Arc<Mutex<DesktopRuntime>>);
@@ -175,6 +178,7 @@ struct SimulationSummaryPayload {
     spice_deck: String,
     console_log: String,
     node_dc_voltages: HashMap<String, f64>,
+    mcu_telemetry: Vec<McuTelemetry>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -520,6 +524,18 @@ fn extract_waveform_metric(x: &[f64], ys: &[f64], metric: &str) -> Result<f64, S
     })
 }
 
+fn is_internal_trace_name(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    low.starts_with("am_")
+        || low.starts_with("int_")
+        || low.starts_with("pcb_")
+        || low.starts_with("mcu_v_")
+        || low.starts_with("mcu_vr_")
+        || low.starts_with("mcu_g_")
+        || low.starts_with("mcu_gr_")
+        || low.starts_with("v_mcu_")
+}
+
 fn summarize_plot(
     doc: &SchematicDocument,
     plot: &PlotData,
@@ -527,6 +543,7 @@ fn summarize_plot(
     elapsed_ms: f64,
     deck: String,
     log: String,
+    mcu_telemetry: Vec<McuTelemetry>,
 ) -> SimulationSummaryPayload {
     let x_min = plot.x.first().copied().unwrap_or(0.0);
     let x_max = plot.x.last().copied().unwrap_or(1.0);
@@ -534,8 +551,7 @@ fn summarize_plot(
     let mut node_dc_voltages = HashMap::new();
 
     for tr in &plot.traces {
-        if tr.name.starts_with("am_") || tr.name.starts_with("int_") || tr.name.starts_with("pcb_")
-        {
+        if is_internal_trace_name(&tr.name) {
             continue;
         }
         let ys = tr.values.magnitude();
@@ -630,6 +646,7 @@ fn summarize_plot(
         spice_deck: deck,
         console_log: log,
         node_dc_voltages,
+        mcu_telemetry,
     }
 }
 
@@ -809,6 +826,8 @@ fn load_demo(
     rt.last_stop_s = meta.default_stop_s;
     rt.default_probes.clone_from(&default_probes);
     rt.last_plot = None;
+    rt.mcu_firmware_overrides.clear();
+    rt.last_mcu_telemetry.clear();
 
     Ok(LoadedProjectPayload {
         title: meta.name.to_string(),
@@ -880,6 +899,8 @@ fn load_project(
     rt.last_stop_s = inferred_stop;
     rt.default_probes.clone_from(&default_probes);
     rt.last_plot = None;
+    rt.mcu_firmware_overrides.clear();
+    rt.last_mcu_telemetry.clear();
 
     Ok(LoadedProjectPayload {
         title,
@@ -916,6 +937,9 @@ fn run_simulation(
         .doc
         .clone()
         .ok_or_else(|| "no schematic loaded".to_string())?;
+    if !rt.last_mcu_telemetry.is_empty() {
+        return Err("MCU circuits require full synced re-simulation".to_string());
+    }
     let (_, _, policy) = project_policy_for_path(rt.current_path.as_deref());
 
     let stop = args.stop_s.unwrap_or_else(|| {
@@ -959,6 +983,10 @@ fn run_simulation(
     for (id, val) in args.value_overrides {
         opts.value_overrides.insert(ComponentId(id), val);
     }
+    for (&id, hex) in &rt.mcu_firmware_overrides {
+        opts.mcu_firmware_overrides
+            .insert(ComponentId(id), hex.clone());
+    }
     for (id, mode_s) in args.faults {
         let mode = match mode_s.as_str() {
             "OPEN" => FaultMode::Open,
@@ -987,12 +1015,16 @@ fn run_simulation(
         "Simulation",
         1,
         2,
-        "Solving in isolated libngspice…",
+        if gen.mcu_specs.is_empty() {
+            "Solving in isolated libngspice…"
+        } else {
+            "Co-simulating AVR8 MCU + libngspice…"
+        },
         false,
     );
     let worker = ensure_worker(&mut rt)?;
-    let (db, log, elapsed_ms) = worker
-        .run_deck(&gen.spice_deck, "desktop_run")
+    let (db, log, elapsed_ms, mcu_telemetry) = worker
+        .run_deck_with_mcus(&gen.spice_deck, &gen.mcu_specs, "desktop_run")
         .map_err(|e| {
             let diag: ConvergenceDiagnosis = pinpoint_convergence_root_cause(&doc, &e.to_string());
             format!("{e} | Rescue: {}", diag.rescue_hint)
@@ -1010,9 +1042,11 @@ fn run_simulation(
         elapsed_ms,
         gen.spice_deck,
         log.clone(),
+        mcu_telemetry.clone(),
     );
     rt.last_plot = Some(plot);
     rt.last_log = log;
+    rt.last_mcu_telemetry = mcu_telemetry;
     emit_progress(
         &app,
         "Simulation",
@@ -1038,6 +1072,9 @@ fn warm_tune_component(
         .doc
         .clone()
         .ok_or_else(|| "no schematic loaded".to_string())?;
+    if !rt.last_mcu_telemetry.is_empty() {
+        return Err("MCU circuits require full synced re-simulation".to_string());
+    }
     let is_res = doc
         .components
         .iter()
@@ -1062,7 +1099,15 @@ fn warm_tune_component(
         .into_iter()
         .next()
         .ok_or_else(|| "empty plot on warm re-sim".to_string())?;
-    let summary = summarize_plot(&doc, &plot, &ammeters, elapsed_ms, deck_copy, log.clone());
+    let summary = summarize_plot(
+        &doc,
+        &plot,
+        &ammeters,
+        elapsed_ms,
+        deck_copy,
+        log.clone(),
+        Vec::new(),
+    );
     rt.last_plot = Some(plot);
     rt.last_log = log;
     Ok(summary)
@@ -1121,8 +1166,7 @@ fn build_time_frame(
 
     let mut net_voltages = HashMap::new();
     for tr in &plot.traces {
-        if tr.name.starts_with("am_") || tr.name.starts_with("int_") || tr.name.starts_with("pcb_")
-        {
+        if is_internal_trace_name(&tr.name) {
             continue;
         }
         let v = match &tr.values {
@@ -1323,6 +1367,9 @@ fn step_live_chunk(
         .doc
         .clone()
         .ok_or_else(|| "no schematic loaded".to_string())?;
+    if !rt.last_mcu_telemetry.is_empty() {
+        return Err("MCU circuits require full synced re-simulation".to_string());
+    }
     let (_, _, policy) = project_policy_for_path(rt.current_path.as_deref());
 
     let dt = args.dt_s.clamp(1e-8, 2.0);
@@ -1337,11 +1384,7 @@ fn step_live_chunk(
         if let Some(prev) = rt.last_plot.as_ref() {
             let last_idx = prev.x.len() - 1;
             for tr in &prev.traces {
-                if tr.name.starts_with("am_")
-                    || tr.name.starts_with("int_")
-                    || tr.name.starts_with("pcb_")
-                    || tr.name.contains("#branch")
-                {
+                if is_internal_trace_name(&tr.name) || tr.name.contains("#branch") {
                     continue;
                 }
                 if let TraceValues::Real(vec) = &tr.values {
@@ -1398,6 +1441,10 @@ fn step_live_chunk(
     for (id, val) in args.value_overrides {
         opts.value_overrides.insert(ComponentId(id), val);
     }
+    for (&id, hex) in &rt.mcu_firmware_overrides {
+        opts.mcu_firmware_overrides
+            .insert(ComponentId(id), hex.clone());
+    }
     for (id, mode_s) in args.faults {
         let mode = match mode_s.as_str() {
             "OPEN" => FaultMode::Open,
@@ -1422,8 +1469,8 @@ fn step_live_chunk(
     rt.last_deck.clone_from(&gen.spice_deck);
 
     let worker = ensure_worker(&mut rt)?;
-    let (db, log, elapsed_ms) = worker
-        .run_deck(&gen.spice_deck, "live_chunk")
+    let (db, log, elapsed_ms, mcu_telemetry) = worker
+        .run_deck_with_mcus(&gen.spice_deck, &gen.mcu_specs, "live_chunk")
         .map_err(|e| {
             let diag: ConvergenceDiagnosis = pinpoint_convergence_root_cause(&doc, &e.to_string());
             format!("{e} | Rescue: {}", diag.rescue_hint)
@@ -1444,8 +1491,7 @@ fn step_live_chunk(
     let mut chunk_traces: HashMap<String, Vec<f64>> = HashMap::new();
     let chunk_x_out = chunk_plot.x.clone();
     for tr in &chunk_plot.traces {
-        if tr.name.starts_with("am_") || tr.name.starts_with("int_") || tr.name.starts_with("pcb_")
-        {
+        if is_internal_trace_name(&tr.name) {
             continue;
         }
         if let TraceValues::Real(vec) = &tr.values {
@@ -1512,9 +1558,11 @@ fn step_live_chunk(
         elapsed_ms,
         gen.spice_deck,
         log.clone(),
+        mcu_telemetry.clone(),
     );
     rt.last_plot = Some(merged_plot);
     rt.last_log = log;
+    rt.last_mcu_telemetry = mcu_telemetry;
 
     Ok(LiveChunkPayload {
         summary,
@@ -1581,8 +1629,7 @@ fn get_plot_raw_traces(
         .is_some_and(|t| matches!(t.values, TraceValues::Complex(_)));
     let mut traces = HashMap::new();
     for tr in &plot.traces {
-        if tr.name.starts_with("am_") || tr.name.starts_with("int_") || tr.name.starts_with("pcb_")
-        {
+        if is_internal_trace_name(&tr.name) {
             continue;
         }
         let vals: Vec<f64> = match &tr.values {
@@ -1974,6 +2021,73 @@ fn import_vendor_library(
         }
     }
     Ok(parsed)
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct FirmwareLoadSummary {
+    filename: String,
+    byte_count: usize,
+    word_count: usize,
+}
+
+#[tauri::command]
+async fn pick_hex_firmware_file() -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        #[cfg(target_os = "macos")]
+        {
+            let script =
+                r#"POSIX path of (choose file with prompt "Load AVR Intel HEX Firmware (.hex)")"#;
+            let out = StdCommand::new("osascript")
+                .args(["-e", script])
+                .output()
+                .map_err(|e| format!("failed to launch native file dialog: {e}"))?;
+            if !out.status.success() {
+                return Ok(None);
+            }
+            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if p.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(p))
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Ok(None)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Validate and flash an Intel HEX (`.hex`) AVR firmware image onto an MCU component in memory.
+#[tauri::command]
+fn load_mcu_firmware(
+    component_id: u32,
+    path: String,
+    state: State<'_, AppRuntimeState>,
+) -> Result<FirmwareLoadSummary, String> {
+    let p = PathBuf::from(&path);
+    let raw = fs::read_to_string(&p)
+        .map_err(|e| format!("failed to read Intel HEX `{}`: {e}", p.display()))?;
+    let words = parse_ihex_to_avr_flash(&raw, 16_384)
+        .map_err(|e| format!("invalid Intel HEX firmware `{}`: {e}", p.display()))?;
+    let byte_count = words.len() * 2;
+    let filename = p
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("firmware.hex")
+        .to_string();
+    let mut rt = state
+        .0
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?;
+    rt.mcu_firmware_overrides.insert(component_id, raw);
+    Ok(FirmwareLoadSummary {
+        filename,
+        byte_count,
+        word_count: words.len(),
+    })
 }
 
 /// List curve-traceable semiconductors from the currently open KiCad schematic FIRST, followed by
@@ -3624,6 +3738,8 @@ fn main() {
             search_models,
             pick_spice_lib_file,
             import_vendor_library,
+            pick_hex_firmware_file,
+            load_mcu_firmware,
             run_design_calculator,
             list_curve_tracer_devices,
             run_bode_spice,
