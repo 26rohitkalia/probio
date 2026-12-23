@@ -1,0 +1,24 @@
+[package]
+name = "probio-desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Pure-Cargo Tauri v2 desktop workbench for Probio (Probium UI)."
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+probio-app-core = { path = "../../../crates/probio-app-core" }
+probio-core = { path = "../../../crates/probio-core" }
+probio-kicad = { path = "../../../crates/probio-kicad" }
+probio-sim = { path = "../../../crates/probio-sim" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tauri = { version = "2", features = [] }
+
+[lints]
+workspace = true

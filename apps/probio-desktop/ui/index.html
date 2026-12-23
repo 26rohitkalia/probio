@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Probio — KiCad SPICE Workbench</title>
+  <link rel="stylesheet" href="tokens.css" />
+</head>
+<body>
+  <div class="app-shell" id="app-shell">
+    <!-- TOP TITLEBAR (38px Optical Rail) -->
+    <header class="titlebar" data-tauri-drag-region>
+      <div class="tb-left">
+        <div class="brand-chip" title="Probio — Open-Source KiCad SPICE Workbench">
+          <img src="mark.svg" alt="Probio Manta Glider" />
+          <span class="brand-name">Probio<span class="brand-dot">.</span></span>
+        </div>
+        <select id="demo-select" class="pill-select" title="Switch built-in KiCad circuit or local project">
+          <option value="rc-mosfet">RC Filter + NMOS Stage</option>
+          <option value="buck-12v-5v">Buck Converter (12 V → 5 V)</option>
+          <option value="rlc-bode">2nd-Order RLC Active Filter</option>
+        </select>
+        <button id="btn-open-local" class="btn-ghost" title="Open local KiCad 9 test project">Open KiCad…</button>
+      </div>
+
+      <div class="tb-center">
+        <div class="seg-group" id="analysis-seg" role="tablist" aria-label="Simulation Analysis">
+          <button class="seg-btn active" data-analysis="tran">TRAN</button>
+          <button class="seg-btn" data-analysis="ac">AC Bode</button>
+          <button class="seg-btn" data-analysis="op">DC .op</button>
+        </div>
+        <button id="btn-run" class="btn-run" title="Run SPICE simulation (⌘↵ / F5)">
+          <span>▶ Run</span>
+          <span class="kbd">⌘↵</span>
+        </button>
+        <button id="btn-split" class="btn-ghost active" title="Toggle 50/50 Schematic + Scope Split View (⌘\)">◫ Split</button>
+      </div>
+
+      <div class="tb-right">
+        <button id="btn-diff-sync" class="btn-ghost" title="Review lossless KiCad CST Diff & Sync (⌥↵)">
+          <span>Sync KiCad</span>
+          <span id="unsynced-count" class="step-badge">0</span>
+        </button>
+        <button id="btn-cmdk" class="btn-ghost" title="Command Palette (⌘K)">
+          <span>Search</span>
+          <span class="kbd">⌘K</span>
+        </button>
+        <button id="btn-settings" class="btn-ghost" title="Settings & Preferences (⌘,)">⚙</button>
+      </div>
+    </header>
+
+    <!-- MAIN 3-COLUMN WORKBENCH -->
+    <main class="workbench" id="workbench">
+      <!-- LEFT DOCK: 4-Step Simulation Dashboard -->
+      <aside class="dock-left" id="dock-left">
+        <div class="seam-header">
+          <span class="dock-header-title">Simulation Dashboard</span>
+          <button id="btn-collapse-left" class="btn-ghost" style="height:20px;padding:0 5px" title="Toggle Left Dock">‹</button>
+        </div>
+        <div class="dock-body">
+          <!-- Step 1: Verification & Audit -->
+          <section class="step-card">
+            <div class="step-head" data-step="1">
+              <div class="step-title-wrap">
+                <span class="step-num">1</span>
+                <span class="step-title">Verification &amp; Audit</span>
+              </div>
+              <span id="audit-badge" class="step-badge ok">Ready</span>
+            </div>
+            <div class="step-body" id="step-audit-list"></div>
+          </section>
+
+          <!-- Step 2: Probes & Virtual Bench -->
+          <section class="step-card">
+            <div class="step-head" data-step="2">
+              <div class="step-title-wrap">
+                <span class="step-num">2</span>
+                <span class="step-title">Probes &amp; Bench</span>
+              </div>
+              <span id="probe-count-badge" class="step-badge">3</span>
+            </div>
+            <div class="step-body" id="step-probe-list"></div>
+          </section>
+
+          <!-- Step 3: Live Bench Knob (Warm Worker < 20ms) -->
+          <section class="step-card">
+            <div class="step-head" data-step="3">
+              <div class="step-title-wrap">
+                <span class="step-num">3</span>
+                <span class="step-title">Live Bench Knob</span>
+              </div>
+              <span id="warm-ms-badge" class="step-badge ok mono">Warm</span>
+            </div>
+            <div class="step-body">
+              <div class="knob-box">
+                <div class="knob-row">
+                  <span id="knob-target-label" class="mono" style="font-weight:700;color:var(--ink-1)">R1</span>
+                  <span id="knob-val-readout" class="mono" style="color:var(--emerald-bright);font-weight:700">1 kΩ</span>
+                </div>
+                <input id="bench-knob-slider" class="knob-slider" type="range" min="-100" max="100" value="0" />
+                <div class="knob-row" style="color:var(--ink-3);font-size:10px">
+                  <span>0.1×</span>
+                  <span>Drag for live ngspice</span>
+                  <span>10×</span>
+                </div>
+              </div>
+              <div style="display:flex;gap:5px">
+                <button id="btn-bias-toggle" class="btn-ghost" style="flex:1;justify-content:center" title="Toggle DC Bias Map (B)">Bias [B]</button>
+                <button id="btn-flow-toggle" class="btn-ghost" style="flex:1;justify-content:center" title="Signal Flow Spotlight (L)">Flow [L]</button>
+              </div>
+            </div>
+          </section>
+
+          <!-- Step 4: Run History & Baselines -->
+          <section class="step-card">
+            <div class="step-head" data-step="4">
+              <div class="step-title-wrap">
+                <span class="step-num">4</span>
+                <span class="step-title">Run History</span>
+              </div>
+              <span id="history-badge" class="step-badge mono">0</span>
+            </div>
+            <div class="step-body" id="step-history-list">
+              <div style="color:var(--ink-3);font-size:11px">Run a simulation to record snapshots.</div>
+            </div>
+          </section>
+        </div>
+      </aside>
+
+      <div class="sash-v" id="sash-left" title="Drag to resize · Double-click to reset"></div>
+
+      <!-- CENTER FULL-BLEED WORKSPACE (`Plane 0`) -->
+      <section class="center-pane" id="center-pane">
+        <div class="seam-header" style="padding:0 8px 0 4px">
+          <div class="doc-tabs" id="doc-tabs">
+            <button class="doc-tab active" data-tab="schematic">Schematic</button>
+            <button class="doc-tab" data-tab="waveforms">Waveforms</button>
+            <button class="doc-tab" id="btn-instruments-menu" data-tab="instruments-trigger">Instruments ▾</button>
+            <span id="active-instrument-tab" class="doc-tab" data-tab="instrument" style="display:none"></span>
+          </div>
+          <div style="display:flex;align-items:center;gap:5px">
+            <button id="btn-fit" class="btn-ghost" style="height:22px;padding:0 7px" title="Auto-Fit Viewport (F)">Fit [F]</button>
+            <button id="btn-popout" class="btn-ghost" style="height:22px;padding:0 7px" title="Pop out active tab to second monitor">↗ Pop Out</button>
+          </div>
+        </div>
+
+        <!-- Grouped Instruments Launcher Popover (`Plane 3`) -->
+        <div class="dropdown-menu" id="instruments-dropdown">
+          <div class="dd-section">Frequency &amp; Stability</div>
+          <button class="dd-item" data-inst="bode"><span>Bode / Phase Margin</span><span class="kbd">AC</span></button>
+          <button class="dd-item" data-inst="fft"><span>FFT Spectrum &amp; THD</span><span class="kbd">dB</span></button>
+          <div class="dd-section">Statistical &amp; Reliability</div>
+          <button class="dd-item" data-inst="mc"><span>Monte Carlo &amp; Tornado</span><span class="kbd">Cpk</span></button>
+          <button class="dd-item" data-inst="pvt"><span>27-Corner PVT Matrix</span><span class="kbd">PVT</span></button>
+          <button class="dd-item" data-inst="soa"><span>SOA Stress &amp; Thermal Tj(t)</span><span class="kbd">°C</span></button>
+          <div class="dd-section">Physics &amp; Engineering</div>
+          <button class="dd-item" data-inst="bh"><span>Magnetic B–H Loop</span><span class="kbd">T/A</span></button>
+          <button class="dd-item" data-inst="deck"><span>SPICE Netlist Deck</span><span class="kbd">.cir</span></button>
+          <button class="dd-item" data-inst="notes"><span>Lab Notebook</span><span class="kbd">.md</span></button>
+        </div>
+
+        <!-- Watch Strip (0px when empty) -->
+        <div class="watch-strip" id="watch-strip"></div>
+
+        <!-- Single or 50/50 Split Viewport Host -->
+        <div class="viewport-host" id="viewport-host">
+          <!-- Schematic Two-Layer GPU Canvas2D Surface -->
+          <div class="pane-surface" id="pane-schematic">
+            <div class="hud-bar">
+              <button class="hud-pill active" id="tool-select" title="Select / Inspect">Select</button>
+              <button class="hud-pill" id="tool-probe" title="Voltage Probe Mode (V)">Probe [V]</button>
+              <button class="hud-pill" id="tool-bias" title="DC Operating Point Bias Pills (B)">Bias [B]</button>
+              <button class="hud-pill" id="tool-fit-sch" title="Fit Schematic (F)">Fit</button>
+            </div>
+            <div class="canvas-stack" id="sch-canvas-wrap">
+              <canvas id="sch-static" class="canvas-layer"></canvas>
+              <canvas id="sch-overlay" class="canvas-layer overlay"></canvas>
+            </div>
+            <!-- Rule-of-One Floating Component Focus Card -->
+            <div class="focus-card" id="focus-card">
+              <div class="fc-head">
+                <span class="fc-ref" id="fc-ref">R1</span>
+                <span class="fc-val" id="fc-val">1 kΩ</span>
+              </div>
+              <div class="fc-meta" id="fc-meta">Device:R · Tol 1% · 0.25W</div>
+              <div class="fc-hint">⌥+Scroll E24 tune · Click to inspect · Dbl-click edit</div>
+            </div>
+          </div>
+
+          <div class="split-divider" id="split-divider"></div>
+
+          <!-- Multi-Pane GPU Canvas2D Oscilloscope Surface -->
+          <div class="pane-surface" id="pane-waveforms">
+            <div class="pane-subbar">
+              <div style="display:flex;align-items:center;gap:4px">
+                <button class="hud-pill active" id="scope-cursor-btn" title="Toggle A/B Measurement Cursors">A/B</button>
+                <button class="hud-pill" id="scope-wipe-btn" title="Baseline Wipe Curtain (W)">Wipe</button>
+                <button class="hud-pill" id="scope-pop-zoom" title="Pop Zoom History ([)">Zoom ↶</button>
+                <button class="hud-pill" id="scope-fit-btn" title="Auto-Fit Scope (F)">Fit</button>
+              </div>
+              <div class="mono" id="cursor-hud" style="font-size:10.5px;color:var(--ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+                Hover plot to read exact f64
+              </div>
+            </div>
+            <div class="scope-layout">
+              <div class="canvas-stack" id="scope-canvas-wrap">
+                <canvas id="scope-static" class="canvas-layer"></canvas>
+                <canvas id="scope-overlay" class="canvas-layer overlay"></canvas>
+              </div>
+              <div class="scope-legend" id="scope-legend"></div>
+            </div>
+          </div>
+
+          <!-- Flagship Instrument View Surface -->
+          <div class="pane-surface hidden" id="pane-instrument">
+            <div class="instrument-view" id="instrument-root"></div>
+          </div>
+        </div>
+      </section>
+
+      <div class="sash-v" id="sash-right" title="Drag to resize · Double-click to reset"></div>
+
+      <!-- RIGHT DOCK: Context Properties Inspector -->
+      <aside class="dock-right" id="dock-right">
+        <div class="seam-header">
+          <span class="dock-header-title">Properties Inspector</span>
+          <button id="btn-collapse-right" class="btn-ghost" style="height:20px;padding:0 5px" title="Toggle Right Dock">›</button>
+        </div>
+        <div class="dock-body" id="inspector-body">
+          <div style="color:var(--ink-3);padding:8px">Click any component on the schematic to inspect values, models, and fault states.</div>
+        </div>
+      </aside>
+    </main>
+
+    <!-- MERGED 22px BOTTOM DRAWER / STATUS RAIL -->
+    <footer class="bottom-shell">
+      <div class="bottom-drawer" id="bottom-drawer">
+        <div class="seam-header" style="height:26px;min-height:26px">
+          <div style="display:flex;gap:6px">
+            <button class="status-tab active" data-drawer="console">SPICE Console</button>
+            <button class="status-tab" data-drawer="measurements">Measurements</button>
+            <button class="status-tab" data-drawer="linter">Circuit Linter</button>
+          </div>
+          <button id="btn-close-drawer" class="btn-ghost" style="height:18px;padding:0 6px">✕</button>
+        </div>
+        <div class="drawer-content" id="drawer-content">Probio ready. Press ⌘↵ or click Run.</div>
+      </div>
+
+      <div class="status-rail" id="status-rail">
+        <div class="status-left">
+          <span><span class="dot-live"></span> <strong id="status-engine" style="color:var(--ink-1)">libngspice</strong></span>
+          <button class="status-tab" data-drawer-open="console">Console</button>
+          <button class="status-tab" data-drawer-open="measurements">Measurements</button>
+          <button class="status-tab" data-drawer-open="linter">Linter <span id="lint-count" class="mono">(0)</span></button>
+          <span id="status-msg" style="color:var(--ink-2)">Ready</span>
+        </div>
+        <div class="status-right mono">
+          <span id="status-stats">0 pts · 0.0 ms</span>
+          <span style="color:var(--emerald-bright)">0% Idle CPU</span>
+          <button id="btn-shortcuts" class="status-tab" title="Keyboard Shortcuts (?)">?</button>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <!-- PLANE 4 MODAL GATE (`⌘K`, KiCad Diff & Sync, Shortcuts, Settings) -->
+  <div class="modal-scrim" id="modal-scrim" aria-hidden="true">
+    <div class="modal-card" id="modal-card">
+      <div class="modal-head">
+        <strong id="modal-title" style="font-size:13px">Modal</strong>
+        <button id="btn-modal-close" class="btn-ghost" style="height:22px;padding:0 7px">Esc</button>
+      </div>
+      <div class="modal-body" id="modal-body"></div>
+    </div>
+  </div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

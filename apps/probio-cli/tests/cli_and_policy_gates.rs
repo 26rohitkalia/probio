@@ -230,4 +230,21 @@ fn layer4_architecture_crate_isolation_double_precision_and_trademark_gates() {
             }
         }
     }
+
+    // 4. Zero-Idle-CPU UI Policy Gate (`NFR-PERF-01`):
+    //    Forbid continuous `requestAnimationFrame` or `setInterval` loops in `apps/probio-desktop/ui`.
+    let ui_dir = root.join("apps/probio-desktop/ui");
+    if ui_dir.is_dir() {
+        for entry in fs::read_dir(&ui_dir).unwrap().flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) == Some("js") {
+                let txt = fs::read_to_string(&p).unwrap_or_default();
+                assert!(
+                    !txt.contains("requestAnimationFrame(") && !txt.contains("setInterval("),
+                    "IDLE CPU GATE VIOLATION: continuous timer found in `{}`",
+                    p.display()
+                );
+            }
+        }
+    }
 }

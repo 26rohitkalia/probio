@@ -1,0 +1,1131 @@
+/* ============================================================================
+ * Probium UI Canonical Design Tokens (`SRS §3.3`, `NFR-UX-01`)
+ * Stealth Matte Obsidian · Surgical Emerald · Warm Ivory · 8-Color Jewel Traces
+ * Zero hardcoded hex colors exist outside this stylesheet!
+ * ========================================================================== */
+
+:root {
+  /* 5-Plane Altitude System */
+  --p0-canvas: #070908;
+  --p0a-grid: #0A0E0C;
+  --p1-dock: #0D110F;
+  --p1a-card: #111714;
+  --p1b-well: #151C19;
+  --p1c-hover: #1B231F;
+  --p2-hud: rgba(18, 24, 21, 0.92);
+  --p3-popover: #161D1A;
+  --p4-modal: #18201C;
+
+  /* Hairlines & Seams */
+  --seam: #1E2823;
+  --seam-strong: #293831;
+  --seam-emerald: rgba(0, 230, 118, 0.42);
+
+  /* Warm Ivory Typography */
+  --ink-1: #F7F4EC;
+  --ink-2: #B8C4BE;
+  --ink-3: #7A8B82;
+  --ink-4: #4F6057;
+
+  /* Strict 4-Color UI Semantic Grammar */
+  --emerald: #00E676;
+  --emerald-bright: #2CF296;
+  --emerald-muted: #10B981;
+  --emerald-glow: rgba(0, 230, 118, 0.16);
+  --amber: #F59E0B;
+  --amber-bg: rgba(245, 158, 11, 0.14);
+  --crimson: #EF4444;
+  --crimson-bg: rgba(239, 68, 68, 0.15);
+  --ghost-slate: rgba(148, 163, 184, 0.45);
+
+  /* 8-Color Jewel Waveform Trace Palette (strictly separated from UI semantics) */
+  --trace-0: #38BDF8;
+  --trace-1: #A78BFA;
+  --trace-2: #F472B6;
+  --trace-3: #FACC15;
+  --trace-4: #2DD4BF;
+  --trace-5: #FB923C;
+  --trace-6: #60A5FA;
+  --trace-7: #C084FC;
+
+  /* Canonical Opacities */
+  --op-dim: 0.20;
+  --op-ghost: 0.45;
+  --op-refresh: 0.55;
+
+  /* Quantized Motion Durations */
+  --dur-snap: 50ms;
+  --dur-glide: 110ms;
+  --dur-cam: 180ms;
+
+  /* Optical Rail Dimensions */
+  --rail-top: 38px;
+  --rail-seam: 32px;
+  --rail-bottom: 22px;
+  --dock-left-w: 256px;
+  --dock-right-w: 274px;
+  --row-h: 28px;
+  --radius-sm: 5px;
+  --radius-md: 8px;
+  --radius-lg: 11px;
+
+  /* Font Stacks */
+  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", sans-serif;
+  --font-mono: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+
+body.reduced-motion {
+  --dur-snap: 0ms;
+  --dur-glide: 0ms;
+  --dur-cam: 0ms;
+}
+
+body.high-contrast {
+  --seam: #385044;
+  --seam-strong: #517262;
+  --ink-2: #DCE7E1;
+  --ink-3: #A5B8AE;
+}
+
+body.compact-density {
+  --row-h: 24px;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+html, body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: var(--p0-canvas);
+  color: var(--ink-1);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  line-height: 1.35;
+  -webkit-font-smoothing: antialiased;
+}
+
+input, textarea, select {
+  user-select: text;
+  -webkit-user-select: text;
+  font-family: inherit;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Ghost 6px Scrollbars */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: transparent; border-radius: 3px; }
+*:hover::-webkit-scrollbar-thumb { background: var(--seam-strong); }
+
+/* ============================================================================
+ * Shell Grid — 4-Zone Probium Workbench
+ * ========================================================================== */
+.app-shell {
+  display: grid;
+  grid-template-rows: var(--rail-top) 1fr auto;
+  width: 100vw;
+  height: 100vh;
+  background: var(--p0-canvas);
+}
+
+/* Titlebar (38px optical rail) */
+.titlebar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: var(--rail-top);
+  padding: 0 12px 0 78px; /* 78px reserves macOS Overlay traffic lights */
+  background: var(--p1-dock);
+  border-bottom: 1px solid var(--seam);
+  gap: 10px;
+}
+
+.tb-left, .tb-center, .tb-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.brand-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 8px 3px 4px;
+  border-radius: var(--radius-sm);
+  background: var(--p1a-card);
+  border: 1px solid var(--seam);
+}
+
+.brand-chip img {
+  width: 18px;
+  height: 18px;
+  display: block;
+}
+
+.brand-name {
+  font-weight: 700;
+  font-size: 12.5px;
+  letter-spacing: -0.02em;
+  color: var(--ink-1);
+}
+
+.brand-dot {
+  color: var(--emerald-bright);
+}
+
+.pill-select {
+  appearance: none;
+  background: var(--p1b-well);
+  color: var(--ink-1);
+  border: 1px solid var(--seam);
+  border-radius: var(--radius-sm);
+  height: 26px;
+  padding: 0 24px 0 9px;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  outline: none;
+  transition: border-color var(--dur-snap), background var(--dur-snap);
+}
+
+.pill-select:hover, .pill-select:focus {
+  border-color: var(--seam-strong);
+  background: var(--p1c-hover);
+}
+
+/* Segmented Mode Switch */
+.seg-group {
+  display: inline-flex;
+  background: var(--p0-canvas);
+  border: 1px solid var(--seam);
+  border-radius: var(--radius-sm);
+  padding: 2px;
+  gap: 2px;
+}
+
+.seg-btn {
+  border: none;
+  background: transparent;
+  color: var(--ink-3);
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 3px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background var(--dur-snap), color var(--dur-snap);
+}
+
+.seg-btn:hover { color: var(--ink-1); }
+.seg-btn.active {
+  background: var(--p1b-well);
+  color: var(--emerald-bright);
+  box-shadow: inset 0 0 0 1px var(--seam-strong);
+}
+
+/* Primary Surgical Emerald CTA (`Run` — only emerald CTA on screen!) */
+.btn-run {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 12px;
+  border: 1px solid var(--emerald);
+  border-radius: var(--radius-sm);
+  background: linear-gradient(180deg, var(--emerald-bright) 0%, var(--emerald) 100%);
+  color: var(--p0-canvas);
+  font-weight: 700;
+  font-size: 11.5px;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  box-shadow: 0 0 14px var(--emerald-glow);
+  transition: transform var(--dur-snap), filter var(--dur-snap);
+}
+
+.btn-run:hover { filter: brightness(1.06); }
+.btn-run:active { transform: scale(0.98); }
+
+.btn-ghost {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--seam);
+  border-radius: var(--radius-sm);
+  background: var(--p1a-card);
+  color: var(--ink-2);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background var(--dur-snap), color var(--dur-snap), border-color var(--dur-snap);
+}
+
+.btn-ghost:hover {
+  background: var(--p1c-hover);
+  color: var(--ink-1);
+  border-color: var(--seam-strong);
+}
+
+.btn-ghost.active {
+  border-color: var(--seam-emerald);
+  color: var(--emerald-bright);
+  background: var(--emerald-glow);
+}
+
+.btn-amber {
+  border-color: var(--amber);
+  background: var(--amber-bg);
+  color: var(--amber);
+}
+
+.kbd {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.28);
+  color: inherit;
+  opacity: 0.82;
+}
+
+/* ============================================================================
+ * Main 3-Column Workbench Body
+ * ========================================================================== */
+.workbench {
+  display: flex;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+  background: var(--p0-canvas);
+}
+
+.dock-left {
+  width: var(--dock-left-w);
+  min-width: 0;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--p1-dock);
+  border-right: 1px solid var(--seam);
+  overflow: hidden;
+}
+
+.dock-right {
+  width: var(--dock-right-w);
+  min-width: 0;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--p1-dock);
+  border-left: 1px solid var(--seam);
+  overflow: hidden;
+}
+
+.dock-collapsed {
+  width: 28px !important;
+}
+
+.dock-collapsed .dock-body { display: none; }
+.dock-collapsed .dock-header-title { display: none; }
+
+/* 4px Sash Resizer with 120ms emerald hover glow */
+.sash-v {
+  width: 4px;
+  margin: 0 -2px;
+  cursor: col-resize;
+  z-index: 20;
+  position: relative;
+  background: transparent;
+  transition: background var(--dur-glide);
+}
+
+.sash-v:hover, .sash-v.dragging {
+  background: var(--seam-emerald);
+}
+
+/* Unbroken 32px Seam Header across Left / Center / Right */
+.seam-header {
+  height: var(--rail-seam);
+  min-height: var(--rail-seam);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 10px;
+  background: var(--p1-dock);
+  border-bottom: 1px solid var(--seam);
+  gap: 6px;
+}
+
+.dock-header-title {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--ink-3);
+}
+
+.dock-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* ============================================================================
+ * 4-Step Simulation Dashboard Cards (Left Dock)
+ * ========================================================================== */
+.step-card {
+  background: var(--p1a-card);
+  border: 1px solid var(--seam);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.step-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 9px;
+  cursor: pointer;
+  background: var(--p1a-card);
+  transition: background var(--dur-snap);
+}
+
+.step-head:hover { background: var(--p1c-hover); }
+
+.step-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.step-num {
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 700;
+  background: var(--p1b-well);
+  color: var(--emerald-bright);
+  border: 1px solid var(--seam-strong);
+}
+
+.step-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-1);
+}
+
+.step-badge {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: var(--p1b-well);
+  color: var(--ink-2);
+}
+
+.step-badge.ok { color: var(--emerald-bright); background: var(--emerald-glow); }
+.step-badge.warn { color: var(--amber); background: var(--amber-bg); }
+.step-badge.err { color: var(--crimson); background: var(--crimson-bg); }
+
+.step-body {
+  padding: 6px 9px 9px;
+  border-top: 1px solid var(--seam);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* Compact Interactive Rows */
+.list-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: var(--row-h);
+  padding: 3px 7px;
+  border-radius: var(--radius-sm);
+  background: var(--p1b-well);
+  border: 1px solid transparent;
+  cursor: pointer;
+  gap: 6px;
+  transition: background var(--dur-snap), border-color var(--dur-snap);
+}
+
+.list-row:hover {
+  background: var(--p1c-hover);
+  border-color: var(--seam-strong);
+}
+
+.list-row.selected {
+  border-color: var(--seam-emerald);
+  background: var(--emerald-glow);
+}
+
+.swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+/* Bench Knob Logarithmic Slider */
+.knob-box {
+  background: var(--p0-canvas);
+  border: 1px solid var(--seam);
+  border-radius: var(--radius-sm);
+  padding: 7px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.knob-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11px;
+}
+
+.knob-slider {
+  width: 100%;
+  accent-color: var(--emerald);
+  cursor: ew-resize;
+  height: 4px;
+}
+
+/* ============================================================================
+ * Center Full-Bleed Workspace (`Plane 0`)
+ * ========================================================================== */
+.center-pane {
+  flex: 1;
+  min-width: 360px;
+  display: flex;
+  flex-direction: column;
+  background: var(--p0-canvas);
+  overflow: hidden;
+  position: relative;
+}
+
+.doc-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 100%;
+}
+
+.doc-tab {
+  height: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 11px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--ink-3);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: color var(--dur-snap), border-color var(--dur-snap), background var(--dur-snap);
+}
+
+.doc-tab:hover {
+  color: var(--ink-1);
+  background: var(--p1a-card);
+}
+
+.doc-tab.active {
+  color: var(--ink-1);
+  border-bottom-color: var(--emerald);
+  background: var(--p0-canvas);
+}
+
+/* Watch Strip (0px when empty, 22px when populated) */
+.watch-strip {
+  display: none;
+  align-items: center;
+  gap: 8px;
+  height: 24px;
+  padding: 0 10px;
+  background: var(--p0a-grid);
+  border-bottom: 1px solid var(--seam);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+.watch-strip.has-items { display: flex; }
+
+.watch-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  padding: 1px 7px;
+  border-radius: 99px;
+  background: var(--p1a-card);
+  border: 1px solid var(--seam);
+}
+
+/* Viewport Host (Single or 50/50 Split View) */
+.viewport-host {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  position: relative;
+  overflow: hidden;
+}
+
+.pane-surface {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  background: var(--p0-canvas);
+  overflow: hidden;
+}
+
+.pane-surface.hidden { display: none; }
+
+.split-divider {
+  width: 4px;
+  background: var(--seam);
+  cursor: col-resize;
+  position: relative;
+  flex-shrink: 0;
+  transition: background var(--dur-glide);
+}
+
+.split-divider:hover { background: var(--emerald); }
+.split-divider.hidden { display: none; }
+
+/* Two-Layer Viewport-Sized Canvas Stack */
+.canvas-stack {
+  flex: 1;
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  cursor: crosshair;
+}
+
+.canvas-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.canvas-layer.overlay {
+  pointer-events: none;
+}
+
+/* Plane 2 Translucent Floating HUDs (Canvas Overlays) */
+.hud-bar {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: var(--radius-md);
+  background: var(--p2-hud);
+  border: 1px solid var(--seam-strong);
+  backdrop-filter: blur(8px);
+  z-index: 10;
+}
+
+.hud-pill {
+  border: none;
+  background: transparent;
+  color: var(--ink-2);
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.hud-pill:hover { background: var(--p1c-hover); color: var(--ink-1); }
+.hud-pill.active { background: var(--emerald-glow); color: var(--emerald-bright); }
+
+/* Rule-of-One Floating Component Focus Card (`SRS §3.3`) */
+.focus-card {
+  position: absolute;
+  min-width: 196px;
+  max-width: 248px;
+  padding: 9px 11px;
+  border-radius: var(--radius-md);
+  background: var(--p2-hud);
+  border: 1px solid var(--seam-emerald);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+  z-index: 15;
+  pointer-events: auto;
+  display: none;
+}
+
+.focus-card.visible { display: block; }
+
+.fc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 4px;
+}
+
+.fc-ref {
+  font-weight: 700;
+  font-size: 12.5px;
+  color: var(--ink-1);
+}
+
+.fc-val {
+  font-family: var(--font-mono);
+  font-weight: 700;
+  color: var(--emerald-bright);
+  font-size: 12px;
+}
+
+.fc-meta {
+  font-size: 10.5px;
+  color: var(--ink-3);
+  margin-bottom: 6px;
+}
+
+.fc-hint {
+  font-size: 10px;
+  color: var(--ink-3);
+  border-top: 1px solid var(--seam);
+  padding-top: 5px;
+}
+
+/* Slim Pane Sub-bar (never overlaps waveform Y-axis or cursor HUD!) */
+.pane-subbar {
+  height: 28px;
+  min-height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 8px;
+  gap: 8px;
+  background: var(--p0a-grid);
+  border-bottom: 1px solid var(--seam);
+}
+
+/* Scope Legend Rail (switches cleanly to bottom horizontal strip in Split View!) */
+.scope-layout {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  width: 100%;
+}
+
+.scope-legend {
+  flex-shrink: 0;
+  background: var(--p1-dock);
+  border-top: 1px solid var(--seam);
+  padding: 6px 8px;
+  overflow-x: auto;
+  display: flex;
+  flex-direction: row;
+  gap: 6px;
+}
+
+.signal-chip {
+  min-width: 126px;
+  flex: 1 0 126px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--p1a-card);
+  border: 1px solid var(--seam);
+  cursor: pointer;
+  transition: border-color var(--dur-snap), opacity var(--dur-snap);
+}
+
+.signal-chip:hover { border-color: var(--seam-strong); }
+.signal-chip.muted { opacity: var(--op-dim); }
+.signal-chip.solo { border-color: var(--emerald); }
+
+.sc-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+}
+
+.sc-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sc-actions {
+  display: flex;
+  gap: 2px;
+}
+
+.sc-mini {
+  width: 17px;
+  height: 17px;
+  border: 1px solid var(--seam);
+  border-radius: 3px;
+  background: var(--p0-canvas);
+  color: var(--ink-3);
+  font-size: 9.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.sc-mini.on-s { background: var(--emerald); color: var(--p0-canvas); border-color: var(--emerald); }
+.sc-mini.on-m { background: var(--amber-bg); color: var(--amber); border-color: var(--amber); }
+
+.sc-stats {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  white-space: nowrap;
+  font-size: 10px;
+  color: var(--ink-3);
+}
+
+/* Cursor Readout HUD on Scope */
+.cursor-hud {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  padding: 6px 9px;
+  border-radius: var(--radius-md);
+  background: var(--p2-hud);
+  border: 1px solid var(--seam-strong);
+  font-size: 10.5px;
+  z-index: 10;
+  min-width: 158px;
+  pointer-events: none;
+}
+
+/* ============================================================================
+ * Instruments Surface (`Bode`, `FFT`, `MC`, `PVT`, `SOA`, `B-H`, `Deck`, `Notes`)
+ * ========================================================================== */
+.instrument-view {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 16px;
+  background: var(--p0-canvas);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.inst-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 12px;
+}
+
+.inst-card {
+  background: var(--p1a-card);
+  border: 1px solid var(--seam);
+  border-radius: var(--radius-md);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.inst-card h3 {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-1);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.inst-canvas {
+  width: 100%;
+  height: 220px;
+  background: var(--p0-canvas);
+  border: 1px solid var(--seam);
+  border-radius: var(--radius-sm);
+  display: block;
+}
+
+.data-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+}
+
+.data-table th {
+  text-align: left;
+  padding: 6px 8px;
+  color: var(--ink-3);
+  font-weight: 600;
+  border-bottom: 1px solid var(--seam-strong);
+  background: var(--p1b-well);
+}
+
+.data-table td {
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--seam);
+  color: var(--ink-1);
+}
+
+/* ============================================================================
+ * Right Context Properties Inspector (`Plane 1`)
+ * ========================================================================== */
+.field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.field-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ink-3);
+  display: flex;
+  justify-content: space-between;
+}
+
+.eng-input {
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--seam-strong);
+  background: var(--p0-canvas);
+  color: var(--ink-1);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  outline: none;
+  transition: border-color var(--dur-snap);
+}
+
+.eng-input:focus {
+  border-color: var(--emerald);
+}
+
+.unsynced-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--amber);
+  margin-left: 5px;
+}
+
+/* ============================================================================
+ * Merged 22px Bottom Drawer / Status Rail
+ * ========================================================================== */
+.bottom-shell {
+  display: flex;
+  flex-direction: column;
+  background: var(--p1-dock);
+  border-top: 1px solid var(--seam);
+}
+
+.bottom-drawer {
+  height: 196px;
+  display: none;
+  flex-direction: column;
+  background: var(--p0a-grid);
+  border-bottom: 1px solid var(--seam);
+}
+
+.bottom-drawer.open { display: flex; }
+
+.drawer-content {
+  flex: 1;
+  overflow: auto;
+  padding: 8px 12px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-2);
+  white-space: pre-wrap;
+}
+
+.status-rail {
+  height: var(--rail-bottom);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 10px;
+  font-size: 10.5px;
+  color: var(--ink-3);
+  gap: 12px;
+}
+
+.status-left, .status-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.status-tab {
+  border: none;
+  background: transparent;
+  color: var(--ink-3);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 1px 5px;
+  border-radius: 3px;
+}
+
+.status-tab:hover, .status-tab.active {
+  color: var(--emerald-bright);
+  background: var(--p1b-well);
+}
+
+.dot-live {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--emerald);
+  display: inline-block;
+}
+
+/* ============================================================================
+ * Plane 3 Popover (`Instruments ▾` menu & `Q` Radial Wheel) & Plane 4 Modals
+ * ========================================================================== */
+.dropdown-menu {
+  position: absolute;
+  top: 34px;
+  left: 196px;
+  width: 230px;
+  padding: 5px;
+  border-radius: var(--radius-md);
+  background: var(--p3-popover);
+  border: 1px solid var(--seam-strong);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.65);
+  z-index: 40;
+  display: none;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dropdown-menu.open { display: flex; }
+
+.dd-section {
+  font-size: 9.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--ink-4);
+  padding: 5px 7px 2px;
+}
+
+.dd-item {
+  border: none;
+  background: transparent;
+  color: var(--ink-1);
+  text-align: left;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  font-size: 11.5px;
+  cursor: pointer;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.dd-item:hover { background: var(--p1c-hover); color: var(--emerald-bright); }
+
+.modal-scrim {
+  position: fixed;
+  inset: 0;
+  background: rgba(5, 8, 7, 0.68);
+  backdrop-filter: blur(4px);
+  display: none;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 76px;
+  z-index: 100;
+}
+
+.modal-scrim.open { display: flex; }
+
+.modal-card {
+  width: 560px;
+  max-width: 92vw;
+  max-height: 78vh;
+  background: var(--p4-modal);
+  border: 1px solid var(--seam-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.72);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 15px;
+  border-bottom: 1px solid var(--seam);
+}
+
+.modal-body {
+  padding: 12px 15px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.diff-line {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 2px 6px;
+  white-space: pre;
+  border-radius: 3px;
+}
+
+.diff-line.add { background: rgba(0, 230, 118, 0.14); color: var(--emerald-bright); }
+.diff-line.rem { background: var(--crimson-bg); color: var(--crimson); }
+.diff-line.ctx { color: var(--ink-3); }
+
+/* Small Laptop (`1280×720`) Responsive Invariants (`SRS §3.9`) */
+@media (max-width: 1320px) {
+  :root {
+    --dock-left-w: 228px;
+    --dock-right-w: 244px;
+  }
+  .signal-chip { min-width: 112px; padding: 4px 6px; }
+}
