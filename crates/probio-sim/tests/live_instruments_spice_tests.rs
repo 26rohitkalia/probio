@@ -726,3 +726,171 @@ fn tier3_real_avr_atmega328p_adc_pwm_uart_cosim_verified_in_live_libngspice() {
         "AVR Timer0 OC0A on PD6 must toggle real SPICE node vpwm (~0V..5V), got min={pwm_min:.2}V max={pwm_max:.2}V"
     );
 }
+
+#[test]
+fn real_avr_physical_uart_analog_decode_pot_crystal_and_pin_stress_lint() {
+    let Some(mut worker) = spawn_live_worker() else {
+        return;
+    };
+
+    // Real-world ATmega328P KiCad schematic with:
+    // - 3-pin `Device:R_Potentiometer` (RV1 = 10k, Sim.Wiper = 75%) feeding PC0/ADC0
+    // - `Device:Crystal` (Y1 = 16MHz) auto-detected for MCU clock
+    // - `PD1/TXD` driving `vtx` with real physical 8N1 UART frames ("OK\n")
+    // - `PB5` shorted through a `10` ohm resistor to trigger >40 mA MCU Pin Stress ERROR!
+    let kicad_sch = r##"(kicad_sch (version 20231120) (generator "eeschema")
+  (lib_symbols
+    (symbol "MCU_Microchip_ATmega:ATmega328P-P"
+      (property "Reference" "U" (at 0 0 0))
+      (property "Value" "ATmega328P" (at 0 0 0))
+      (symbol "ATmega328P_1_1"
+        (pin power_in line (at -10.16 5.08 0) (length 2.54) (name "VCC") (number "7"))
+        (pin power_in line (at -10.16 -5.08 0) (length 2.54) (name "GND") (number "8"))
+        (pin bidirectional line (at -10.16 0 0) (length 2.54) (name "PC0/ADC0") (number "23"))
+        (pin bidirectional line (at 10.16 2.54 180) (length 2.54) (name "PD6/OC0A") (number "12"))
+        (pin bidirectional line (at 10.16 0 180) (length 2.54) (name "PD1/TXD") (number "3"))
+        (pin bidirectional line (at 10.16 -2.54 180) (length 2.54) (name "PB5/SCK") (number "19"))
+      )
+    )
+    (symbol "Device:R_Potentiometer"
+      (property "Reference" "RV" (at 0 0 0))
+      (property "Value" "10k" (at 0 0 0))
+      (symbol "POT_1_1"
+        (pin passive line (at 0 3.81 270) (length 1.27) (name "1") (number "1"))
+        (pin passive line (at 3.81 0 180) (length 1.27) (name "2") (number "2"))
+        (pin passive line (at 0 -3.81 90) (length 1.27) (name "3") (number "3"))
+      )
+    )
+    (symbol "Device:Crystal"
+      (property "Reference" "Y" (at 0 0 0))
+      (property "Value" "16MHz" (at 0 0 0))
+      (symbol "Y_1_1"
+        (pin passive line (at -2.54 0 0) (length 1.27) (name "1") (number "1"))
+        (pin passive line (at 2.54 0 180) (length 1.27) (name "2") (number "2"))
+      )
+    )
+    (symbol "Device:R"
+      (property "Reference" "R" (at 0 0 0))
+      (property "Value" "R" (at 0 0 0))
+      (symbol "R_1_1"
+        (pin passive line (at 0 3.81 270) (length 1.27) (name "~") (number "1"))
+        (pin passive line (at 0 -3.81 90) (length 1.27) (name "~") (number "2"))
+      )
+    )
+    (symbol "Simulation_SPICE:VDC"
+      (property "Reference" "V" (at 0 0 0))
+      (property "Value" "5" (at 0 0 0))
+      (symbol "VDC_1_1"
+        (pin passive line (at 0 5.08 270) (length 1.27) (name "+") (number "1"))
+        (pin passive line (at 0 -5.08 90) (length 1.27) (name "-") (number "2"))
+      )
+    )
+    (symbol "power:GND"
+      (power)
+      (property "Reference" "#PWR" (at 0 0 0))
+      (property "Value" "GND" (at 0 0 0))
+      (symbol "GND_0_1"
+        (pin power_in line (at 0 0 90) (length 0) (name "GND") (number "1"))
+      )
+    )
+  )
+  (symbol (lib_id "Simulation_SPICE:VDC") (at 20.32 50.8 0) (unit 1) (uuid "u1") (property "Reference" "V1" (at 0 0 0)) (property "Value" "5" (at 0 0 0)))
+  (symbol (lib_id "Device:R_Potentiometer") (at 40.64 50.8 0) (unit 1) (uuid "u2")
+    (property "Reference" "RV1" (at 0 0 0))
+    (property "Value" "10k" (at 0 0 0))
+    (property "Sim.Wiper" "75%" (at 0 0 0))
+  )
+  (symbol (lib_id "Device:Crystal") (at 66.04 35.56 0) (unit 1) (uuid "u3") (property "Reference" "Y1" (at 0 0 0)) (property "Value" "16MHz" (at 0 0 0)))
+  (symbol (lib_id "MCU_Microchip_ATmega:ATmega328P-P") (at 66.04 50.8 0) (unit 1) (uuid "u4")
+    (property "Reference" "U1" (at 0 0 0))
+    (property "Value" "ATmega328P" (at 0 0 0))
+  )
+  (symbol (lib_id "Device:R") (at 86.36 58.42 0) (unit 1) (uuid "u5") (property "Reference" "RSHORT" (at 0 0 0)) (property "Value" "10" (at 0 0 0)))
+  (symbol (lib_id "Device:R") (at 86.36 45.72 0) (unit 1) (uuid "u6") (property "Reference" "RPWM" (at 0 0 0)) (property "Value" "10k" (at 0 0 0)))
+  (symbol (lib_id "Device:R") (at 96.52 50.8 0) (unit 1) (uuid "u7") (property "Reference" "RTX" (at 0 0 0)) (property "Value" "100k" (at 0 0 0)))
+  (symbol (lib_id "power:GND") (at 20.32 55.88 0) (unit 1) (uuid "g1") (property "Reference" "#PWR01" (at 0 0 0)) (property "Value" "GND" (at 0 0 0)))
+  (symbol (lib_id "power:GND") (at 40.64 54.61 0) (unit 1) (uuid "g2") (property "Reference" "#PWR02" (at 0 0 0)) (property "Value" "GND" (at 0 0 0)))
+  (symbol (lib_id "power:GND") (at 55.88 55.88 0) (unit 1) (uuid "g3") (property "Reference" "#PWR03" (at 0 0 0)) (property "Value" "GND" (at 0 0 0)))
+  (symbol (lib_id "power:GND") (at 86.36 62.23 0) (unit 1) (uuid "g4") (property "Reference" "#PWR04" (at 0 0 0)) (property "Value" "GND" (at 0 0 0)))
+  (symbol (lib_id "power:GND") (at 86.36 49.53 0) (unit 1) (uuid "g5") (property "Reference" "#PWR05" (at 0 0 0)) (property "Value" "GND" (at 0 0 0)))
+  (symbol (lib_id "power:GND") (at 96.52 54.61 0) (unit 1) (uuid "g6") (property "Reference" "#PWR06" (at 0 0 0)) (property "Value" "GND" (at 0 0 0)))
+  (wire (pts (xy 20.32 45.72) (xy 40.64 45.72) (xy 55.88 45.72)))
+  (wire (pts (xy 40.64 45.72) (xy 40.64 46.99)))
+  (wire (pts (xy 44.45 50.8) (xy 55.88 50.8)))
+  (wire (pts (xy 76.2 48.26) (xy 82.55 48.26) (xy 82.55 41.91) (xy 86.36 41.91)))
+  (wire (pts (xy 76.2 50.8) (xy 91.44 50.8) (xy 91.44 46.99) (xy 96.52 46.99)))
+  (wire (pts (xy 76.2 53.34) (xy 86.36 53.34) (xy 86.36 54.61)))
+  (label "vcc" (at 30.48 45.72 0))
+  (label "vadc" (at 48.26 50.8 0))
+  (label "vpwm" (at 78.74 48.26 0))
+  (label "vtx" (at 80.01 50.8 0))
+  (label "vled" (at 81.28 53.34 0))
+)"##;
+
+    let doc = probio_kicad::parse_kicad_sch_str(
+        kicad_sch,
+        std::path::Path::new("avr_bench_full.kicad_sch"),
+    )
+    .expect("parse real-world AVR bench schematic");
+    let gen = build_spice_deck(
+        &doc,
+        &AnalysisConfig::Transient {
+            step_s: 1.5e-6,
+            stop_s: 450e-6,
+            start_s: 0.0,
+            max_step_s: Some(1.5e-6),
+            uic: false,
+        },
+        &DeckOptions::default(),
+    )
+    .expect("build deck with pot + crystal + AVR");
+
+    assert_eq!(gen.mcu_specs.len(), 1);
+    assert!((gen.mcu_specs[0].f_cpu_hz - 16_000_000.0).abs() < 1.0);
+    let (db, _log, _, telemetry) = worker
+        .run_deck_with_mcus(&gen.spice_deck, &gen.mcu_specs, "avr_uart_decode")
+        .expect("co-sim must converge");
+
+    let plot = &db.plots[0];
+    // 1. Decode real physical 8N1 UART frames straight off SPICE analog node `vtx`!
+    let vtx = plot
+        .find_trace("vtx")
+        .expect("vtx trace")
+        .values
+        .magnitude();
+    let uart_pkts = probio_core::dsp::decode_uart_analog(&plot.x, &vtx, Some(111_111.111), None);
+    let decoded_labels: Vec<&str> = uart_pkts.iter().map(|p| p.label.as_str()).collect();
+    assert!(
+        decoded_labels.len() >= 3
+            && decoded_labels[0] == "'O'"
+            && decoded_labels[1] == "'K'"
+            && decoded_labels[2] == "\\n",
+        "Analog UART decoder must decode 'O', 'K', \\n straight off SPICE node vtx, got {decoded_labels:?}"
+    );
+
+    // 2. Decode real PWM duty (~75% from RV1 75% wiper!) straight off SPICE node `vpwm`!
+    let vpwm = plot
+        .find_trace("vpwm")
+        .expect("vpwm trace")
+        .values
+        .magnitude();
+    let pwm_pkts = probio_core::dsp::decode_pwm_analog(&plot.x, &vpwm, None);
+    assert!(
+        !pwm_pkts.is_empty(),
+        "Analog PWM decoder must detect Timer0 OC0A pulses on vpwm"
+    );
+    assert!(
+        (i32::from(telemetry[0].adc_last) - 767).abs() <= 15,
+        "Potentiometer RV1 75% wiper must produce ~767/1023 ADC code, got {}",
+        telemetry[0].adc_last
+    );
+
+    // 3. MCU Pin Electrical Stress Linter must catch PB5 driving 10 Ω (~125 mA > 40 mA abs max)!
+    let pin_lint = probio_sim::audit_mcu_pin_stress(plot, &gen.mcu_specs);
+    assert!(
+        pin_lint.iter().any(|f| f.severity == "ERROR"
+            && f.headline.contains("PB5")
+            && f.headline.contains("over-current")),
+        "MCU Pin Stress Linter must catch PB5 >40 mA over-current on 10 Ohm load, got {pin_lint:?}"
+    );
+}

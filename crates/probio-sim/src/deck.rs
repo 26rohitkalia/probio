@@ -246,6 +246,10 @@ pub struct DeckOptions {
     pub mcu_uart_rx: HashMap<ComponentId, String>,
     /// Optional per-MCU `.elf` symbols for live PC function resolution.
     pub mcu_symbols: HashMap<ComponentId, Vec<ElfSymbol>>,
+    /// Optional interactive 3-pin potentiometer wiper positions (`0.01..=0.99`, `1.0` = toward pin 1).
+    pub pot_wipers: HashMap<ComponentId, f64>,
+    /// Optional interactive tactile pushbutton / switch states (`true` = CLOSED `10 mΩ`, `false` = OPEN `1 GΩ`).
+    pub switch_states: HashMap<ComponentId, bool>,
 }
 
 /// Generated SPICE netlist deck along with warm-worker parameter bindings, ammeter branch map, & net map.
@@ -429,6 +433,45 @@ pub fn build_spice_deck(
                 let _ = writeln!(param_lines, ".param {p_name} = {num_val:e}");
                 param_bindings.insert(comp.reference.clone(), p_name.clone());
 
+                // Real 3-terminal KiCad Potentiometer (`Device:R_Potentiometer`, `RV*`): split into
+                // `R_TOP` (pin 1 -> wiper pin 2) and `R_BOT` (wiper pin 2 -> pin 3) using `Sim.Wiper` / live slider!
+                let is_pot = class == ComponentClass::Resistor
+                    && nodes.len() >= 3
+                    && (comp.lib_id.to_ascii_uppercase().contains("POT")
+                        || comp.reference.to_ascii_uppercase().starts_with("RV"));
+                if is_pot {
+                    let wiper = opts
+                        .pot_wipers
+                        .get(&comp.id)
+                        .copied()
+                        .or_else(|| {
+                            comp.prop("Sim.Wiper").and_then(|s| {
+                                let clean = s.trim().trim_end_matches('%');
+                                let v = clean.parse::<f64>().ok()?;
+                                Some(if s.contains('%') || v > 1.0 {
+                                    v / 100.0
+                                } else {
+                                    v
+                                })
+                            })
+                        })
+                        .unwrap_or(0.5)
+                        .clamp(0.01, 0.99);
+                    let r_top = (num_val * (1.0 - wiper)).max(1e-3);
+                    let r_bot = (num_val * wiper).max(1e-3);
+                    let _ = writeln!(
+                        body_lines,
+                        "R_{safe_ref}_TOP {} {} {r_top:e}",
+                        nodes[0], nodes[1]
+                    );
+                    let _ = writeln!(
+                        body_lines,
+                        "R_{safe_ref}_BOT {} {} {r_bot:e}",
+                        nodes[1], nodes[2]
+                    );
+                    continue;
+                }
+
                 // Explicit Sim.Params ESR / DCR / Rser parasitic expansion (`FR-KICAD-07`)
                 let series_r = match class {
                     ComponentClass::Capacitor => ratings.esr_ohm.or(ratings.rser_ohm),
@@ -593,14 +636,16 @@ pub fn build_spice_deck(
                 let _ = writeln!(body_lines, "{elem} {} {model}", nodes.join(" "));
             }
             ComponentClass::Switch => {
-                // Respect switch state from `Sim.Params` / `Value` (default: OPEN `1e9` unless closed/ON)
-                let sp_low = comp
-                    .prop("Sim.Params")
-                    .unwrap_or(&safe_val)
-                    .to_ascii_lowercase();
-                let is_closed = sp_low.contains("closed")
-                    || sp_low.contains("state=1")
-                    || sp_low.contains("on");
+                // Respect interactive live switch state first, then `Sim.Params` / `Value`
+                let is_closed = if let Some(&st) = opts.switch_states.get(&comp.id) {
+                    st
+                } else {
+                    let sp_low = comp
+                        .prop("Sim.Params")
+                        .unwrap_or(&safe_val)
+                        .to_ascii_lowercase();
+                    sp_low.contains("closed") || sp_low.contains("state=1") || sp_low.contains("on")
+                };
                 let r_sw = if is_closed { "1e-2" } else { "1e9" };
                 let _ = writeln!(
                     body_lines,
@@ -654,6 +699,27 @@ pub fn build_spice_deck(
                 let f_cpu_hz = comp
                     .prop("Sim.Clock")
                     .and_then(|s| parse_engineering_value(s).ok().map(|p| p.value))
+                    .or_else(|| {
+                        // Auto-detect sibling KiCad quartz crystal (`Y1 = 16MHz`, `Device:Crystal`)!
+                        doc.components.iter().find_map(|c| {
+                            let up_lib = c.lib_id.to_ascii_uppercase();
+                            let up_ref = c.reference.to_ascii_uppercase();
+                            if up_ref.starts_with('Y') || up_lib.contains("CRYSTAL") {
+                                let clean = c
+                                    .value
+                                    .replace("MHz", "Meg")
+                                    .replace("MHZ", "Meg")
+                                    .replace("kHz", "k")
+                                    .replace("Hz", "");
+                                parse_engineering_value(&clean)
+                                    .ok()
+                                    .map(|p| p.value)
+                                    .filter(|&f| (1e5..=32e6).contains(&f))
+                            } else {
+                                None
+                            }
+                        })
+                    })
                     .filter(|&f| f > 1e3 && f <= 32e6)
                     .unwrap_or(default_clk);
 

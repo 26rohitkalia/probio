@@ -921,6 +921,148 @@ pub fn lint_circuit_operating_point<S: std::hash::BuildHasher>(
     findings
 }
 
+/// Real electrical pin-stress linter for AVR microcontrollers (`>40 mA` pin current,
+/// `>200 mA` port total, `>VCC+0.5 V` ESD clamp over-voltage, brown-out supply sag).
+#[must_use]
+pub fn audit_mcu_pin_stress(
+    plot: &probio_core::signal::PlotData,
+    mcu_specs: &[probio_mcu::McuRunSpec],
+) -> Vec<CircuitLintFinding> {
+    let mut findings = Vec::new();
+    let n = plot.x.len();
+    if n == 0 || mcu_specs.is_empty() {
+        return findings;
+    }
+
+    let trace_real =
+        |name: &str| -> Option<Vec<f64>> { plot.find_trace(name).map(|tr| tr.values.magnitude()) };
+
+    for spec in mcu_specs {
+        let safe_ref = crate::deck::sanitize_node_name(&spec.reference).to_ascii_lowercase();
+        let vcc_vec = spec
+            .pin_nodes
+            .get("VCC")
+            .and_then(|node| trace_real(node))
+            .unwrap_or_else(|| vec![5.0; n]);
+        let gnd_vec = spec
+            .pin_nodes
+            .get("GND")
+            .filter(|node| node.as_str() != "0")
+            .and_then(|node| trace_real(node))
+            .unwrap_or_else(|| vec![0.0; n]);
+
+        let min_vdd = vcc_vec
+            .iter()
+            .zip(gnd_vec.iter())
+            .map(|(vc, vg)| vc - vg)
+            .fold(f64::INFINITY, f64::min);
+        if min_vdd.is_finite() && min_vdd < 2.7 {
+            findings.push(CircuitLintFinding {
+                reference: spec.reference.clone(),
+                severity: if min_vdd < 2.2 { "ERROR" } else { "WARN" }.to_string(),
+                headline: format!(
+                    "{} supply rail sagged to {min_vdd:.2} V (BOR < 2.2 V)",
+                    spec.reference
+                ),
+                explanation: "Minimum VCC−GND dropped below safe ATmega operating voltage; check decoupling and regulator current limit.".to_string(),
+            });
+        }
+
+        let mut port_peak_ma: HashMap<char, f64> = HashMap::new();
+        for (pin, node) in &spec.pin_nodes {
+            if !pin.starts_with('P') || pin.len() != 3 {
+                continue;
+            }
+            let pin_l = pin.to_ascii_lowercase();
+            let Some(v_pin) = trace_real(node) else {
+                continue;
+            };
+            let v_drv = trace_real(&format!("mcu_v_{safe_ref}_{pin_l}"));
+            let g_drv = trace_real(&format!("mcu_g_{safe_ref}_{pin_l}"));
+
+            let mut max_i_a = 0.0_f64;
+            let mut max_over_v = 0.0_f64;
+            let mut min_under_v = 0.0_f64;
+            for (i, &vp) in v_pin.iter().enumerate().take(n) {
+                let vc = vcc_vec.get(i).copied().unwrap_or(5.0);
+                let vg = gnd_vec.get(i).copied().unwrap_or(0.0);
+                if vp > vc + 0.5 {
+                    max_over_v = max_over_v.max(vp - vc);
+                }
+                if vp < vg - 0.5 {
+                    min_under_v = min_under_v.max(vg - vp);
+                }
+                if let (Some(ref vd), Some(ref gd)) = (&v_drv, &g_drv) {
+                    let g = gd.get(i).copied().unwrap_or(1e-7).max(1e-7);
+                    let v_th = vd.get(i).copied().unwrap_or(0.0);
+                    let i_pin = ((vp - v_th) * g).abs();
+                    if i_pin.is_finite() {
+                        max_i_a = max_i_a.max(i_pin);
+                    }
+                }
+            }
+            let max_i_ma = max_i_a * 1e3;
+            if let Some(port_ch) = pin.chars().nth(1) {
+                *port_peak_ma.entry(port_ch).or_insert(0.0) += max_i_ma;
+            }
+            if max_i_ma > 40.0 {
+                findings.push(CircuitLintFinding {
+                    reference: spec.reference.clone(),
+                    severity: "ERROR".to_string(),
+                    headline: format!(
+                        "{} pin {pin} over-current: {max_i_ma:.1} mA (abs max 40 mA)",
+                        spec.reference
+                    ),
+                    explanation: format!(
+                        "Pin {pin} on net `{node}` exceeded ATmega absolute maximum DC current rating (40 mA). Add a series current-limiting resistor or MOSFET driver."
+                    ),
+                });
+            } else if max_i_ma > 25.0 {
+                findings.push(CircuitLintFinding {
+                    reference: spec.reference.clone(),
+                    severity: "WARN".to_string(),
+                    headline: format!(
+                        "{} pin {pin} high load: {max_i_ma:.1} mA (recommended <= 20 mA)",
+                        spec.reference
+                    ),
+                    explanation: format!(
+                        "Pin {pin} on net `{node}` is sourcing/sinking above nominal 20 mA CMOS drive; output voltage droop may occur."
+                    ),
+                });
+            }
+            if max_over_v > 0.5 || min_under_v > 0.5 {
+                findings.push(CircuitLintFinding {
+                    reference: spec.reference.clone(),
+                    severity: "ERROR".to_string(),
+                    headline: format!(
+                        "{} pin {pin} ESD clamp violation ({:.2} V outside rails)",
+                        spec.reference,
+                        max_over_v.max(min_under_v)
+                    ),
+                    explanation: format!(
+                        "Net `{node}` exceeded [GND−0.5 V, VCC+0.5 V], forward-biasing internal AVR ESD protection diodes."
+                    ),
+                });
+            }
+        }
+        for (port_ch, sum_ma) in port_peak_ma {
+            if sum_ma > 200.0 {
+                findings.push(CircuitLintFinding {
+                    reference: spec.reference.clone(),
+                    severity: "ERROR".to_string(),
+                    headline: format!(
+                        "{} PORT{port_ch} total current {sum_ma:.0} mA exceeds 200 mA limit",
+                        spec.reference
+                    ),
+                    explanation: "Aggregate port current exceeds package VCC/GND bondwire rating."
+                        .to_string(),
+                });
+            }
+        }
+    }
+    findings
+}
+
 /// Convergence Root-Cause Pinpointer (`FR-SIM-06`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConvergenceDiagnosis {

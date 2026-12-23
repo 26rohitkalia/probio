@@ -817,6 +817,464 @@ pub fn parse_bench_scope_csv(csv_text: &str) -> Result<(Vec<f64>, Vec<f64>), Dsp
     Ok((x, y))
 }
 
+/// Decoded protocol packet aligned to exact simulation timestamps (`UART`, `I²C`, `SPI`, `PWM`).
+/// Decoded straight from real SPICE analog node voltages so RC rise-time or pull-up defects show up!
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProtocolPacket {
+    pub protocol: String,
+    pub t_start_s: f64,
+    pub t_end_s: f64,
+    pub label: String,
+    pub detail: String,
+    pub ok: bool,
+}
+
+fn sample_linear_at(t: &[f64], y: &[f64], target_t: f64) -> f64 {
+    let n = t.len().min(y.len());
+    if n == 0 {
+        return 0.0;
+    }
+    if target_t <= t[0] {
+        return y[0];
+    }
+    if target_t >= t[n - 1] {
+        return y[n - 1];
+    }
+    let idx = t[..n].partition_point(|&x| x < target_t);
+    if idx == 0 {
+        return y[0];
+    }
+    let i0 = idx - 1;
+    let i1 = idx.min(n - 1);
+    let dt = t[i1] - t[i0];
+    if dt.abs() < 1e-18 {
+        return y[i0];
+    }
+    let alpha = ((target_t - t[i0]) / dt).clamp(0.0, 1.0);
+    y[i0] + alpha * (y[i1] - y[i0])
+}
+
+fn auto_logic_threshold(y: &[f64], override_v: Option<f64>) -> (f64, f64) {
+    let mut vmin = f64::INFINITY;
+    let mut vmax = f64::NEG_INFINITY;
+    for &v in y {
+        if v.is_finite() {
+            vmin = vmin.min(v);
+            vmax = vmax.max(v);
+        }
+    }
+    let span = if vmin.is_finite() && vmax.is_finite() {
+        (vmax - vmin).max(0.0)
+    } else {
+        0.0
+    };
+    let thr = override_v.unwrap_or(if span > 0.4 {
+        0.5 * (vmin + vmax)
+    } else {
+        1.65
+    });
+    (thr, span)
+}
+
+fn format_ascii_byte(byte: u8) -> String {
+    match byte {
+        b'\n' => "\\n".to_string(),
+        b'\r' => "\\r".to_string(),
+        b'\t' => "\\t".to_string(),
+        0x20..=0x7E => format!("'{}'", byte as char),
+        _ => format!("0x{byte:02X}"),
+    }
+}
+
+/// Decode 8N1 UART frames directly from a real analog SPICE voltage waveform `(t_s, v_volts)`.
+/// Auto-detects baud rate when `baud_opt` is `None` and flags real framing errors on bad stop bits!
+#[must_use]
+pub fn decode_uart_analog(
+    t: &[f64],
+    v: &[f64],
+    baud_opt: Option<f64>,
+    threshold_v: Option<f64>,
+) -> Vec<ProtocolPacket> {
+    let n = t.len().min(v.len());
+    if n < 8 {
+        return Vec::new();
+    }
+    let (thr, span) = auto_logic_threshold(&v[..n], threshold_v);
+    if span < 0.5 {
+        return Vec::new();
+    }
+    let hyst = (span * 0.08).clamp(0.05, 0.35);
+
+    // Collect clean logic transitions with hysteresis
+    let mut edges: Vec<(f64, bool)> = Vec::new();
+    let mut high = v[0] >= thr;
+    for i in 1..n {
+        if high && v[i] < thr - hyst {
+            // Linear crossing timestamp at exact midpoint `thr`
+            let dv = v[i - 1] - v[i];
+            let frac = if dv.abs() > 1e-12 {
+                ((v[i - 1] - thr) / dv).clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
+            let tc = t[i - 1] + frac * (t[i] - t[i - 1]);
+            edges.push((tc, false));
+            high = false;
+        } else if !high && v[i] > thr + hyst {
+            let dv = v[i] - v[i - 1];
+            let frac = if dv.abs() > 1e-12 {
+                ((thr - v[i - 1]) / dv).clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
+            let tc = t[i - 1] + frac * (t[i] - t[i - 1]);
+            edges.push((tc, true));
+            high = true;
+        }
+    }
+    if edges.is_empty() {
+        return Vec::new();
+    }
+
+    // Determine bit duration: explicit baud OR auto-baud from shortest pulse width!
+    let bit_s = if let Some(b) = baud_opt.filter(|&x| x >= 50.0 && x.is_finite()) {
+        1.0 / b
+    } else {
+        let mut min_pulse = f64::INFINITY;
+        for w in edges.windows(2) {
+            let dt = w[1].0 - w[0].0;
+            if dt > 2e-7 && dt < min_pulse {
+                min_pulse = dt;
+            }
+        }
+        if !min_pulse.is_finite() {
+            return Vec::new();
+        }
+        let est_baud = 1.0 / min_pulse;
+        // Snap to standard MCU/AVR baud rates (including 16MHz/UBRR=8 -> 111,111 baud!) when close
+        let standards = [
+            9_600.0,
+            19_200.0,
+            38_400.0,
+            57_600.0,
+            111_111.111,
+            115_200.0,
+            230_400.0,
+            250_000.0,
+            500_000.0,
+            1_000_000.0,
+        ];
+        let snapped = standards
+            .iter()
+            .copied()
+            .find(|&s| ((est_baud - s) / s).abs() < 0.08)
+            .unwrap_or(est_baud);
+        1.0 / snapped
+    };
+
+    let t_end_max = t[n - 1];
+    let mut packets = Vec::new();
+    let mut cursor_t = t[0] - 1e-12;
+
+    for &(t_edge, is_rising) in &edges {
+        if is_rising || t_edge < cursor_t {
+            continue;
+        }
+        // Found a falling START bit edge at `t_edge`!
+        let t_stop_mid = t_edge + 9.5 * bit_s;
+        if t_stop_mid > t_end_max {
+            break;
+        }
+        // Verify start bit is still LOW at center
+        if sample_linear_at(&t[..n], &v[..n], t_edge + 0.5 * bit_s) >= thr {
+            continue;
+        }
+        let mut byte = 0_u8;
+        for bit in 0..8_u8 {
+            let sample_t = t_edge + (1.5 + f64::from(bit)) * bit_s;
+            if sample_linear_at(&t[..n], &v[..n], sample_t) >= thr {
+                byte |= 1 << bit;
+            }
+        }
+        let stop_v = sample_linear_at(&t[..n], &v[..n], t_stop_mid);
+        let ok = stop_v >= thr;
+        let t_frame_end = (t_edge + 10.0 * bit_s).min(t_end_max);
+        let label = format_ascii_byte(byte);
+        let baud_disp = (1.0 / bit_s).round();
+        packets.push(ProtocolPacket {
+            protocol: "UART".to_string(),
+            t_start_s: t_edge,
+            t_end_s: t_frame_end,
+            label: if ok {
+                label.clone()
+            } else {
+                format!("{label}!")
+            },
+            detail: format!(
+                "0x{byte:02X} ({label}) · {baud_disp:.0} baud{}",
+                if ok { "" } else { " · STOP ERR" }
+            ),
+            ok,
+        });
+        cursor_t = t_edge + 9.6 * bit_s;
+        if packets.len() >= 128 {
+            break;
+        }
+    }
+    packets
+}
+
+/// Decode I²C frames (`START`, `7-bit Addr + R/W + ACK/NACK`, `Data + ACK/NACK`, `STOP`) from real
+/// analog `SCL` and `SDA` SPICE waveforms!
+#[must_use]
+pub fn decode_i2c_analog(
+    t: &[f64],
+    scl: &[f64],
+    sda: &[f64],
+    threshold_v: Option<f64>,
+) -> Vec<ProtocolPacket> {
+    let n = t.len().min(scl.len()).min(sda.len());
+    if n < 8 {
+        return Vec::new();
+    }
+    let (thr_scl, span_scl) = auto_logic_threshold(&scl[..n], threshold_v);
+    let (thr_sda, span_sda) = auto_logic_threshold(&sda[..n], threshold_v);
+    if span_scl < 0.4 || span_sda < 0.4 {
+        return Vec::new();
+    }
+
+    let mut packets = Vec::new();
+    let mut prev_scl = scl[0] >= thr_scl;
+    let mut prev_sda = sda[0] >= thr_sda;
+    let mut in_txn = false;
+    let mut expecting_addr = false;
+    let mut bit_idx = 0_u8;
+    let mut cur_byte = 0_u8;
+    let mut byte_t_start = t[0];
+
+    for i in 1..n {
+        let cur_scl = scl[i] >= thr_scl;
+        let cur_sda = sda[i] >= thr_sda;
+
+        // START condition: SDA falls while SCL is HIGH
+        if prev_scl && cur_scl && prev_sda && !cur_sda {
+            in_txn = true;
+            expecting_addr = true;
+            bit_idx = 0;
+            cur_byte = 0;
+            byte_t_start = t[i];
+            packets.push(ProtocolPacket {
+                protocol: "I2C".to_string(),
+                t_start_s: t[i],
+                t_end_s: t[i],
+                label: "S".to_string(),
+                detail: "START".to_string(),
+                ok: true,
+            });
+        } else if prev_scl && cur_scl && !prev_sda && cur_sda && in_txn {
+            // STOP condition: SDA rises while SCL is HIGH
+            in_txn = false;
+            packets.push(ProtocolPacket {
+                protocol: "I2C".to_string(),
+                t_start_s: t[i],
+                t_end_s: t[i],
+                label: "P".to_string(),
+                detail: "STOP".to_string(),
+                ok: true,
+            });
+        } else if in_txn && !prev_scl && cur_scl {
+            // SCL rising edge: sample SDA
+            if bit_idx == 0 {
+                byte_t_start = t[i];
+            }
+            if bit_idx < 8 {
+                cur_byte = (cur_byte << 1) | u8::from(cur_sda);
+                bit_idx += 1;
+            } else {
+                // 9th bit: ACK (SDA LOW) / NACK (SDA HIGH)
+                let ack = !cur_sda;
+                let ack_s = if ack { "ACK" } else { "NACK" };
+                let (label, detail) = if expecting_addr {
+                    let addr = cur_byte >> 1;
+                    let rw = if (cur_byte & 1) == 0 { "W" } else { "R" };
+                    (
+                        format!("0x{addr:02X} {rw}"),
+                        format!("Addr 0x{addr:02X} {rw} · {ack_s}"),
+                    )
+                } else {
+                    (
+                        format!("0x{cur_byte:02X}"),
+                        format!("Data 0x{cur_byte:02X} · {ack_s}"),
+                    )
+                };
+                packets.push(ProtocolPacket {
+                    protocol: "I2C".to_string(),
+                    t_start_s: byte_t_start,
+                    t_end_s: t[i],
+                    label,
+                    detail,
+                    ok: ack,
+                });
+                expecting_addr = false;
+                bit_idx = 0;
+                cur_byte = 0;
+            }
+        }
+        prev_scl = cur_scl;
+        prev_sda = cur_sda;
+        if packets.len() >= 128 {
+            break;
+        }
+    }
+    packets
+}
+
+/// Decode 8-bit SPI MOSI frames from real analog `SCK` and `MOSI` SPICE waveforms (`mode` 0..3).
+#[must_use]
+pub fn decode_spi_analog(
+    t: &[f64],
+    sck: &[f64],
+    mosi: &[f64],
+    cs_opt: Option<&[f64]>,
+    mode: u8,
+    threshold_v: Option<f64>,
+) -> Vec<ProtocolPacket> {
+    let n = t.len().min(sck.len()).min(mosi.len());
+    if n < 8 {
+        return Vec::new();
+    }
+    let (thr_sck, span_sck) = auto_logic_threshold(&sck[..n], threshold_v);
+    let (thr_mosi, _) = auto_logic_threshold(&mosi[..n], threshold_v);
+    let thr_cs = cs_opt.map(|cs| auto_logic_threshold(&cs[..n.min(cs.len())], threshold_v).0);
+    if span_sck < 0.4 {
+        return Vec::new();
+    }
+    let sample_on_rising = matches!(mode & 0x03, 0 | 3);
+
+    let mut packets = Vec::new();
+    let mut prev_sck = sck[0] >= thr_sck;
+    let mut bit_idx = 0_u8;
+    let mut cur_byte = 0_u8;
+    let mut t_start = t[0];
+
+    for i in 1..n {
+        if let (Some(cs), Some(tcs)) = (cs_opt, thr_cs) {
+            if cs.get(i).copied().unwrap_or(0.0) >= tcs {
+                bit_idx = 0;
+                cur_byte = 0;
+                prev_sck = sck[i] >= thr_sck;
+                continue;
+            }
+        }
+        let cur_sck = sck[i] >= thr_sck;
+        let is_edge = if sample_on_rising {
+            !prev_sck && cur_sck
+        } else {
+            prev_sck && !cur_sck
+        };
+        if is_edge {
+            if bit_idx == 0 {
+                t_start = t[i];
+            }
+            let bit = u8::from(mosi[i] >= thr_mosi);
+            cur_byte = (cur_byte << 1) | bit;
+            bit_idx += 1;
+            if bit_idx == 8 {
+                packets.push(ProtocolPacket {
+                    protocol: "SPI".to_string(),
+                    t_start_s: t_start,
+                    t_end_s: t[i],
+                    label: format!("0x{cur_byte:02X}"),
+                    detail: format!(
+                        "SPI M{mode} · 0x{cur_byte:02X} ({})",
+                        format_ascii_byte(cur_byte)
+                    ),
+                    ok: true,
+                });
+                bit_idx = 0;
+                cur_byte = 0;
+                if packets.len() >= 128 {
+                    break;
+                }
+            }
+        }
+        prev_sck = cur_sck;
+    }
+    packets
+}
+
+/// Decode cycle-by-cycle PWM duty cycle & frequency straight from a real analog SPICE waveform.
+#[must_use]
+pub fn decode_pwm_analog(t: &[f64], v: &[f64], threshold_v: Option<f64>) -> Vec<ProtocolPacket> {
+    let n = t.len().min(v.len());
+    if n < 8 {
+        return Vec::new();
+    }
+    let (thr, span) = auto_logic_threshold(&v[..n], threshold_v);
+    if span < 0.4 {
+        return Vec::new();
+    }
+    let hyst = (span * 0.08).clamp(0.05, 0.35);
+
+    let mut rises = Vec::new();
+    let mut falls = Vec::new();
+    let mut high = v[0] >= thr;
+    for i in 1..n {
+        if !high && v[i] > thr + hyst {
+            let dv = v[i] - v[i - 1];
+            let frac = if dv.abs() > 1e-12 {
+                ((thr - v[i - 1]) / dv).clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
+            rises.push(t[i - 1] + frac * (t[i] - t[i - 1]));
+            high = true;
+        } else if high && v[i] < thr - hyst {
+            let dv = v[i - 1] - v[i];
+            let frac = if dv.abs() > 1e-12 {
+                ((v[i - 1] - thr) / dv).clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
+            falls.push(t[i - 1] + frac * (t[i] - t[i - 1]));
+            high = false;
+        }
+    }
+
+    let mut packets = Vec::new();
+    for win in rises.windows(2) {
+        let t0 = win[0];
+        let t1 = win[1];
+        let period = t1 - t0;
+        if period <= 1e-12 {
+            continue;
+        }
+        if let Some(&tf) = falls.iter().find(|&&f| f > t0 && f < t1) {
+            let duty_pct = (((tf - t0) / period) * 100.0).clamp(0.0, 100.0);
+            let freq_hz = 1.0 / period;
+            let freq_s = if freq_hz >= 1e6 {
+                format!("{:.2} MHz", freq_hz / 1e6)
+            } else if freq_hz >= 1e3 {
+                format!("{:.2} kHz", freq_hz / 1e3)
+            } else {
+                format!("{freq_hz:.1} Hz")
+            };
+            packets.push(ProtocolPacket {
+                protocol: "PWM".to_string(),
+                t_start_s: t0,
+                t_end_s: t1,
+                label: format!("{duty_pct:.1}%"),
+                detail: format!("Duty {duty_pct:.1}% · {freq_s}"),
+                ok: true,
+            });
+            if packets.len() >= 64 {
+                break;
+            }
+        }
+    }
+    packets
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -921,5 +1379,97 @@ mod tests {
             parse_bench_scope_csv("# Bench scope export\ntime,ch1\n0.0, 1.0\n1e-3, 2.5\n").unwrap();
         assert_eq!(cx.len(), 2);
         assert!((cy[1] - 2.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn analog_protocol_decoders_decode_uart_i2c_spi_and_pwm() {
+        // 1. UART 8N1 at 115200 baud ("OK\n")
+        let bit_s = 1.0 / 115_200.0;
+        let mut ut = Vec::new();
+        let mut uv = Vec::new();
+        let dt = bit_s / 10.0;
+        let push_level =
+            |t_vec: &mut Vec<f64>, v_vec: &mut Vec<f64>, cur_t: &mut f64, lvl: f64, dur: f64| {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let steps = (dur / dt).round() as usize;
+                for _ in 0..steps.max(1) {
+                    t_vec.push(*cur_t);
+                    v_vec.push(lvl);
+                    *cur_t += dt;
+                }
+            };
+        let mut ct = 0.0;
+        push_level(&mut ut, &mut uv, &mut ct, 5.0, bit_s * 2.0);
+        for &byte in b"OK\n" {
+            push_level(&mut ut, &mut uv, &mut ct, 0.0, bit_s); // START
+            for b in 0..8 {
+                let lvl = if (byte & (1 << b)) != 0 { 5.0 } else { 0.0 };
+                push_level(&mut ut, &mut uv, &mut ct, lvl, bit_s);
+            }
+            push_level(&mut ut, &mut uv, &mut ct, 5.0, bit_s); // STOP
+        }
+        push_level(&mut ut, &mut uv, &mut ct, 5.0, bit_s * 2.0);
+        let upkts = decode_uart_analog(&ut, &uv, None, None);
+        assert_eq!(upkts.len(), 3);
+        assert_eq!(upkts[0].label, "'O'");
+        assert_eq!(upkts[1].label, "'K'");
+        assert_eq!(upkts[2].label, "\\n");
+        assert!(upkts.iter().all(|p| p.ok));
+
+        // 2. I2C START -> 0x3C W ACK -> 0xAE ACK -> STOP
+        let mut it = Vec::new();
+        let mut scl = Vec::new();
+        let mut sda = Vec::new();
+        let mut push_i2c = |c: f64, d: f64| {
+            let t = f64::from(u32::try_from(it.len()).unwrap_or(0)) * 1e-6;
+            it.push(t);
+            scl.push(c);
+            sda.push(d);
+        };
+        push_i2c(5.0, 5.0);
+        push_i2c(5.0, 0.0); // START
+        push_i2c(0.0, 0.0);
+        for byte in [0x3C_u8 << 1, 0xAE_u8] {
+            for b in (0..8).rev() {
+                let d = if (byte & (1 << b)) != 0 { 5.0 } else { 0.0 };
+                push_i2c(0.0, d);
+                push_i2c(5.0, d);
+                push_i2c(0.0, d);
+            }
+            // ACK bit (SDA low)
+            push_i2c(0.0, 0.0);
+            push_i2c(5.0, 0.0);
+            push_i2c(0.0, 0.0);
+        }
+        push_i2c(5.0, 0.0);
+        push_i2c(5.0, 5.0); // STOP
+        let ipkts = decode_i2c_analog(&it, &scl, &sda, None);
+        assert!(ipkts.iter().any(|p| p.label == "0x3C W" && p.ok));
+        assert!(ipkts.iter().any(|p| p.label == "0xAE" && p.ok));
+
+        // 3. SPI mode 0 single byte 0xA5
+        let mut st = Vec::new();
+        let mut ssck = Vec::new();
+        let mut smosi = Vec::new();
+        for b in (0..8).rev() {
+            let d = if (0xA5_u8 & (1 << b)) != 0 { 5.0 } else { 0.0 };
+            for c in [0.0, 5.0, 0.0] {
+                st.push(f64::from(u32::try_from(st.len()).unwrap_or(0)) * 1e-6);
+                ssck.push(c);
+                smosi.push(d);
+            }
+        }
+        let spkts = decode_spi_analog(&st, &ssck, &smosi, None, 0, None);
+        assert_eq!(spkts.len(), 1);
+        assert_eq!(spkts[0].label, "0xA5");
+
+        // 4. PWM 75% duty at 10 kHz
+        let pt: Vec<f64> = (0_u32..400).map(|i| f64::from(i) * 1e-6).collect();
+        let pv: Vec<f64> = (0_u32..400)
+            .map(|i| if (i % 100) < 75 { 5.0 } else { 0.0 })
+            .collect();
+        let ppkts = decode_pwm_analog(&pt, &pv, None);
+        assert!(!ppkts.is_empty());
+        assert!(ppkts[0].label.starts_with("75."), "got {}", ppkts[0].label);
     }
 }
