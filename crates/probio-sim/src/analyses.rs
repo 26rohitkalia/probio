@@ -475,6 +475,9 @@ pub struct SoaComponentReport {
     pub peak_v: f64,
     pub peak_i: f64,
     pub peak_p_w: f64,
+    /// Average power of a resistor, which is what its limit is about. 0 for other parts.
+    #[serde(default)]
+    pub mean_p_w: f64,
     pub max_stress_pct: f64,
     pub violation_time_s: Option<f64>,
     #[serde(default)]
@@ -497,6 +500,9 @@ pub fn audit_soa_stress(
     let mut max_pct = 0.0_f64;
     let mut peak_t: Option<f64> = None;
     let mut worst = "";
+    let mut mean_p = 0.0_f64;
+    // A resistor is heated by its average power; it takes many times that for a moment.
+    let by_average = ComponentClass::classify(comp) == ComponentClass::Resistor;
 
     for k in 0..n {
         let av = v_across[k].abs();
@@ -522,7 +528,7 @@ pub fn audit_soa_stress(
                 local_reason = "Imax";
             }
         }
-        if let Some(pm) = ratings.p_max_w.filter(|&p| p > 0.0) {
+        if let Some(pm) = ratings.p_max_w.filter(|&p| p > 0.0 && !by_average) {
             let p_p = ap / pm * 100.0;
             if p_p > pct {
                 pct = p_p;
@@ -533,6 +539,23 @@ pub fn audit_soa_stress(
             max_pct = pct;
             peak_t = Some(time_s[k]);
             worst = local_reason;
+        }
+    }
+
+    if by_average && n > 1 {
+        let power = |k: usize| v_across[k].abs() * i_through[k].abs();
+        let energy: f64 = (1..n)
+            .map(|k| (time_s[k] - time_s[k - 1]) * 0.5 * (power(k) + power(k - 1)))
+            .sum();
+        let span = time_s[n - 1] - time_s[0];
+        if let Some(pm) = ratings.p_max_w.filter(|&p| p > 0.0 && span > 0.0) {
+            let pct = energy / span / pm * 100.0;
+            mean_p = energy / span;
+            if pct > max_pct {
+                max_pct = pct;
+                peak_t = Some(time_s[n - 1]);
+                worst = "Power";
+            }
         }
     }
 
@@ -555,6 +578,7 @@ pub fn audit_soa_stress(
         peak_v,
         peak_i,
         peak_p_w: peak_p,
+        mean_p_w: mean_p,
         max_stress_pct: max_pct,
         violation_time_s,
         stress_reason: reason,
@@ -923,87 +947,14 @@ pub struct CircuitLintFinding {
     pub severity: String,
     pub headline: String,
     pub explanation: String,
-}
-
-#[must_use]
-pub fn lint_circuit_operating_point<S: std::hash::BuildHasher>(
-    doc: &SchematicDocument,
-    node_voltages: &HashMap<String, f64, S>,
-) -> Vec<CircuitLintFinding> {
-    let lookup_v = |net_name: &str, is_ground: bool| -> f64 {
-        if is_ground {
-            return 0.0;
-        }
-        let sp = crate::deck::sanitize_node_name(net_name);
-        node_voltages
-            .iter()
-            .find(|(k, _)| {
-                k.eq_ignore_ascii_case(net_name)
-                    || k.eq_ignore_ascii_case(&sp)
-                    || k.eq_ignore_ascii_case(&format!("v({sp})"))
-            })
-            .map_or(0.0, |(_, &v)| v)
-    };
-
-    let mut findings = Vec::new();
-    for comp in &doc.components {
-        let class = ComponentClass::classify(comp);
-        if class == ComponentClass::DnpMechanical {
-            continue;
-        }
-        let ordered = crate::deck::resolve_ordered_pin_ids(doc, comp);
-        let connected_count = ordered
-            .iter()
-            .filter_map(|pid| doc.pins.get(pid.0 as usize))
-            .filter(|p| p.net.is_some())
-            .count();
-
-        if connected_count < comp.pins.len() {
-            findings.push(CircuitLintFinding {
-                reference: comp.reference.clone(),
-                severity: "WARN".to_string(),
-                headline: format!("{} has floating/unconnected pin(s)", comp.reference),
-                explanation: "Unconnected pins can float to arbitrary DC potentials or cause SPICE singular matrices.".to_string(),
-            });
-        }
-
-        if class == ComponentClass::Mosfet && ordered.len() >= 3 {
-            let pin_v = |pid: probio_core::PinId| -> f64 {
-                doc.pins
-                    .get(pid.0 as usize)
-                    .and_then(|p| p.net)
-                    .and_then(|nid| doc.nets.get(nid.0 as usize))
-                    .map_or(0.0, |n| lookup_v(&n.name, n.is_ground))
-            };
-            let vd = pin_v(ordered[0]);
-            let vg = pin_v(ordered[1]);
-            let vs = pin_v(ordered[2]);
-            let vgs = vg - vs;
-            let vds = vd - vs;
-            let is_pmos = comp.lib_id.to_ascii_uppercase().contains("PMOS")
-                || comp.value.to_ascii_uppercase().contains("PMOS")
-                || comp.value.eq_ignore_ascii_case("BS250P")
-                || comp.value.eq_ignore_ascii_case("IRF9540N");
-            let in_cutoff = if is_pmos {
-                vgs > -0.2 && vds.abs() > 0.5
-            } else {
-                vgs < 0.2 && vds.abs() > 0.5
-            };
-            if in_cutoff {
-                findings.push(CircuitLintFinding {
-                    reference: comp.reference.clone(),
-                    severity: "INFO".to_string(),
-                    headline: format!(
-                        "{} ({}) is in DC cutoff (Vgs = {vgs:.2} V)",
-                        comp.reference,
-                        if is_pmos { "PMOS" } else { "NMOS" }
-                    ),
-                    explanation: "Gate-to-source drive is below conduction threshold at DC operating point; verify gate bias if linear amplification is intended.".to_string(),
-                });
-            }
-        }
-    }
-    findings
+    /// Which check found it.
+    #[serde(default)]
+    pub rule: String,
+    #[serde(default)]
+    pub basis: crate::checks::Basis,
+    /// What to do about it.
+    #[serde(default)]
+    pub fix: String,
 }
 
 /// Real electrical pin-stress linter for AVR microcontrollers (`>40 mA` pin current,
@@ -1049,14 +1000,12 @@ pub fn audit_mcu_pin_stress(
             findings.push(CircuitLintFinding {
                 reference: spec.reference.clone(),
                 severity: if min_vdd < bor_v { "ERROR" } else { "WARN" }.to_string(),
-                headline: format!(
-                    "{} supply rail sagged to {min_vdd:.2} V (BOR < {bor_v:.1} V)",
-                    spec.reference
-                ),
-                explanation: format!(
-                    "Minimum VDD−GND dropped below safe {} operating voltage; check decoupling and regulator current limit.",
-                    spec.variant.label()
-                ),
+                headline: format!("Its supply falls to {min_vdd:.2} V"),
+                explanation: format!("An {} resets below {bor_v:.1} V.", spec.variant.label()),
+                rule: "mcu-supply".to_string(),
+                basis: crate::checks::Basis::Simulated,
+                fix: "Check the capacitors on its supply and what the regulator can deliver."
+                    .to_string(),
             });
         }
 
@@ -1075,9 +1024,14 @@ pub fn audit_mcu_pin_stress(
             let mut max_i_a = 0.0_f64;
             let mut max_over_v = 0.0_f64;
             let mut min_under_v = 0.0_f64;
+            // Time spent beyond the supply. A coupled edge that pokes out for a moment is normal.
+            let mut outside_s = 0.0_f64;
             for (i, &vp) in v_pin.iter().enumerate().take(n) {
                 let vc = vcc_vec.get(i).copied().unwrap_or(nom_vdd);
                 let vg = gnd_vec.get(i).copied().unwrap_or(0.0);
+                if (vp > vc + 0.5 || vp < vg - 0.5) && i > 0 {
+                    outside_s += plot.x[i] - plot.x[i - 1];
+                }
                 if vp > vc + 0.5 {
                     max_over_v = max_over_v.max(vp - vc);
                 }
@@ -1104,41 +1058,46 @@ pub fn audit_mcu_pin_stress(
                 findings.push(CircuitLintFinding {
                     reference: spec.reference.clone(),
                     severity: "ERROR".to_string(),
-                    headline: format!(
-                        "{} pin {pin} over-current: {max_i_ma:.1} mA (abs max {abs_max_ma:.0} mA)",
-                        spec.reference
-                    ),
+                    headline: format!("Pin {pin} over-current: {max_i_ma:.1} mA"),
                     explanation: format!(
-                        "Pin {pin} on net `{node}` exceeded {} absolute maximum DC current rating ({abs_max_ma:.0} mA). Add a series current-limiting resistor or MOSFET driver.",
+                        "On net {node}. A pin of the {} takes {abs_max_ma:.0} mA at most.",
                         spec.variant.label()
                     ),
+                    rule: "mcu-pin".to_string(),
+                    basis: crate::checks::Basis::Simulated,
+                    fix: "Add a series resistor, or drive the load with a transistor.".to_string(),
                 });
             } else if max_i_ma > warn_ma {
                 findings.push(CircuitLintFinding {
                     reference: spec.reference.clone(),
                     severity: "WARN".to_string(),
-                    headline: format!(
-                        "{} pin {pin} high load: {max_i_ma:.1} mA (recommended <= {warn_ma:.0} mA)",
-                        spec.reference
-                    ),
+                    headline: format!("Pin {pin} carries {max_i_ma:.1} mA"),
                     explanation: format!(
-                        "Pin {pin} on net `{node}` is sourcing/sinking above nominal CMOS drive; output voltage droop may occur."
+                        "On net {node}. Above {warn_ma:.0} mA its voltage moves away from the supply."
                     ),
+                    rule: "mcu-pin".to_string(),
+                    basis: crate::checks::Basis::Simulated,
+                    fix: "Lower the current, or drive the load with a transistor.".to_string(),
                 });
             }
-            if max_over_v > 0.5 || min_under_v > 0.5 {
+            let far = max_over_v.max(min_under_v) > 1.0;
+            let lasting = outside_s > 0.01 * (plot.x[n - 1] - plot.x[0]);
+            if far || (lasting && max_over_v.max(min_under_v) > 0.5) || (n == 1 && max_over_v > 0.5)
+            {
                 findings.push(CircuitLintFinding {
                     reference: spec.reference.clone(),
                     severity: "ERROR".to_string(),
                     headline: format!(
-                        "{} pin {pin} ESD clamp violation ({:.2} V outside rails)",
-                        spec.reference,
+                        "Pin {pin} goes {:.2} V outside its supply",
                         max_over_v.max(min_under_v)
                     ),
                     explanation: format!(
-                        "Net `{node}` exceeded [GND−0.5 V, VDD+0.5 V], forward-biasing internal {} ESD protection diodes.",
-                        spec.variant.label()
+                        "On net {node}. Beyond 0.5 V, current flows through the chip's protection diodes."
                     ),
+                    rule: "mcu-pin".to_string(),
+                    basis: crate::checks::Basis::Simulated,
+                    fix: "Lower the voltage with a divider, or limit the current with a series resistor."
+                        .to_string(),
                 });
             }
         }
@@ -1147,11 +1106,11 @@ pub fn audit_mcu_pin_stress(
                 findings.push(CircuitLintFinding {
                     reference: spec.reference.clone(),
                     severity: "ERROR".to_string(),
-                    headline: format!(
-                        "{} PORT{port_ch} total current {sum_ma:.0} mA exceeds 200 mA limit",
-                        spec.reference
-                    ),
-                    explanation: "Aggregate port current exceeds package VCC/GND bondwire rating."
+                    headline: format!("Port {port_ch} carries {sum_ma:.0} mA in total"),
+                    explanation: "All its pins together take 200 mA at most.".to_string(),
+                    rule: "mcu-pin".to_string(),
+                    basis: crate::checks::Basis::Simulated,
+                    fix: "Spread the loads over other ports, or drive them with transistors."
                         .to_string(),
                 });
             }

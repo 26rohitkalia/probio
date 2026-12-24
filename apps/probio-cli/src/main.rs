@@ -19,9 +19,10 @@ use probio_kicad::{
     SchematicDocument, SpecAssertion,
 };
 use probio_sim::{
-    audit_soa_stress, build_spice_deck, check_spec, discover_environment,
-    extract_real_component_vi, lint_circuit_operating_point, required_analysis, suggest_tran_step,
-    AcSweepKind, AnalysisConfig, DeckOptions, ModelNote, SanitizePolicy, WarmWorkerClient,
+    audit_soa_stress, build_spice_deck, check_board, check_spec, discover_environment,
+    extract_real_component_vi, required_analysis, stress_reports, suggest_tran_step, AcSweepKind,
+    AnalysisConfig, Basis, BoardReport, CheckInput, DeckOptions, ModelNote, SanitizePolicy,
+    VerdictLevel, WarmWorkerClient,
 };
 
 #[derive(Debug, Parser)]
@@ -65,6 +66,19 @@ enum SubCmd {
     Check {
         /// Path to `.kicad_pro`, `.kicad_sch`, or project directory
         project: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Simulate a board and check it: problems, risks, how each is known, and what to do.
+    /// Fails if there is a problem.
+    Review {
+        /// Path to `.kicad_pro`, `.kicad_sch`, or project directory
+        project: PathBuf,
+        #[arg(long, value_enum, default_value_t = CliAnalysis::Tran)]
+        analysis: CliAnalysis,
+        /// Transient stop time (e.g., `2m`, `500u`)
+        #[arg(long, default_value = "2m")]
+        stop: String,
         #[arg(long)]
         json: bool,
     },
@@ -274,6 +288,7 @@ struct SimRun {
     ammeters: HashMap<String, String>,
     elapsed_ms: f64,
     model_notes: Vec<ModelNote>,
+    checks: BoardReport,
 }
 
 /// One line per distinct reason: `Q201, Q203: simulated as a generic PNP transistor`.
@@ -296,6 +311,83 @@ fn describe_notes(notes: &[ModelNote]) -> Vec<String> {
             format!("{}: {what}{reason}", refs.join(", "))
         })
         .collect()
+}
+
+/// How a finding is known, in a word.
+const fn basis_word(basis: Basis) -> &'static str {
+    match basis {
+        Basis::Simulated => "simulated",
+        Basis::Calculated => "calculated",
+        Basis::Assumed => "assumed",
+    }
+}
+
+fn severity_word(severity: &str) -> &'static str {
+    match severity {
+        "ERROR" => "Problem",
+        "WARN" => "Risk",
+        _ => "Note",
+    }
+}
+
+fn print_checks(checks: &BoardReport) {
+    println!("{}", checks.verdict.headline);
+    if !checks.verdict.detail.is_empty() {
+        println!("{}", checks.verdict.detail);
+    }
+    for f in &checks.findings {
+        println!(
+            "\n{} · {} · {}  ({})",
+            severity_word(&f.severity),
+            f.reference,
+            f.headline,
+            basis_word(f.basis)
+        );
+        println!("  {}", f.explanation);
+        if !f.fix.is_empty() {
+            println!("  {}", f.fix);
+        }
+    }
+    println!("\nChecked:");
+    for c in &checks.coverage {
+        println!("  {:>4}  {}", c.checked, c.title);
+        for skipped in &c.skipped {
+            println!("        not checked: {skipped}");
+        }
+    }
+}
+
+fn checks_as_html(checks: &BoardReport) -> String {
+    let mut out = format!(
+        "<h2>{}</h2><p>{}</p>",
+        escape_html(&checks.verdict.headline),
+        escape_html(&checks.verdict.detail)
+    );
+    if !checks.findings.is_empty() {
+        out.push_str("<table><thead><tr><th></th><th>Part</th><th>Finding</th><th>What to do</th><th>Known from</th></tr></thead><tbody>");
+        for f in &checks.findings {
+            let _ = writeln!(
+                out,
+                "<tr><td>{}</td><td>{}</td><td><strong>{}</strong><br>{}</td><td>{}</td><td>{}</td></tr>",
+                severity_word(&f.severity),
+                escape_html(&f.reference),
+                escape_html(&f.headline),
+                escape_html(&f.explanation),
+                escape_html(&f.fix),
+                basis_word(f.basis),
+            );
+        }
+        out.push_str("</tbody></table>");
+    }
+    let skipped: Vec<&String> = checks.coverage.iter().flat_map(|c| &c.skipped).collect();
+    if !skipped.is_empty() {
+        out.push_str("<p>Not checked:</p><ul>");
+        for s in skipped {
+            let _ = writeln!(out, "<li>{}</li>", escape_html(s));
+        }
+        out.push_str("</ul>");
+    }
+    out
 }
 
 /// Goes to stderr, so `--json` and `--csv` output stays clean.
@@ -345,7 +437,19 @@ fn run_sim_for_doc(
         .into_iter()
         .next()
         .ok_or_else(|| "simulation returned no plots".to_string())?;
+    let stress = stress_reports(doc, &plot, &gen.ammeter_branches);
+    let checks = check_board(&CheckInput {
+        doc,
+        edits: &opts.value_overrides,
+        plot: Some(&plot),
+        ammeter_branches: &gen.ammeter_branches,
+        model_notes: &gen.model_notes,
+        rails: &gen.rails,
+        stress: &stress,
+        mcu_specs: &gen.mcu_specs,
+    });
     Ok(SimRun {
+        checks,
         plot,
         ammeters: gen.ammeter_branches,
         elapsed_ms,
@@ -562,6 +666,49 @@ fn main() -> ExitCode {
                 }
             }
             if blocking > 0 {
+                ExitCode::from(1)
+            } else {
+                ExitCode::SUCCESS
+            }
+        }
+
+        SubCmd::Review {
+            project,
+            analysis,
+            stop,
+            json,
+        } => {
+            let run = resolve_sch_path(&project).and_then(|sch| {
+                let doc = load_hierarchical_schematic(&sch).map_err(|e| e.to_string())?;
+                let cfg = build_analysis(&AnalysisFlags {
+                    kind: analysis,
+                    stop: &stop,
+                    start: "0",
+                    max_step: None,
+                    uic: false,
+                    f_start: "10",
+                    f_stop: "1Meg",
+                    points: 35,
+                })?;
+                run_sim_for_doc(&sch, &doc, &cfg, None)
+            });
+            let run = match run {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(2);
+                }
+            };
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&run.checks).unwrap_or_else(|_| "{}".to_string())
+                );
+            } else {
+                print_checks(&run.checks);
+                warn_about_models(&run.model_notes);
+            }
+            if run.checks.verdict.level == VerdictLevel::Problem {
                 ExitCode::from(1)
             } else {
                 ExitCode::SUCCESS
@@ -921,8 +1068,10 @@ fn main() -> ExitCode {
                     ammeters,
                     elapsed_ms,
                     model_notes,
+                    checks,
                 }) => {
                     warn_about_models(&model_notes);
+                    sim_section.push_str(&checks_as_html(&checks));
                     if !model_notes.is_empty() {
                         sim_section.push_str("<h2>Parts Not Simulated as Themselves</h2><ul>");
                         for line in describe_notes(&model_notes) {
@@ -940,15 +1089,11 @@ fn main() -> ExitCode {
 
                     // Measurements table
                     sim_section.push_str("<h2>Signal Measurements</h2><table><thead><tr><th>Trace</th><th>Min</th><th>Max</th><th>RMS</th><th>Vpp</th></tr></thead><tbody>");
-                    let mut dc_map = HashMap::new();
                     for tr in &plot.traces {
                         if tr.name.starts_with("am_") || tr.name.starts_with("int_") {
                             continue;
                         }
                         let ys = tr.values.magnitude();
-                        if let Some(&last) = ys.last() {
-                            dc_map.insert(tr.name.clone(), last);
-                        }
                         if let Ok(m) = measure_waveform(&plot.x, &ys) {
                             let _ = writeln!(
                                 sim_section,
@@ -984,23 +1129,6 @@ fn main() -> ExitCode {
                             );
                         }
                         sim_section.push_str("</tbody></table>");
-                    }
-
-                    // Circuit linter
-                    let findings = lint_circuit_operating_point(&doc, &dc_map);
-                    if !findings.is_empty() {
-                        sim_section.push_str("<h2>Circuit Linter Findings</h2><ul>");
-                        for f in findings {
-                            let _ = writeln!(
-                                sim_section,
-                                "<li><strong>[{}] {}</strong>: {} — {}</li>",
-                                escape_html(&f.severity),
-                                escape_html(&f.reference),
-                                escape_html(&f.headline),
-                                escape_html(&f.explanation)
-                            );
-                        }
-                        sim_section.push_str("</ul>");
                     }
                 }
                 Err(e) => {

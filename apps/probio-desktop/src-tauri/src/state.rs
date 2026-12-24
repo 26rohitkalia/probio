@@ -19,10 +19,10 @@ use probio_kicad::{
 };
 use probio_mcu::{ElfSymbol, McuRunSpec, McuTelemetry};
 use probio_sim::{
-    applies_to, audit_mcu_pin_stress, audit_soa_stress, check_spec, extract_real_component_vi,
-    lint_circuit_operating_point, pin_voltage_at_idx, resolve_ordered_pin_ids, sanitize_node_name,
+    applies_to, audit_soa_stress, check_board, check_spec, extract_real_component_vi,
+    pin_voltage_at_idx, resolve_ordered_pin_ids, sanitize_node_name, CheckCoverage, CheckInput,
     CircuitLintFinding, DeckOptions, EnvironmentReport, FaultMode, ModelNote, Rail,
-    SoaComponentReport, SpecResult, VirtualBenchElement, WarmWorkerClient,
+    SoaComponentReport, SpecResult, Verdict, VirtualBenchElement, WarmWorkerClient,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
@@ -278,6 +278,9 @@ pub struct RunReport {
     pub bode: Option<BodeStability>,
     pub soa: Vec<SoaComponentReport>,
     pub lint_findings: Vec<CircuitLintFinding>,
+    /// The checks in one line, and how much of the board they covered.
+    pub verdict: Verdict,
+    pub coverage: Vec<CheckCoverage>,
     pub spice_deck: String,
     pub console_log: String,
     pub node_dc_voltages: HashMap<String, f64>,
@@ -447,6 +450,24 @@ pub fn is_internal_trace_name(name: &str) -> bool {
         || low.starts_with("v_mcu_")
 }
 
+/// What was simulated, for judging the result.
+#[derive(Clone, Copy)]
+pub struct RunSetup<'a> {
+    pub model_notes: &'a [ModelNote],
+    pub rails: &'a [Rail],
+    pub has_signal: bool,
+    pub edits: &'a HashMap<ComponentId, String>,
+    pub mcu_specs: &'a [McuRunSpec],
+}
+
+impl SimulationSummaryPayload {
+    pub fn describe_setup(&mut self, setup: &RunSetup) {
+        self.model_notes = setup.model_notes.to_vec();
+        self.rails = setup.rails.to_vec();
+        self.has_signal = setup.has_signal;
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn summarize_plot(
     doc: &SchematicDocument,
@@ -456,7 +477,7 @@ pub fn summarize_plot(
     deck: String,
     log: String,
     mcu_telemetry: Vec<McuTelemetry>,
-    mcu_specs: &[McuRunSpec],
+    setup: &RunSetup,
 ) -> SimulationSummaryPayload {
     let mut summary = summarize_traces(plot, elapsed_ms, mcu_telemetry);
 
@@ -510,16 +531,25 @@ pub fn summarize_plot(
         Vec::new()
     };
 
-    let mut lint_findings = lint_circuit_operating_point(doc, &node_dc_voltages);
-    if !plot.is_complex && !mcu_specs.is_empty() {
-        lint_findings.extend(audit_mcu_pin_stress(plot, mcu_specs));
-    }
+    let checks = check_board(&CheckInput {
+        doc,
+        edits: setup.edits,
+        plot: Some(plot),
+        ammeter_branches,
+        model_notes: setup.model_notes,
+        rails: setup.rails,
+        stress: &soa,
+        mcu_specs: setup.mcu_specs,
+    });
 
+    summary.describe_setup(setup);
     summary.report = Some(RunReport {
         fft,
         bode,
         soa,
-        lint_findings,
+        lint_findings: checks.findings,
+        verdict: checks.verdict,
+        coverage: checks.coverage,
         spice_deck: deck,
         console_log: log,
         node_dc_voltages,
@@ -1002,14 +1032,28 @@ mod summary_tests {
             deck,
             String::new(),
             Vec::new(),
-            &[],
+            &super::RunSetup {
+                model_notes: &[],
+                rails: &[],
+                has_signal: true,
+                edits: &HashMap::new(),
+                mcu_specs: &[],
+            },
         );
         let full = serde_json::to_value(full).expect("json");
         let live = serde_json::to_value(summarize_traces(&plot, 1.0, Vec::new())).expect("json");
         assert_eq!(live["traces"], full["traces"]);
         // The window reads the report's fields from the top level, and merges updates over them.
         assert_eq!(full["spice_deck"], "* deck");
-        for key in ["fft", "soa", "lint_findings", "spice_deck", "console_log"] {
+        for key in [
+            "fft",
+            "soa",
+            "lint_findings",
+            "verdict",
+            "coverage",
+            "spice_deck",
+            "console_log",
+        ] {
             assert!(full.get(key).is_some(), "{key} missing from a full result");
             assert!(
                 live.get(key).is_none(),

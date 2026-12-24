@@ -223,7 +223,7 @@ const DEMO_BUCK_SCH: &str = concat!(
     (property "Reference" "RLOAD" (at 133 84 0))
     (property "Value" "10" (at 133 88 0))
     (property "Tolerance" "1%" (at 0 0 0))
-    (property "Power_Rating" "5W" (at 0 0 0)))
+    (property "Power_Rating" "10W" (at 0 0 0)))
   (symbol (lib_id "Simulation_SPICE:0") (at 60.96 96.52 0) (uuid "b0000006") (property "Reference" "#GND1" (at 0 0 0)) (property "Value" "0" (at 0 0 0)))
   (symbol (lib_id "Simulation_SPICE:0") (at 76.2 96.52 0) (uuid "b0000007") (property "Reference" "#GND2" (at 0 0 0)) (property "Value" "0" (at 0 0 0)))
   (symbol (lib_id "Simulation_SPICE:0") (at 111.76 96.52 0) (uuid "b0000008") (property "Reference" "#GND3" (at 0 0 0)) (property "Value" "0" (at 0 0 0)))

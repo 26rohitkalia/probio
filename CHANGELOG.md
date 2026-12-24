@@ -34,6 +34,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `probio-desktop`: type a number on a selected part to change its value, and use sums in value boxes: `10k/3`, `*2`, `+10%`. Arrow keys and `Tab` go from part to part, `⌘C` copies a value, and clicking a reading copies it.
 - `probio-desktop`: hold `\` to see the circuit and plot as they were before the last change. Pointing at a line in Changes marks the place and shows its old and new waveforms.
 - `probio-desktop`: a notification when a run of over five seconds ends while another app is in front.
+- A verdict on the whole board after every run: what is wrong or risky, how that is known (simulated, calculated or assumed), how to fix it, and what could not be checked. It covers part limits, regulator settings, headroom and heat, supply voltages, LED current, polarity, gate voltage, I²C pull-ups, unconnected inputs, logic levels, coil diodes, supply capacitors and crystal loading. It is in the Checks tab and status bar, `probio run`, `export-html` and MCP.
+- `probio-cli`: `probio review <project>` prints the verdict, and exits with 1 if there is a problem.
+- `probio-sim`: adjustable regulators are simulated from their feedback resistors, with the reference voltages of about 150 part families. Their switching is not simulated, and the results say so.
 
 ### Changed
 - `probio-desktop`: undo also covers probes, plotted expressions, and signals and supplies you added. A value that can't be used is refused where it was typed. Clicking away from a changed span runs it.
@@ -54,6 +57,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sweeps run one simulation per physical core and leave room for the app. Release builds are optimised across crates.
 
 ### Fixed
+- `probio-sim`: a supply fed by a regulator was also held at the voltage in its name, which hid a wrongly set regulator. A regulator with nothing at its input could draw over 100 A.
+- `probio-sim`: a linear regulator draws its load current from its input, so its heat and the load on the supply before it are right.
+- `probio-sim`: a ferrite bead marked `600R` was simulated as 600 H.
+- `probio-sim`: a resistor's power limit is compared with its average power, not a momentary peak. Limits are also read from values such as `10uF/25V` and from the size of a resistor.
+- `probio-kicad`: parts marked "do not populate" in KiCad are left out of the circuit.
 - Boards with a capacitor that leads nowhere no longer depend on ngspice's fallbacks to find an operating point, which could hang.
 - A surge protector (`TVS1`) is named as a part without a model instead of being simulated as a transformer or a transistor.
 - On Windows, op-amps and logic gates simulate when KiCad is in a folder with a space in its name, such as `Program Files`, and netlists can no longer include files from outside the project through paths like `/etc/...`.

@@ -3,7 +3,6 @@
 //! Runs via `probio mcp [--workspace <dir>]` over JSON-RPC 2.0 stdio with zero Node.js,
 //! zero cloud network calls, and strict canonicalized workspace path confinement.
 
-use std::collections::HashMap;
 use std::fs;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -20,10 +19,9 @@ use probio_kicad::{
     ParameterSeverity, ProbioConfig, SymbolPatch,
 };
 use probio_sim::{
-    audit_soa_stress, build_spice_deck, check_spec, discover_environment,
-    extract_real_component_vi, lint_circuit_operating_point, required_analysis, suggest_tran_step,
-    AcSweepKind, AnalysisConfig, DeckOptions, FaultMode, SanitizePolicy, VirtualBenchElement,
-    WarmWorkerClient,
+    build_spice_deck, check_board, check_spec, discover_environment, required_analysis,
+    stress_reports, suggest_tran_step, AcSweepKind, AnalysisConfig, CheckInput, DeckOptions,
+    FaultMode, SanitizePolicy, VirtualBenchElement, WarmWorkerClient,
 };
 use serde_json::{json, Value};
 
@@ -212,7 +210,7 @@ fn mcp_tool_definitions() -> Value {
         },
         {
             "name": "run_simulation",
-            "description": "Run a real isolated libngspice simulation (op, tran, or ac) with Kirchhoff ammeters, optional overrides, and non-destructive bypass faults.",
+            "description": "Run a real isolated libngspice simulation (op, tran, or ac) with Kirchhoff ammeters, optional overrides, and non-destructive bypass faults. Also checks the board: a verdict, each problem and risk with its evidence and fix, and what could not be checked.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -464,7 +462,6 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
                 .ok_or_else(|| "simulation returned empty plot".to_string())?;
 
             let mut trace_rows = Vec::new();
-            let mut dc_map = HashMap::new();
             for tr in &plot.traces {
                 if tr.name.starts_with("am_") || tr.name.starts_with("int_") {
                     continue;
@@ -473,9 +470,6 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
                     TraceValues::Real(v) => v.clone(),
                     TraceValues::Complex(_) => tr.values.magnitude(),
                 };
-                if let Some(&last) = ys.last() {
-                    dc_map.insert(tr.name.clone(), last);
-                }
                 if let [value] = ys[..] {
                     // Operating point: a single value, so there is no waveform to measure.
                     trace_rows.push(json!({
@@ -497,25 +491,26 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
                     }));
                 }
             }
-            let mut soa_rows = Vec::new();
-            if !plot.is_complex && plot.x.len() >= 4 {
-                for comp in &doc.components {
-                    if comp.is_power_symbol() || comp.is_pwr_flag() {
-                        continue;
-                    }
-                    let (v, i) =
-                        extract_real_component_vi(&doc, comp, &plot, &gen.ammeter_branches);
-                    soa_rows.push(audit_soa_stress(comp, &plot.x, &v, &i));
-                }
-            }
-            let lint = lint_circuit_operating_point(&doc, &dc_map);
+            let soa_rows = stress_reports(&doc, &plot, &gen.ammeter_branches);
+            let checks = check_board(&CheckInput {
+                doc: &doc,
+                edits: &opts.value_overrides,
+                plot: Some(&plot),
+                ammeter_branches: &gen.ammeter_branches,
+                model_notes: &gen.model_notes,
+                rails: &gen.rails,
+                stress: &soa_rows,
+                mcu_specs: &gen.mcu_specs,
+            });
             Ok(json!({
                 "plot_name": plot.plot_name,
                 "point_count": plot.x.len(),
                 "elapsed_ms": elapsed_ms,
                 "traces": trace_rows,
                 "soa": soa_rows,
-                "lint_findings": lint,
+                "verdict": checks.verdict,
+                "lint_findings": checks.findings,
+                "checks_made": checks.coverage,
                 "parts_not_simulated_as_themselves": gen.model_notes,
             }))
         }

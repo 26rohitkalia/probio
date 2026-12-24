@@ -13,12 +13,11 @@ use probio_core::ComponentId;
 use probio_kicad::{load_hierarchical_schematic, parse_kicad_sch_str};
 use probio_sim::{
     audit_soa_stress, build_spice_deck, compute_bh_hysteresis_loop, discover_environment,
-    harvest_toleranced_parts, lint_circuit_operating_point, parse_ibis_file,
-    pinpoint_convergence_root_cause, run_goal_seek_optimizer, run_monte_carlo,
-    run_pvt_corner_matrix, run_tornado_sensitivity, sanitize_spice_deck, sanitize_spice_token,
-    simulate_electro_thermal_tj, suggest_tran_step, AnalysisConfig, DeckOptions, FaultMode,
-    SanitizeError, SanitizePolicy, ThermalPackageModel, VirtualBenchElement, WarmWorkerClient,
-    WorkerCommand, WorkerError, WorkerResponse,
+    harvest_toleranced_parts, parse_ibis_file, pinpoint_convergence_root_cause,
+    run_goal_seek_optimizer, run_monte_carlo, run_pvt_corner_matrix, run_tornado_sensitivity,
+    sanitize_spice_deck, sanitize_spice_token, simulate_electro_thermal_tj, suggest_tran_step,
+    AnalysisConfig, DeckOptions, FaultMode, SanitizeError, SanitizePolicy, ThermalPackageModel,
+    VirtualBenchElement, WarmWorkerClient, WorkerCommand, WorkerError, WorkerResponse,
 };
 
 fn locate_built_worker() -> Option<PathBuf> {
@@ -351,8 +350,6 @@ fn statistical_reliability_thermal_bh_ibis_optimizer_and_linter_suites() {
     );
     assert_eq!(diag.suspect_node.as_deref(), Some("OUT"));
     assert!(diag.rescue_hint.contains("gshunt"));
-
-    let _lint = lint_circuit_operating_point(&doc, &HashMap::new());
 }
 
 #[test]

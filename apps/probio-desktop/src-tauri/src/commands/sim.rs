@@ -30,8 +30,8 @@ use tauri::{ipc::Response, AppHandle, State};
 use crate::state::{
     build_time_frame, emit_progress, format_spice_safe_eng, infer_default_stop_s,
     is_internal_trace_name, summarize_plot, summarize_traces, AppRuntimeState,
-    CursorReadoutPayload, DesktopRuntime, PendingTune, SimRunArgs, SimulationSummaryPayload,
-    TimeFramePayload, VirtualStimulusEntry, STOPPED,
+    CursorReadoutPayload, DesktopRuntime, PendingTune, RunSetup, SimRunArgs,
+    SimulationSummaryPayload, TimeFramePayload, VirtualStimulusEntry, STOPPED,
 };
 use crate::worker_pool::{ensure_primary_worker, project_policy_for_path};
 
@@ -86,6 +86,14 @@ struct BinaryTraceDescriptor {
 
 /// Async non-blocking primary SPICE simulation (`TRAN` / `AC` / `OP`) without holding
 /// `DesktopRuntime` mutex across `libngspice` execution.
+/// Values the user is trying out, by part.
+fn edited_values(by_number: &HashMap<u32, String>) -> HashMap<ComponentId, String> {
+    by_number
+        .iter()
+        .map(|(&id, value)| (ComponentId(id), value.clone()))
+        .collect()
+}
+
 #[tauri::command]
 pub async fn run_simulation(
     app: AppHandle,
@@ -259,11 +267,14 @@ pub async fn run_simulation(
             gen.spice_deck.clone(),
             log.clone(),
             mcu_telemetry.clone(),
-            &gen.mcu_specs,
+            &RunSetup {
+                model_notes: &gen.model_notes,
+                rails: &gen.rails,
+                has_signal: gen.has_signal,
+                edits: &edited_values(&args.value_overrides),
+                mcu_specs: &gen.mcu_specs,
+            },
         );
-        summary.model_notes.clone_from(&gen.model_notes);
-        summary.rails.clone_from(&gen.rails);
-        summary.has_signal = gen.has_signal;
 
         {
             let mut rt = rt_arc
@@ -530,6 +541,16 @@ pub async fn warm_tune_component(
                     .into_iter()
                     .next()
                     .ok_or_else(|| "empty plot on warm re-sim".to_string())?;
+                let (model_notes, rails, has_signal) = {
+                    let rt = rt_arc
+                        .lock()
+                        .map_err(|_| "state lock poisoned".to_string())?;
+                    (
+                        rt.last_model_notes.clone(),
+                        rt.last_rails.clone(),
+                        rt.last_has_signal,
+                    )
+                };
                 let mut summary = summarize_plot(
                     &doc,
                     &plot,
@@ -538,16 +559,19 @@ pub async fn warm_tune_component(
                     deck_copy,
                     log.clone(),
                     Vec::new(),
-                    &[],
+                    &RunSetup {
+                        model_notes: &model_notes,
+                        rails: &rails,
+                        has_signal,
+                        edits: &edited_values(&value_overrides),
+                        mcu_specs: &[],
+                    },
                 );
                 {
                     let mut rt = rt_arc
                         .lock()
                         .map_err(|_| "state lock poisoned".to_string())?;
                     ensure_same_project(&rt, &doc)?;
-                    summary.model_notes.clone_from(&rt.last_model_notes);
-                    summary.rails.clone_from(&rt.last_rails);
-                    summary.has_signal = rt.last_has_signal;
                     rt.last_plot = Some(plot);
                     rt.last_log = log;
                     rt.last_value_overrides = value_overrides;
@@ -655,11 +679,14 @@ pub async fn warm_tune_component(
             gen.spice_deck.clone(),
             log.clone(),
             mcu_telemetry.clone(),
-            &gen.mcu_specs,
+            &RunSetup {
+                model_notes: &gen.model_notes,
+                rails: &gen.rails,
+                has_signal: gen.has_signal,
+                edits: &edited_values(&value_overrides),
+                mcu_specs: &gen.mcu_specs,
+            },
         );
-        summary.model_notes.clone_from(&gen.model_notes);
-        summary.rails.clone_from(&gen.rails);
-        summary.has_signal = gen.has_signal;
         {
             let mut rt = rt_arc
                 .lock()
@@ -925,6 +952,14 @@ pub async fn step_live_chunk(
             &switch_states,
             1.0,
         )?;
+        let edits = edited_values(&args.value_overrides);
+        let setup = RunSetup {
+            model_notes: &gen.model_notes,
+            rails: &gen.rails,
+            has_signal: gen.has_signal,
+            edits: &edits,
+            mcu_specs: &gen.mcu_specs,
+        };
         let mut summary = if args.report {
             summarize_plot(
                 &doc,
@@ -934,14 +969,12 @@ pub async fn step_live_chunk(
                 gen.spice_deck.clone(),
                 log.clone(),
                 mcu_telemetry.clone(),
-                &gen.mcu_specs,
+                &setup,
             )
         } else {
             summarize_traces(&merged_plot, elapsed_ms, mcu_telemetry.clone())
         };
-        summary.model_notes.clone_from(&gen.model_notes);
-        summary.rails.clone_from(&gen.rails);
-        summary.has_signal = gen.has_signal;
+        summary.describe_setup(&setup);
 
         {
             let mut rt = rt_arc

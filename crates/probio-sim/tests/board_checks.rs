@@ -1,0 +1,501 @@
+//! Every check on a circuit it must object to and one it must not, solved by ngspice, and all of
+//! them on real boards, where a false alarm costs more than a missed risk.
+
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::path::Path;
+
+use probio_kicad::{load_hierarchical_schematic, parse_kicad_sch_str, SchematicDocument};
+use probio_sim::{
+    build_spice_deck, check_board, discover_environment, sanitize_node_name, stress_reports,
+    AcSweepKind, AnalysisConfig, Basis, BoardReport, CheckInput, CircuitLintFinding, DeckOptions,
+    VerdictLevel, WarmWorkerClient,
+};
+
+fn worker() -> Option<WarmWorkerClient> {
+    let lib = discover_environment().libngspice_path?;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent()?.parent()?;
+    let bin = ["debug", "release"]
+        .iter()
+        .map(|p| {
+            root.join("target")
+                .join(p)
+                .join(format!("probio-sim-worker{}", std::env::consts::EXE_SUFFIX))
+        })
+        .find(|p| p.is_file())?;
+    WarmWorkerClient::spawn(bin, Some(lib)).ok()
+}
+
+/// A sheet from one line per part: reference, library symbol, value, then `pin=net`, where a pin
+/// may carry its type (`VDD:power_in=+5V`). `field:Name=Value` adds a field, `x` a no-connect.
+fn sheet(lines: &str) -> SchematicDocument {
+    let (mut symbols, mut placed, mut labels) = (String::new(), String::new(), String::new());
+    for (k, line) in lines
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .enumerate()
+    {
+        let mut words = line.split_whitespace();
+        let (reference, lib, value) = (
+            words.next().unwrap(),
+            words.next().unwrap(),
+            words.next().unwrap().replace('_', " "),
+        );
+        let x = 100 * (k + 1);
+        let (mut pins, mut fields) = (String::new(), String::new());
+        for (i, word) in words.enumerate() {
+            let (left, right) = word.split_once('=').unwrap();
+            if let Some(name) = left.strip_prefix("field:") {
+                let _ = write!(fields, "(property \"{name}\" \"{right}\")");
+                continue;
+            }
+            let (name, kind) = left.split_once(':').unwrap_or((left, "passive"));
+            let y = 5 * i;
+            let _ = write!(
+                pins,
+                "(pin {kind} line (at 0 -{y} 0) (length 0) (name \"{name}\") (number \"{}\"))",
+                i + 1
+            );
+            if right == "x" {
+                let _ = write!(labels, "(no_connect (at {x} {y}))");
+            } else if !right.is_empty() {
+                let _ = write!(labels, "(global_label \"{right}\" (at {x} {y} 0))");
+            }
+        }
+        let symbol = lib.to_string();
+        let local = symbol.rsplit(':').next().unwrap();
+        let _ = write!(
+            symbols,
+            "(symbol \"{symbol}_{k}\" (symbol \"{local}_{k}_1_1\" {pins}))"
+        );
+        let _ = write!(
+            placed,
+            "(symbol (lib_id \"{symbol}_{k}\") (at {x} 0 0) (unit 1) (uuid \"{k}\") (property \"Reference\" \"{reference}\") (property \"Value\" \"{value}\") {fields})"
+        );
+    }
+    let src = format!(
+        "(kicad_sch (version 20231120) (generator \"eeschema\") (lib_symbols {symbols}) {placed} {labels})"
+    );
+    parse_kicad_sch_str(&src, Path::new("t.kicad_sch")).unwrap()
+}
+
+/// None if ngspice is not installed, where only what needs no simulation can be tested.
+fn review(doc: &SchematicDocument) -> Option<BoardReport> {
+    let over_time = AnalysisConfig::Transient {
+        step_s: 1e-5,
+        stop_s: 2e-3,
+        start_s: 0.0,
+        max_step_s: None,
+        uic: false,
+    };
+    review_with(doc, &over_time)
+}
+
+fn review_with(doc: &SchematicDocument, analysis: &AnalysisConfig) -> Option<BoardReport> {
+    let opts = DeckOptions {
+        inject_ammeters: true,
+        ..DeckOptions::default()
+    };
+    let gen = build_spice_deck(doc, analysis, &opts).unwrap();
+    let (db, _, _) = worker()?
+        .run_deck(&gen.spice_deck, "checks")
+        .unwrap_or_else(|e| panic!("{e}\n{}", gen.spice_deck));
+    let plot = db.plots.into_iter().next().unwrap();
+    let stress = stress_reports(doc, &plot, &gen.ammeter_branches);
+    Some(check_board(&CheckInput {
+        doc,
+        edits: &HashMap::new(),
+        plot: Some(&plot),
+        ammeter_branches: &gen.ammeter_branches,
+        model_notes: &gen.model_notes,
+        rails: &gen.rails,
+        stress: &stress,
+        mcu_specs: &gen.mcu_specs,
+    }))
+}
+
+fn found<'a>(report: &'a BoardReport, rule: &str) -> Vec<&'a CircuitLintFinding> {
+    report.findings.iter().filter(|f| f.rule == rule).collect()
+}
+
+/// The findings of one rule on one circuit, as `severity reference headline`.
+fn findings(rule: &str, lines: &str) -> Option<Vec<String>> {
+    let report = review(&sheet(lines))?;
+    Some(
+        found(&report, rule)
+            .iter()
+            .map(|f| format!("{} {} {}", f.severity, f.reference, f.headline))
+            .collect(),
+    )
+}
+
+macro_rules! expect {
+    ($rule:expr, $lines:expr, [$($want:expr),*]) => {
+        if let Some(got) = findings($rule, $lines) {
+            let want: Vec<&str> = vec![$($want),*];
+            assert_eq!(got, want);
+        }
+    };
+}
+
+const BUCK: &str = "
+    V1 Simulation_SPICE:VDC 12 1=VIN 2=GND
+    U1 mylib:TPS54302 TPS54302 VIN:power_in=VIN GND:power_in=GND SW:output=SW FB:input=FB EN:input=VIN
+    L1 Device:L 10u 1=SW 2=+5V
+    R1 Device:R 100k 1=+5V 2=FB
+    C1 Device:C 22u/25V 1=+5V 2=GND
+    R9 Device:R 50 1=+5V 2=GND field:Footprint=Resistor_SMD:R_2512_6332Metric
+";
+
+#[test]
+fn a_regulator_is_simulated_from_its_feedback_resistors() {
+    // 0.596 V · (1 + 100k/13.7k) = 4.95 V
+    let good = sheet(&format!("{BUCK}\n R2 Device:R 13.7k 1=FB 2=GND"));
+    let Some(report) = review(&good) else { return };
+    assert_eq!(report.findings.len(), 0, "{:?}", report.findings);
+    assert_eq!(report.verdict.level, VerdictLevel::Clear);
+
+    // The classic slip of a decade: 10k where 100k was meant.
+    let bad = sheet(&format!("{BUCK}\n R2 Device:R 33k 1=FB 2=GND"));
+    let report = review(&bad).unwrap();
+    let f = found(&report, "regulator-setting");
+    assert_eq!(f.len(), 1, "{:?}", report.findings);
+    assert_eq!(f[0].severity, "ERROR");
+    assert_eq!(f[0].headline, "Set to 2.402 V on +5V");
+    assert_eq!(f[0].basis, Basis::Calculated);
+    assert!(f[0].fix.contains("243.8"), "{}", f[0].fix);
+    // Said once, not again as a wrong supply.
+    assert!(found(&report, "supply-voltage").is_empty());
+    assert_eq!(report.verdict.headline, "1 problem");
+}
+
+#[test]
+fn a_supply_is_held_by_its_regulator_and_not_by_its_name() {
+    let doc = sheet(
+        "V1 Simulation_SPICE:VDC 5 1=VIN 2=GND
+         U1 Regulator_Linear:AMS1117-3.3 AMS1117-3.3 VI:power_in=VIN GND:power_in=GND VO:power_out=+3V3
+         #PWR1 power:+3V3 +3V3 1:power_in=+3V3
+         R1 Device:R 33 1=+3V3 2=GND field:Footprint=x:R_2512 
+         C1 Device:C 10u/10V 1=+3V3 2=GND",
+    );
+    let gen = build_spice_deck(
+        &doc,
+        &AnalysisConfig::OperatingPoint,
+        &DeckOptions::default(),
+    )
+    .unwrap();
+    assert!(!gen.spice_deck.contains("V_PWR_"), "{}", gen.spice_deck);
+    let Some(mut worker) = worker() else { return };
+    let (db, _, _) = worker.run_deck(&gen.spice_deck, "op").unwrap();
+    let at = |name: &str| db.plots[0].find_trace(name).unwrap().values.as_real()[0];
+    // 100 mA through 20 mΩ, and the same 100 mA (and what the chip needs) from the input.
+    let output = at(&sanitize_node_name("+3V3"));
+    assert!((output - 3.298).abs() < 0.002, "{output}");
+    assert!(
+        (at("v1#branch") + 0.105).abs() < 0.001,
+        "{}",
+        at("v1#branch")
+    );
+
+    // Without anything at its input the name holds the supply, so the rest can still be tried.
+    let unfed = sheet(
+        "U1 Regulator_Linear:AMS1117-3.3 AMS1117-3.3 VI:power_in=VIN GND:power_in=GND VO:power_out=+3V3
+         #PWR1 power:+3V3 +3V3 1:power_in=+3V3
+         R1 Device:R 330 1=+3V3 2=GND",
+    );
+    let gen = build_spice_deck(
+        &unfed,
+        &AnalysisConfig::OperatingPoint,
+        &DeckOptions::default(),
+    )
+    .unwrap();
+    assert!(gen.spice_deck.contains("V_PWR_"), "{}", gen.spice_deck);
+    assert!(gen.model_notes[0]
+        .reason
+        .contains("nothing feeds its input"));
+}
+
+#[test]
+fn heat_and_headroom_of_a_linear_regulator() {
+    let circuit = |volts: &str, ohms: &str| {
+        format!(
+            "V1 Simulation_SPICE:VDC {volts} 1=VIN 2=GND
+             U1 Regulator_Linear:AMS1117-3.3 AMS1117-3.3 VI:power_in=VIN GND:power_in=GND VO:power_out=+3V3 field:Footprint=Package_TO_SOT_SMD:SOT-223-3_TabPin2
+             R1 Device:R {ohms} 1=+3V3 2=GND field:Footprint=x:R_2512
+             C1 Device:C 10u/10V 1=+3V3 2=GND"
+        )
+    };
+    expect!("regulator-heat", &circuit("5", "33"), []);
+    // 8.7 V at 105 mA in a SOT-223.
+    expect!(
+        "regulator-heat",
+        &circuit("12", "33"),
+        ["WARN U1 Gets to about 122 °C"]
+    );
+    expect!("regulator-headroom", &circuit("5", "33"), []);
+    expect!(
+        "regulator-headroom",
+        &circuit("3", "330"),
+        ["ERROR U1 Can't make 3.3 V from 3 V"]
+    );
+    expect!(
+        "regulator-headroom",
+        &circuit("4", "330"),
+        ["INFO U1 Only 700 mV above its output"]
+    );
+}
+
+#[test]
+fn limits_come_from_values_and_sizes() {
+    let circuit = "
+        V1 Simulation_SPICE:VDC 12 1=VIN 2=GND
+        C1 Device:C 10uF/6.3V 1=VIN 2=GND
+        C2 Device:C 10uF/25V 1=VIN 2=GND
+        R1 Device:R 470 1=VIN 2=GND field:Footprint=Resistor_SMD:R_0402_1005Metric
+        R2 Device:R 10k 1=VIN 2=GND field:Footprint=Resistor_SMD:R_0402_1005Metric";
+    expect!(
+        "stress",
+        circuit,
+        [
+            "ERROR C1 190% of its voltage limit",
+            "ERROR R1 490% of its power limit"
+        ]
+    );
+}
+
+#[test]
+fn leds_gates_and_polarity() {
+    let led = |ohms| {
+        format!(
+            "V1 Simulation_SPICE:VDC 12 1=VIN 2=GND
+        R1 Device:R {ohms} 1=VIN 2=A
+        D1 Device:LED RED K=GND A=A"
+        )
+    };
+    expect!("led-current", &led("1k"), []);
+    if let Some(got) = findings("led-current", &led("100")) {
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(got[0].starts_with("WARN D1 "), "{got:?}");
+    }
+    let cap = |plus, minus| {
+        format!(
+            "V1 Simulation_SPICE:VDC 12 1=VIN 2=GND
+        C1 Device:C_Polarized 10u/25V +={plus} -={minus}"
+        )
+    };
+    expect!("polarity", &cap("VIN", "GND"), []);
+    expect!(
+        "polarity",
+        &cap("GND", "VIN"),
+        ["ERROR C1 The wrong way round, at −12 V"]
+    );
+    let gate = |volts| {
+        format!(
+            "V1 Simulation_SPICE:VDC {volts} 1=VIN 2=GND
+        R1 Device:R 1k 1=VIN 2=D
+        Q1 Device:Q_NMOS_GDS 2N7002 G=VIN D=D S=GND"
+        )
+    };
+    expect!("gate-voltage", &gate(10), []);
+    expect!(
+        "gate-voltage",
+        &gate(24),
+        ["WARN Q1 24 V between gate and source"]
+    );
+}
+
+const TWO_CHIPS: &str = "
+    V1 Simulation_SPICE:VDC 5 1=VIN 2=GND
+    #P1 power:+3V3 +3V3 1:power_in=+3V3
+    #P2 power:+5V +5V 1:power_in=+5V
+    C1 Device:C 100n/50V 1=+3V3 2=GND
+    C2 Device:C 100n/50V 1=+5V 2=GND
+    U1 x:SENSOR SENSOR VDD:power_in=+3V3 GND:power_in=GND SDA:bidirectional=SDA SCL:input=SCL TX:output=TX EN:input=+3V3
+";
+
+#[test]
+fn i2c_lines_need_resistors() {
+    let bus = format!("{TWO_CHIPS}\n U2 x:HOST HOST VDD:power_in=+3V3 GND:power_in=GND SDA:bidirectional=SDA SCL:bidirectional=SCL");
+    expect!("i2c-pull-up", &bus, ["WARN U2 No pull-up on SDA and SCL"]);
+    let good = format!(
+        "{bus}
+        R1 Device:R 4.7k 1=SDA 2=+3V3
+        R2 Device:R 4.7k 1=SCL 2=+3V3"
+    );
+    expect!("i2c-pull-up", &good, []);
+    let strong = format!(
+        "{bus}
+        R1 Device:R 470 1=SDA 2=+3V3
+        R2 Device:R 4.7k 1=SCL 2=+3V3"
+    );
+    expect!(
+        "i2c-pull-up",
+        &strong,
+        ["WARN U2 Pull-ups on SDA are too strong"]
+    );
+    // A sensor alone on named nets is not a bus.
+    expect!("i2c-pull-up", TWO_CHIPS, []);
+}
+
+#[test]
+fn levels_between_supplies() {
+    let high = format!(
+        "{TWO_CHIPS}\n U2 x:HOST HOST VDD:power_in=+5V GND:power_in=GND TX:output=RX
+        U3 x:RADIO RADIO VDD:power_in=+3V3 GND:power_in=GND RX:input=RX"
+    );
+    expect!(
+        "logic-level",
+        &high,
+        ["WARN U3 Gets 5 V signals from U2, but runs on 3.3 V"]
+    );
+    let same = high.replace("VDD:power_in=+5V", "VDD:power_in=+3V3");
+    expect!("logic-level", &same, []);
+}
+
+#[test]
+fn open_pins_and_missing_capacitors() {
+    let chip = |en, reset| {
+        format!("{TWO_CHIPS}\n U2 x:RADIO RADIO VDD:power_in=+5V GND:power_in=GND EN:input={en} NRST:input={reset} IN:input=TX CK:output=SCL SD:bidirectional=SDA")
+    };
+    expect!("open-input", &chip("+5V", "+5V"), []);
+    expect!(
+        "open-input",
+        &chip("", "+5V"),
+        ["WARN U2 EN is connected to nothing"]
+    );
+    // A no-connect cross says it is on purpose.
+    expect!("open-input", &chip("x", "+5V"), []);
+    let bare = "
+        V1 Simulation_SPICE:VDC 5 1=VIN 2=GND
+        R1 Device:R 1 1=VIN 2=VCC
+        U1 x:SENSOR SENSOR VDD:power_in=VCC GND:power_in=GND";
+    expect!("decoupling", bare, ["WARN U1 No capacitor on VCC"]);
+    expect!(
+        "decoupling",
+        &format!("{bare}\nC1 Device:C 100n 1=VCC 2=GND"),
+        []
+    );
+}
+
+#[test]
+fn crystals_get_the_load_they_ask_for() {
+    let clock = |value, c| {
+        format!(
+            "V1 Simulation_SPICE:VDC 5 1=VIN 2=GND
+        Y1 Device:Crystal {value} 1=XI 2=XO
+        C1 Device:C {c} 1=XI 2=GND
+        C2 Device:C {c} 1=XO 2=GND"
+        )
+    };
+    expect!("crystal-load", &clock("16MHz_18pF", "30p"), []);
+    expect!(
+        "crystal-load",
+        &clock("16MHz_18pF", "10p"),
+        ["WARN Y1 Loaded with 8 pF, made for 18 pF"]
+    );
+    // Nothing on the sheet says what it needs, and that is said.
+    if let Some(report) = review(&sheet(&clock("16MHz", "10p"))) {
+        assert!(found(&report, "crystal-load").is_empty());
+        assert!(report
+            .coverage
+            .iter()
+            .any(|c| c.skipped.iter().any(|s| s.starts_with("Y1"))));
+    }
+}
+
+#[test]
+fn a_switched_coil_needs_a_diode() {
+    let relay = "V1 Simulation_SPICE:VDC 12 1=VIN 2=GND
+        K1 Relay:G5Q RELAY A1=VIN A2=COIL
+        R1 Device:R 1k 1=VIN 2=B
+        Q1 Device:Q_NPN_BCE 2N2222 B=B C=COIL E=GND";
+    expect!("coil-diode", relay, ["WARN K1 No diode across its coil"]);
+    expect!(
+        "coil-diode",
+        &format!("{relay}\nD1 Device:D 1N4148 K=VIN A=COIL"),
+        []
+    );
+}
+
+#[test]
+fn voltages_set_by_missing_parts_are_not_judged() {
+    // U9 has no model. It drives +5V_AUX, which therefore reads 0 V or anything else.
+    let doc = "
+        V1 Simulation_SPICE:VDC 12 1=VIN 2=GND
+        U9 x:MYSTERY MYSTERY IN:power_in=VIN GND:power_in=GND OUT:power_out=+5V_AUX
+        C9 Device:C 10u/10V 1=+5V_AUX 2=GND
+        C8 Device:C 10u/25V 1=VIN 2=GND
+        R1 Device:R 10k 1=VIN 2=+5V_AUX";
+    if let Some(report) = review(&sheet(doc)) {
+        assert!(
+            found(&report, "supply-voltage").is_empty(),
+            "{:?}",
+            report.findings
+        );
+        assert_eq!(
+            report.verdict.headline,
+            "No problems found in what was checked"
+        );
+        assert!(report.verdict.detail.contains("U9 is not simulated"));
+    }
+}
+
+#[test]
+fn real_boards_raise_no_false_alarms() {
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/wild_kicad_corpus");
+    for board in [
+        "01_kicad_sallen_key/sallen_key",
+        "02_kicad_rectifier/rectifier",
+        "03_kicad_complex_hierarchy/complex_hierarchy",
+        "04_kicad_multichannel_mixer/multichannel_mixer",
+        "05_kicad_stickhub/StickHub",
+        "06_olimex_esp32_poe/ESP32-PoE_Rev_M2",
+    ] {
+        let doc = load_hierarchical_schematic(&corpus.join(format!("{board}.kicad_sch"))).unwrap();
+        let Some(report) = review(&doc) else { return };
+        let alarms: Vec<_> = report
+            .findings
+            .iter()
+            .filter(|f| f.severity != "INFO")
+            .map(|f| (&f.reference, &f.headline))
+            .collect();
+        assert!(alarms.is_empty(), "{board}: {alarms:?}");
+        assert!(!report.coverage.is_empty(), "{board}: nothing was checked");
+    }
+}
+
+#[test]
+fn a_run_that_checks_nothing_does_not_pass() {
+    let doc = sheet(
+        "V1 Simulation_SPICE:VDC 5 1=VIN 2=GND
+         R1 Device:R 1k 1=VIN 2=GND",
+    );
+    let ac = AnalysisConfig::AcSmallSignal {
+        sweep: AcSweepKind::Decade,
+        points: 10,
+        f_start_hz: 10.0,
+        f_stop_hz: 1e5,
+    };
+    if let Some(report) = review_with(&doc, &ac) {
+        assert_eq!(report.verdict.level, VerdictLevel::Unknown);
+        assert!(report.verdict.detail.contains("Run Transient"));
+    }
+}
+
+#[test]
+fn a_resistor_is_judged_by_its_average_power() {
+    // 1 W at each peak, for a hundredth of the time.
+    let doc = |duty: &str| {
+        sheet(&format!(
+            "V1 Simulation_SPICE:VPULSE PULSE(0_10_0_1u_1u_{duty}_1m) 1=VIN 2=GND
+             R1 Device:R 100 1=VIN 2=GND field:Footprint=Resistor_SMD:R_1206_3216Metric"
+        ))
+    };
+    let Some(short) = review(&doc("10u")) else {
+        return;
+    };
+    assert!(found(&short, "stress").is_empty(), "{:?}", short.findings);
+    let long = review(&doc("900u")).unwrap();
+    assert_eq!(found(&long, "stress").len(), 1, "{:?}", long.findings);
+}
