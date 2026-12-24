@@ -400,8 +400,10 @@ pub async fn run_fft_spice(
             "Running fine-step libngspice .tran for FFT…",
             false,
         );
-        let stop = stop_s.unwrap_or(active_stop).max(1e-7);
-        let start = (stop * settling_frac.unwrap_or(0.0).clamp(0.0, 0.7)).max(0.0);
+        // Settling comes first, so the record is as long as was asked for.
+        let record = stop_s.unwrap_or(active_stop).max(1e-7);
+        let start = record * settling_frac.unwrap_or(0.0).clamp(0.0, 0.7);
+        let stop = start + record;
         let max_step = ((stop - start) / 2048.0).max(1e-11);
         let analysis = AnalysisConfig::Transient {
             step_s: max_step,

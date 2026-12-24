@@ -38,12 +38,15 @@ export async function renderFrequencyResponse(root, state, api, { title, net }) 
 
 const ORDINAL = { 2: '2nd', 3: '3rd' };
 
+const WINDOW_KINDS = { hann: 'Hann', blackman: 'BlackmanHarris', flattop: 'FlatTop', rect: 'Rectangular' };
+
 export async function renderSpectrum(root, state, api, { title, net }) {
   root.innerHTML = card(title,
     field('Signal', select('fft-net-sel', netSelectOptions(state, defaultTargetNet(state, net))))
       + field('Window', select('fft-win-sel', option('hann', 'Hann') + option('blackman', 'Blackman–Harris') + option('flattop', 'Flat top') + option('rect', 'None')))
       + field('Record for', number('fft-stop', formatEngUnit(state.stopS || 2e-3, 's'), 'Longer records separate closer frequencies')),
-    `<div class="inst-facts" id="fft-facts"></div>
+    `<div id="fft-note" class="t-warn t-sm"></div>
+     <div class="inst-facts" id="fft-facts"></div>
      ${figure('fft-plot', 'Level at each frequency')}
      <div class="inst-facts" id="fft-harmonics"></div>
      ${baselineButtons}`);
@@ -61,7 +64,14 @@ export async function renderSpectrum(root, state, api, { title, net }) {
       ['Highest spur, SFDR', `${f.sfdr_db.toFixed(1)} dB below`],
       ['Signal to noise', `${f.snr_db.toFixed(1)} dB`],
       ['Effective bits', f.enob.toFixed(2)],
+      ['Whole cycles used', f.cycles ?? 'None'],
     ]);
+    const asked = root.querySelector('#fft-win-sel').value;
+    root.querySelector('#fft-note').textContent = !f.cycles
+      ? 'This signal does not repeat within the record, so distortion is only approximate. Record for longer.'
+      : asked !== 'rect' && f.window !== WINDOW_KINDS[asked]
+        ? 'Too few cycles for this window, so a narrower one was used. Record for longer to use it.'
+        : '';
     root.querySelector('#fft-harmonics').innerHTML = facts((f.harmonics_dbc || []).map(([order, hz, dbc]) => [`${ORDINAL[order] || `${order}th`} harmonic, ${formatEngUnit(hz, 'Hz')}`, `${dbc.toFixed(1)} dBc`]));
     // Bin 0 is DC, which a logarithmic axis cannot show.
     const curve = { xs: f.freqs_hz.slice(1), ys: f.mag_db.slice(1) };

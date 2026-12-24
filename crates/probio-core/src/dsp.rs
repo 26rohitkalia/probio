@@ -209,10 +209,123 @@ pub struct FftResult {
     pub sfdr_db: f64,
     pub snr_db: f64,
     pub enob: f64,
+    /// How many whole cycles were analysed, or `None` if the signal does not repeat within the
+    /// recording. Without whole cycles the level of each line, and so THD, is only approximate.
+    pub cycles: Option<u32>,
+    /// The window applied. Fewer cycles than the requested one can separate means a narrower one.
+    pub window: WindowKind,
 }
 
-/// Compute Radix-2 FFT on a possibly variable-timestep `(t, y)` waveform by resampling uniformly
-/// onto `fft_size` (rounded up to a power of two) with the chosen window.
+impl WindowKind {
+    /// How many bins a pure tone spreads to on each side when the record holds whole cycles.
+    const fn spread_bins(self) -> usize {
+        match self {
+            Self::Rectangular => 0,
+            Self::Hann => 1,
+            Self::BlackmanHarris => 3,
+            Self::FlatTop => 4,
+        }
+    }
+
+    /// The widest window no wider than `self` whose lines stay apart at `cycles` per record.
+    const fn that_separates(self, cycles: usize) -> Self {
+        if cycles > self.spread_bins() {
+            self
+        } else if cycles > Self::Hann.spread_bins() {
+            Self::Hann
+        } else {
+            Self::Rectangular
+        }
+    }
+}
+
+/// `y` at time `at` on a rising time axis, by straight lines between samples.
+fn sample_at(t: &[f64], y: &[f64], at: f64) -> f64 {
+    let hi = t.partition_point(|&v| v < at).clamp(1, t.len() - 1);
+    let (t0, t1) = (t[hi - 1], t[hi]);
+    if t1 <= t0 {
+        return y[hi];
+    }
+    let f = ((at - t0) / (t1 - t0)).clamp(0.0, 1.0);
+    y[hi - 1] + f * (y[hi] - y[hi - 1])
+}
+
+/// The time after which the end of the record repeats, near `guess` or a small multiple of it (the
+/// strongest line need not be the lowest one). `None` if nothing in the record repeats.
+fn repeat_period(t: &[f64], y: &[f64], guess: f64) -> Option<f64> {
+    const POINTS: u32 = 192;
+    /// Mismatch between two cycles, as a share of the signal's own power, still called a repeat.
+    const SAME: f64 = 0.02;
+    let (first, last) = (t[0], t[t.len() - 1]);
+    let span = last - first;
+    // Compare the last `width` of the record with itself `shift` earlier.
+    let mismatch = |shift: f64, width: f64| {
+        let width = width.min(span - shift);
+        let (mut diff, mut sum, mut sq) = (0.0, 0.0, 0.0);
+        for i in 0..POINTS {
+            let at = last - width * (f64::from(i) + 0.5) / f64::from(POINTS);
+            let a = sample_at(t, y, at);
+            diff += (a - sample_at(t, y, at - shift)).powi(2);
+            sum += a;
+            sq += a * a;
+        }
+        let power = sq - sum * sum / f64::from(POINTS);
+        if power > 0.0 {
+            diff / (2.0 * power)
+        } else {
+            f64::INFINITY
+        }
+    };
+    let best_near = |centre: f64, reach: f64, width: f64| {
+        let (mut best, mut reach) = (centre, reach);
+        let mut score = mismatch(best, width);
+        while reach > centre * 1e-7 {
+            let around = best;
+            for i in -8_i32..=8 {
+                let shift = around + reach * f64::from(i) / 8.0;
+                if shift > 0.0 && shift < span * 0.75 {
+                    let s = mismatch(shift, width);
+                    if s < score {
+                        (best, score) = (shift, s);
+                    }
+                }
+            }
+            reach *= 0.2;
+        }
+        (best, score)
+    };
+
+    for multiple in 1_u32..=4 {
+        let rough = guess * f64::from(multiple);
+        if rough * 0.8 > span * 0.7 {
+            break;
+        }
+        // A short record places its strongest line only to within one bin.
+        let reach = (rough * rough / span).min(rough * 0.3) / f64::from(multiple);
+        let (mut period, score) = best_near(rough, reach.max(rough * 0.02), rough);
+        if score > SAME {
+            continue;
+        }
+        // Comparing cycles further apart pins the period down in proportion.
+        let mut apart = 2.0;
+        while period * (apart + 1.0) <= span {
+            let (shift, score) = best_near(period * apart, period * 0.05, period);
+            if score > SAME {
+                break;
+            }
+            period = shift / apart;
+            apart *= 2.0;
+        }
+        return Some(period);
+    }
+    None
+}
+
+/// Spectrum of a possibly variable-timestep `(t, y)` waveform, resampled uniformly onto `fft_size`
+/// points (rounded up to a power of two).
+///
+/// If the signal repeats, exactly as many whole cycles as fit are analysed. Every harmonic then falls
+/// on its own bin, so its level is right however long the recording happened to be.
 pub fn compute_fft(
     t: &[f64],
     y: &[f64],
@@ -224,19 +337,58 @@ pub fn compute_fft(
         return Err(DspError::InsufficientSamples(8));
     }
     let n = fft_size.max(16).next_power_of_two();
-    let (ut, uy) = resample_uniform(&t[..n_in], &y[..n_in], n);
-    let dt = (ut[n - 1] - ut[0]) / u32::try_from(n - 1).map_or(1.0, f64::from);
-    if dt <= 0.0 {
+    let (t, y) = (&t[..n_in], &y[..n_in]);
+    let (ut, uy) = resample_uniform(t, y, n);
+    let span = ut[n - 1] - ut[0];
+    if span <= 0.0 {
         return Err(DspError::InsufficientSamples(8));
     }
-    let fs = 1.0 / dt;
+    let nf = u32::try_from(n).map_or(1.0, f64::from);
+    let rough = spectrum_lines(&uy, WindowKind::Hann);
+    let rough_hz = strongest_line(&rough) * (nf - 1.0) / (nf * span);
 
-    // Remove DC mean and apply window
-    let mean = uy.iter().sum::<f64>() / u32::try_from(n).map_or(1.0, f64::from);
+    // Sixteen points per cycle keep the fifth harmonic below the highest frequency shown.
+    let whole = repeat_period(t, y, 1.0 / rough_hz).and_then(|period| {
+        let cycles = (span / period + 1e-3).floor().min((nf / 16.0).floor());
+        (cycles >= 1.0).then(|| (cycles, (cycles * period).min(span)))
+    });
+    let Some((cycles, length)) = whole else {
+        let mags = spectrum_lines(&uy, window);
+        let bin_hz = (nf - 1.0) / (nf * span);
+        let fund_bin = nearest_count(strongest_line(&mags)) as usize;
+        return Ok(describe_lines(&mags, fund_bin, bin_hz, window, None));
+    };
+    let start = t[n_in - 1] - length;
+    let ys: Vec<f64> = (0..u32::try_from(n).unwrap_or(u32::MAX))
+        .map(|i| sample_at(t, y, start + length * f64::from(i) / nf))
+        .collect();
+    let cycles = nearest_count(cycles);
+    let used = window.that_separates(cycles as usize);
+    let mags = spectrum_lines(&ys, used);
+    let fund_bin = nearest_count(strongest_line(&mags)) as usize;
+    Ok(describe_lines(
+        &mags,
+        fund_bin,
+        1.0 / length,
+        used,
+        Some(cycles),
+    ))
+}
+
+/// `v` as a whole number. Used for bins and cycles, which are far below the limit.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn nearest_count(v: f64) -> u32 {
+    v.round() as u32
+}
+
+/// Amplitude of each spectral line below the Nyquist frequency, without the average.
+fn spectrum_lines(y: &[f64], window: WindowKind) -> Vec<f64> {
+    let n = y.len();
+    let nf = u32::try_from(n).map_or(1.0, f64::from);
+    let mean = y.iter().sum::<f64>() / nf;
     let mut re = vec![0.0; n];
     let mut im = vec![0.0; n];
     let mut win_sum = 0.0;
-    let nf = u32::try_from(n).map_or(1.0, f64::from);
     for i in 0..n {
         let p = 2.0 * PI * u32::try_from(i).map_or(0.0, f64::from) / nf;
         let w = match window {
@@ -251,50 +403,75 @@ pub fn compute_fft(
                     + 0.006_947_368 * (4.0 * p).cos()
             }
         };
-        re[i] = (uy[i] - mean) * w;
+        re[i] = (y[i] - mean) * w;
         win_sum += w;
     }
-
     fft_in_place(&mut re, &mut im);
-
-    let half = n / 2;
     let scale = if win_sum > 0.0 {
         2.0 / win_sum
     } else {
         2.0 / nf
     };
-    let mut freqs_hz = Vec::with_capacity(half);
-    let mut mags = Vec::with_capacity(half);
-    let mut mag_db = Vec::with_capacity(half);
+    (0..n / 2).map(|k| re[k].hypot(im[k]) * scale).collect()
+}
 
-    for k in 0..half {
-        let f = u32::try_from(k).map_or(0.0, f64::from) * fs / nf;
-        let m = re[k].hypot(im[k]) * scale;
-        freqs_hz.push(f);
-        mags.push(m);
-        mag_db.push(if m > 1e-15 { 20.0 * m.log10() } else { -300.0 });
-    }
-
-    // Fundamental peak (skip DC bin 0)
-    let mut fund_bin = 1_usize;
-    for k in 2..half {
-        if mags[k] > mags[fund_bin] {
-            fund_bin = k;
+/// Bin of the strongest line, placed between bins by its neighbours. Skips the average in bin 0.
+fn strongest_line(mags: &[f64]) -> f64 {
+    let mut top = 1;
+    for k in 2..mags.len() {
+        if mags[k] > mags[top] {
+            top = k;
         }
     }
-    let fund_mag = mags[fund_bin].max(1e-15);
-    let fund_db = mag_db[fund_bin];
-    let fund_hz = freqs_hz[fund_bin];
+    let at = u32::try_from(top).map_or(1.0, f64::from);
+    if top < 2 || top + 1 >= mags.len() {
+        return at;
+    }
+    let log = |k: usize| mags[k].max(1e-300).ln();
+    let (l, c, r) = (log(top - 1), log(top), log(top + 1));
+    let bend = l - 2.0 * c + r;
+    if bend < 0.0 {
+        at + (0.5 * (l - r) / bend).clamp(-0.5, 0.5)
+    } else {
+        at
+    }
+}
 
+fn describe_lines(
+    mags: &[f64],
+    fund_bin: usize,
+    bin_hz: f64,
+    window: WindowKind,
+    cycles: Option<u32>,
+) -> FftResult {
+    let half = mags.len();
+    let freqs_hz: Vec<f64> = (0..half)
+        .map(|k| u32::try_from(k).map_or(0.0, f64::from) * bin_hz)
+        .collect();
+    let mag_db: Vec<f64> = mags
+        .iter()
+        .map(|&m| if m > 1e-15 { 20.0 * m.log10() } else { -300.0 })
+        .collect();
+    let fund_mag = mags[fund_bin].max(1e-15);
+
+    // Whole cycles put every harmonic exactly on a bin. Otherwise look one to each side, but never so
+    // far that the fundamental's own skirt is taken for its harmonic.
+    let search = usize::from(cycles.is_none() && fund_bin > 4);
+    let guard_bins = match (cycles, window) {
+        (Some(_), w) => w.spread_bins(),
+        (None, WindowKind::Rectangular) => 2,
+        (None, WindowKind::Hann) => 3,
+        (None, WindowKind::BlackmanHarris) => 4,
+        (None, WindowKind::FlatTop) => 5,
+    };
     let mut harmonics_dbc = Vec::new();
     let mut harm_pow = 0.0;
     for order in 2..=5 {
         let bin = fund_bin * order;
         if bin < half {
-            // Search ±1 bin for spectral peak
-            let lo = bin.saturating_sub(1).max(1);
-            let hi = (bin + 1).min(half - 1);
-            let peak = (lo..=hi).fold(0.0_f64, |acc, b| acc.max(mags[b]));
+            let peak = mags[bin - search..=(bin + search).min(half - 1)]
+                .iter()
+                .fold(0.0_f64, |acc, &m| acc.max(m));
             let dbc = if peak > 1e-15 {
                 20.0 * (peak / fund_mag).log10()
             } else {
@@ -306,54 +483,38 @@ pub fn compute_fft(
     }
     let thd_pct = (harm_pow.sqrt() / fund_mag) * 100.0;
 
-    // SFDR & SNR (exclude window-specific main-lobe guard bins around fundamental and DC)
-    let guard_bins = match window {
-        WindowKind::Rectangular => 2,
-        WindowKind::Hann => 3,
-        WindowKind::BlackmanHarris => 4,
-        WindowKind::FlatTop => 5,
-    };
     let mut max_spur = 1e-15_f64;
     let mut noise_pow = 0.0;
     for (k, &m) in mags.iter().enumerate().skip(1) {
         if k.abs_diff(fund_bin) <= guard_bins {
             continue;
         }
-        if m > max_spur {
-            max_spur = m;
-        }
-        let is_harm = (2..=5).any(|o| k.abs_diff(fund_bin * o) <= 1);
-        if !is_harm {
+        max_spur = max_spur.max(m);
+        if !(2..=5).any(|o| k.abs_diff(fund_bin * o) <= guard_bins.max(search)) {
             noise_pow += m * m;
         }
     }
     let sfdr_db = 20.0 * (fund_mag / max_spur).log10();
-    let snr_db = if noise_pow > 1e-30 {
-        10.0 * ((fund_mag * fund_mag) / noise_pow).log10()
-    } else {
-        160.0
-    };
-    let sinad_db = {
-        let denom = noise_pow + harm_pow;
-        if denom > 1e-30 {
-            10.0 * ((fund_mag * fund_mag) / denom).log10()
+    let ratio_db = |rest: f64| {
+        if rest > 1e-30 {
+            10.0 * ((fund_mag * fund_mag) / rest).log10()
         } else {
             160.0
         }
     };
-    let enob = ((sinad_db - 1.76) / 6.02).clamp(0.0, 24.0);
-
-    Ok(FftResult {
+    FftResult {
+        fundamental_hz: freqs_hz[fund_bin],
+        fundamental_db: mag_db[fund_bin],
         freqs_hz,
         mag_db,
-        fundamental_hz: fund_hz,
-        fundamental_db: fund_db,
         harmonics_dbc,
         thd_pct,
         sfdr_db,
-        snr_db,
-        enob,
-    })
+        snr_db: ratio_db(noise_pow),
+        enob: ((ratio_db(noise_pow + harm_pow) - 1.76) / 6.02).clamp(0.0, 24.0),
+        cycles,
+        window,
+    }
 }
 
 fn fft_in_place(re: &mut [f64], im: &mut [f64]) {
@@ -1297,6 +1458,87 @@ mod tests {
             res.thd_pct
         );
         assert!(res.sfdr_db > 22.0 && res.sfdr_db < 30.0);
+    }
+
+    /// `cycles` of 1 kHz with a 10 % second and 5 % third harmonic, on an uneven time axis.
+    fn two_harmonics(cycles: f64) -> (Vec<f64>, Vec<f64>) {
+        let mut t = Vec::new();
+        let mut at = 0.0;
+        while at < cycles * 1e-3 {
+            t.push(at);
+            at += 1e-7 * (3.0 + (at * 9e4).sin());
+        }
+        let y = t
+            .iter()
+            .map(|&at| {
+                let w = 2.0 * PI * 1000.0 * at;
+                0.7 + w.sin() + 0.1 * (2.0 * w).sin() + 0.05 * (3.0 * w).cos()
+            })
+            .collect();
+        (t, y)
+    }
+
+    #[test]
+    fn spectrum_is_right_however_many_cycles_were_recorded() {
+        let truth = 100.0 * (0.1_f64.powi(2) + 0.05_f64.powi(2)).sqrt();
+        for cycles in [1.8, 2.0, 2.37, 3.5, 7.9, 41.3] {
+            let (t, y) = two_harmonics(cycles);
+            for window in [
+                WindowKind::Rectangular,
+                WindowKind::Hann,
+                WindowKind::BlackmanHarris,
+                WindowKind::FlatTop,
+            ] {
+                let r = compute_fft(&t, &y, 1024, window).unwrap();
+                let at = format!("{cycles} cycles, {window:?}: {:?}", (r.cycles, r.window));
+                assert!(
+                    (r.fundamental_hz - 1000.0).abs() < 1.0,
+                    "{at} {}",
+                    r.fundamental_hz
+                );
+                assert!((r.thd_pct - truth).abs() < 0.1, "{at} THD {}", r.thd_pct);
+                assert!((r.sfdr_db - 20.0).abs() < 0.1, "{at} SFDR {}", r.sfdr_db);
+                assert!(r.fundamental_db.abs() < 0.05, "{at} {}", r.fundamental_db);
+                assert_eq!(r.cycles, Some(nearest_count(cycles.floor())), "{at}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_signal_that_does_not_repeat_is_marked_as_approximate() {
+        let t: Vec<f64> = (0_u32..2000).map(|i| f64::from(i) * 1e-6).collect();
+        let charging: Vec<f64> = t.iter().map(|&at| 1.0 - (-at / 1e-3).exp()).collect();
+        assert_eq!(
+            compute_fft(&t, &charging, 1024, WindowKind::Hann)
+                .unwrap()
+                .cycles,
+            None
+        );
+        let flat = vec![3.3; t.len()];
+        assert_eq!(
+            compute_fft(&t, &flat, 1024, WindowKind::Hann)
+                .unwrap()
+                .cycles,
+            None
+        );
+    }
+
+    #[test]
+    fn a_ripple_stronger_than_its_slow_envelope_still_uses_whole_envelopes() {
+        // 3 kHz is the strongest line, but the pattern only repeats every 1 ms.
+        let t: Vec<f64> = (0_u32..9100).map(|i| f64::from(i) * 5e-7).collect();
+        let y: Vec<f64> = t
+            .iter()
+            .map(|&at| (2.0 * PI * 3000.0 * at).sin() + 0.4 * (2.0 * PI * 1000.0 * at).sin())
+            .collect();
+        let r = compute_fft(&t, &y, 1024, WindowKind::Hann).unwrap();
+        assert_eq!(r.cycles, Some(4));
+        assert!((r.fundamental_hz - 3000.0).abs() < 1.0);
+        assert!(
+            (r.sfdr_db - 20.0 * 2.5_f64.log10()).abs() < 0.1,
+            "{}",
+            r.sfdr_db
+        );
     }
 
     #[test]
