@@ -21,7 +21,7 @@ pub use schema::{
 pub use schematic::{
     load_hierarchical_schematic, parent_dir, parse_kicad_sch_str, ElectricalNet, LabelKind, LibPin,
     LibSymbol, NetLabel, PlacedPin, SchematicComponent, SchematicDocument, SchematicError,
-    SchematicWire, SheetInstance, SpatialIndex, SymbolGraphic,
+    SchematicWire, SheetInstance, SheetPin, SheetSymbol, SheetView, SpatialIndex, SymbolGraphic,
 };
 pub use sexpr::{
     apply_symbol_patches_in_memory, compute_contextual_diff, content_hash_fnv64, parse_sexpr,

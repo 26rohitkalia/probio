@@ -480,3 +480,98 @@ fn a_bare_file_name_has_the_current_folder_as_parent() {
         Path::new("a")
     );
 }
+
+#[test]
+fn every_sub_sheet_keeps_its_drawing_with_nets_shared_across_the_project() {
+    let dir = copy_wild_project("04_kicad_multichannel_mixer", "sheet_views");
+    let doc = probio_kicad::load_hierarchical_schematic(&dir.join("multichannel_mixer.kicad_sch"))
+        .unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+
+    // Each copy uses the references KiCad shows for it: unique, and with no invented suffix.
+    let mut refs: Vec<_> = doc
+        .components
+        .iter()
+        .filter(|c| c.sheet_path != "/" && c.unit == 1 && !c.reference.starts_with('#'))
+        .map(|c| c.reference.as_str())
+        .collect();
+    assert!(refs.iter().all(|r| !r.contains('_')), "{refs:?}");
+    let count = refs.len();
+    refs.sort_unstable();
+    refs.dedup();
+    assert_eq!(refs.len(), count);
+
+    assert_eq!(doc.sheet_symbols.len(), 4);
+    assert_eq!(doc.sub_sheets.len(), 4);
+    for symbol in &doc.sheet_symbols {
+        let view = doc
+            .sub_sheets
+            .iter()
+            .find(|v| v.path == symbol.path)
+            .unwrap();
+        assert_eq!(
+            (view.name.as_str(), view.parent.as_str()),
+            (symbol.name.as_str(), "/")
+        );
+        assert!(symbol.w > 0.0 && !symbol.pins.is_empty() && !view.wires.is_empty());
+        assert!(doc.components.iter().any(|c| c.sheet_path == view.path));
+        assert!(view
+            .wires
+            .iter()
+            .all(|w| w.net.map_or(true, |n| (n.0 as usize) < doc.nets.len())));
+        // The hierarchical label inside and the wire on its pin outside are the same net.
+        let pin = &symbol.pins[0];
+        let inside = view
+            .labels
+            .iter()
+            .find(|l| l.name == pin.name)
+            .unwrap()
+            .net
+            .unwrap();
+        assert!(doc.wires.iter().any(|w| w.net == Some(inside)));
+    }
+}
+
+/// Two channels reuse one sheet, which itself contains a sheet called `Filter`.
+#[test]
+fn nested_copies_of_a_sheet_do_not_share_net_names() {
+    let dir = std::env::temp_dir().join(format!("probio_nested_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let sheet = |uuid: &str, name: &str, file: &str, y: u32| {
+        format!(
+            "(sheet (at 10 {y}) (size 20 10) (uuid \"{uuid}\") (property \"Sheetname\" \"{name}\" (at 0 0 0)) (property \"Sheetfile\" \"{file}\" (at 0 0 0)))"
+        )
+    };
+    let write = |name: &str, body: String| {
+        std::fs::write(
+            dir.join(name),
+            format!("(kicad_sch (version 20231120) {body})"),
+        )
+        .unwrap();
+    };
+    write(
+        "top.kicad_sch",
+        sheet("a", "CH1", "ch.kicad_sch", 10) + &sheet("b", "CH2", "ch.kicad_sch", 40),
+    );
+    write("ch.kicad_sch", sheet("f", "Filter", "filter.kicad_sch", 10));
+    write(
+        "filter.kicad_sch",
+        "(wire (pts (xy 10 10) (xy 20 10)) (uuid \"w\")) (label \"mid\" (at 10 10 0) (uuid \"l\"))"
+            .to_string(),
+    );
+    let doc = probio_kicad::load_hierarchical_schematic(&dir.join("top.kicad_sch")).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    let names: Vec<_> = doc.nets.iter().map(|n| n.name.as_str()).collect();
+    assert_eq!(names, ["CH1_Filter_mid", "CH2_Filter_mid"]);
+    let nested: Vec<_> = doc
+        .sub_sheets
+        .iter()
+        .filter(|v| v.name == "Filter")
+        .collect();
+    assert_eq!(nested.len(), 2);
+    assert_eq!(
+        (nested[0].path.as_str(), nested[0].parent.as_str()),
+        ("/a/f", "/a")
+    );
+}

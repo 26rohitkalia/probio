@@ -190,6 +190,18 @@ pub struct ElectricalNet {
     pub pins: Vec<PinId>,
 }
 
+impl ElectricalNet {
+    /// KiCad gave this net no name: `Net_4` on the top sheet, `CH1_Net_4` on a sub-sheet.
+    #[must_use]
+    pub fn is_unnamed(&self) -> bool {
+        self.name.rsplit_once("Net_").is_some_and(|(before, n)| {
+            (before.is_empty() || before.ends_with('_'))
+                && !n.is_empty()
+                && n.bytes().all(|b| b.is_ascii_digit() || b == b'_')
+        })
+    }
+}
+
 /// Hierarchical sheet instance metadata (`Ch 1..Ch 4`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SheetInstance {
@@ -198,6 +210,39 @@ pub struct SheetInstance {
     pub file_path: PathBuf,
     pub instance_index: usize,
     pub total_file_instances: usize,
+}
+
+/// Box on a parent sheet that stands for a sub-sheet.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SheetSymbol {
+    /// `sheet_path` of the sub-sheet it opens.
+    pub path: String,
+    pub name: String,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub pins: Vec<SheetPin>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SheetPin {
+    pub name: String,
+    pub x: f64,
+    pub y: f64,
+}
+
+/// What is drawn on one sub-sheet instance. Net ids refer to `SchematicDocument::nets`; parts are in
+/// `SchematicDocument::components`, matched by `sheet_path`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SheetView {
+    pub path: String,
+    pub parent: String,
+    pub name: String,
+    pub wires: Vec<SchematicWire>,
+    pub junctions: Vec<(f64, f64)>,
+    pub labels: Vec<NetLabel>,
+    pub sheet_symbols: Vec<SheetSymbol>,
 }
 
 /// Fast uniform 2D spatial grid for `< 0.1 ms` hover/click hit-testing on 2,000+ components.
@@ -331,6 +376,11 @@ pub struct SchematicDocument {
     pub labels: Vec<NetLabel>,
     pub nets: Vec<ElectricalNet>,
     pub sheets: Vec<SheetInstance>,
+    /// Sub-sheet boxes on the top sheet, whose own drawing is `wires`, `junctions` and `labels`.
+    #[serde(default)]
+    pub sheet_symbols: Vec<SheetSymbol>,
+    #[serde(default)]
+    pub sub_sheets: Vec<SheetView>,
     /// SPICE directives extracted from schematic `(text "...")` boxes (`.model`, `.subckt`, `.param`, `.include`, `.lib`, `.ic`).
     #[serde(default)]
     pub spice_directives: Vec<String>,
@@ -633,6 +683,8 @@ pub fn parse_kicad_sch_str(
     Ok(SchematicDocument {
         version,
         source_hash: content_hash_fnv64(src.as_bytes()),
+        sheet_symbols: parse_sheet_symbols(&root),
+        sub_sheets: Vec::new(),
         file_hashes: HashMap::from([(
             source_path.to_path_buf(),
             content_hash_fnv64(src.as_bytes()),
@@ -698,6 +750,13 @@ pub fn load_hierarchical_schematic(root_sch: &Path) -> Result<SchematicDocument,
     *file_counts.entry(canonical_root_file).or_insert(0) += 1;
 
     let root_sexp = parse_sexpr(&src)?;
+    let root_uuid = root_sexp
+        .find_child("uuid")
+        .and_then(SexP::as_list)
+        .and_then(|items| items.get(1))
+        .and_then(SexP::as_atom)
+        .unwrap_or_default()
+        .to_string();
     let mut extra_sheets = Vec::new();
     collect_subsheets(
         &root_sexp,
@@ -738,6 +797,12 @@ pub fn load_hierarchical_schematic(root_sch: &Path) -> Result<SchematicDocument,
         }
     }
 
+    let mut prefix_by_path: HashMap<String, String> = HashMap::new();
+    let mut net_names: HashSet<String> = doc
+        .nets
+        .iter()
+        .map(|n| n.name.to_ascii_uppercase())
+        .collect();
     for sh in extra_sheets {
         let total = *file_counts.get(&sh.file_path).unwrap_or(&1);
         let idx = doc
@@ -811,7 +876,13 @@ pub fn load_hierarchical_schematic(root_sch: &Path) -> Result<SchematicDocument,
         }
 
         // 3. Allocate fresh unified `doc.nets` for sub-sheet-local nets (prefixed cleanly by sheet name)
-        let prefix = sh.name.replace('/', "_");
+        // Prefix with the whole chain of sheet names: a reused sheet repeats its children's names,
+        // and two nets with one name would be shorted together in the SPICE deck.
+        let own_name = sh.name.replace('/', "_");
+        let prefix = prefix_by_path
+            .get(&sh.parent_uuid_path)
+            .map_or_else(|| own_name.clone(), |parent| format!("{parent}_{own_name}"));
+        prefix_by_path.insert(sh.uuid_path.clone(), prefix.clone());
         for (s_idx, s_net) in sub_doc.nets.iter().enumerate() {
             if let Some(&target_nid) = sub_net_map.get(&s_idx) {
                 if s_net.is_ground {
@@ -829,7 +900,14 @@ pub fn load_hierarchical_schematic(root_sch: &Path) -> Result<SchematicDocument,
             let scoped_name = if s_net.is_ground {
                 s_net.name.clone()
             } else {
-                format!("{prefix}_{}", s_net.name)
+                let base = format!("{prefix}_{}", s_net.name);
+                let mut name = base.clone();
+                let mut n = 2;
+                while !net_names.insert(name.to_ascii_uppercase()) {
+                    name = format!("{base}_{n}");
+                    n += 1;
+                }
+                name
             };
             doc.nets.push(ElectricalNet {
                 id: NetId(u32::try_from(new_idx).unwrap_or(u32::MAX)),
@@ -882,6 +960,26 @@ pub fn load_hierarchical_schematic(root_sch: &Path) -> Result<SchematicDocument,
                 w
             })
             .collect();
+        let mut labels = sub_doc.labels;
+        for l in &mut labels {
+            l.net = l
+                .net
+                .and_then(|nid| sub_net_map.get(&(nid.0 as usize)).copied())
+                .map(|u| NetId(u32::try_from(u).unwrap_or(u32::MAX)));
+        }
+        let mut sheet_symbols = sub_doc.sheet_symbols;
+        for s in &mut sheet_symbols {
+            s.path = format!("{}{}", sh.uuid_path, s.path);
+        }
+        doc.sub_sheets.push(SheetView {
+            path: sh.uuid_path.clone(),
+            parent: sh.parent_uuid_path.clone(),
+            name: sh.name.clone(),
+            wires: remapped_sub_wires.clone(),
+            junctions: sub_doc.junctions,
+            labels,
+            sheet_symbols,
+        });
         sheet_wires_by_path.insert(sh.uuid_path.clone(), remapped_sub_wires);
 
         // 5. Append sub-sheet pins & components with resolved unified NetIds and `(instances ...)` refs!
@@ -907,15 +1005,14 @@ pub fn load_hierarchical_schematic(root_sch: &Path) -> Result<SchematicDocument,
             comp.id = cid;
             comp.sheet_path.clone_from(&sh.uuid_path);
             comp.shared_instance_count = total;
-            // Apply KiCad `(instances ...)` reference override for this hierarchical sheet path if present
-            if let Some(inst_ref) = comp
-                .properties
-                .get(&format!("__inst_ref:{}", sh.uuid_path))
-                .or_else(|| {
-                    comp.properties
-                        .get(&format!("__inst_ref:{}/", sh.uuid_path))
-                })
-                .cloned()
+            // KiCad stores one reference per copy of a sheet, keyed by `/<root uuid><sheet path>`.
+            if let Some(inst_ref) = [
+                format!("__inst_ref:/{root_uuid}{}", sh.uuid_path),
+                format!("__inst_ref:{}", sh.uuid_path),
+            ]
+            .iter()
+            .find_map(|key| comp.properties.get(key))
+            .cloned()
             {
                 if !inst_ref.is_empty() {
                     comp.reference = inst_ref;
@@ -935,6 +1032,56 @@ pub fn load_hierarchical_schematic(root_sch: &Path) -> Result<SchematicDocument,
     // Update spatial index with merged components
     doc.spatial_index = SpatialIndex::build(&doc.components, &doc.wires);
     Ok(doc)
+}
+
+/// Sheet boxes drawn directly on this sheet, with paths relative to it.
+fn parse_sheet_symbols(root: &SexP) -> Vec<SheetSymbol> {
+    let text = |node: &SexP, idx: usize| {
+        node.as_list()
+            .and_then(|items| items.get(idx))
+            .and_then(SexP::as_atom)
+            .map(str::to_string)
+    };
+    root.children_with_head("sheet")
+        .map(|sheet| {
+            let (x, y, _) = parse_at(sheet.find_child("at"));
+            let size = |idx| {
+                sheet
+                    .find_child("size")
+                    .and_then(|s| text(s, idx))
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0.0)
+            };
+            let property = |names: [&str; 2]| {
+                sheet
+                    .children_with_head("property")
+                    .find(|p| text(p, 1).is_some_and(|k| names.contains(&k.as_str())))
+                    .and_then(|p| text(p, 2))
+                    .filter(|v| !v.is_empty())
+            };
+            let uuid = sheet
+                .find_child("uuid")
+                .and_then(|u| text(u, 1))
+                .unwrap_or_else(|| "sheet".to_string());
+            SheetSymbol {
+                path: format!("/{uuid}"),
+                name: property(["Sheetname", "Sheet name"])
+                    .or_else(|| property(["Sheetfile", "Sheet file"]))
+                    .unwrap_or_else(|| "Sheet".to_string()),
+                x,
+                y,
+                w: size(1),
+                h: size(2),
+                pins: sheet
+                    .children_with_head("pin")
+                    .filter_map(|p| {
+                        let (px, py, _) = parse_at(p.find_child("at"));
+                        text(p, 1).map(|name| SheetPin { name, x: px, y: py })
+                    })
+                    .collect(),
+            }
+        })
+        .collect()
 }
 
 fn collect_subsheets(
