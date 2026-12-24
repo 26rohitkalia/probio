@@ -21,6 +21,8 @@ const T = {
 };
 T.vout = T.vgate.map((v) => (v > 2.1 ? 0.12 : 12));
 T.vdd = X.map(() => 12);
+window.__signals = T; // checks may add more, with their unit in `__units`
+window.__units = {};
 function bin(xs = X, ys = T, live) {
   const N = xs.length;
   const names = Object.keys(ys);
@@ -132,7 +134,7 @@ window.__TAURI__ = {
             elapsed_ms: 4.2,
             traces: Object.keys(T).map((n) => ({
               name: n,
-              unit_symbol: 'V',
+              unit_symbol: __units[n] || 'V',
               is_complex: false,
               point_count: N,
               measurements: { min: Math.min(...T[n]), max: Math.max(...T[n]), vpp: (Math.max(...T[n]) - Math.min(...T[n])) * (window.__gain?.[n] ?? 1), mean: T[n].reduce((a, b) => a + b) / N, freq_hz: 1000 },

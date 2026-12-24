@@ -104,7 +104,7 @@ const kept = scope.snapshotTraces()[0];
 scope.setPaneYRange(pane.paneId, -10, 30);
 scope.xMax /= 2;
 scope._projectFromActiveData();
-const on = scope._onCurrentAxes(kept, pane, scope._paneYRange(pane.paneId));
+const on = scope._onCurrentAxes(kept, scope.paneLayout()[0], scope._paneYRange(pane.paneId));
 const heights = (verts, a, b) => verts.filter((_, i) => i % 2).map((v) => v * a + b);
 const old = heights(kept.verts, on.ay, on.by);
 const fresh = heights(scope.visibleTraces[0].verts, 1, 0);

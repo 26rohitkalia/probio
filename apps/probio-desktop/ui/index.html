@@ -311,6 +311,7 @@
             <div class="scope-controls" id="scope-controls">
               <button class="sc-btn" id="scope-lanes-btn" title="Give each channel its own lane">Lanes</button>
               <button class="sc-btn" id="scope-cursor-btn" title="Measure between two cursors">A/B</button>
+              <button class="sc-btn" id="scope-find-btn" title="Find short pulses, dips and slow edges">Find</button>
               <button class="sc-btn" id="scope-math-btn" title="Plot an expression, such as V(vout) - V(vin)">Math</button>
               <button class="sc-btn" id="scope-decode-btn" title="Decode UART, PWM, I²C or SPI">Decode</button>
               <button class="sc-btn" id="scope-fit-btn" title="Fit the scope (F)">Fit</button>
@@ -345,6 +346,8 @@
             <div id="scope-math-presets" class="row gap-5"></div>
             <div id="scope-math-list" style="display:flex;gap:5px;flex-wrap:wrap"></div>
           </div>
+
+          <div class="scope-math-bar hidden" id="scope-find-bar"></div>
 
           <!-- Analog-Voltage Protocol Decoder Bar (UART / PWM / I2C / SPI) -->
           <div class="scope-math-bar hidden" id="scope-decode-bar">

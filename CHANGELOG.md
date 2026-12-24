@@ -37,6 +37,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A verdict on the whole board after every run: what is wrong or risky, how that is known (simulated, calculated or assumed), how to fix it, and what could not be checked. It covers part limits, regulator settings, headroom and heat, supply voltages, LED current, polarity, gate voltage, I²C pull-ups, unconnected inputs, logic levels, coil diodes, supply capacitors and crystal loading. It is in the Checks tab and status bar, `probio run`, `export-html` and MCP.
 - `probio-cli`: `probio review <project>` prints the verdict, and exits with 1 if there is a problem.
 - `probio-sim`: adjustable regulators are simulated from their feedback resistors, with the reference voltages of about 150 part families. Their switching is not simulated, and the results say so.
+- Scope: click a channel to open its measurements, over the whole run or a part marked with `⇧`-drag. Pointing at one shows it on the waveform, clicking it makes it a limit. Each channel can have its own scale, and currents beside voltages get one by themselves.
+- Scope: Find steps through short or long pulses, slow edges, pulses that are too low, and levels crossed. A strip below the plot shows the whole run while you are zoomed in.
+- Scope: right-click a moment and choose What Happened Here? for the signals that moved around it, in the order they began to.
+- X-Y plots and eye diagrams of the last run.
 - Limits on frequency, duty, rise time, fall time and overshoot, in the app, `probio verify` and MCP: `freq(V(clk))`, `rise(V(out))`.
 - The voltage lost in the board's copper, worked out from the tracks, vias, pads and filled zones in the `.kicad_pcb` next to the schematic, with the currents of the simulation. The checks name chips that get too little and tracks that get warm, and selecting a net shows the loss at each pin.
 - What a chip that is not simulated draws can be set in the inspector. It loads the simulated supplies and is kept in `probio.toml`, which the command line and MCP use too.

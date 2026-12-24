@@ -12,6 +12,7 @@
  * - Zero Clutter Over Waveforms: Cursors OFF by default, zero floating pills covering traces,
  *   100% local in-memory 120fps hover interpolation (ZERO IPC spam & ZERO schematic redraws on hover!)
  */
+import { ScopeOverview } from './scope_overview.js';
 import { FONT_MONO, FONT_MONO_LG, FONT_MONO_STRONG, FONT_UI } from './canvas_type.js';
 import { oncePerFrame, themeCached } from './frame.js';
 import { columnStarts, envelopeIndex, rangeExtremes } from './waveform_envelope.js';
@@ -88,6 +89,13 @@ export class ScopeCanvas {
     this.traceCustomColors = new Map();
     this.netColors = new Map(); // probed net -> colour, shared with the schematic so both always agree
     this.paneYRanges = new Map(); // paneIdx -> { yMin, yMax, locked }
+    this.ownRanges = new Map(); // trace -> { yMin, yMax, auto }: a channel with a scale of its own
+    this.selectedTrace = null;  // the channel the axis, its measurements and its scale are about
+    this.fullPlot = null;       // the whole run, also while a zoomed-in part of it is loaded
+    this.events = [];           // what a search found: [{ t0, t1 }]
+    this.eventAt = -1;
+    this.shownMeasure = null;   // { name, key, m }: a measurement to show on the waveform
+    this.overview = new ScopeOverview(this);
     this.mathDefs = [];
     this.mathTraces = [];
     this.hoverGhostNet = null;    // Unprobed wire live translucent preview trace
@@ -97,7 +105,6 @@ export class ScopeCanvas {
     this.limitLines = []; // [{ signal, value, side: 'min' | 'max' }], see limits.js
 
     this.sigDigits = 4;
-    this.showStatsStrip = false;
     this.visibleTraces = [];
     this.baselineTraces = null;
     this.ghostTrailTraces = null;
@@ -527,8 +534,7 @@ export class ScopeCanvas {
         const f = fromY.get(pid);
         const nyMin = f.yMin + (t.yMin - f.yMin) * ease;
         const nyMax = f.yMax + (t.yMax - f.yMax) * ease;
-        this.paneYRanges.set(pid, { yMin: nyMin, yMax: nyMax, locked: p >= 1 ? !!t.locked : true });
-        if (pid === 0) { this.yMin = nyMin; this.yMax = nyMax; }
+        this._setYRange(pid, { yMin: nyMin, yMax: nyMax, locked: p >= 1 ? !!t.locked : true });
       }
       this._projectFromActiveData();
       this.renderStatic();
@@ -679,15 +685,21 @@ export class ScopeCanvas {
 
   setPaneYRange(paneId, yMin, yMax) {
     if (!Number.isFinite(yMin) || !Number.isFinite(yMax) || yMax <= yMin) return;
-    this.paneYRanges.set(paneId, { yMin, yMax, locked: true });
-    if (paneId === 0) { this.yMin = yMin; this.yMax = yMax; }
+    this._setYRange(paneId, { yMin, yMax, locked: true });
     this.refreshVertices();
   }
 
   resetPaneYRange(paneId) {
+    const own = paneId != null && this._axisTrace(paneId);
+    if (own) {
+      const b = this._boundsOf(own);
+      if (b) this._glideViewportTo({ paneYRanges: new Map([[paneId, this._fitted(...b)]]), durationMs: 180 });
+      return;
+    }
     const prevY = new Map();
     const panes = this.paneLayout();
     for (const p of panes) {
+      if (this._axisTrace(p.paneId)) continue;
       if (paneId == null || p.paneId === paneId) {
         const cur = this._paneYRange(p.paneId);
         prevY.set(p.paneId, { yMin: cur.yMin, yMax: cur.yMax });
@@ -708,11 +720,6 @@ export class ScopeCanvas {
   setSigDigits(d) {
     this.sigDigits = Math.max(3, Math.min(9, Number(d) || 4));
     this.renderStatic();
-    this.renderOverlay();
-  }
-
-  setStatsStripVisible(v) {
-    this.showStatsStrip = !!v;
     this.renderOverlay();
   }
 
@@ -764,8 +771,7 @@ export class ScopeCanvas {
     const yr = this._paneYRange(paneId);
     const mid = (yr.yMin + yr.yMax) * 0.5;
     const half = Math.max(1e-9, (yr.yMax - yr.yMin) * factor * 0.5);
-    this.paneYRanges.set(paneId, { yMin: mid - half, yMax: mid + half, locked: true });
-    if (paneId === 0) { this.yMin = mid - half; this.yMax = mid + half; }
+    this._setYRange(paneId, { yMin: mid - half, yMax: mid + half, locked: true });
     this._projectFromActiveData();
     this.renderStatic();
     this.renderOverlay();
@@ -854,6 +860,7 @@ export class ScopeCanvas {
         id: m.id,
         name: m.label,
         expr: m.expr,
+        unit: expressionUnit(m.expr),
         color: this.traceCustomColors.get(m.label) || m.color,
         pane: this.tracePanes.get(m.label) ?? m.pane ?? 0,
         x: this.rawPlot.x,
@@ -869,7 +876,7 @@ export class ScopeCanvas {
     return [...this.visibleTraces, ...this.mathTraces].map((t) => {
       const pane = t.pane ?? 0;
       const { w, h } = panes.get(pane) || this.plotRect();
-      const { yMin, yMax } = this._paneYRange(pane);
+      const { yMin, yMax } = this._rangeOf(t.name, pane);
       return { name: t.name, color: t.color, pane, verts: new Float32Array(t.verts), axes: { x: this._xAxis(), yMin, yMax, w, h } };
     });
   }
@@ -978,7 +985,9 @@ export class ScopeCanvas {
     if (this.visibleTraces.length && !this.baselineTraces) {
       this.baselineTraces = this.snapshotTraces();
     }
+    if (summary !== this.summary) this.fullPlot = null;
     this.summary = summary;
+    this.shownMeasure = null;
     if (probedSet) this.probedSet = new Set(probedSet);
     if (rawPlot) {
       if (rawPlot.x instanceof Float64Array && rawPlot.traces instanceof Map) {
@@ -1000,6 +1009,7 @@ export class ScopeCanvas {
         this._recomputeMathTraces();
       }
     }
+    if (rawPlot) this.fullPlot = this.rawPlot;
     this.zoomStack = [];
     this.userZoomedX = false;
     this.xOriginOffset = 0;
@@ -1050,8 +1060,25 @@ export class ScopeCanvas {
       byPane.set(paneId, cur);
     };
 
-    for (const tr of active) {
+    // Amperes on an axis of volts would be a flat line, so what has another unit gets its own scale.
+    const unitIn = new Map();
+    for (const tr of [...active, ...this.mathTraces]) {
       if (!this.isTraceVisible(tr.name)) continue;
+      const paneId = this.getTracePane(tr.name);
+      const unit = this._unitOf(tr);
+      if (!unitIn.has(paneId)) unitIn.set(paneId, unit);
+      const own = this.ownRanges.get(tr.name);
+      if (own && !own.auto) continue;
+      if (unit === unitIn.get(paneId)) { this.ownRanges.delete(tr.name); continue; }
+      const b = this._boundsOf(tr.name);
+      if (!b) continue;
+      const fit = this._fitted(...b);
+      if (own && expandOnly) { fit.yMin = Math.min(fit.yMin, own.yMin); fit.yMax = Math.max(fit.yMax, own.yMax); }
+      this.ownRanges.set(tr.name, { ...fit, auto: true });
+    }
+
+    for (const tr of active) {
+      if (!this.isTraceVisible(tr.name) || this.ownRanges.has(tr.name)) continue;
       const paneId = this.getTracePane(tr.name);
       if (this.summary.is_complex && tr.measurements) {
         const minDb = tr.measurements.min > 1e-12 ? 20 * Math.log10(tr.measurements.min) : -120;
@@ -1069,7 +1096,7 @@ export class ScopeCanvas {
     }
 
     for (const mt of this.mathTraces) {
-      if (!this.isTraceVisible(mt.name)) continue;
+      if (!this.isTraceVisible(mt.name) || this.ownRanges.has(mt.name)) continue;
       let lo = Infinity, hi = -Infinity;
       for (let i = 0; i < mt.y.length; i++) {
         const v = mt.y[i];
@@ -1110,10 +1137,134 @@ export class ScopeCanvas {
     }
   }
 
+  /** The channel whose own scale the axis of a pane shows, if any: the selected one, or the only kind there is. */
+  _axisTrace(paneId) {
+    const here = (name) => this.ownRanges.has(name) && this.isTraceVisible(name) && this.getTracePane(name) === paneId;
+    if (this.selectedTrace && here(this.selectedTrace)) return this.selectedTrace;
+    return null;
+  }
+
+  /** Values from bottom to top of a pane's axis. */
   _paneYRange(paneId) {
-    const r = this.paneYRanges.get(paneId);
-    if (r) return r;
-    return { yMin: this.yMin, yMax: this.yMax, locked: false };
+    const own = this._axisTrace(paneId);
+    if (own) return this.ownRanges.get(own);
+    return this.paneYRanges.get(paneId) || { yMin: this.yMin, yMax: this.yMax, locked: false };
+  }
+
+  /** Values from bottom to top of a pane for one channel. */
+  _rangeOf(name, paneId) {
+    return this.ownRanges.get(name) || this.paneYRanges.get(paneId) || { yMin: this.yMin, yMax: this.yMax, locked: false };
+  }
+
+  /** Change the axis of a pane as it is shown, so the selected channel if that has its own. */
+  _setYRange(paneId, range) {
+    const own = this._axisTrace(paneId);
+    if (own) { this.ownRanges.set(own, { yMin: range.yMin, yMax: range.yMax }); return; }
+    this.paneYRanges.set(paneId, range);
+    if (paneId === 0) { this.yMin = range.yMin; this.yMax = range.yMax; }
+  }
+
+  _unitOf(tr) {
+    if (this.summary?.is_complex) return 'dB';
+    return tr.summary?.unit_symbol ?? tr.unit_symbol ?? tr.unit ?? 'V';
+  }
+
+  /** Lowest and highest value of a channel over the run. */
+  _boundsOf(name) {
+    const tr = this.visibleTraces.find((t) => t.name === name) || this._activeTraceList().find((t) => t.name === name);
+    const m = tr?.summary?.measurements || tr?.measurements;
+    if (m && !this.summary.is_complex) return [m.min, m.max];
+    const y = this.mathTraces.find((t) => t.name === name)?.y || this.rawPlot?.traces.get(name);
+    if (!y) return null;
+    let [lo, hi] = [Infinity, -Infinity];
+    for (let i = 0; i < y.length; i++) { if (y[i] < lo) lo = y[i]; if (y[i] > hi) hi = y[i]; }
+    return lo <= hi ? [lo, hi] : null;
+  }
+
+  _fitted(lo, hi) {
+    const pad = hi - lo > 1e-15 ? (hi - lo) * 0.12 : Math.abs(hi) * 0.1 || 0.5;
+    return { yMin: lo - pad, yMax: hi + pad };
+  }
+
+  selectTrace(name) {
+    const next = name || null;
+    if (next === this.selectedTrace) return;
+    this.selectedTrace = next;
+    this.shownMeasure = null;
+    this.refreshVertices();
+    this.emitReadout();
+  }
+
+  /** Give a channel this many units per division around `centre`, or with null the scale it shares. */
+  setTraceScale(name, perDiv, centre = null) {
+    this._pushZoomSnapshot();
+    if (perDiv == null) this.ownRanges.delete(name);
+    else {
+      const paneId = this.getTracePane(name);
+      const cur = this._rangeOf(name, paneId);
+      const mid = centre ?? (cur.yMin + cur.yMax) / 2;
+      const half = (perDiv * this._yDivs(paneId)) / 2;
+      this.ownRanges.set(name, { yMin: mid - half, yMax: mid + half });
+    }
+    this._autoScaleUnlockedPanes({ expandOnly: false });
+    this.refreshVertices();
+    this.emitReadout();
+  }
+
+  /** Fill the pane with a channel, on a scale of its own. */
+  fitTrace(name) {
+    const b = this._boundsOf(name);
+    if (!b) return;
+    this._pushZoomSnapshot();
+    this.ownRanges.set(name, this._fitted(...b));
+    this.refreshVertices();
+    this.emitReadout();
+  }
+
+  _yDivs(paneId) {
+    const pane = this.paneLayout().find((p) => p.paneId === paneId);
+    return Math.max(3, Math.min(6, Math.floor((pane?.h || 200) / 34)));
+  }
+
+  /** Units per division of a channel, and the value in the middle. */
+  scaleOf(name) {
+    const paneId = this.getTracePane(name);
+    const { yMin, yMax } = this._rangeOf(name, paneId);
+    const ticks = compute125Ticks(yMin, yMax, this._yDivs(paneId));
+    return {
+      perDiv: ticks.length >= 2 ? Math.abs(ticks[1] - ticks[0]) : (yMax - yMin) / 4,
+      centre: (yMin + yMax) / 2,
+      own: this.ownRanges.has(name) && !this.ownRanges.get(name).auto,
+    };
+  }
+
+  setEvents(events, at = -1) {
+    this.events = events;
+    this.eventAt = at;
+    if (this.overview.sync()) this.refreshVertices();
+    else { this.renderStatic(); this.renderOverlay(); }
+  }
+
+  showMeasure(shown) {
+    this.shownMeasure = shown;
+    this.renderOverlay();
+  }
+
+  /** The times between the cursors if they are on, else those of the whole run. */
+  measuredSpan() {
+    if (!this.cursorsEnabled) return null;
+    const [a, b] = [this._fracToX(this.cursorAFrac), this._fracToX(this.cursorBFrac)];
+    return a < b ? [a, b] : [b, a];
+  }
+
+  /** Samples of a channel: the whole run, or the most detailed ones there are for a part of it. */
+  samplesOf(name, span = null) {
+    const loaded = this.rawPlot && span && this.rawPlot.x[0] <= span[0] && this.rawPlot.x[this.rawPlot.x.length - 1] >= span[1];
+    const plot = loaded || !this.fullPlot ? this.rawPlot : this.fullPlot;
+    const math = this.mathTraces.find((t) => t.name === name);
+    if (math) return { x: math.x, y: math.y };
+    const y = plot?.traces.get(name);
+    return y ? { x: plot.x, y } : null;
   }
 
   _projectRawToVerts(xArr, yArr, paneRect, yRange) {
@@ -1198,6 +1349,7 @@ export class ScopeCanvas {
 
   _projectFromActiveData() {
     if (!this.rawPlot || !this.summary) return false;
+    this.overview.sync();
     const panes = this.paneLayout();
     const paneMap = new Map(panes.map((p) => [p.paneId, p]));
     const pal = activeTracePalette();
@@ -1211,7 +1363,7 @@ export class ScopeCanvas {
       if (!rawY) { allMatched = false; break; }
       const paneId = this.getTracePane(tr.name);
       const pr = paneMap.get(paneId) || panes[0];
-      const yr = this._paneYRange(paneId);
+      const yr = this._rangeOf(tr.name, paneId);
       const color = this.traceCustomColors.get(tr.name) || this.netColors.get(tr.name) || pal[i % pal.length];
       const verts = this._projectRawToVerts(this.rawPlot.x, rawY, pr, yr);
       nextTraces.push({ name: tr.name, color, pane: paneId, verts, summary: tr, rawY });
@@ -1221,7 +1373,7 @@ export class ScopeCanvas {
       const paneId = this.getTracePane(mt.name);
       mt.pane = paneId;
       const pr = paneMap.get(paneId) || panes[0];
-      mt.verts = this._projectRawToVerts(mt.x, mt.y, pr, this._paneYRange(paneId));
+      mt.verts = this._projectRawToVerts(mt.x, mt.y, pr, this._rangeOf(mt.name, paneId));
     }
     return allMatched;
   }
@@ -1248,7 +1400,7 @@ export class ScopeCanvas {
       const tr = active[i];
       const paneId = this.getTracePane(tr.name);
       const pr = paneMap.get(paneId) || panes[0];
-      const yr = this._paneYRange(paneId);
+      const yr = this._rangeOf(tr.name, paneId);
       const color = this.traceCustomColors.get(tr.name) || this.netColors.get(tr.name) || pal[i % pal.length];
       let verts = new Float32Array(0);
       try {
@@ -1293,7 +1445,7 @@ export class ScopeCanvas {
     for (const [k, v] of this.paneYRanges.entries()) paneCopy.set(k, { ...v });
     this.zoomStack.push({
       xMin: this.xMin, xMax: this.xMax, yMin: this.yMin, yMax: this.yMax,
-      userZoomedX: this.userZoomedX, liveWindowSpan: this.liveWindowSpan, paneYRanges: paneCopy,
+      userZoomedX: this.userZoomedX, liveWindowSpan: this.liveWindowSpan, paneYRanges: paneCopy, ownRanges: new Map(this.ownRanges),
     });
     if (this.zoomStack.length > 32) this.zoomStack.shift();
   }
@@ -1306,6 +1458,7 @@ export class ScopeCanvas {
     this.userZoomedX = prev.userZoomedX;
     this.liveWindowSpan = prev.liveWindowSpan || this.liveWindowSpan;
     this.paneYRanges = prev.paneYRanges;
+    this.ownRanges = prev.ownRanges;
     this._refreshAfterZoomOrPan();
   }
 
@@ -1327,8 +1480,13 @@ export class ScopeCanvas {
       this.emitReadout();
       return;
     }
+    for (const [name, own] of this.ownRanges) {
+      const b = own.auto ? null : this._boundsOf(name);
+      if (b) this.ownRanges.set(name, this._fitted(...b));
+    }
     const prevY = new Map();
     for (const p of this.paneLayout()) {
+      if (this._axisTrace(p.paneId)) continue;
       const cur = this._paneYRange(p.paneId);
       prevY.set(p.paneId, { yMin: cur.yMin, yMax: cur.yMax });
     }
@@ -1362,10 +1520,10 @@ export class ScopeCanvas {
     const paneId = tr ? (tr.pane ?? 0) : this.getTracePane(traceName);
     const pane = panes.find((p) => p.paneId === paneId) || panes[0];
     if (!pane) return '';
-    const yr = this._paneYRange(pane.paneId);
+    const yr = this._rangeOf(traceName, pane.paneId);
     const yTicks = compute125Ticks(yr.yMin, yr.yMax, Math.max(3, Math.min(6, Math.floor(pane.h / 34))));
     const step = yTicks.length >= 2 ? Math.abs(yTicks[1] - yTicks[0]) : Math.max(1e-12, (yr.yMax - yr.yMin) / 4);
-    const u = unitOverride || this._paneUnit(pane.paneId);
+    const u = unitOverride || (tr ? this._unitOf(tr) : this._paneUnit(pane.paneId));
     return u === 'dB' ? `${step.toFixed(0)} dB/div` : `${formatEngUnit(step, u, 2)}/div`;
   }
 
@@ -1386,8 +1544,9 @@ export class ScopeCanvas {
 
   _paneUnit(paneId) {
     if (this.summary && this.summary.is_complex) return 'dB';
-    const tr = this.visibleTraces.find((t) => this.isTraceVisible(t.name) && (t.pane ?? 0) === paneId);
-    return (tr && tr.summary && tr.summary.unit_symbol) || 'V';
+    const own = this._axisTrace(paneId);
+    const tr = [...this.visibleTraces, ...this.mathTraces].find((t) => (own ? t.name === own : this.isTraceVisible(t.name) && (t.pane ?? 0) === paneId));
+    return tr ? this._unitOf(tr) : 'V';
   }
 
   /** Fast local linear interpolation of any trace at world X (ZERO IPC!). */
@@ -1513,7 +1672,8 @@ export class ScopeCanvas {
 
       // 1. Faint `1-2-5` Y Graticule
       ctx.font = FONT_MONO_LG;
-      ctx.fillStyle = tok.ink3;
+      const axisTrace = this._axisTrace(pr.paneId);
+      const axisInk = (axisTrace && allTraces.find((t) => t.name === axisTrace)?.color) || tok.ink3;
 
       const targetYTicks = Math.max(3, Math.min(6, Math.floor(pr.h / 36)));
       const yTicks = compute125Ticks(yr.yMin, yr.yMax, targetYTicks);
@@ -1537,7 +1697,7 @@ export class ScopeCanvas {
           ctx.stroke();
           ctx.restore();
 
-          ctx.fillStyle = tok.ink3;
+          ctx.fillStyle = axisInk;
           ctx.textAlign = 'right';
           ctx.textBaseline = 'middle';
           ctx.fillText(yUnit === 'dB' ? `${val.toFixed(0)} dB` : formatEngUnit(val, yUnit, 3), pr.x - 7, py);
@@ -1577,7 +1737,6 @@ export class ScopeCanvas {
 
       // 3. Traces
       const paneTraces = allTraces.filter((t) => (t.pane ?? 0) === pr.paneId);
-      const zeroY = Math.max(pr.y, Math.min(pr.y + pr.h, pr.y + ((yr.yMax - 0) / Math.max(1e-15, yr.yMax - yr.yMin)) * pr.h));
       const drawList = (traces, clipRect, dashed, alpha) => {
         ctx.save();
         const isMorphing = this._laneMorphT < 0.999 && this._laneFromRects;
@@ -1597,7 +1756,7 @@ export class ScopeCanvas {
           if (!this.isTraceVisible(tr.name)) continue;
           const v = tr.verts;
           if (!v || v.length < 4) continue;
-          const on = tr.axes ? this._onCurrentAxes(tr, pr, yr) : AS_DRAWN;
+          const on = tr.axes ? this._onCurrentAxes(tr, pr, this._rangeOf(tr.name, pr.paneId)) : AS_DRAWN;
           if (!on) continue;
           const isHovTr = activeHover && tr.name === activeHover;
           const isDimmedTr = activeHover && !isHovTr && !dashed;
@@ -1615,6 +1774,8 @@ export class ScopeCanvas {
 
           // Area tint marks the hovered trace only: several at once blend into mud
           if (!dashed && isHovTr) {
+            const own = this._rangeOf(tr.name, pr.paneId);
+            const zeroY = Math.max(pr.y, Math.min(pr.y + pr.h, pr.y + (own.yMax / Math.max(1e-15, own.yMax - own.yMin)) * pr.h));
             ctx.save();
             const grad = ctx.createLinearGradient(0, pr.y, 0, pr.y + pr.h);
             grad.addColorStop(0, hexWithAlpha(tr.color, tok.isLight ? 0.08 : 0.075));
@@ -1649,7 +1810,7 @@ export class ScopeCanvas {
           // Crisp phosphor trace stroke (thickens cleanly on hover!)
           ctx.save();
           ctx.strokeStyle = tr.color;
-          ctx.lineWidth = dashed ? 1.1 : (isHovTr ? 2 : 1.4);
+          ctx.lineWidth = dashed ? 1.1 : (isHovTr || (tr.name === this.selectedTrace && traces.length > 1) ? 2 : 1.4);
           ctx.lineJoin = v.length > pr.w * 2 ? 'bevel' : 'round'; // round joins are invisible, and slow, on dense traces
           ctx.lineCap = 'round';
           ctx.beginPath();
@@ -1688,7 +1849,7 @@ export class ScopeCanvas {
         }
         drawList(paneTraces, pr, false, 1.0);
       }
-      this._drawLimits(ctx, tok, pr, yr, paneTraces);
+      this._drawLimits(ctx, tok, pr, paneTraces);
 
       // Subtle pane index tag only when multi-pane is active (top-left inside margin, zero trace overlap)
       if (panes.length > 1) {
@@ -1701,13 +1862,73 @@ export class ScopeCanvas {
         ctx.restore();
       }
     }
+    this._drawEvents(ctx, tok, prAll);
+    this.overview.draw(ctx, tok);
+  }
+
+  /** A band over each event in view, stronger for the one the search is at. */
+  _drawEvents(ctx, tok, pr) {
+    if (!this.events.length || this.summary?.is_complex) return;
+    const per = pr.w / Math.max(1e-18, this.xMax - this.xMin);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(pr.x, pr.y, pr.w, pr.h);
+    ctx.clip();
+    ctx.fillStyle = tok.amber;
+    let last = -Infinity;
+    for (let i = 0; i < this.events.length; i++) {
+      const e = this.events[i];
+      if (e.t1 < this.xMin || e.t0 > this.xMax) continue;
+      const x = pr.x + (e.t0 - this.xMin) * per;
+      if (i !== this.eventAt && x - last < 2) continue;
+      last = x;
+      ctx.globalAlpha = i === this.eventAt ? 0.22 : 0.1;
+      ctx.fillRect(x, pr.y, Math.max(2, (e.t1 - e.t0) * per), pr.h);
+    }
+    ctx.restore();
+  }
+
+  /** Where on the waveform the pointed-at measurement comes from. */
+  _drawMeasure(ctx, tok) {
+    const s = this.shownMeasure;
+    if (!s || this.summary?.is_complex || !this.isTraceVisible(s.name)) return;
+    const pane = this.paneLayout().find((p) => p.paneId === this.getTracePane(s.name));
+    if (!pane) return;
+    const yr = this._rangeOf(s.name, pane.paneId);
+    const { m, key } = s;
+    const y = (v) => Math.round(pane.y + ((yr.yMax - v) / Math.max(1e-15, yr.yMax - yr.yMin)) * pane.h) + 0.5;
+    const x = (t) => Math.round(pane.x + ((t - this.xMin) / Math.max(1e-18, this.xMax - this.xMin)) * pane.w) + 0.5;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(pane.x, pane.y, pane.w, pane.h);
+    ctx.clip();
+    ctx.strokeStyle = ctx.fillStyle = tok.amber;
+    const line = (x0, y0, x1, y1) => { ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke(); };
+    const [from, to] = [x(m.from), x(m.to)];
+    ctx.setLineDash([5, 4]);
+    const levels = { min: [m.min], max: [m.max], pp: [m.min, m.max], mean: [m.mean], rms: [m.rms] }[key];
+    for (const v of levels || []) line(from, y(v), to, y(v));
+    const at = m.at[key === 'freq' || key === 'duty' ? 'period' : key];
+    if (Array.isArray(at)) {
+      ctx.globalAlpha = 0.16;
+      ctx.fillRect(x(at[0]), pane.y, Math.max(1, x(at[1]) - x(at[0])), pane.h);
+      ctx.globalAlpha = 1;
+      for (const t of at) line(x(t), pane.y, x(t), pane.y + pane.h);
+    } else if (at != null) {
+      ctx.setLineDash([]);
+      const v = key === 'min' ? m.min : key === 'max' ? m.max : null;
+      if (v == null) line(x(at), pane.y, x(at), pane.y + pane.h);
+      else { ctx.beginPath(); ctx.arc(x(at), y(v), 4, 0, Math.PI * 2); ctx.fill(); }
+    }
+    ctx.restore();
   }
 
   /** Dashed line per limit, and the parts of the trace beyond it redrawn in red. */
-  _drawLimits(ctx, tok, pr, yr, traces) {
+  _drawLimits(ctx, tok, pr, traces) {
     if (!this.limitLines.length || this._laneMorphT < 0.999) return;
     for (const tr of traces) {
       if (!this.isTraceVisible(tr.name)) continue;
+      const yr = this._rangeOf(tr.name, pr.paneId);
       for (const l of this._limitsOf(tr.name)) {
         const y = pr.y + ((yr.yMax - l.y) / Math.max(1e-15, yr.yMax - yr.yMin)) * pr.h;
         const isMax = l.side === 'max';
@@ -1768,7 +1989,7 @@ export class ScopeCanvas {
       const trigName = this._activeTriggerTraceName() || (this.visibleTraces[0]?.name ?? null);
       const paneId = trigName ? this.getTracePane(trigName) : 0;
       const pane = panes.find((p) => p.paneId === paneId) || panes[0];
-      const yr = this._paneYRange(pane.paneId);
+      const yr = this._rangeOf(trigName, pane.paneId);
       let lvl = this.triggerLevel;
       if (lvl == null) {
         const srcArr = (trigName && this.ring.traces.get(trigName)) || (trigName && this.rawPlot?.traces.get(trigName));
@@ -1847,7 +2068,7 @@ export class ScopeCanvas {
         }
       } else if (this._hoverAxis === 'x') {
         ctx.fillStyle = tok.isLight ? 'rgba(16, 232, 138, 0.09)' : 'rgba(16, 232, 138, 0.08)';
-        ctx.fillRect(prAll.x, prAll.y + prAll.h + 1, prAll.w, this.height - (prAll.y + prAll.h) - 2);
+        ctx.fillRect(prAll.x, prAll.y + prAll.h + 1, prAll.w, 24);
         const bx = Math.min(prAll.x + prAll.w - tw - 6, Math.max(prAll.x + 6, (this.hoverX ?? prAll.x + 40) - tw * 0.5));
         const by = prAll.y + prAll.h - 24;
         ctx.fillStyle = tok.hudGlass;
@@ -2113,10 +2334,10 @@ export class ScopeCanvas {
       let bestDist = 16;
 
       for (const pane of panes) {
-        const yr = this._paneYRange(pane.paneId);
-        const dy = Math.max(1e-15, yr.yMax - yr.yMin);
         for (const tr of allTraces) {
           if (!this.isTraceVisible(tr.name) || (tr.pane ?? 0) !== pane.paneId) continue;
+          const yr = this._rangeOf(tr.name, pane.paneId);
+          const dy = Math.max(1e-15, yr.yMax - yr.yMin);
           const yArr = tr.rawY || tr.y || this.rawPlot.traces.get(tr.name);
           if (!yArr) continue;
           const yv = this._interpAtX(this.rawPlot.x, yArr, xVal);
@@ -2177,27 +2398,6 @@ export class ScopeCanvas {
       ctx.restore();
     }
 
-    // 5. Optional Min/Max/Vpp/RMS Stats Strip (opt-in via right-click menu)
-    if (this.showStatsStrip && this.visibleTraces.length) {
-      const tr = this.visibleTraces.find((t) => this.isTraceVisible(t.name) && t.summary?.measurements);
-      if (tr) {
-        const m = tr.summary.measurements;
-        const u = tr.summary.unit_symbol || 'V';
-        const line = `${tr.name}: Min ${formatEngUnit(m.min, u, 3)} · Max ${formatEngUnit(m.max, u, 3)} · Vpp ${formatEngUnit(m.max - m.min, u, 3)} · RMS ${formatEngUnit(m.rms, u, 3)}`;
-        ctx.save();
-        ctx.font = FONT_MONO;
-        const tw = ctx.measureText(line).width + 12;
-        ctx.fillStyle = tok.surface;
-        ctx.strokeStyle = tok.border;
-        ctx.fillRect(prAll.x + 6.5, prAll.y + prAll.h - 21.5, Math.ceil(tw), 16);
-        ctx.strokeRect(prAll.x + 6.5, prAll.y + prAll.h - 21.5, Math.ceil(tw), 16);
-        ctx.fillStyle = tok.ink2;
-        ctx.textAlign = 'left';
-        ctx.fillText(line, prAll.x + 12, prAll.y + prAll.h - 10.5);
-        ctx.restore();
-      }
-    }
-
     // 6. Baseline Wipe Curtain Knife-Edge (`W`)
     if (this.wipeEnabled) {
       const wx = Math.round(prAll.x + this.wipeFrac * prAll.w) + 0.5;
@@ -2217,6 +2417,8 @@ export class ScopeCanvas {
       ctx.stroke();
       ctx.restore();
     }
+
+    this._drawMeasure(ctx, tok);
 
     // 7. Shift+Drag Box-Zoom Rectangle
     if (this._dragTarget === 'box' && this._boxStart && this._boxCur) {
@@ -2294,7 +2496,7 @@ export class ScopeCanvas {
       if (!yArr || iEnd <= iStart + 1) continue;
       const pane = paneMap.get(tr.pane ?? 0) || panes[0];
       if (!pane) continue;
-      const yr = this._paneYRange(pane.paneId);
+      const yr = this._rangeOf(tr.name, pane.paneId);
       const mid = tr.summary?.measurements
         ? (tr.summary.measurements.min + tr.summary.measurements.max) * 0.5
         : (yr.yMin + yr.yMax) * 0.5;
@@ -2462,7 +2664,7 @@ export class ScopeCanvas {
       this._cancelViewportGlide();
       this._dragUndo = {
         xMin: this.xMin, xMax: this.xMax, yMin: this.yMin, yMax: this.yMax, userZoomedX: this.userZoomedX,
-        paneYRanges: new Map(this.paneYRanges), cursorAFrac: this.cursorAFrac, cursorBFrac: this.cursorBFrac,
+        paneYRanges: new Map(this.paneYRanges), ownRanges: new Map(this.ownRanges), cursorAFrac: this.cursorAFrac, cursorBFrac: this.cursorBFrac,
         wipeFrac: this.wipeFrac, triggerLevel: this.triggerLevel, playheadFrac: this.playheadFrac,
       };
       const rect = cv.getBoundingClientRect();
@@ -2484,7 +2686,17 @@ export class ScopeCanvas {
         }
       }
 
-      if (this.summary && !this.summary.is_complex && sx >= pr.x + pr.w - 4) {
+      const strip = this.overview.hit(sx, sy);
+      if (strip) {
+        this._pushZoomSnapshot();
+        if (strip === 'run') {
+          [this.xMin, this.xMax] = this.overview.centredOn(sx, [this.xMin, this.xMax]);
+          this.userZoomedX = true;
+          this._refreshAfterZoomOrPan();
+        }
+        this._dragTarget = 'overview';
+        this._panStart = { sx, what: strip === 'run' ? 'window' : strip, view: [this.xMin, this.xMax] };
+      } else if (this.summary && !this.summary.is_complex && sx >= pr.x + pr.w - 4) {
         // Drag hardware trigger level triangle on right Y edge!
         this._dragTarget = 'trig-level';
         this._dragPaneIdx = pane.paneId;
@@ -2537,8 +2749,9 @@ export class ScopeCanvas {
       const frac = Math.max(0, Math.min(1, (sx - pr.x) / pr.w));
 
       if (this._dragTarget === 'trig-level') {
-        const pane = this._paneAtY(sy);
-        const yr = this._paneYRange(pane.paneId);
+        const trig = this._activeTriggerTraceName() || this.visibleTraces[0]?.name;
+        const pane = this.paneLayout().find((p) => p.paneId === this.getTracePane(trig)) || this._paneAtY(sy);
+        const yr = this._rangeOf(trig, pane.paneId);
         const fy = Math.max(0.02, Math.min(0.98, (sy - pane.y) / Math.max(20, pane.h)));
         this.triggerLevel = yr.yMax - fy * (yr.yMax - yr.yMin);
         this._showTriggerLineUntil = performance.now() + 1800;
@@ -2546,6 +2759,13 @@ export class ScopeCanvas {
         this._projectFromActiveData();
         this.renderStatic();
         this._overlaySoon();
+        return;
+      }
+      if (this._dragTarget === 'overview') {
+        const { sx: from, what, view } = this._panStart;
+        [this.xMin, this.xMax] = this.overview.drag(what, from, sx, view);
+        this.userZoomedX = true;
+        this._refreshAfterZoomOrPan();
         return;
       }
       if (this._dragTarget === 'playhead') {
@@ -2595,8 +2815,7 @@ export class ScopeCanvas {
         const half = Math.max(1e-9, (this._panStart.yMax - this._panStart.yMin) * 0.5 * factor);
         const nyMin = yc - half;
         const nyMax = yc + half;
-        this.paneYRanges.set(this._dragPaneIdx, { yMin: nyMin, yMax: nyMax, locked: true });
-        if (this._dragPaneIdx === 0) { this.yMin = nyMin; this.yMax = nyMax; }
+        this._setYRange(this._dragPaneIdx, { yMin: nyMin, yMax: nyMax, locked: true });
         this._refreshAfterZoomOrPan();
         return;
       }
@@ -2621,10 +2840,10 @@ export class ScopeCanvas {
         const ySpan = this._panStart.yMax - this._panStart.yMin;
         const nyMin = this._panStart.yMin + dyFrac * ySpan;
         const nyMax = this._panStart.yMax + dyFrac * ySpan;
-        this.paneYRanges.set(this._dragPaneIdx, { yMin: nyMin, yMax: nyMax, locked: true });
-        if (this._dragPaneIdx === 0) { this.yMin = nyMin; this.yMax = nyMax; }
+        this._setYRange(this._dragPaneIdx, { yMin: nyMin, yMax: nyMax, locked: true });
       }
       if (this._dragTarget && this._dragTarget.startsWith('pan-')) {
+        if (Math.hypot(sx - this._panStart.sx, sy - this._panStart.sy) > 3) this._panStart.moved = true;
         this._refreshAfterZoomOrPan();
         return;
       }
@@ -2634,7 +2853,8 @@ export class ScopeCanvas {
       const onPlayhead = this.playheadFrac != null && !this.liveActive && Math.abs(sx - (pr.x + this.playheadFrac * pr.w)) < 10;
       const onTrigEdge = !!(this.summary && !this.summary.is_complex && sx >= pr.x + pr.w - 4 && sy >= pr.y && sy <= pr.y + pr.h);
       const onYGutter = sx < pr.x && sy >= pr.y && sy <= pr.y + pr.h;
-      const onXGutter = sy > pr.y + pr.h && sx >= pr.x && sx <= pr.x + pr.w;
+      const strip = this.overview.hit(sx, sy);
+      const onXGutter = !strip && sy > pr.y + pr.h && sx >= pr.x && sx <= pr.x + pr.w;
 
       this._hoveredPacket = hitPkt;
       this._hoverPlayhead = onPlayhead;
@@ -2642,7 +2862,8 @@ export class ScopeCanvas {
       this._hoverAxis = onYGutter ? 'y' : onXGutter ? 'x' : null;
       if (onYGutter) this._hoverAxisPaneId = this._paneAtY(sy).paneId;
 
-      if (hitPkt) cv.style.cursor = 'pointer';
+      if (strip) cv.style.cursor = strip === 'window' ? 'grab' : strip === 'run' ? 'pointer' : 'ew-resize';
+      else if (hitPkt) cv.style.cursor = 'pointer';
       else if (onPlayhead) cv.style.cursor = 'ew-resize';
       else if (onTrigEdge) cv.style.cursor = 'ns-resize';
       else if (onYGutter) cv.style.cursor = 'ns-resize';
@@ -2658,10 +2879,10 @@ export class ScopeCanvas {
         let bestD = 16;
         for (const pane of panes) {
           if (sy < pane.y - 6 || sy > pane.y + pane.h + 6) continue;
-          const yr = this._paneYRange(pane.paneId);
-          const dy = Math.max(1e-15, yr.yMax - yr.yMin);
           for (const tr of allTraces) {
             if (!this.isTraceVisible(tr.name) || (tr.pane ?? 0) !== pane.paneId) continue;
+            const yr = this._rangeOf(tr.name, pane.paneId);
+            const dy = Math.max(1e-15, yr.yMax - yr.yMin);
             const yArr = tr.rawY || tr.y || this.rawPlot.traces.get(tr.name);
             if (!yArr) continue;
             const yv = this._interpAtX(this.rawPlot.x, yArr, xVal);
@@ -2702,12 +2923,20 @@ export class ScopeCanvas {
           const nyMin = yr.yMax - g1 * (yr.yMax - yr.yMin);
           if (nx1 > nx0) { this.xMin = nx0; this.xMax = nx1; this.userZoomedX = true; }
           if (nyMax > nyMin) {
-            this.paneYRanges.set(pane.paneId, { yMin: nyMin, yMax: nyMax, locked: true });
-            if (pane.paneId === 0) { this.yMin = nyMin; this.yMax = nyMax; }
+            this._setYRange(pane.paneId, { yMin: nyMin, yMax: nyMax, locked: true });
           }
           this._refreshAfterZoomOrPan();
+        } else if (dx > 6 && !this.summary?.is_complex) {
+          // A flat box is a stretch of time: put the cursors at its ends, which measures it.
+          const f = (x) => Math.max(0, Math.min(1, (x - pr0.x) / pr0.w));
+          const pr0 = this.plotRect();
+          this.cursorAFrac = f(Math.min(this._boxStart.x, this._boxCur.x));
+          this.cursorBFrac = f(Math.max(this._boxStart.x, this._boxCur.x));
+          this.cursorsEnabled = true;
+          this.cb.onCursorsPlaced?.();
         }
       }
+      if (this._dragTarget === 'pan-xy' && this._panStart && !this._panStart.moved && this._curveHoveredTrace) this.cb.onSelectTrace?.(this._curveHoveredTrace);
       this._dragTarget = null;
       this._panStart = null;
       this._boxStart = null;
@@ -2739,6 +2968,7 @@ export class ScopeCanvas {
       const sx = e.clientX - rect.left;
       const sy = e.clientY - rect.top;
       const pr = this.plotRect();
+      if (this.overview.hit(sx, sy)) { this.resetZoomAll(); return; }
       if (sx < pr.x) {
         const pane = this._paneAtY(sy);
         this.resetPaneYRange(pane.paneId);
@@ -2757,7 +2987,10 @@ export class ScopeCanvas {
       e.preventDefault();
       const rect = cv.getBoundingClientRect();
       const pane = this._paneAtY(e.clientY - rect.top);
-      this.cb.onContextMenu?.(e.clientX, e.clientY, pane.paneId);
+      const pr = this.plotRect();
+      const frac = (e.clientX - rect.left - pr.x) / pr.w;
+      const at = frac >= 0 && frac <= 1 && this.summary && !this.summary.is_complex ? this._fracToX(frac) : null;
+      this.cb.onContextMenu?.(e.clientX, e.clientY, pane.paneId, at);
     });
 
     // Smooth Hardware-Scope Wheel Zoom: X (plain), Y (Shift or Y-gutter), Both (Cmd/Ctrl pinch)
@@ -2827,6 +3060,18 @@ export class ScopeCanvas {
       });
     }, { passive: false });
   }
+}
+
+/** Unit of a plotted expression, or none if it isn't plain volts, amperes or their product or ratio. */
+export function expressionUnit(expr) {
+  const e = String(expr).replace(/\s+/g, '');
+  const [volts, amps] = [/\bv\(/i.test(e), /\bi\(/i.test(e)];
+  if (/[a-z]{3,}\(/i.test(e.replace(/\b(abs|min|max)\(/gi, '('))) return '';
+  if (/^[^*/^]*$/.test(e)) return amps ? (volts ? '' : 'A') : 'V';
+  if (volts && amps && /^[^/^]*\*[^/^*]*$/.test(e)) return 'W';
+  if (/^[^/*^]*v\([^/*^]*\/[^/*^]*i\([^/*^]*$/i.test(e)) return 'Ω';
+  if (/^[\d.e+-]*\*?[^*/^]*(\/[\d.]+)?$/i.test(e)) return amps && !volts ? 'A' : volts && !amps ? 'V' : '';
+  return '';
 }
 
 /** Safe zero-eval Live Waveform Math Expression Parser & Evaluator. */

@@ -4,6 +4,9 @@
  * Interaction rules (camera, wheel, keys, saved layout) live in interaction.js; visual rules in tokens.css.
  */
 
+import { createChannelDetails, detailsHtml } from './channel_details.js';
+import { createScopeFind } from './scope_find.js';
+import { whatMoved } from './waveform_analysis.js';
 import { SchematicCanvas } from './schematic_canvas.js';
 import { ScopeCanvas, activeTracePalette, decodeBinaryPlotBuffer, formatEngUnit } from './scope_canvas.js';
 import { signalInputs, supplyRows } from './circuit_summary.js';
@@ -810,6 +813,7 @@ const scopeCanvas = new ScopeCanvas(
           scEl.textContent = scopeCanvas.getChannelYPerDiv(card.dataset.chipTrace);
         }
       });
+      channelDetails.paint();
       if (dEl) {
         dEl.classList.toggle('hidden', !ro.deltaText);
         if (ro.deltaText) dEl.textContent = ro.deltaText;
@@ -827,8 +831,13 @@ const scopeCanvas = new ScopeCanvas(
         elCursorHud.style.color = 'var(--ink-3)';
       }
     },
-    onContextMenu: (clientX, clientY, paneId) => {
-      openScopePlotContextMenu(clientX, clientY, paneId);
+    onSelectTrace: (name) => selectChannel(name),
+    onCursorsPlaced: () => {
+      document.getElementById('scope-cursor-btn').classList.add('on');
+      channelDetails.paint();
+    },
+    onContextMenu: (clientX, clientY, paneId, at) => {
+      openScopePlotContextMenu(clientX, clientY, paneId, at);
     },
     onScrubPlayhead: (globalFrac) => {
       if (state.playing) stopPlayback();
@@ -1742,6 +1751,7 @@ async function applySimulationSummary(summary, isWarm, setup = null) {
   if (state.schematic !== schematic) return; // another project was opened meanwhile
   await scopeCanvas.setSummary(summary, state.probedNets, { rawPlot: raw });
   renderScopeLegend();
+  scopeFind.search();
   renderSuggestedProbes();
   renderMathPresets();
   renderPhysicsReview();
@@ -2331,9 +2341,9 @@ const limitsPanel = createLimitsPanel({
   },
 });
 /** Show the Limits tab, with a new limit for `signal` ready to fill in. */
-function openLimits(signal = null) {
+function openLimits(signal = null, measure = '', now = '') {
   setDockTab('limits');
-  if (signal) limitsPanel.add(signal);
+  if (signal) limitsPanel.add(signal, measure, now);
 }
 // Limits can be edited in another window or in an editor meanwhile.
 window.addEventListener('focus', () => { if (state.schematic) { limitsPanel.load({ quiet: true }); loadChipLoads(); } });
@@ -3058,20 +3068,48 @@ function openTraceChipContextMenu(traceName, x, y, isMath = false) {
   });
 }
 
-function openScopePlotContextMenu(x, y, paneId) {
+/** What moved around a moment of the run, in the order it began to. A click plots it and shows it on the schematic. */
+function openWhatHappened(x, y, at) {
+  const plot = scopeCanvas.fullPlot || scopeCanvas.rawPlot;
+  const reach = (scopeCanvas.xMax - scopeCanvas.xMin) * 0.05;
+  const known = new Map((state.simSummary?.traces || []).filter((t) => !t.name.includes('#')).map((t) => [t.name, t.unit_symbol || 'V']));
+  const volts = whatMoved(plot.x, [...plot.traces].filter(([n]) => known.get(n) === 'V'), at, reach, { least: 0.01, most: 14 });
+  const amps = whatMoved(plot.x, [...plot.traces].filter(([n]) => known.get(n) === 'A'), at, reach, { least: 1e-3, most: 6 });
+  const moved = [...volts, ...amps].sort((a, b) => a.t - b.t).slice(0, 14);
+  const first = moved[0]?.t;
+  const rows = moved.map((m, i) => {
+    const unit = known.get(m.name);
+    return `<button class="ctx-item" data-moved="${i}" title="Plot it and show it on the schematic"><span><span class="mono">${escapeHtml(m.name)}</span> <span class="t-dim">${formatEngUnit(m.from, unit, 3)} → ${formatEngUnit(m.from + m.change, unit, 3)}</span></span><span class="kbd">${i ? `+${formatEngUnit(m.t - first, 's', 3)}` : 'first'}</span></button>`;
+  }).join('');
+  showContextMenu(x, y, `
+    <div class="ctx-head">Around ${formatEngUnit(at, 's', 5)}</div>
+    <div class="ctx-note">${moved.length ? 'In the order they began to change' : `Nothing changed within ${formatEngUnit(reach, 's', 2)} of it. Zoom out to look wider.`}</div>
+    ${rows}`, (menu) => {
+    menu.querySelectorAll('[data-moved]').forEach((b) => b.addEventListener('click', async () => {
+      hideContextMenu();
+      const { name } = moved[Number(b.dataset.moved)];
+      if (!state.probedNets.has(name)) await toggleProbe(name);
+      selectChannel(name);
+      revealNet(name);
+    }));
+  });
+}
+
+function openScopePlotContextMenu(x, y, paneId, at = null) {
   const yr = scopeCanvas._paneYRange(paneId);
   showContextMenu(x, y, `
     <div class="ctx-head">Pane ${paneId + 1}</div>
+    ${at != null ? '<button class="ctx-item" data-cx="what"><span>What Happened Here?</span></button><hr class="ctx-hr" />' : ''}
     <button class="ctx-item" data-cx="fit"><span>Fit</span><span class="kbd">DblClick</span></button>
     <button class="ctx-item" data-cx="autoy"><span>Fit Height</span></button>
     <button class="ctx-item" data-cx="many"><span>Set Height Range…</span></button>
     <hr class="ctx-hr" />
-    <button class="ctx-item" data-cx="stats"><span>${scopeCanvas.showStatsStrip ? '✓ ' : ''}Show Min/Max/Vpp/RMS Strip</span></button>
     <button class="ctx-item" data-cx="dig"><span>Readout: ${scopeCanvas.sigDigits} digits</span></button>
     <hr class="ctx-hr" />
     <button class="ctx-item" data-cx="csv"><span>Export CSV…</span></button>
     <button class="ctx-item" data-cx="png"><span>Export PNG…</span></button>`, (menu) => {
     menu.querySelector('[data-cx="fit"]').addEventListener('click', () => { hideContextMenu(); scopeCanvas.resetZoomAll(); });
+    menu.querySelector('[data-cx="what"]')?.addEventListener('click', (e) => { e.stopPropagation(); openWhatHappened(x, y, at); }); // the click must not close the list it opens
     menu.querySelector('[data-cx="autoy"]').addEventListener('click', () => { hideContextMenu(); scopeCanvas.resetPaneYRange(paneId); });
     menu.querySelector('[data-cx="many"]').addEventListener('click', () => {
       hideContextMenu();
@@ -3092,7 +3130,6 @@ function openScopePlotContextMenu(x, y, paneId) {
         closeModal();
       });
     });
-    menu.querySelector('[data-cx="stats"]').addEventListener('click', () => { hideContextMenu(); scopeCanvas.setStatsStripVisible(!scopeCanvas.showStatsStrip); });
     menu.querySelector('[data-cx="dig"]').addEventListener('click', () => {
       hideContextMenu();
       const seq = [3, 4, 6, 8];
@@ -3483,6 +3520,36 @@ function syncChannelHoverForComponent(comp) {
 /** Ends the panel drag in progress (channel card or divider), if any. Set while dragging. */
 let _cancelPanelDrag = null;
 
+let _lastChannelClick = { name: '', at: 0 };
+
+/** Open a channel up to its scale and measurements, or with null close the open one. */
+function selectChannel(name) {
+  scopeCanvas.selectTrace(name);
+  renderScopeLegend();
+  if (name) elScopeLegend.querySelector('.ch-card.open')?.scrollIntoView({ block: 'nearest' });
+}
+
+const channelDetails = createChannelDetails({
+  host: elScopeLegend,
+  scope: scopeCanvas,
+  toast: showToast,
+  addLimit: (name, measure, now) => openLimits(scopeCanvas.mathDefs.find((m) => m.label === name)?.expr ?? name, measure, now),
+});
+
+const scopeFind = createScopeFind({
+  bar: document.getElementById('scope-find-bar'),
+  button: document.getElementById('scope-find-btn'),
+  scope: scopeCanvas,
+  goTo: ({ t0, t1 }) => {
+    // Keep the zoom if the event fits in it, so stepping through a clock feels like turning pages.
+    const width = scopeCanvas.xMax - scopeCanvas.xMin;
+    const whole = scopeCanvas.summary.x_max - scopeCanvas.summary.x_min;
+    const want = width < whole * 0.9 && width > (t1 - t0) * 1.5 && width < (t1 - t0) * 200 ? width : Math.max((t1 - t0) * 2.5, whole * 1e-5);
+    const mid = (t0 + t1) / 2;
+    scopeCanvas.focusTimeWindow(mid - want / 2, mid + want / 2);
+  },
+});
+
 function renderScopeLegend() {
   const cntEl = document.getElementById('scope-ch-count');
   if (!state.simSummary) {
@@ -3532,7 +3599,8 @@ function renderScopeLegend() {
   elScopeLegend.innerHTML = allItems.map((it) => {
     const isM = scopeCanvas.muted.has(it.name);
     const isS = scopeCanvas.solo === it.name;
-    return `<div class="ch-card ${isM ? 'muted' : ''} ${isS ? 'solo' : ''}" tabindex="0" style="--ch-color:${it.color}" data-chip-trace="${escapeHtml(it.name)}" data-display-name="${escapeHtml(it.display)}" data-is-math="${it.isMath ? '1' : '0'}" title="Click dot: Mute · Click card: Solo · Drag: Reorder or drop onto another card for V(A)−V(B)">
+    const isOpen = scopeCanvas.selectedTrace === it.name;
+    return `<div class="ch-card ${isM ? 'muted' : ''} ${isS ? 'solo' : ''} ${isOpen ? 'open' : ''}" aria-expanded="${isOpen}" tabindex="0" style="--ch-color:${it.color}" data-chip-trace="${escapeHtml(it.name)}" data-display-name="${escapeHtml(it.display)}" data-is-math="${it.isMath ? '1' : '0'}" title="Click: Measure and scale · Double-click: Solo · Dot: Mute · Drag: Reorder or drop onto another card for V(A)−V(B)">
       <div class="ch-top">
         <button class="ch-dot" data-mute-dot="${escapeHtml(it.name)}" title="${isM ? 'Unmute trace' : 'Mute trace'}"></button>
         <span class="ch-name">${escapeHtml(it.display)}</span>
@@ -3543,8 +3611,11 @@ function renderScopeLegend() {
         <span class="ch-metric">${escapeHtml(it.metric)}</span>
         <span class="ch-scale">${escapeHtml(it.vdiv)}</span>
       </div>
+      ${isOpen ? detailsHtml(it.name) : ''}
     </div>`;
   }).join('');
+
+  channelDetails.paint();
 
   // A clicked channel stays selected through a redraw, so Delete can act on it.
   if (focused) [...elScopeLegend.children].find((c) => c.dataset.chipTrace === focused)?.focus({ preventScroll: true });
@@ -3584,7 +3655,7 @@ function renderScopeLegend() {
     // Smooth Pointer-Driven Channel Reorder + Drop-Onto-Channel Differential Probe `V(A) − V(B)`
     card.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
-      if (e.target.closest('[data-mute-dot]') || e.target.closest('[data-unprobe]') || e.target.closest('[data-unprobe-math]')) return;
+      if (e.target.closest('button, .ch-details')) return;
       const startX = e.clientX;
       const startY = e.clientY;
       let dragging = false;
@@ -3661,8 +3732,11 @@ function renderScopeLegend() {
         endDrag();
 
         if (!dragging) {
-          scopeCanvas.toggleSolo(name);
-          renderScopeLegend();
+          // The second click of a double-click undoes the first, and solos.
+          const again = performance.now() - _lastChannelClick.at < 350 && _lastChannelClick.name === name;
+          _lastChannelClick = { name, at: again ? 0 : performance.now() };
+          if (again) scopeCanvas.toggleSolo(name);
+          selectChannel(scopeCanvas.selectedTrace === name ? null : name);
           return;
         }
         if (!targetCard || !dropMode) return;
