@@ -357,6 +357,34 @@ mod ngspice_ffi {
         version_str: String,
     }
 
+    /// The command that loads a code model. Unquoted, ngspice would split a path at its spaces, as in
+    /// `C:\Program Files`, and it reads a backslash as an escape.
+    fn load_codemodel(path: &Path) -> String {
+        let path = path.display().to_string();
+        let path = if cfg!(windows) {
+            path.replace('\\', "/")
+        } else {
+            path
+        };
+        format!("codemodel '{path}'")
+    }
+
+    /// Windows looks for the libraries that `ngspice.dll` needs next to this program and not next to
+    /// the DLL, where KiCad and ngspice put them, unless asked to.
+    #[cfg(windows)]
+    unsafe fn open_library(path: &Path) -> Result<Library, libloading::Error> {
+        use libloading::os::windows;
+        // SAFETY: the caller vouches for the library.
+        unsafe { windows::Library::load_with_flags(path, windows::LOAD_WITH_ALTERED_SEARCH_PATH) }
+            .map(Library::from)
+    }
+
+    #[cfg(not(windows))]
+    unsafe fn open_library(path: &Path) -> Result<Library, libloading::Error> {
+        // SAFETY: the caller vouches for the library.
+        unsafe { Library::new(path) }
+    }
+
     impl NgSpiceEngine {
         pub fn load(lib_path: &Path) -> Result<Self, String> {
             // SAFETY: loading user/KiCad-installed libngspice shared library via libloading.
@@ -364,7 +392,7 @@ mod ngspice_ffi {
             // trusted `SPICE_SCRIPTS` so project-local `.spiceinit` files can never execute during
             // `ngSpice_Init()` (`NFR-SEC-01`). Do NOT call `ngSpice_nospiceinit()` before
             // `ngSpice_Init()` because ngspice's `cp_vset` dereferences `ft_sim` prior to init.
-            let lib = unsafe { Library::new(lib_path) }
+            let lib = unsafe { open_library(lib_path) }
                 .map_err(|e| format!("failed to load {}: {e}", lib_path.display()))?;
 
             let fn_init: FnInit = unsafe {
@@ -483,7 +511,7 @@ mod ngspice_ffi {
             if env.bundled_runtime_verified && !env.verified_codemodels.is_empty() {
                 for path in &env.verified_codemodels {
                     if path.is_file() {
-                        let _ = eng.command(&format!("codemodel {}", path.display()));
+                        let _ = eng.command(&load_codemodel(path));
                     }
                 }
             } else {
@@ -501,8 +529,7 @@ mod ngspice_ffi {
                     ] {
                         let path = dir.join(cm);
                         if path.is_file() {
-                            // ngspice's `codemodel` command expects the raw path (no surrounding quotes!)
-                            let _ = eng.command(&format!("codemodel {}", path.display()));
+                            let _ = eng.command(&load_codemodel(&path));
                         }
                     }
                 }

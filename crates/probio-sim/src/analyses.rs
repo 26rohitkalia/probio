@@ -59,7 +59,7 @@ pub fn discover_environment_with_bundle_dir(bundle_dir: Option<&Path>) -> Enviro
                 }
                 Err(err) => {
                     bundle_warning = Some(format!(
-                        "Bundled SPICE runtime failed SHA-256 verification ({err}); falling back to system install."
+                        "Bundled SPICE runtime failed SHA-256 verification ({err}) and is not used."
                     ));
                 }
             }
@@ -72,8 +72,11 @@ pub fn discover_environment_with_bundle_dir(bundle_dir: Option<&Path>) -> Enviro
         "/opt/homebrew/lib/libngspice.dylib",
         "/usr/local/lib/libngspice.dylib",
         "/usr/lib/x86_64-linux-gnu/libngspice.so.0",
+        "/usr/lib/aarch64-linux-gnu/libngspice.so.0",
+        "/usr/lib64/libngspice.so.0",
         "/usr/lib/libngspice.so.0",
         "/usr/lib/libngspice.so",
+        r"C:\Program Files\KiCad\10.0\bin\ngspice.dll",
         r"C:\Program Files\KiCad\9.0\bin\ngspice.dll",
         r"C:\Program Files\KiCad\8.0\bin\ngspice.dll",
         r"C:\Program Files\KiCad\7.0\bin\ngspice.dll",
@@ -94,21 +97,29 @@ pub fn discover_environment_with_bundle_dir(bundle_dir: Option<&Path>) -> Enviro
         "/opt/homebrew/lib/ngspice",
         "/usr/local/lib/ngspice",
         "/usr/lib/x86_64-linux-gnu/ngspice",
+        "/usr/lib/aarch64-linux-gnu/ngspice",
+        "/usr/lib64/ngspice",
         "/usr/lib/ngspice",
+        r"C:\Program Files\KiCad\10.0\lib\ngspice",
         r"C:\Program Files\KiCad\9.0\lib\ngspice",
         r"C:\Program Files\KiCad\8.0\lib\ngspice",
     ];
+    // Those that came with the library itself are sure to fit it, so they are looked for first.
+    let beside_library = libngspice_path.iter().flat_map(|lib| {
+        let dir = lib.parent().unwrap_or(Path::new(""));
+        [dir.join("ngspice"), dir.join("../lib/ngspice")]
+    });
     let xspice_codemodels_dir = bundled_cm_dir.or_else(|| {
-        codemodel_candidates
-            .iter()
-            .map(PathBuf::from)
-            .find(|p| p.is_dir())
+        beside_library
+            .chain(codemodel_candidates.iter().map(PathBuf::from))
+            .find(|p| p.join("digital.cm").is_file())
     });
 
     let kicad_cli_candidates = [
         "/Applications/KiCad.app/Contents/MacOS/kicad-cli",
         "/usr/bin/kicad-cli",
         "/usr/local/bin/kicad-cli",
+        r"C:\Program Files\KiCad\10.0\bin\kicad-cli.exe",
         r"C:\Program Files\KiCad\9.0\bin\kicad-cli.exe",
         r"C:\Program Files\KiCad\8.0\bin\kicad-cli.exe",
     ];
@@ -122,13 +133,18 @@ pub fn discover_environment_with_bundle_dir(bundle_dir: Option<&Path>) -> Enviro
     let ngspice_cli_path = which_in_path("ngspice").or_else(|| which_in_path("ngspice.exe"));
     let worker_bin_path = find_worker_binary();
 
-    let degraded_mode_note = if libngspice_path.is_none() && ngspice_cli_path.is_none() {
+    let degraded_mode_note = if let Some(warn) = bundle_warning {
+        Some(warn)
+    } else if libngspice_path.is_none() && ngspice_cli_path.is_none() {
         Some(
             "No libngspice or ngspice found; schematic inspection and .raw viewing remain active."
                 .to_string(),
         )
-    } else if let Some(warn) = bundle_warning {
-        Some(warn)
+    } else if xspice_codemodels_dir.is_none() {
+        Some(
+            "ngspice's code models (*.cm) not found, so op-amps and logic gates cannot be simulated. On Debian and Ubuntu they are in the `ngspice` package."
+                .to_string(),
+        )
     } else if kicad_cli_path.is_none() {
         Some(
             "kicad-cli not found; using Probio native Rust schematic netlist extractor."

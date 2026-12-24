@@ -54,6 +54,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sweeps run one simulation per physical core and leave room for the app. Release builds are optimised across crates.
 
 ### Fixed
+- On Windows, op-amps and logic gates simulate when KiCad is in a folder with a space in its name, such as `Program Files`, and netlists can no longer include files from outside the project through paths like `/etc/...`.
+- `probio doctor` says when ngspice's code models are missing, and no longer hides a failed check of the bundled engine.
+- The notification about a finished long job arrives even when the window is hidden.
 - `probio-core`: a capacitor marked with a bare voltage, such as `100n/50`, was simulated as the quotient (2 nF). With spaces, `100n / 50` is still a division.
 - `probio-desktop`: clicking Run right after typing a value stopped the run that leaving the box had started. Live could stall when resumed quickly after a pause.
 - `probio-desktop`: kept and fading waveforms were drawn on the wrong scale when the new run changed the axes.

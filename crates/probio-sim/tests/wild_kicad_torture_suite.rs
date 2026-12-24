@@ -70,7 +70,10 @@ fn locate_worker() -> Option<PathBuf> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let root = manifest_dir.parent()?.parent()?;
     for prof in ["debug", "release"] {
-        let p = root.join("target").join(prof).join("probio-sim-worker");
+        let p = root
+            .join("target")
+            .join(prof)
+            .join(format!("probio-sim-worker{}", std::env::consts::EXE_SUFFIX));
         if p.is_file() {
             return Some(p);
         }

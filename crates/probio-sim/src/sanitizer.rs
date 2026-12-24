@@ -243,6 +243,12 @@ fn expand_kicad_vars(raw: &str, project_dir: Option<&Path>) -> String {
     out
 }
 
+/// Whether a path names a place outside the project on any system: `/etc/x` is not "absolute" to
+/// Windows, nor `C:\x` to the others, yet both leave the project where they are understood.
+fn is_rooted(target: &str) -> bool {
+    target.starts_with(['/', '\\']) || target.as_bytes().get(1) == Some(&b':')
+}
+
 fn validate_include_path(
     line: usize,
     directive: &str,
@@ -260,7 +266,7 @@ fn validate_include_path(
     }
     if policy.allowed_roots.is_empty() {
         // When no roots are explicitly authorized, block all absolute paths outside project
-        if path.is_absolute() {
+        if is_rooted(target) {
             return Err(SanitizeError::PathTraversal {
                 line,
                 directive: directive.to_string(),

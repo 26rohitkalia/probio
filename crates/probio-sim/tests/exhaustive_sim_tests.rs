@@ -28,7 +28,7 @@ fn locate_built_worker() -> Option<PathBuf> {
         let p = workspace_root
             .join("target")
             .join(profile)
-            .join("probio-sim-worker");
+            .join(format!("probio-sim-worker{}", std::env::consts::EXE_SUFFIX));
         if p.is_file() {
             return Some(p);
         }
@@ -54,6 +54,8 @@ fn sanitizer_blocks_every_hostile_injection_and_continuation_smuggling() {
         "* title\ncodemodel /tmp/evil.cm\n.end",
         "* title\n.include ../../etc/passwd\n.end",
         "* title\n.lib /etc/shadow\n.end",
+        "* title\n.lib C:\\Windows\\win.ini\n.end",
+        "* title\n.include \\\\host\\share\\x.lib\n.end",
     ];
 
     for deck in hostile_decks {

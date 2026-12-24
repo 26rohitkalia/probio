@@ -14,7 +14,11 @@ fn worker() -> Option<WarmWorkerClient> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent()?.parent()?;
     let bin = ["debug", "release"]
         .iter()
-        .map(|p| root.join("target").join(p).join("probio-sim-worker"))
+        .map(|p| {
+            root.join("target")
+                .join(p)
+                .join(format!("probio-sim-worker{}", std::env::consts::EXE_SUFFIX))
+        })
         .find(|p| p.is_file())?;
     WarmWorkerClient::spawn(bin, Some(lib)).ok()
 }
