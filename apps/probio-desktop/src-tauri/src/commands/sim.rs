@@ -17,18 +17,19 @@ use probio_core::value::{
     format_engineering, parse_engineering_value, parse_kicad_component_value, ESeries,
 };
 use probio_core::{ComponentId, Unit};
-use probio_kicad::ComponentClass;
+use probio_kicad::{ComponentClass, SchematicDocument};
 use probio_sim::{
     build_spice_deck, pinpoint_convergence_root_cause, sanitize_node_name, suggest_tran_step,
-    AcSweepKind, AnalysisConfig, ConvergenceDiagnosis, DeckOptions, FaultMode, VirtualBenchElement,
+    AcSweepKind, AnalysisConfig, ConvergenceDiagnosis, DeckError, DeckOptions, FaultMode,
+    VirtualBenchElement,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{ipc::Response, AppHandle, State};
 
 use crate::state::{
     build_time_frame, emit_progress, format_spice_safe_eng, infer_default_stop_s,
-    is_internal_trace_name, summarize_plot, AppRuntimeState, CursorReadoutPayload, PendingTune,
-    SimRunArgs, SimulationSummaryPayload, TimeFramePayload, VirtualStimulusEntry,
+    is_internal_trace_name, summarize_plot, AppRuntimeState, CursorReadoutPayload, DesktopRuntime,
+    PendingTune, SimRunArgs, SimulationSummaryPayload, TimeFramePayload, VirtualStimulusEntry,
 };
 use crate::worker_pool::{ensure_primary_worker, project_policy_for_path};
 
@@ -257,6 +258,7 @@ pub async fn run_simulation(
             let mut rt = rt_arc
                 .lock()
                 .map_err(|_| "state lock poisoned".to_string())?;
+            ensure_same_project(&rt, &doc)?;
             rt.last_stop_s = stop_val;
             rt.param_bindings = gen.param_bindings;
             rt.ammeter_branches = gen.ammeter_branches;
@@ -278,6 +280,46 @@ pub async fn run_simulation(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// A result may only be stored for the schematic it was computed from: the user can open another
+/// project, or sync an edit, while the solver is still running.
+fn ensure_same_project(rt: &DesktopRuntime, solved: &SchematicDocument) -> Result<(), String> {
+    if rt.doc.as_ref().is_some_and(|d| d.same_files_as(solved)) {
+        Ok(())
+    } else {
+        Err("simulation superseded: the schematic changed while it was running".to_string())
+    }
+}
+
+/// Check a typed value with the same rules the netlister uses, before it becomes an edit.
+#[tauri::command]
+pub fn check_component_value(
+    component_id: u32,
+    new_value: String,
+    state: State<'_, AppRuntimeState>,
+) -> Result<(), String> {
+    let rt = state
+        .rt
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?;
+    let doc = rt.doc.as_ref().ok_or("no schematic loaded")?;
+    let id = ComponentId(component_id);
+    let edited = doc
+        .components
+        .iter()
+        .find(|c| c.id == id)
+        .ok_or("part not found")?;
+    let mut opts = DeckOptions::default();
+    opts.value_overrides.insert(id, new_value);
+    match build_spice_deck(doc, &AnalysisConfig::OperatingPoint, &opts) {
+        // Problems elsewhere on the sheet are not this value's fault.
+        Err(DeckError::InvalidComponentValue {
+            reference, reason, ..
+        }) if reference == edited.reference => Err(reason),
+        Err(DeckError::Sanitize(e)) => Err(e.to_string()),
+        _ => Ok(()),
+    }
 }
 
 /// Immediately interrupt any active simulation, sweep, or Live Bench run via lock-free atomic
@@ -474,6 +516,7 @@ pub async fn warm_tune_component(
                     let mut rt = rt_arc
                         .lock()
                         .map_err(|_| "state lock poisoned".to_string())?;
+                    ensure_same_project(&rt, &doc)?;
                     rt.last_plot = Some(plot);
                     rt.last_log = log;
                     rt.last_value_overrides = value_overrides;
@@ -583,6 +626,7 @@ pub async fn warm_tune_component(
             let mut rt = rt_arc
                 .lock()
                 .map_err(|_| "state lock poisoned".to_string())?;
+            ensure_same_project(&rt, &doc)?;
             rt.param_bindings = gen.param_bindings;
             rt.ammeter_branches = gen.ammeter_branches;
             rt.last_deck = gen.spice_deck;
@@ -857,6 +901,7 @@ pub async fn step_live_chunk(
             let mut rt = rt_arc
                 .lock()
                 .map_err(|_| "state lock poisoned".to_string())?;
+            ensure_same_project(&rt, &doc)?;
             rt.param_bindings = gen.param_bindings;
             rt.ammeter_branches = gen.ammeter_branches;
             rt.last_deck = gen.spice_deck;

@@ -76,6 +76,7 @@ const state = {
   undoStack: [],
   redoStack: [],
   simRunning: false,
+  runToken: 0, // bumped by every run, stop and project load; a result with an older token is dropped
   liveMode: false,
   liveState: 'stopped', // 'stopped' | 'running' | 'frozen'
   liveSimTimeS: 0,
@@ -477,6 +478,21 @@ function syncRunBeacon(progressFrac = 0) {
   syncMenuCheckmarks();
 }
 
+/** Switch to a newer version of the open schematic, keeping probes, camera and selection. */
+function adoptSchematic({ schematic, issues, readiness }) {
+  state.schematic = schematic;
+  state.issues = issues || [];
+  state.readiness = readiness || null;
+  schCanvas.doc = schematic;
+  syncTraceColors();
+  schCanvas.invalidateStaticCache();
+  if (state.selectedComp) selectComponent(schematic.components.find((c) => c.uuid === state.selectedComp.uuid && c.reference === state.selectedComp.reference) || null);
+  schCanvas.renderStatic();
+  schCanvas.renderOverlay();
+  renderPhysicsReview();
+  renderProbePanel();
+}
+
 listenEvent('kicad-schematic-reloaded', async (ev) => {
   const payload = ev.payload;
   if (!payload || !payload.schematic) return;
@@ -485,15 +501,7 @@ listenEvent('kicad-schematic-reloaded', async (ev) => {
   const savedXMax = scopeCanvas.xMax;
   const savedUserZoom = scopeCanvas.userZoomedX;
   const savedPlayFrac = state.playFrac;
-  state.schematic = payload.schematic;
-  state.issues = payload.issues || [];
-  state.readiness = payload.readiness || null;
-  schCanvas.doc = payload.schematic;
-  schCanvas.invalidateStaticCache();
-  schCanvas.renderStatic();
-  schCanvas.renderOverlay();
-  renderPhysicsReview();
-  renderProbePanel();
+  adoptSchematic(payload);
   setStatus(`Live KiCad reload (${payload.title}) · preserving probes, zoom & stimuli…`);
   await runSimulation({ silentHistory: true });
   if (savedUserZoom && savedXMax > savedXMin) {
@@ -514,7 +522,7 @@ listenEvent('sim-progress', (ev) => {
   if (state.simRunning) elRunProgFill.style.transform = `scaleX(${Math.max(0.15, frac)})`;
   setStatus(`${p.task || 'SPICE'}: ${p.detail || ''}`);
   setActivity(p.done ? 'Idle (0% CPU)' : `Solving (${pct}%)`, !p.done);
-  const instTabBtn = document.getElementById('tab-instrument');
+  const instTabBtn = document.getElementById('active-instrument-tab');
   if (instTabBtn && p.task && !/^Simulation$/i.test(p.task)) {
     instTabBtn.classList.toggle('tab-running', !p.done);
   }
@@ -1191,6 +1199,7 @@ function toggleLiveFreeze() {
 }
 
 async function stopActiveSimOrLive() {
+  state.runToken++;
   stopPlayback();
   const wasLive = state.liveState !== 'stopped';
   const wasRunning = state.simRunning;
@@ -1235,22 +1244,14 @@ function populateProjectSelector(localLabel = null) {
   }
   elDemoSelect.innerHTML = html;
   syncProjLabel(localLabel);
-
-  const menuDemos = document.getElementById('menu-demos-list');
-  if (menuDemos) {
-    menuDemos.innerHTML = state.demos
-      .map((d) => `<button class="dd-item" data-demo-load="${escapeHtml(d.id)}"><span><span class="dd-ck"></span>${escapeHtml(d.name)}</span></button>`)
-      .join('');
-    menuDemos.querySelectorAll('[data-demo-load]').forEach((b) => {
-      b.addEventListener('click', () => { closeTopMenus(); loadDemoById(b.dataset.demoLoad); });
-    });
-  }
 }
 
 async function loadDemoById(demoId) {
   await stopActiveSimOrLive();
+  const token = state.runToken;
   setStatus(`Loading ${demoId}…`);
   const payload = await invoke('load_demo', { demoId });
+  if (state.runToken !== token) return;
   populateProjectSelector(null);
   elDemoSelect.value = demoId;
   applyLoadedProject(payload);
@@ -1261,7 +1262,9 @@ async function loadLocalProject(path) {
   await stopActiveSimOrLive();
   setStatus(`Opening ${path}…`);
   try {
+    const token = state.runToken;
     const payload = await invoke('load_project', { path });
+    if (state.runToken !== token) return;
     populateProjectSelector(payload.title);
     elDemoSelect.value = '__local__';
     applyLoadedProject(payload);
@@ -1305,6 +1308,7 @@ function applyLoadedProject(payload) {
   state.selectedComp = null;
   state.focusLockedComp = null;
   state.simSummary = null;
+  state.gshunt = null; // a convergence rescue belongs to the circuit it was chosen for
   state.liveNodeVoltages = {};
   scopeCanvas.baselineTraces = null;
   scopeCanvas.clearPreviewGhost();
@@ -1348,6 +1352,7 @@ function parseKnobValue(s) {
 
 async function runSimulation(opts = {}) {
   if (!state.schematic) return;
+  const token = ++state.runToken;
   if (!opts.keepLive) stopPlayback();
   hideSpiceErrorBanner();
   applyRangeInputToState();
@@ -1382,19 +1387,24 @@ async function runSimulation(opts = {}) {
         initial_inductor_currents: {},
       },
     });
+    if (state.runToken !== token) return;
     await applySimulationSummary(summary, !!opts.silentHistory);
   } catch (err) {
+    if (state.runToken !== token) return; // stopped or replaced by the user, not a failure
     setStatus(`Simulation error: ${err}`);
     document.getElementById('console-pre').textContent = `SIMULATION ERROR:\n${err}`;
     showSpiceErrorBanner(err);
   } finally {
-    state.simRunning = false;
-    syncRunBeacon(0);
-    if (state.liveState !== 'running') setActivity('Idle (0% CPU)', false);
+    if (state.runToken === token) {
+      state.simRunning = false;
+      syncRunBeacon(0);
+      if (state.liveState !== 'running') setActivity('Idle (0% CPU)', false);
+    }
   }
 }
 
 async function applySimulationSummary(summary, isWarm) {
+  const { schematic } = state;
   state.simSummary = summary;
   schCanvas.nodeVoltages = new Map(Object.entries(summary.node_dc_voltages || {}));
   // Populate per-net Vpp/RMS/Avg stats for hover ghost HUD pills!
@@ -1445,6 +1455,7 @@ async function applySimulationSummary(summary, isWarm) {
   // Zero-copy binary waveform IPC (`PRBW` -> Float64Array views) with JSON fallback!
   const raw = await invoke('get_plot_raw_traces_bin', { maxPoints: 1_000_000, xMin: null, xMax: null })
     .catch(() => invoke('get_plot_raw_traces', { maxPoints: 1800, xMin: null, xMax: null }).catch(() => null));
+  if (state.schematic !== schematic) return; // another project was opened meanwhile
   await scopeCanvas.setSummary(summary, state.probedNets, { rawPlot: raw });
   renderScopeLegend();
   renderSuggestedProbes();
@@ -1529,8 +1540,10 @@ async function applyLocalEdit(comp, newVal, tryWarm, opts = {}) {
     return;
   }
   if (tryWarm && state.simSummary) {
+    const { schematic } = state;
     try {
       const summary = await invoke('warm_tune_component', { reference: comp.reference, newValue: newVal });
+      if (state.schematic !== schematic) return;
       if (summary) await applySimulationSummary(summary, true);
       return;
     } catch (_) {}
@@ -2138,6 +2151,21 @@ function renderEnergyLedger() {
   });
 }
 
+/** Apply a value the user typed. Refuses text the simulator can't read, and returns whether it was applied. */
+async function applyTypedValue(comp, text) {
+  try {
+    await invoke('check_component_value', { componentId: comp.id, newValue: text });
+  } catch (err) {
+    const current = state.valueOverrides.get(comp.id) ?? comp.value;
+    setStatus(`${comp.reference}: ${err}`);
+    showToast(`“${text}” isn’t a value ${comp.reference} can use. Kept ${current}.`, { tone: 'err', durationMs: 4500 });
+    return false;
+  }
+  scopeCanvas.captureGhostTrail(1100);
+  await applyLocalEdit(comp, text, true);
+  return true;
+}
+
 let _inlineEditComp = null;
 function openInlineValueEditor(comp, screenX, screenY) {
   if (!comp) return;
@@ -2159,10 +2187,7 @@ function closeInlineValueEditor(commit = false) {
   _inlineEditComp = null;
   elInlineEditor.classList.add('hidden');
   restoreCanvasFocus();
-  if (commit && comp && next) {
-    scopeCanvas.captureGhostTrail(1100);
-    applyLocalEdit(comp, next, true);
-  }
+  if (commit && comp && next && next !== (state.valueOverrides.get(comp.id) ?? comp.value)) applyTypedValue(comp, next);
 }
 
 elInlineInput.addEventListener('keydown', (e) => {
@@ -3557,8 +3582,11 @@ function renderInspector(comp) {
   const commitVal = async (openSync = false) => {
     const trimmed = inp.value.trim();
     if (!trimmed) return;
-    scopeCanvas.captureGhostTrail(1100);
-    await applyLocalEdit(comp, trimmed, true);
+    const current = state.valueOverrides.get(comp.id) ?? comp.value;
+    if (trimmed !== current && !await applyTypedValue(comp, trimmed)) {
+      inp.value = current;
+      return;
+    }
     if (openSync) openDiffGate();
   };
   inp.addEventListener('keydown', async (e) => {
@@ -3748,29 +3776,53 @@ async function openDiffGate() {
       <p style="color:var(--ink-2)">No un-synced local value overrides pending. Tune any component with <strong>⌥+Scroll</strong> or the <strong>Inspector</strong> first.</p>`);
     return;
   }
-  const preview = await invoke('preview_kicad_diff', { patches });
-  const diffHtml = preview.diff
-    .map((l) => `<div class="diff-line ${l.kind === 'Added' ? 'add' : l.kind === 'Removed' ? 'rem' : 'ctx'}">${l.kind === 'Added' ? '+' : l.kind === 'Removed' ? '-' : ' '} ${escapeHtml(l.text)}</div>`)
-    .join('');
+  let preview;
+  try {
+    preview = await invoke('preview_kicad_diff', { patches });
+  } catch (err) {
+    setStatus(`Sync not possible: ${err}`);
+    showToast(`Can’t sync: ${err}`, { tone: 'err', durationMs: 6000 });
+    return;
+  }
+  const mark = { Added: ['add', '+'], Removed: ['rem', '-'] };
+  const filesHtml = preview.files.map((f) => `
+    <div class="mono" style="font-size:var(--fs-xs);color:var(--ink-3)">${escapeHtml(f.target_file)}</div>
+    <div style="background:var(--ground);border:1px solid var(--rule);border-radius:var(--r-sm);padding:8px;max-height:280px;overflow:auto">${f.diff.map((l) => {
+      const [cls, sign] = mark[l.kind] || ['ctx', ' '];
+      return `<div class="diff-line ${cls}">${sign} ${escapeHtml(l.text)}</div>`;
+    }).join('')}</div>`).join('');
+  const shared = preview.shared_parts.length
+    ? `<div style="color:var(--amber)">${escapeHtml(preview.shared_parts.join(', '))}: this sheet is used more than once, so every copy changes.</div>`
+    : '';
 
-  openModal('diff', 'KiCad Lossless CST Diff & Sync Gate', `
-    <div style="font-size:var(--fs-sm);color:var(--ink-2)">Target: <span class="mono">${escapeHtml(preview.target_file)}</span> · Backup stored strictly in <span class="mono">.probio/backups/</span></div>
-    <div style="background:var(--ground);border:1px solid var(--rule);padding:8px;max-height:280px;overflow:auto">${diffHtml}</div>
+  openModal('diff', 'Review KiCad Changes', `
+    ${filesHtml}
+    ${shared}
+    <div style="font-size:var(--fs-sm);color:var(--ink-3)">A backup of each file is kept in <span class="mono">.probio/backups</span>.</div>
     <div style="display:flex;justify-content:flex-end;gap:8px">
       <button id="diff-cancel" class="btn-flat">Cancel</button>
-      <button id="diff-apply" class="btn-flat accent">Write Surgical CST Patch</button>
+      <button id="diff-apply" class="btn-flat accent">Write to KiCad</button>
     </div>`);
-  document.getElementById('diff-cancel').addEventListener('click', closeModal);
-  document.getElementById('diff-apply').addEventListener('click', async () => {
-    const msg = await invoke('apply_kicad_diff', { patches });
+  document.getElementById('diff-cancel').addEventListener('click', () => closeModal());
+  document.getElementById('diff-apply').addEventListener('click', async (e) => {
+    e.currentTarget.disabled = true;
+    let result;
+    try {
+      result = await invoke('apply_kicad_diff', { patches });
+    } catch (err) {
+      closeModal(); // edits are still pending, nothing was written
+      setStatus(`Sync failed: ${err}`);
+      showToast(`Nothing was written: ${err}`, { tone: 'err', durationMs: 6000 });
+      return;
+    }
     state.valueOverrides.clear();
     state.propertyPatches.clear();
+    adoptSchematic(result);
     updateUnsyncedBadge();
-    syncTraceColors();
-    schCanvas.renderStatic();
     closeModal();
-    setStatus(msg);
-    showToast(msg || 'Synced lossless CST patch to .kicad_sch');
+    showToast(result.message);
+    await runSimulation({ silentHistory: true });
+    setStatus(result.message);
   });
 }
 
@@ -4482,7 +4534,7 @@ elDemoSelect.addEventListener('change', () => {
 elSimRange.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') { e.preventDefault(); applyRangeInputToState(); runSimulation(); }
 });
-elSimRange.addEventListener('blur', () => applyRangeInputToState());
+elSimRange.addEventListener('blur', () => { applyRangeInputToState(); syncRangeInputFromState(); }); // unreadable text falls back to the span in use
 elBtnUic?.addEventListener('click', () => {
   state.uic = !state.uic;
   syncMenuCheckmarks();
@@ -4689,9 +4741,10 @@ async function stepHistory(redo) {
   const entry = from.pop();
   if (!entry) { setStatus(redo ? 'Nothing to redo' : 'Nothing to undo'); return; }
   to.push(entry);
+  const comp = compById(entry.comp.id) || entry.comp; // the schematic may have been reloaded since
   const value = redo ? entry.next : entry.prev;
-  if (entry.kind === 'bypass') await cycleComponentBypass(entry.comp, value, { skipHistory: true });
-  else await applyLocalEdit(entry.comp, value, true, { skipHistory: true });
+  if (entry.kind === 'bypass') await cycleComponentBypass(comp, value, { skipHistory: true });
+  else await applyLocalEdit(comp, value, true, { skipHistory: true });
   const msg = `${redo ? 'Redid' : 'Undid'} ${entry.comp.reference} → ${value}`;
   setStatus(msg);
   showToast(msg, { actionLabel: redo ? 'Undo' : 'Redo', onAction: () => stepHistory(!redo) });

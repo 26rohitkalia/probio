@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 use notify::{RecursiveMode, Watcher};
 use probio_kicad::{
     apply_symbol_patches_in_memory, audit_component_parameters, compute_contextual_diff,
-    load_hierarchical_schematic, parse_kicad_sch_str, parse_vendor_lib, search_curated_models,
-    write_symbol_patches_atomic, DiffLine, ImportedSpiceModel, SymbolPatch,
+    load_hierarchical_schematic, parent_dir, parse_kicad_sch_str, parse_vendor_lib,
+    plan_project_patches, search_curated_models, write_project_patches, DiffLine,
+    ImportedSpiceModel, ParameterIssue, SchematicDocument, SymbolPatch,
 };
 use probio_sim::{discover_environment, sanitize_spice_deck, SanitizePolicy};
 use serde::{Deserialize, Serialize};
@@ -21,7 +22,7 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder
 use crate::demos::{demo_schematic_source, DemoMetadata, DEMOS};
 use crate::state::{
     compute_readiness_summary, infer_default_stop_s, AppRuntimeState, DesktopEnvironmentPayload,
-    LoadedProjectPayload,
+    LoadedProjectPayload, SimulationReadinessSummary,
 };
 use crate::worker_pool::ensure_primary_worker;
 
@@ -41,10 +42,25 @@ pub struct PatchRequest {
 }
 
 #[derive(Debug, Serialize)]
-pub struct DiffPreviewPayload {
-    pub diff: Vec<DiffLine>,
-    pub can_write_disk: bool,
+pub struct FileDiff {
     pub target_file: String,
+    pub diff: Vec<DiffLine>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DiffPreviewPayload {
+    /// One entry per sheet file that would change.
+    pub files: Vec<FileDiff>,
+    /// Edited parts whose sheet is used more than once, so every copy changes.
+    pub shared_parts: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SyncPayload {
+    pub message: String,
+    pub schematic: SchematicDocument,
+    pub issues: Vec<ParameterIssue>,
+    pub readiness: SimulationReadinessSummary,
 }
 
 #[derive(Debug, Serialize)]
@@ -283,8 +299,9 @@ fn start_schematic_watcher(
         let issues = audit_component_parameters(&new_doc.components);
         let readiness = compute_readiness_summary(&new_doc, &issues);
         let payload_opt = if let Ok(mut rt) = rt_arc.lock() {
-            let old_hash = rt.doc.as_ref().map_or(0, |d| d.source_hash);
-            if new_doc.source_hash == old_hash && rt.current_source == raw_src {
+            // Compare every sheet: an edit on a sub-sheet leaves the root file untouched.
+            let unchanged = rt.doc.as_ref().is_some_and(|d| d.same_files_as(&new_doc));
+            if unchanged {
                 None
             } else {
                 rt.current_source = raw_src;
@@ -646,6 +663,17 @@ pub fn write_lab_notebook(
     Ok("Saved in session".to_string())
 }
 
+fn to_symbol_patches(patches: Vec<PatchRequest>) -> Vec<SymbolPatch> {
+    patches
+        .into_iter()
+        .map(|p| SymbolPatch::SetProperty {
+            symbol_uuid: p.symbol_uuid,
+            property_name: p.property_name,
+            new_value: p.new_value,
+        })
+        .collect()
+}
+
 #[tauri::command]
 pub fn preview_kicad_diff(
     patches: Vec<PatchRequest>,
@@ -655,24 +683,36 @@ pub fn preview_kicad_diff(
         .rt
         .lock()
         .map_err(|_| "state lock poisoned".to_string())?;
-    let sym_patches: Vec<SymbolPatch> = patches
-        .into_iter()
-        .map(|p| SymbolPatch::SetProperty {
-            symbol_uuid: p.symbol_uuid,
-            property_name: p.property_name,
-            new_value: p.new_value,
-        })
+    let doc = rt.doc.as_ref().ok_or("no schematic loaded")?;
+    let shared_parts = doc
+        .components
+        .iter()
+        .filter(|c| c.shared_instance_count > 1)
+        .filter(|c| patches.iter().any(|p| p.symbol_uuid == c.uuid))
+        .map(|c| c.reference.clone())
         .collect();
-    let patched = apply_symbol_patches_in_memory(&rt.current_source, &sym_patches)
-        .map_err(|e| e.to_string())?;
-    let diff = compute_contextual_diff(&rt.current_source, &patched, 3);
+    let sym_patches = to_symbol_patches(patches);
+
+    let files = if rt.current_path.is_some() {
+        plan_project_patches(doc, &sym_patches)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|f| FileDiff {
+                target_file: f.path.display().to_string(),
+                diff: f.diff,
+            })
+            .collect()
+    } else {
+        let patched = apply_symbol_patches_in_memory(&rt.current_source, &sym_patches)
+            .map_err(|e| e.to_string())?;
+        vec![FileDiff {
+            target_file: "Built-in circuit (changes stay in this session)".to_string(),
+            diff: compute_contextual_diff(&rt.current_source, &patched, 3),
+        }]
+    };
     Ok(DiffPreviewPayload {
-        diff,
-        can_write_disk: rt.current_path.is_some(),
-        target_file: rt.current_path.as_deref().map_or_else(
-            || "Built-in Demo (in-memory)".to_string(),
-            |p| p.display().to_string(),
-        ),
+        files,
+        shared_parts,
     })
 }
 
@@ -680,42 +720,47 @@ pub fn preview_kicad_diff(
 pub fn apply_kicad_diff(
     patches: Vec<PatchRequest>,
     state: State<'_, AppRuntimeState>,
-) -> Result<String, String> {
+) -> Result<SyncPayload, String> {
     let mut rt = state
         .rt
         .lock()
         .map_err(|_| "state lock poisoned".to_string())?;
-    let sym_patches: Vec<SymbolPatch> = patches
-        .into_iter()
-        .map(|p| SymbolPatch::SetProperty {
-            symbol_uuid: p.symbol_uuid,
-            property_name: p.property_name,
-            new_value: p.new_value,
-        })
-        .collect();
-    if let Some(ref sch_path) = rt.current_path.clone() {
-        let project_root = sch_path.parent().unwrap_or_else(|| Path::new("."));
-        let expected_hash = rt.doc.as_ref().map_or(0, |d| d.source_hash);
-        let outcome =
-            write_symbol_patches_atomic(sch_path, project_root, expected_hash, &sym_patches)
-                .map_err(|e| e.to_string())?;
-        let new_src = fs::read_to_string(sch_path).map_err(|e| e.to_string())?;
-        let new_doc = load_hierarchical_schematic(sch_path).map_err(|e| e.to_string())?;
-        rt.current_source = new_src;
-        rt.doc = Some(new_doc);
-        Ok(format!(
-            "Synced to KiCad · Backup saved at {}",
-            outcome.backup_path.display()
-        ))
-    } else {
-        let patched = apply_symbol_patches_in_memory(&rt.current_source, &sym_patches)
-            .map_err(|e| e.to_string())?;
-        rt.current_source = patched;
-        Ok(
-            "Applied to in-memory demo session (open a local .kicad_sch to write back to disk)"
-                .to_string(),
+    let sym_patches = to_symbol_patches(patches);
+    let (message, doc) = if let Some(sch_path) = rt.current_path.clone() {
+        let doc = rt.doc.as_ref().ok_or("no schematic loaded")?;
+        let project_root = parent_dir(&sch_path);
+        let plan = plan_project_patches(doc, &sym_patches).map_err(|e| e.to_string())?;
+        write_project_patches(project_root, &plan).map_err(|e| e.to_string())?;
+        rt.current_source = fs::read_to_string(&sch_path).map_err(|e| e.to_string())?;
+        let count = plan.len();
+        (
+            format!(
+                "Synced {count} KiCad {} · backup in {}",
+                if count == 1 { "sheet" } else { "sheets" },
+                project_root.join(".probio").join("backups").display()
+            ),
+            load_hierarchical_schematic(&sch_path).map_err(|e| e.to_string())?,
         )
-    }
+    } else {
+        rt.current_source = apply_symbol_patches_in_memory(&rt.current_source, &sym_patches)
+            .map_err(|e| e.to_string())?;
+        (
+            "Applied to this session. Open a KiCad project to write to disk.".to_string(),
+            parse_kicad_sch_str(&rt.current_source, Path::new("demo.kicad_sch"))
+                .map_err(|e| e.to_string())?,
+        )
+    };
+    let issues = audit_component_parameters(&doc.components);
+    let readiness = compute_readiness_summary(&doc, &issues);
+    // The saved values are now the schematic's own, so nothing is overridden any more.
+    rt.last_value_overrides.clear();
+    rt.doc = Some(doc.clone());
+    Ok(SyncPayload {
+        message,
+        schematic: doc,
+        issues,
+        readiness,
+    })
 }
 
 #[tauri::command]

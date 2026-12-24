@@ -228,6 +228,7 @@ fn main() {
             sim::get_trace_vertices_bin,
             sim::sample_cursor_readout,
             sim::step_e24_value,
+            sim::check_component_value,
             sim::set_virtual_stimulus,
             sim::remove_virtual_stimulus,
             sim::list_virtual_stimuli,
