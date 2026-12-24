@@ -5641,7 +5641,12 @@ const KEY_ACTIONS = {
 // What a text field held when it was focused, so Esc can put it back.
 const _valueOnFocus = new WeakMap();
 const isTextField = (el) => el?.matches?.('textarea, select, input');
-document.addEventListener('focusin', (e) => { if (isTextField(e.target)) _valueOnFocus.set(e.target, e.target.value); });
+document.addEventListener('focusin', (e) => {
+  if (!isTextField(e.target)) return;
+  _valueOnFocus.set(e.target, e.target.value);
+  // Values and net names are not prose: the system must not suggest, correct or check them.
+  for (const [name, value] of [['autocomplete', 'off'], ['autocorrect', 'off'], ['autocapitalize', 'off'], ['spellcheck', 'false']]) e.target.setAttribute(name, value);
+});
 
 window.addEventListener('keydown', (e) => {
   const inInput = isTextField(e.target);
