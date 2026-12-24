@@ -39,6 +39,7 @@ export class SchematicCanvas {
     this.hoveredCompId = null;
     this.hoveredNetName = null;
     this.hoveredValueCompId = null;
+    this._fileDropTarget = null; // { compIds: number[], label: string }
     this.selectedCompId = null;
     this.spotlightCompId = null;
     this.probedNets = new Set();
@@ -1187,6 +1188,38 @@ export class SchematicCanvas {
       ctx.restore();
     }
 
+    // 5.5. Context-Aware File Drop Target Highlights (.hex/.elf on MCUs, .lib on semiconductors)
+    if (this._fileDropTarget && Array.isArray(this._fileDropTarget.compIds)) {
+      for (const cid of this._fileDropTarget.compIds) {
+        const comp = this._compById(cid);
+        if (!comp) continue;
+        const b = this._compScreenBox(comp);
+        if (!b) continue;
+        ctx.save();
+        ctx.fillStyle = t.isLight ? 'rgba(16, 232, 138, 0.14)' : 'rgba(16, 232, 138, 0.18)';
+        ctx.strokeStyle = t.accent;
+        ctx.lineWidth = 2;
+        ctx.setLineDash([5, 3]);
+        drawRoundRect(ctx, b.x - 8, b.y - 8, b.w + 16, b.h + 16, 8);
+        ctx.fill();
+        ctx.stroke();
+        ctx.setLineDash([]);
+        const lbl = this._fileDropTarget.label || `Drop onto ${comp.reference}`;
+        ctx.font = '700 11px "Inter", system-ui, sans-serif';
+        const tw = ctx.measureText(lbl).width + 16;
+        const tx = Math.round(b.x + b.w * 0.5 - tw * 0.5);
+        const ty = Math.round(b.y - 30);
+        ctx.fillStyle = t.accent;
+        drawRoundRect(ctx, tx, ty, tw, 20, 10);
+        ctx.fill();
+        ctx.fillStyle = '#071510';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(lbl, tx + tw * 0.5, ty + 10.5);
+        ctx.restore();
+      }
+    }
+
     // 6. Zoom-Aware LOD DC Bias Flags (`B`) — auto-fade when zoomed far out, crisp rounded tags on zoom/hover!
     if (this.biasMap && this.nodeVoltages.size > 0) {
       const baseLodAlpha = Math.max(0, Math.min(1, (this.cam.scale - 2.2) / 1.4));
@@ -1869,6 +1902,11 @@ export class SchematicCanvas {
     return best;
   }
 
+  setFileDropTarget(target) {
+    this._fileDropTarget = target || null;
+    this.renderOverlay();
+  }
+
   _bindEvents() {
     const cv = this.staticCanvas;
     cv.addEventListener('pointerdown', (e) => {
@@ -2150,6 +2188,7 @@ export class SchematicCanvas {
         this.hoveredCompId = null;
         this.hoveredNetName = null;
         this.hoveredValueCompId = null;
+    this._fileDropTarget = null; // { compIds: number[], label: string }
         this._probeSnapPt = null;
         this.renderOverlay();
         this.cb.onHoverComponent(null, 0, 0);

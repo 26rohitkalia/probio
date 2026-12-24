@@ -2395,10 +2395,8 @@ async function exportScopePng() {
 }
 
 // ============================================================================
-// Dedicated Left Channel Strip Cards (Dot=Mute, Body=Solo, Drag=Reorder, ×=Remove)
+// Dedicated Left Channel Strip Cards (Dot=Mute, Body=Solo, Pointer Drag=Reorder/Diff, ×=Remove)
 // ============================================================================
-let _dragChannelName = null;
-
 function renderScopeLegend() {
   const cntEl = document.getElementById('scope-ch-count');
   if (!state.simSummary) {
@@ -2447,11 +2445,11 @@ function renderScopeLegend() {
   elScopeLegend.innerHTML = allItems.map((it) => {
     const isM = scopeCanvas.muted.has(it.name);
     const isS = scopeCanvas.solo === it.name;
-    return `<div class="ch-card ${isM ? 'muted' : ''} ${isS ? 'solo' : ''}" draggable="true" style="--ch-color:${it.color}" data-chip-trace="${escapeHtml(it.name)}" data-is-math="${it.isMath ? '1' : '0'}" title="Click dot: Mute · Click card: Solo · Drag: Reorder lanes · Right-click: Options">
+    return `<div class="ch-card ${isM ? 'muted' : ''} ${isS ? 'solo' : ''}" tabindex="0" style="--ch-color:${it.color}" data-chip-trace="${escapeHtml(it.name)}" data-display-name="${escapeHtml(it.display)}" data-is-math="${it.isMath ? '1' : '0'}" title="Click dot: Mute · Click card: Solo · Drag: Reorder or drop onto another card for V(A)−V(B)">
       <div class="ch-top">
         <button class="ch-dot" data-mute-dot="${escapeHtml(it.name)}" title="${isM ? 'Unmute trace' : 'Mute trace'}"></button>
         <span class="ch-name">${escapeHtml(it.display)}</span>
-        <span class="ch-drag" title="Drag to reorder">⋮⋮</span>
+        <span class="ch-drag" title="Drag to reorder or create diff probe">⋮⋮</span>
         <button class="ch-x" ${it.isMath ? `data-unprobe-math="${escapeHtml(it.name)}"` : `data-unprobe="${escapeHtml(it.name)}"`} title="Remove channel">×</button>
       </div>
       <div class="ch-bot">
@@ -2469,44 +2467,136 @@ function renderScopeLegend() {
     });
   });
 
+  const stripNetName = (raw) => {
+    const m = /^v\((.+)\)$/i.exec(String(raw || '').trim());
+    return m ? m[1] : String(raw || '').trim();
+  };
+
   elScopeLegend.querySelectorAll('[data-chip-trace]').forEach((card) => {
     const name = card.dataset.chipTrace;
+    const displayName = card.dataset.displayName || name;
     const isMath = card.dataset.isMath === '1';
-    card.addEventListener('click', (e) => {
-      if (e.target.closest('[data-mute-dot]') || e.target.closest('[data-unprobe]') || e.target.closest('[data-unprobe-math]')) return;
-      scopeCanvas.toggleSolo(name);
-      renderScopeLegend();
-    });
+
     card.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       openTraceChipContextMenu(name, e.clientX, e.clientY, isMath);
     });
-    card.addEventListener('dragstart', (e) => {
-      _dragChannelName = name;
-      e.dataTransfer.effectAllowed = 'move';
-    });
-    card.addEventListener('dragover', (e) => {
-      e.preventDefault();
-      if (_dragChannelName && _dragChannelName !== name) card.classList.add('drag-over');
-    });
-    card.addEventListener('dragleave', () => card.classList.remove('drag-over'));
-    card.addEventListener('drop', (e) => {
-      e.preventDefault();
-      card.classList.remove('drag-over');
-      if (!_dragChannelName || _dragChannelName === name) return;
-      // Reorder probedNets and visibleTraces cleanly (immediately reorders stacked lanes!)
-      const arr = [...state.probedNets];
-      const fromIdx = arr.indexOf(_dragChannelName);
-      const toIdx = arr.indexOf(name);
-      if (fromIdx >= 0 && toIdx >= 0) {
-        arr.splice(fromIdx, 1);
-        arr.splice(toIdx, 0, _dragChannelName);
-        state.probedNets = new Set(arr);
-        syncTraceColors();
-        if (scopeCanvas.reorderTraces) scopeCanvas.reorderTraces(arr);
-        renderScopeLegend();
-      }
-      _dragChannelName = null;
+
+    // Smooth Pointer-Driven Channel Reorder + Drop-Onto-Channel Differential Probe `V(A) − V(B)`
+    card.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      if (e.target.closest('[data-mute-dot]') || e.target.closest('[data-unprobe]') || e.target.closest('[data-unprobe-math]')) return;
+      const startX = e.clientX;
+      const startY = e.clientY;
+      let dragging = false;
+      let ghostEl = null;
+      let targetCard = null;
+      let dropMode = null; // 'before' | 'after' | 'diff'
+
+      const clearTargets = () => {
+        elScopeLegend.querySelectorAll('.ch-card').forEach((c) => {
+          c.classList.remove('drop-before', 'drop-after', 'drop-diff');
+        });
+      };
+
+      const onMove = (ev) => {
+        const dist = Math.hypot(ev.clientX - startX, ev.clientY - startY);
+        if (!dragging && dist >= 5) {
+          dragging = true;
+          card.classList.add('ch-dragging');
+          ghostEl = document.createElement('div');
+          ghostEl.className = 'ch-drag-ghost';
+          ghostEl.innerHTML = `<strong>${escapeHtml(displayName)}</strong><span class="ch-drag-ghost-hint">Drag to reorder lanes</span>`;
+          document.body.appendChild(ghostEl);
+        }
+        if (!dragging || !ghostEl) return;
+        ghostEl.style.left = `${ev.clientX}px`;
+        ghostEl.style.top = `${ev.clientY}px`;
+
+        clearTargets();
+        targetCard = null;
+        dropMode = null;
+        const cards = [...elScopeLegend.querySelectorAll('.ch-card')];
+        for (const other of cards) {
+          if (other === card) continue;
+          const r = other.getBoundingClientRect();
+          if (ev.clientY >= r.top - 4 && ev.clientY <= r.bottom + 4 && ev.clientX >= r.left - 24 && ev.clientX <= r.right + 24) {
+            targetCard = other;
+            const rel = (ev.clientY - r.top) / Math.max(1, r.height);
+            const otherIsMath = other.dataset.isMath === '1';
+            if (!isMath && !otherIsMath && rel > 0.28 && rel < 0.72) {
+              dropMode = 'diff';
+              other.classList.add('drop-diff');
+              const hint = ghostEl.querySelector('.ch-drag-ghost-hint');
+              if (hint) hint.textContent = `Drop → V(${stripNetName(name)}) − V(${stripNetName(other.dataset.chipTrace)})`;
+            } else if (rel <= 0.5) {
+              dropMode = 'before';
+              other.classList.add('drop-before');
+              const hint = ghostEl.querySelector('.ch-drag-ghost-hint');
+              if (hint) hint.textContent = 'Insert above';
+            } else {
+              dropMode = 'after';
+              other.classList.add('drop-after');
+              const hint = ghostEl.querySelector('.ch-drag-ghost-hint');
+              if (hint) hint.textContent = 'Insert below';
+            }
+            break;
+          }
+        }
+        if (!targetCard) {
+          const hint = ghostEl.querySelector('.ch-drag-ghost-hint');
+          if (hint) hint.textContent = 'Drag to reorder lanes';
+        }
+      };
+
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        clearTargets();
+        card.classList.remove('ch-dragging');
+        if (ghostEl) { ghostEl.remove(); ghostEl = null; }
+
+        if (!dragging) {
+          scopeCanvas.toggleSolo(name);
+          renderScopeLegend();
+          return;
+        }
+        if (!targetCard || !dropMode) return;
+        const targetName = targetCard.dataset.chipTrace;
+        if (dropMode === 'diff') {
+          const netA = stripNetName(name);
+          const netB = stripNetName(targetName);
+          if (netA && netB && netA !== netB) {
+            const expr = `V(${netA}) - V(${netB})`;
+            const res = scopeCanvas.addMathExpression(expr, 0);
+            if (res.ok && res.def) {
+              state.diffProbes.push({ id: res.def.id, netA, netB, color: res.def.color, label: res.def.label });
+              schCanvas.diffProbes = state.diffProbes;
+              schCanvas.renderOverlay();
+              renderMathChipList();
+              renderScopeLegend();
+              setStatus(`Created differential probe ${expr}`);
+            }
+          }
+          return;
+        }
+
+        const arr = [...state.probedNets];
+        const fromIdx = arr.indexOf(name);
+        let toIdx = arr.indexOf(targetName);
+        if (fromIdx >= 0 && toIdx >= 0 && fromIdx !== toIdx) {
+          arr.splice(fromIdx, 1);
+          toIdx = arr.indexOf(targetName);
+          arr.splice(dropMode === 'after' ? toIdx + 1 : toIdx, 0, name);
+          state.probedNets = new Set(arr);
+          syncTraceColors();
+          if (scopeCanvas.reorderTraces) scopeCanvas.reorderTraces(arr);
+          renderScopeLegend();
+        }
+      };
+
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
     });
   });
 
@@ -3715,11 +3805,66 @@ attachNumericNudge(elSimRange, {
   },
 });
 
-// Drag-and-Drop KiCad / SPICE files onto window (Tauri native + HTML5 fallback)
-listenEvent('tauri://drag-enter', () => elDropScrim.classList.remove('hidden'));
-listenEvent('tauri://drag-leave', () => elDropScrim.classList.add('hidden'));
-listenEvent('tauri://drag-drop', (ev) => {
+// Context-Aware Drag-and-Drop KiCad / SPICE / Firmware files onto window (Tauri native + HTML5 fallback)
+function showContextualDropOverlay(paths = []) {
+  const card = elDropScrim.querySelector('.drop-card');
+  const first = String(paths[0] || '');
+  const isHex = /\.(hex|elf)$/i.test(first);
+  const isLib = /\.(lib|mod|cir|sub|sp)$/i.test(first);
+  const isKicad = /\.(kicad_sch|kicad_pro)$/i.test(first);
+
+  if (isHex && state.schematic) {
+    const mcus = state.schematic.components.filter(isMcuComponent);
+    if (mcus.length) {
+      schCanvas.setFileDropTarget({
+        compIds: mcus.map((m) => m.id),
+        label: `Drop firmware onto ${mcus[0].reference}`,
+      });
+      if (card) {
+        card.innerHTML = `<strong>Drop Firmware onto ${escapeHtml(mcus[0].reference)} (${escapeHtml(mcus[0].value || 'MCU')})</strong>
+          <span style="color:var(--ink-3);font-size:12.5px">Live lockstep co-simulation auto-reloads .hex / .elf</span>`;
+      }
+      elDropScrim.classList.remove('hidden');
+      return;
+    }
+  } else if (isLib && state.schematic) {
+    const semis = state.schematic.components.filter((c) => /^[QMDJUX]/i.test(c.reference) && !isMcuComponent(c));
+    if (semis.length) {
+      schCanvas.setFileDropTarget({
+        compIds: semis.map((s) => s.id),
+        label: 'Import SPICE .lib / Pin Mapper',
+      });
+    }
+    if (card) {
+      card.innerHTML = `<strong>Import SPICE Subcircuit Library (.lib / .mod)</strong>
+        <span style="color:var(--ink-3);font-size:12.5px">Opens visual KiCad Pin ↔ .SUBCKT Node Mapper</span>`;
+    }
+    elDropScrim.classList.remove('hidden');
+    return;
+  } else if (isKicad && card) {
+    card.innerHTML = `<strong>Open KiCad Schematic / Project</strong>
+      <span style="color:var(--ink-3);font-size:12.5px">Lossless CST parser with live ⌘S file watcher</span>`;
+  } else if (card) {
+    card.innerHTML = `<strong>Drop KiCad Schematic, SPICE Library, or MCU Firmware</strong>
+      <span style="color:var(--ink-3);font-size:12.5px">Accepts .kicad_sch · .kicad_pro · .lib · .mod · .hex · .elf</span>`;
+  }
+  elDropScrim.classList.remove('hidden');
+}
+
+function hideContextualDropOverlay() {
   elDropScrim.classList.add('hidden');
+  schCanvas.setFileDropTarget(null);
+}
+
+const dragEventHasFiles = (e) => !!(e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files'));
+
+listenEvent('tauri://drag-enter', (ev) => {
+  const paths = (ev && ev.payload && ev.payload.paths) || [];
+  showContextualDropOverlay(paths);
+});
+listenEvent('tauri://drag-leave', () => hideContextualDropOverlay());
+listenEvent('tauri://drag-drop', (ev) => {
+  hideContextualDropOverlay();
   const paths = (ev.payload && ev.payload.paths) || [];
   const kicad = paths.find((p) => /\.(kicad_sch|kicad_pro)$/i.test(p));
   const lib = paths.find((p) => /\.(lib|mod|cir|sub|sp)$/i.test(p));
@@ -3731,14 +3876,20 @@ listenEvent('tauri://drag-drop', (ev) => {
       ? state.selectedComp
       : (state.schematic && state.schematic.components.find(isMcuComponent));
     if (targetMcu) loadHexFirmwarePath(targetMcu, hex);
-    else setStatus('Open a circuit containing an AVR MCU before dropping a .hex firmware file');
+    else setStatus('Open a circuit containing an MCU before dropping a .hex / .elf firmware file');
   }
 });
-window.addEventListener('dragover', (e) => { e.preventDefault(); elDropScrim.classList.remove('hidden'); });
-window.addEventListener('dragleave', (e) => { if (e.relatedTarget == null) elDropScrim.classList.add('hidden'); });
-window.addEventListener('drop', (e) => {
+window.addEventListener('dragover', (e) => {
+  if (!dragEventHasFiles(e)) return;
   e.preventDefault();
-  elDropScrim.classList.add('hidden');
+  const names = [...(e.dataTransfer.items || [])].map((it) => it.getAsFile?.()?.name || '').filter(Boolean);
+  showContextualDropOverlay(names);
+});
+window.addEventListener('dragleave', (e) => { if (e.relatedTarget == null) hideContextualDropOverlay(); });
+window.addEventListener('drop', (e) => {
+  if (!dragEventHasFiles(e)) return;
+  e.preventDefault();
+  hideContextualDropOverlay();
   const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
   if (file && file.path && /\.(kicad_sch|kicad_pro)$/i.test(file.path)) {
     loadLocalProject(file.path);
@@ -3749,7 +3900,7 @@ window.addEventListener('drop', (e) => {
       ? state.selectedComp
       : (state.schematic && state.schematic.components.find(isMcuComponent));
     if (targetMcu) loadHexFirmwarePath(targetMcu, file.path);
-    else setStatus('Open a circuit containing an AVR MCU before dropping a .hex firmware file');
+    else setStatus('Open a circuit containing an MCU before dropping a .hex / .elf firmware file');
   }
 });
 
@@ -3880,10 +4031,15 @@ document.getElementById('chk-show-unnamed-nets').addEventListener('change', (e) 
 });
 
 elSplitDiv.addEventListener('dblclick', () => {
+  elCenterCol.classList.add('sash-resetting');
   document.documentElement.style.setProperty('--scope-h', '316px');
   elPaneSch.style.flex = '';
   elPaneScope.style.flex = '';
-  queueMicrotask(() => { schCanvas.resize(); scopeCanvas.resize(); });
+  setTimeout(() => {
+    elCenterCol.classList.remove('sash-resetting');
+    schCanvas.resize();
+    scopeCanvas.resize();
+  }, 190);
 });
 elSplitDiv.addEventListener('pointerdown', (e) => {
   elSplitDiv.classList.add('dragging');
