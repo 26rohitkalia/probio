@@ -5,7 +5,7 @@
  */
 
 import { SchematicCanvas } from './schematic_canvas.js';
-import { ScopeCanvas, activeTracePalette, formatEngUnit } from './scope_canvas.js';
+import { ScopeCanvas, activeTracePalette, decodeBinaryPlotBuffer, formatEngUnit } from './scope_canvas.js';
 import { isUnnamedNet, loadPrefs, savePrefs, shortcutFor } from './interaction.js';
 import { forgetProject, loadSession, markOpened, restoreView, saveView } from './session.js';
 import { renderInstrumentView } from './instruments.js';
@@ -1113,6 +1113,7 @@ function togglePlayback() {
 }
 
 let _liveChunkInFlight = false;
+let _liveReportAt = 0; // when the last full report arrived
 
 async function requestNextLiveChunk() {
   if (_liveChunkInFlight || state.liveState !== 'running') return;
@@ -1130,8 +1131,10 @@ async function requestNextLiveChunk() {
   for (const [id, f] of state.faults.entries()) faultsObj[id] = f;
 
   try {
-    const chunk = await invoke('step_live_chunk', {
+    const report = isFirst || performance.now() - _liveReportAt > 1000;
+    const samples = decodeBinaryPlotBuffer(await invoke('step_live_chunk', {
       args: {
+        report,
         dt_s: dtS,
         t_start_s: state.liveSimTimeS,
         window_s: windowS,
@@ -1141,16 +1144,21 @@ async function requestNextLiveChunk() {
         gshunt: state.gshunt,
         uic: state.uic,
       },
-    });
+    }));
+    const chunk = samples.live;
     if (state.liveState !== 'running' || state.liveLoopToken !== token) return;
 
     state.liveSimTimeS = chunk.t_end_s;
-    state.simSummary = chunk.summary;
+    // Updates without a report leave the last one (stress, lint, netlist, log) in place.
+    state.simSummary = { ...state.simSummary, ...chunk.summary };
     syncTraceColors();
-    scopeCanvas.appendLiveChunk(chunk.chunk_x, chunk.chunk_traces, chunk.summary, state.probedNets);
+    scopeCanvas.appendLiveChunk(samples, chunk.summary, state.probedNets);
     limitsPanel.setResults(chunk.summary.limits);
-    renderScopeLegend();
-    renderSuggestedProbes();
+    if (report) {
+      _liveReportAt = performance.now();
+      renderScopeLegend(); // readings that change several times a second can't be read
+      renderSuggestedProbes();
+    }
     applyFramePayload(chunk.latest_frame);
     elReadSolveVal.textContent = `${chunk.summary.elapsed_ms.toFixed(1)} ms`;
     elStatusStats.textContent = `${chunk.summary.point_count} pts · t=${formatEngUnit(chunk.t_end_s, 's')}`;

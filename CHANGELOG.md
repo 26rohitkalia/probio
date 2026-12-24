@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `probio-desktop`: made to run smoothly on slow computers, with a 2015 MacBook Air as the target. Panning slides the drawn schematic instead of redrawing it, long waveforms are drawn from an index of their peaks without losing any, input is drawn once per frame, and a machine that falls behind while zooming stretches the picture and sharpens it at the end. A UI check holds the drawing times to a budget.
 - `probio-desktop`: opening projects and reading results no longer blocks the window, and boards with hundreds of nets no longer load every sample of every net into memory.
+- Results of long runs are worked out several times faster, and Live sends much less with each update. Its channel readings, stress checks, lint, netlist and log refresh about once a second.
 - Sweeps run one simulation per physical core and leave room for the app. Release builds are optimised across crates.
 
 ### Fixed

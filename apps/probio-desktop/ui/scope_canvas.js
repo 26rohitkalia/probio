@@ -280,7 +280,7 @@ export class ScopeCanvas {
   }
 
   /** Append newly solved `libngspice` chunk into the client ring buffer (ZERO double-IPC flash!). */
-  appendLiveChunk(chunkX, chunkTracesObj, summary, probedSet) {
+  appendLiveChunk({ x: chunkX, traces }, summary, probedSet) {
     if (probedSet) this.probedSet = new Set(probedSet);
     this.summary = summary;
     const isFirstChunk = this.ring.x.length === 0;
@@ -294,7 +294,7 @@ export class ScopeCanvas {
         const added = chunkX.length - startIdx;
         for (let i = startIdx; i < chunkX.length; i++) this.ring.x.push(chunkX[i]);
         const totalLen = this.ring.x.length;
-        for (const [name, vals] of Object.entries(chunkTracesObj || {})) {
+        for (const [name, vals] of traces) {
           let dst = this.ring.traces.get(name);
           if (!dst) {
             dst = new Array(totalLen - added).fill(vals[startIdx] ?? 0);
@@ -3055,6 +3055,7 @@ export function decodeBinaryPlotBuffer(arrayBuffer) {
     x,
     is_complex: !!header.is_complex,
     traces,
+    live: header.live, // what a Live update says about these samples
   };
 }
 

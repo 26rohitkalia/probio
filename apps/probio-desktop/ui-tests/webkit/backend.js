@@ -21,9 +21,10 @@ const T = {
 };
 T.vout = T.vgate.map((v) => (v > 2.1 ? 0.12 : 12));
 T.vdd = X.map(() => 12);
-function bin() {
-  const names = Object.keys(T);
-  const h = { x_len: N, is_complex: false, traces: names.map((n, i) => ({ name: n, offset_f64: N * (i + 1), len: N })) };
+function bin(xs = X, ys = T, live) {
+  const N = xs.length;
+  const names = Object.keys(ys);
+  const h = { x_len: N, is_complex: false, traces: names.map((n, i) => ({ name: n, offset_f64: N * (i + 1), len: N })), live };
   const m = new TextEncoder().encode(JSON.stringify(h));
   const st = (8 + m.length + 7) & ~7;
   const b = new ArrayBuffer(st + 8 * N * (names.length + 1));
@@ -31,8 +32,8 @@ function bin() {
   u.set([0x50, 0x52, 0x42, 0x57]);
   new DataView(b).setUint32(4, m.length, true);
   u.set(m, 8);
-  new Float64Array(b, st, N).set(X);
-  names.forEach((n, i) => new Float64Array(b, st + 8 * N * (i + 1), N).set(T[n]));
+  new Float64Array(b, st, N).set(xs);
+  names.forEach((n, i) => new Float64Array(b, st + 8 * N * (i + 1), N).set(ys[n]));
   return b;
 }
 const E24 = [10, 11, 12, 13, 15, 16, 18, 20, 22, 24, 27, 30, 33, 36, 39, 43, 47, 51, 56, 62, 68, 75, 82, 91];
@@ -149,6 +150,16 @@ window.__TAURI__ = {
             node_dc_voltages: { vin: 0, vgate: 0, vout: 12, vdd: 12 },
             mcu_telemetry: [], model_notes: window.__modelNotes || [], limits: judge(),
           };
+        case 'step_live_chunk': {
+          const { dt_s, t_start_s, report } = a.args;
+          const step = X[1] - X[0];
+          const first = Math.round(t_start_s / step);
+          const at = Array.from({ length: Math.round(dt_s / step) + 1 }, (_, i) => first + i);
+          const summary = await window.__TAURI__.core.invoke('run_simulation', {});
+          if (!report) for (const k of ['fft', 'bode', 'soa', 'lint_findings', 'spice_deck', 'console_log', 'node_dc_voltages']) delete summary[k];
+          const ys = Object.fromEntries(Object.keys(T).map((n) => [n, at.map((i) => T[n][i % N])]));
+          return bin(at.map((i) => i * step), ys, { summary, latest_frame: frame((at.at(-1) % N) / N), t_end_s: at.at(-1) * step });
+        }
         case 'get_plot_raw_traces_bin':
           return bin();
         case 'sample_time_frame':

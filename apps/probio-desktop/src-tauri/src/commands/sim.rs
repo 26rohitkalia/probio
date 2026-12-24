@@ -29,8 +29,9 @@ use tauri::{ipc::Response, AppHandle, State};
 
 use crate::state::{
     build_time_frame, emit_progress, format_spice_safe_eng, infer_default_stop_s,
-    is_internal_trace_name, summarize_plot, AppRuntimeState, CursorReadoutPayload, DesktopRuntime,
-    PendingTune, SimRunArgs, SimulationSummaryPayload, TimeFramePayload, VirtualStimulusEntry,
+    is_internal_trace_name, summarize_plot, summarize_traces, AppRuntimeState,
+    CursorReadoutPayload, DesktopRuntime, PendingTune, SimRunArgs, SimulationSummaryPayload,
+    TimeFramePayload, VirtualStimulusEntry,
 };
 use crate::worker_pool::{ensure_primary_worker, project_policy_for_path};
 
@@ -47,15 +48,17 @@ pub struct LiveChunkArgs {
     pub scope_probe_nets: Vec<String>,
     pub gshunt: Option<f64>,
     pub uic: Option<bool>,
+    /// Include the full report. The window asks for one about once a second.
+    #[serde(default)]
+    pub report: bool,
 }
 
+/// What comes with the new samples of a Live update, in the header of their binary frame.
 #[derive(Debug, Serialize)]
 pub struct LiveChunkPayload {
     pub summary: SimulationSummaryPayload,
     pub latest_frame: TimeFramePayload,
     pub t_end_s: f64,
-    pub chunk_x: Vec<f64>,
-    pub chunk_traces: HashMap<String, Vec<f64>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -66,10 +69,12 @@ pub struct RawPlotTracesPayload {
 }
 
 #[derive(Debug, Serialize)]
-struct BinaryPlotHeader {
+struct BinaryPlotHeader<'a> {
     is_complex: bool,
     x_len: usize,
     traces: Vec<BinaryTraceDescriptor>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    live: Option<&'a LiveChunkPayload>,
 }
 
 #[derive(Debug, Serialize)]
@@ -664,7 +669,7 @@ pub async fn warm_tune_component(
 pub async fn step_live_chunk(
     args: LiveChunkArgs,
     state: State<'_, AppRuntimeState>,
-) -> Result<LiveChunkPayload, String> {
+) -> Result<Response, String> {
     state.cancel_flag.store(false, Ordering::SeqCst);
 
     let (doc, current_path, gen, is_continuation, t_start, dt, window, switch_states) = {
@@ -837,17 +842,7 @@ pub async fn step_live_chunk(
         for x in &mut chunk_plot.x {
             *x += t_start;
         }
-
-        let mut chunk_traces: HashMap<String, Vec<f64>> = HashMap::new();
-        let chunk_x_out = chunk_plot.x.clone();
-        for tr in &chunk_plot.traces {
-            if is_internal_trace_name(&tr.name) {
-                continue;
-            }
-            if let TraceValues::Real(vec) = &tr.values {
-                chunk_traces.insert(tr.name.clone(), vec.clone());
-            }
-        }
+        let chunk = chunk_plot.clone();
 
         let retain_window = (window * 3.0).max(dt * 4.0);
         let prev_plot = if is_continuation {
@@ -908,16 +903,20 @@ pub async fn step_live_chunk(
             &switch_states,
             1.0,
         )?;
-        let mut summary = summarize_plot(
-            &doc,
-            &merged_plot,
-            &gen.ammeter_branches,
-            elapsed_ms,
-            gen.spice_deck.clone(),
-            log.clone(),
-            mcu_telemetry.clone(),
-            &gen.mcu_specs,
-        );
+        let mut summary = if args.report {
+            summarize_plot(
+                &doc,
+                &merged_plot,
+                &gen.ammeter_branches,
+                elapsed_ms,
+                gen.spice_deck.clone(),
+                log.clone(),
+                mcu_telemetry.clone(),
+                &gen.mcu_specs,
+            )
+        } else {
+            summarize_traces(&merged_plot, elapsed_ms, mcu_telemetry.clone())
+        };
         summary.model_notes.clone_from(&gen.model_notes);
 
         {
@@ -938,13 +937,21 @@ pub async fn step_live_chunk(
                 .map_or_else(Vec::new, |p| rt.evaluate_limits(p, &rt.ammeter_branches));
         }
 
-        Ok(LiveChunkPayload {
+        let traces: Vec<(&str, Cow<'_, [f64]>)> = chunk
+            .traces
+            .iter()
+            .filter(|tr| !is_internal_trace_name(&tr.name))
+            .filter_map(|tr| match &tr.values {
+                TraceValues::Real(v) => Some((tr.name.as_str(), Cow::Borrowed(&v[..]))),
+                TraceValues::Complex(_) => None,
+            })
+            .collect();
+        let live = LiveChunkPayload {
             summary,
             latest_frame,
             t_end_s,
-            chunk_x: chunk_x_out,
-            chunk_traces,
-        })
+        };
+        encode_frame(false, &chunk.x, &traces, Some(&live)).map(Response::new)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1110,6 +1117,15 @@ pub fn encode_binary_plot_frame(
     x: &[f64],
     traces: &[(&str, Cow<'_, [f64]>)],
 ) -> Result<Vec<u8>, String> {
+    encode_frame(is_complex, x, traces, None)
+}
+
+fn encode_frame(
+    is_complex: bool,
+    x: &[f64],
+    traces: &[(&str, Cow<'_, [f64]>)],
+    live: Option<&LiveChunkPayload>,
+) -> Result<Vec<u8>, String> {
     let mut offset_f64 = x.len();
     let mut descriptors = Vec::with_capacity(traces.len());
     for (name, vals) in traces {
@@ -1124,6 +1140,7 @@ pub fn encode_binary_plot_frame(
         is_complex,
         x_len: x.len(),
         traces: descriptors,
+        live,
     };
     let meta_bytes = serde_json::to_vec(&header).map_err(|e| e.to_string())?;
     let meta_len = u32::try_from(meta_bytes.len()).map_err(|_| "header too large".to_string())?;

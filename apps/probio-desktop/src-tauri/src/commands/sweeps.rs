@@ -1071,7 +1071,11 @@ pub async fn run_electro_thermal_cmd(
             package.clone()
         };
         let (v, i) = extract_real_component_vi(doc, comp, plot, &rt.ammeter_branches);
-        let p: Vec<f64> = v.iter().zip(&i).map(|(vv, ii)| (vv * ii).abs()).collect();
+        let p: Vec<f64> = v
+            .iter()
+            .zip(i.iter())
+            .map(|(vv, ii)| (vv * ii).abs())
+            .collect();
         (plot.x.clone(), p, pkg_label)
     };
 

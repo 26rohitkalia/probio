@@ -259,6 +259,19 @@ pub struct SimulationSummaryPayload {
     pub point_count: usize,
     pub elapsed_ms: f64,
     pub traces: Vec<TraceSummary>,
+    /// Missing from most Live updates, where the window keeps the one it already has.
+    #[serde(flatten)]
+    pub report: Option<RunReport>,
+    pub mcu_telemetry: Vec<McuTelemetry>,
+    /// Filled in by the caller, which knows the deck that was run.
+    pub model_notes: Vec<ModelNote>,
+    /// One entry per limit, in order. `None` if the limit is about another analysis.
+    pub limits: Vec<Option<SpecResult>>,
+}
+
+/// The part of a result that takes a while to work out and that nobody watches change live.
+#[derive(Debug, Clone, Serialize)]
+pub struct RunReport {
     pub fft: Option<FftResult>,
     pub bode: Option<BodeStability>,
     pub soa: Vec<SoaComponentReport>,
@@ -266,11 +279,6 @@ pub struct SimulationSummaryPayload {
     pub spice_deck: String,
     pub console_log: String,
     pub node_dc_voltages: HashMap<String, f64>,
-    pub mcu_telemetry: Vec<McuTelemetry>,
-    /// Filled in by the caller, which knows the deck that was run.
-    pub model_notes: Vec<ModelNote>,
-    /// One entry per limit, in order. `None` if the limit is about another analysis.
-    pub limits: Vec<Option<SpecResult>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -468,51 +476,20 @@ pub fn summarize_plot(
     mcu_telemetry: Vec<McuTelemetry>,
     mcu_specs: &[McuRunSpec],
 ) -> SimulationSummaryPayload {
-    let x_min = plot.x.first().copied().unwrap_or(0.0);
-    let x_max = plot.x.last().copied().unwrap_or(1.0);
-    let mut traces = Vec::new();
-    let mut node_dc_voltages = HashMap::new();
+    let mut summary = summarize_traces(plot, elapsed_ms, mcu_telemetry);
 
-    for tr in &plot.traces {
-        if is_internal_trace_name(&tr.name) {
-            continue;
-        }
-        let ys = tr.values.magnitude();
-        if let Some(&v0) = ys.last() {
-            node_dc_voltages.insert(tr.name.clone(), v0);
-        }
-        let meas = if ys.len() >= 2 {
-            measure_waveform(&plot.x, &ys).ok()
-        } else {
-            None
-        };
-        let (min_f, max_f, rms_f, vpp_f) = meas.as_ref().map_or_else(
-            || {
-                let v = ys.first().copied().unwrap_or(0.0);
-                let s = format_engineering(v, tr.unit);
-                (s.clone(), s.clone(), s.clone(), "0".to_string())
-            },
-            |m| {
-                (
-                    format_engineering(m.min, tr.unit),
-                    format_engineering(m.max, tr.unit),
-                    format_engineering(m.rms, tr.unit),
-                    format_engineering(m.vpp, tr.unit),
-                )
-            },
-        );
-        traces.push(TraceSummary {
-            name: tr.name.clone(),
-            unit_symbol: tr.unit.symbol().to_string(),
-            is_complex: matches!(tr.values, TraceValues::Complex(_)),
-            point_count: tr.values.len(),
-            measurements: meas,
-            min_formatted: min_f,
-            max_formatted: max_f,
-            rms_formatted: rms_f,
-            vpp_formatted: vpp_f,
-        });
-    }
+    let node_dc_voltages: HashMap<String, f64> = plot
+        .traces
+        .iter()
+        .filter(|tr| !is_internal_trace_name(&tr.name))
+        .filter_map(|tr| {
+            let last = match &tr.values {
+                TraceValues::Real(v) => *v.last()?,
+                TraceValues::Complex(v) => v.last().map(|(re, im)| re.hypot(*im))?,
+            };
+            Some((tr.name.clone(), last))
+        })
+        .collect();
 
     let primary_name = resolve_target_trace_name(plot, None);
     let primary_trace = plot
@@ -520,10 +497,8 @@ pub fn summarize_plot(
         .or_else(|| plot.traces.first());
 
     let fft = if !plot.is_complex && plot.x.len() >= 64 {
-        primary_trace.and_then(|tr| {
-            let ys = tr.values.magnitude();
-            compute_fft(&plot.x, &ys, 1024, WindowKind::Hann).ok()
-        })
+        primary_trace
+            .and_then(|tr| compute_fft(&plot.x, &tr.values.as_real(), 1024, WindowKind::Hann).ok())
     } else {
         None
     };
@@ -538,33 +513,27 @@ pub fn summarize_plot(
         None
     };
 
-    let mut soa = Vec::new();
-    if !plot.is_complex && plot.x.len() >= 4 {
-        for comp in &doc.components {
-            if comp.is_power_symbol() || comp.is_pwr_flag() {
-                continue;
-            }
+    let soa = if !plot.is_complex && plot.x.len() >= 4 {
+        let parts: Vec<_> = doc
+            .components
+            .iter()
+            .filter(|c| !c.is_power_symbol() && !c.is_pwr_flag())
+            .collect();
+        map_waveforms(&parts, plot.x.len(), |comp| {
             let (v_across, i_through) =
                 extract_real_component_vi(doc, comp, plot, ammeter_branches);
-            soa.push(audit_soa_stress(comp, &plot.x, &v_across, &i_through));
-        }
-    }
+            audit_soa_stress(comp, &plot.x, &v_across, &i_through)
+        })
+    } else {
+        Vec::new()
+    };
 
     let mut lint_findings = lint_circuit_operating_point(doc, &node_dc_voltages);
     if !plot.is_complex && !mcu_specs.is_empty() {
         lint_findings.extend(audit_mcu_pin_stress(plot, mcu_specs));
     }
 
-    SimulationSummaryPayload {
-        plot_name: plot.plot_name.clone(),
-        is_complex: plot.is_complex,
-        x_name: plot.x_name.clone(),
-        x_unit: plot.x_unit.symbol().to_string(),
-        x_min,
-        x_max,
-        point_count: plot.x.len(),
-        elapsed_ms,
-        traces,
+    summary.report = Some(RunReport {
         fft,
         bode,
         soa,
@@ -572,10 +541,96 @@ pub fn summarize_plot(
         spice_deck: deck,
         console_log: log,
         node_dc_voltages,
+    });
+    summary
+}
+
+/// The measurements of every trace, without the [`RunReport`].
+pub fn summarize_traces(
+    plot: &PlotData,
+    elapsed_ms: f64,
+    mcu_telemetry: Vec<McuTelemetry>,
+) -> SimulationSummaryPayload {
+    let shown: Vec<_> = plot
+        .traces
+        .iter()
+        .filter(|tr| !is_internal_trace_name(&tr.name))
+        .collect();
+    let traces = map_waveforms(&shown, plot.x.len(), |tr| {
+        let ys = tr.values.as_real();
+        let meas = if ys.len() >= 2 {
+            measure_waveform(&plot.x, &ys).ok()
+        } else {
+            None
+        };
+        let (min_f, max_f, rms_f, vpp_f) = meas.as_ref().map_or_else(
+            || {
+                let v = ys.first().copied().unwrap_or(0.0);
+                let s = format_engineering(v, tr.unit);
+                (s.clone(), s.clone(), s, "0".to_string())
+            },
+            |m| {
+                (
+                    format_engineering(m.min, tr.unit),
+                    format_engineering(m.max, tr.unit),
+                    format_engineering(m.rms, tr.unit),
+                    format_engineering(m.vpp, tr.unit),
+                )
+            },
+        );
+        TraceSummary {
+            name: tr.name.clone(),
+            unit_symbol: tr.unit.symbol().to_string(),
+            is_complex: matches!(tr.values, TraceValues::Complex(_)),
+            point_count: tr.values.len(),
+            measurements: meas,
+            min_formatted: min_f,
+            max_formatted: max_f,
+            rms_formatted: rms_f,
+            vpp_formatted: vpp_f,
+        }
+    });
+
+    SimulationSummaryPayload {
+        plot_name: plot.plot_name.clone(),
+        is_complex: plot.is_complex,
+        x_name: plot.x_name.clone(),
+        x_unit: plot.x_unit.symbol().to_string(),
+        x_min: plot.x.first().copied().unwrap_or(0.0),
+        x_max: plot.x.last().copied().unwrap_or(1.0),
+        point_count: plot.x.len(),
+        elapsed_ms,
+        traces,
+        report: None,
         mcu_telemetry,
         model_notes: Vec::new(),
         limits: Vec::new(),
     }
+}
+
+/// Apply `f` to each item in order, each one reading waveforms of `points` samples. Shares the work
+/// between the CPU cores when there is enough of it to be worth starting threads for.
+fn map_waveforms<T: Sync, R: Send>(
+    items: &[T],
+    points: usize,
+    f: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
+    const WORTH_THREADS: usize = 1_000_000;
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    if threads < 2 || items.len().saturating_mul(points) < WORTH_THREADS {
+        return items.iter().map(f).collect();
+    }
+    let share = items.len().div_ceil(threads);
+    std::thread::scope(|s| {
+        let running: Vec<_> = items
+            .chunks(share)
+            .map(|part| s.spawn(|| part.iter().map(&f).collect::<Vec<R>>()))
+            .collect();
+        running
+            .into_iter()
+            .flat_map(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+            .collect()
+    })
 }
 
 pub fn compute_readiness_summary(
@@ -913,5 +968,69 @@ mod tests {
         ));
         assert_eq!(opts.switch_states.get(&ComponentId(7)), Some(&true));
         assert_eq!(opts.extra_models, rt.extra_models);
+    }
+}
+#[cfg(test)]
+mod summary_tests {
+    use super::{map_waveforms, summarize_plot, summarize_traces};
+    use probio_core::signal::{PlotData, Trace, TraceValues};
+    use probio_core::{TraceId, Unit};
+    use std::collections::HashMap;
+
+    #[test]
+    fn sharing_work_between_cores_keeps_the_order() {
+        let items: Vec<usize> = (0..101).collect();
+        let expected: Vec<usize> = items.iter().map(|i| i * 3).collect();
+        for points in [1, 1_000_000] {
+            assert_eq!(map_waveforms(&items, points, |i| i * 3), expected);
+        }
+        assert!(map_waveforms(&[] as &[usize], 1_000_000, |i| *i).is_empty());
+    }
+
+    #[test]
+    fn a_live_update_has_the_same_readings_but_no_report() {
+        let x: Vec<f64> = (0..200).map(|i| f64::from(i) * 1e-6).collect();
+        let plot = PlotData {
+            title: String::new(),
+            plot_name: "tran1".to_string(),
+            is_complex: false,
+            x_name: "time".to_string(),
+            x_unit: Unit::Second,
+            traces: vec![Trace {
+                id: TraceId(0),
+                name: "out".to_string(),
+                unit: Unit::Volt,
+                values: TraceValues::Real(x.iter().map(|t| (t * 1e5).sin()).collect()),
+            }],
+            x,
+        };
+        let doc = probio_kicad::parse_kicad_sch_str(
+            "(kicad_sch (version 20231120) (lib_symbols))",
+            std::path::Path::new("empty.kicad_sch"),
+        )
+        .expect("empty sheet");
+        let deck = "* deck".to_string();
+        let full = summarize_plot(
+            &doc,
+            &plot,
+            &HashMap::new(),
+            1.0,
+            deck,
+            String::new(),
+            Vec::new(),
+            &[],
+        );
+        let full = serde_json::to_value(full).expect("json");
+        let live = serde_json::to_value(summarize_traces(&plot, 1.0, Vec::new())).expect("json");
+        assert_eq!(live["traces"], full["traces"]);
+        // The window reads the report's fields from the top level, and merges updates over them.
+        assert_eq!(full["spice_deck"], "* deck");
+        for key in ["fft", "soa", "lint_findings", "spice_deck", "console_log"] {
+            assert!(full.get(key).is_some(), "{key} missing from a full result");
+            assert!(
+                live.get(key).is_none(),
+                "{key} would overwrite the last report"
+            );
+        }
     }
 }
