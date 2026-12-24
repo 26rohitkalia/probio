@@ -7,7 +7,7 @@ import { instrumentName } from './instrument_catalog.js';
 import { emptyCard, escapeHtml } from './instrument_kit.js';
 import { renderDcSweep, renderLoopGain, renderNoise } from './small_signal_views.js';
 import { renderAbuse, renderBatteryLife, renderBringUp, renderPowerUp } from './supply_views.js';
-import { renderEye, renderXY } from './waveform_views.js';
+import { renderCapture, renderEye, renderXY } from './waveform_views.js';
 import { renderCorners, renderFaultSweep, renderMonteCarlo } from './variation_views.js';
 
 const VIEWS = {
@@ -18,6 +18,7 @@ const VIEWS = {
   fft: renderSpectrum,
   xy: renderXY,
   eye: renderEye,
+  capture: renderCapture,
   pdn: renderSupplyImpedance,
   rise: renderPowerUp,
   battery: renderBatteryLife,

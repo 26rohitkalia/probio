@@ -7,6 +7,7 @@ export const INSTRUMENT_CATALOG = [
   { kind: 'fft', name: 'Spectrum', tag: 'FFT', desc: 'Harmonics and distortion of a signal', icon: '<path d="M3 16V12M6.5 16V5M10 16V9M13.5 16V11M17 16V14"/>' },
   { kind: 'xy', name: 'X-Y Plot', tag: 'X-Y', desc: 'One signal against another', icon: '<path d="M3 3V17H17"/><ellipse cx="10.5" cy="9.5" rx="5.5" ry="2.8" transform="rotate(-38 10.5 9.5)"/>' },
   { kind: 'eye', name: 'Eye Diagram', tag: 'Eye', desc: 'How clearly a data signal can be read', icon: '<path d="M2 6C6 6 7 14 11 14H18M2 14C6 14 7 6 11 6H18"/>' },
+  { kind: 'capture', name: 'Scope Capture', tag: 'CSV', desc: 'What a real oscilloscope saved, over the simulated signal', icon: '<path d="M2.5 13C5 13 5.5 6 8.5 6S12 13 14.5 13S17 10 17.5 9"/><path d="M2.5 11C5 11 6 4 9 4S12.5 11 15 11" stroke-dasharray="2 2"/>' },
   { kind: 'pdn', name: 'Supply Impedance', tag: 'PDN', desc: 'How stiff a supply rail is at each frequency', icon: '<path d="M3 14L7 11L10.5 5L14 10L17 7"/><path d="M3 8H17" stroke-dasharray="2 2" opacity="0.5"/>' },
   { kind: 'rise', name: 'Power-Up', tag: 'V(t)', desc: 'When each supply comes up, in which order, and the current it takes', icon: '<path d="M3 16V4M3 16H17"/><path d="M4 14.5L7.5 6H16"/><path d="M8 14.5C10 14.5 10 9.5 12 9.5H16"/>' },
   { kind: 'battery', name: 'Battery Life', tag: 'mAh', desc: 'How long a battery lasts through sleep, work and radio bursts', icon: '<rect x="2.5" y="6" width="13" height="8" rx="1.5"/><path d="M17.5 9V11M5.5 9V11M8.5 9V11"/>' },

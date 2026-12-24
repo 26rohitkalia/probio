@@ -142,6 +142,7 @@ fn build_native_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri:
         .item(&MenuItemBuilder::with_id("inst:fft", "Spectrum").build(app)?)
         .item(&MenuItemBuilder::with_id("inst:xy", "X-Y Plot").build(app)?)
         .item(&MenuItemBuilder::with_id("inst:eye", "Eye Diagram").build(app)?)
+        .item(&MenuItemBuilder::with_id("inst:capture", "Scope Capture").build(app)?)
         .item(&MenuItemBuilder::with_id("inst:pdn", "Supply Impedance").build(app)?)
         .item(&MenuItemBuilder::with_id("inst:rise", "Power-Up").build(app)?)
         .item(&MenuItemBuilder::with_id("inst:battery", "Battery Life").build(app)?)
