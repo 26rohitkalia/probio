@@ -17,7 +17,7 @@ use probio_core::ComponentId;
 use probio_kicad::schema::CURATED_MODELS;
 use probio_kicad::{ComponentClass, SchematicDocument, SpecAssertion};
 use probio_sim::{
-    build_spice_deck, extract_real_component_vi, harvest_toleranced_parts,
+    build_spice_deck, extract_real_component_vi, harvest_toleranced_parts, name_traces,
     run_bh_core_spice_with_config, run_device_curve_tracer_with_card, run_electro_thermal_spice,
     run_pdn_impedance_spice_range, sanitize_node_name, suggest_tran_step, AcSweepKind,
     AnalysisConfig, Bench, BhCoreConfig, BhLoopResult, DeckOptions, DeterministicRng, FaultMode,
@@ -266,11 +266,12 @@ pub async fn run_bode_spice(
                 Some(cancel_arc.as_ref()),
             )
             .map_err(|e| e.to_string())?;
-        let plot = db
+        let mut plot = db
             .plots
             .into_iter()
             .next()
             .ok_or_else(|| "no AC plot returned".to_string())?;
+        name_traces(&doc, &mut plot);
         let out_name = resolve_target_trace_name(&plot, output_net.as_deref());
         let tr_out = plot
             .find_trace(&out_name)
@@ -408,11 +409,12 @@ pub async fn run_fft_spice(
                 Some(cancel_arc.as_ref()),
             )
             .map_err(|e| e.to_string())?;
-        let plot = db
+        let mut plot = db
             .plots
             .into_iter()
             .next()
             .ok_or_else(|| "FFT SPICE returned no plot".to_string())?;
+        name_traces(&doc, &mut plot);
         let tname = resolve_target_trace_name(&plot, target_net.as_deref());
         let tr = plot
             .find_trace(&tname)
@@ -568,7 +570,7 @@ pub async fn run_monte_carlo_suite(
         // Nominal baseline run
         let base_opts = bench.clone();
         let base_gen = build_spice_deck(&doc, &analysis, &base_opts).map_err(|e| e.to_string())?;
-        let base_res = pool
+        let mut base_res = pool
             .execute_batch(
                 &[base_gen.spice_deck],
                 cancel_arc.as_ref(),
@@ -576,6 +578,7 @@ pub async fn run_monte_carlo_suite(
                 |_, _, _| {},
             )
             .map_err(|e| e.to_string())?;
+        name_traces(&doc, &mut base_res[0].0.plots[0]);
         let base_plot = &base_res[0].0.plots[0];
         let target_trace = resolve_target_trace_name(base_plot, target_net.as_deref());
         let base_ys = base_plot
@@ -861,7 +864,7 @@ pub async fn run_pvt_suite(
 
         let base_opts = bench.clone();
         let base_gen = build_spice_deck(&doc, &analysis, &base_opts).map_err(|e| e.to_string())?;
-        let base_res = pool
+        let mut base_res = pool
             .execute_batch(
                 &[base_gen.spice_deck],
                 cancel_arc.as_ref(),
@@ -869,6 +872,7 @@ pub async fn run_pvt_suite(
                 |_, _, _| {},
             )
             .map_err(|e| e.to_string())?;
+        name_traces(&doc, &mut base_res[0].0.plots[0]);
         let base_plot = &base_res[0].0.plots[0];
         let target_trace = resolve_target_trace_name(base_plot, target_net.as_deref());
         let base_ys = base_plot
@@ -1335,7 +1339,7 @@ pub async fn run_fmea_spice(
 
         let base_opts = bench.clone();
         let base_gen = build_spice_deck(&doc, &analysis, &base_opts).map_err(|e| e.to_string())?;
-        let base_res = pool
+        let mut base_res = pool
             .execute_batch(
                 &[base_gen.spice_deck],
                 cancel_arc.as_ref(),
@@ -1343,6 +1347,7 @@ pub async fn run_fmea_spice(
                 |_, _, _| {},
             )
             .map_err(|e| e.to_string())?;
+        name_traces(&doc, &mut base_res[0].0.plots[0]);
         let base_plot = &base_res[0].0.plots[0];
         let target_trace = resolve_target_trace_name(base_plot, target_net.as_deref());
         let nom_ys = base_plot

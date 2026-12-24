@@ -21,7 +21,7 @@ use probio_kicad::{
     ProbioConfig, SchematicDocument, SpecAssertion,
 };
 use probio_sim::{
-    build_spice_deck, check_board, check_spec, discover_environment, explain_net,
+    build_spice_deck, check_board, check_spec, discover_environment, explain_net, name_traces,
     required_analysis, stress_reports, suggest_tran_step, AcSweepKind, AnalysisConfig, Basis,
     BoardCopper, BoardReport, CheckInput, DeckOptions, LimitedBy, ModelNote, Rail, SanitizePolicy,
     Supply, VerdictLevel, VirtualBenchElement, WarmWorkerClient, Why,
@@ -512,11 +512,12 @@ fn run_sim_for_doc(
     let (db, _log, elapsed_ms, _mcu_telemetry) = client
         .run_deck_with_mcus(&gen.spice_deck, &gen.mcu_specs, "cli_run")
         .map_err(|e| format!("simulation failed: {e}"))?;
-    let plot = db
+    let mut plot = db
         .plots
         .into_iter()
         .next()
         .ok_or_else(|| "simulation returned no plots".to_string())?;
+    name_traces(doc, &mut plot);
     let stress = stress_reports(doc, &plot, &gen.ammeter_branches);
     let checks = check_board(&CheckInput {
         doc,

@@ -21,9 +21,9 @@ use probio_core::value::{
 use probio_core::{ComponentId, Unit};
 use probio_kicad::{ComponentClass, SchematicDocument};
 use probio_sim::{
-    build_spice_deck, explain_net, pinpoint_convergence_root_cause, sanitize_node_name,
-    suggest_tran_step, AcSweepKind, AnalysisConfig, CheckInput, ConvergenceDiagnosis, DeckError,
-    DeckOptions, FaultMode, VirtualBenchElement, Why,
+    build_spice_deck, explain_net, name_traces, pinpoint_convergence_root_cause,
+    sanitize_node_name, suggest_tran_step, AcSweepKind, AnalysisConfig, CheckInput,
+    ConvergenceDiagnosis, DeckError, DeckOptions, FaultMode, VirtualBenchElement, Why,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{ipc::Response, AppHandle, State};
@@ -253,11 +253,12 @@ pub async fn run_simulation(
                 })?
         };
 
-        let plot = db
+        let mut plot = db
             .plots
             .into_iter()
             .next()
             .ok_or_else(|| "worker returned empty plot database".to_string())?;
+        name_traces(&doc, &mut plot);
         let mut summary = summarize_plot(
             &doc,
             &plot,
@@ -561,11 +562,12 @@ pub async fn warm_tune_component(
                         )
                         .map_err(|e| e.to_string())?
                 };
-                let plot = db
+                let mut plot = db
                     .plots
                     .into_iter()
                     .next()
                     .ok_or_else(|| "empty plot on warm re-sim".to_string())?;
+                name_traces(&doc, &mut plot);
                 let (model_notes, rails, has_signal) = {
                     let rt = rt_arc
                         .lock()
@@ -691,11 +693,12 @@ pub async fn warm_tune_component(
                 )
                 .map_err(|e| e.to_string())?
         };
-        let plot = db
+        let mut plot = db
             .plots
             .into_iter()
             .next()
             .ok_or_else(|| "empty plot on coalesced tune re-sim".to_string())?;
+        name_traces(&doc, &mut plot);
         let mut summary = summarize_plot(
             &doc,
             &plot,
@@ -912,6 +915,7 @@ pub async fn step_live_chunk(
             .into_iter()
             .next()
             .ok_or_else(|| "worker returned empty live chunk".to_string())?;
+        name_traces(&doc, &mut chunk_plot);
 
         for x in &mut chunk_plot.x {
             *x += t_start;

@@ -348,6 +348,12 @@ fn evaluate_waveform(
     };
     for tr in &plot.traces {
         let vals = real_values(tr);
+        // What the net is called in the netlist works too, as in limits saved by older versions.
+        let node = sanitize_node_name(&tr.name);
+        if tr.unit == Unit::Volt && !node.eq_ignore_ascii_case(&tr.name) {
+            env.insert(format!("v({node})"), tr.unit, vals.clone());
+            env.insert(node, tr.unit, vals.clone());
+        }
         env.insert(tr.name.clone(), tr.unit, vals.clone());
         if tr.unit == Unit::Volt {
             env.insert(format!("v({})", tr.name), tr.unit, vals);

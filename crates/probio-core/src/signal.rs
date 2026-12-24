@@ -143,12 +143,24 @@ impl PlotData {
         }
     }
 
-    /// Look up a trace by case-insensitive name (e.g. `v(/vout)` or `V(/VOUT)`).
+    /// Look a trace up by the name of its net or of its SPICE node. The name as written wins over one
+    /// that differs in case, and that over one that only means the same node.
     #[must_use]
     pub fn find_trace(&self, name: &str) -> Option<&Trace> {
         self.traces
             .iter()
-            .find(|t| t.name.eq_ignore_ascii_case(name))
+            .find(|t| t.name == name)
+            .or_else(|| {
+                self.traces
+                    .iter()
+                    .find(|t| t.name.eq_ignore_ascii_case(name))
+            })
+            .or_else(|| {
+                let node = sanitize_node_name(name);
+                self.traces
+                    .iter()
+                    .find(|t| sanitize_node_name(&t.name).eq_ignore_ascii_case(&node))
+            })
     }
 
     /// Return real `f64` values for a trace by name (or magnitude if complex).
@@ -160,6 +172,28 @@ impl PlotData {
             TraceValues::Real(v) => v.clone(),
             TraceValues::Complex(_) => tr.values.magnitude(),
         })
+    }
+}
+
+/// Sanitize a KiCad net name into a collision-free valid SPICE node identifier.
+/// Crucially encodes `+` as `_pos_` and `-` as `_neg_` so split rails (`+12V`/`-12V`, `V+`/`V-`)
+/// and differential pairs (`USB_D+`/`USB_D-`, `IN+`/`IN-`) NEVER short together!
+#[must_use]
+pub fn sanitize_node_name(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 8);
+    for ch in raw.chars() {
+        match ch {
+            '+' => out.push_str("_pos_"),
+            '-' => out.push_str("_neg_"),
+            '/' => out.push_str("_s_"),
+            c if c.is_ascii_alphanumeric() || c == '_' => out.push(c),
+            _ => out.push('_'),
+        }
+    }
+    if out.is_empty() {
+        "n_unnamed".to_string()
+    } else {
+        out
     }
 }
 

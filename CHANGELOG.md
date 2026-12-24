@@ -79,6 +79,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sweeps run one simulation per physical core and leave room for the app. Release builds are optimised across crates.
 
 ### Fixed
+- Nets such as `+3V3`, `USB_D-` or `SDA` show their voltage and waveform. The simulator renames them to `_pos_3v3` and `sda`, and results kept those names, so the schematic and the scope could not match them. Labels that differ only in case, `SDA` and `sda`, are two nets, as in KiCad.
 - A run that ngspice gives up on partway is reported. What it had solved until then used to pass for the whole run.
 - A bandwidth limit made in the app always failed, because `bw(V(out))` was not understood.
 - The last points of a run could be thousands of volts of noise, when the simulator closed in on the stop time in ever smaller steps. They no longer count as peaks.

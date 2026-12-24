@@ -22,7 +22,7 @@ use probio_kicad::{
     parse_kicad_sch_str, ComponentClass, DiffLineKind, SymbolPatch,
 };
 use probio_sim::{
-    build_spice_deck, discover_environment, extract_real_component_vi,
+    build_spice_deck, discover_environment, extract_real_component_vi, name_traces,
     run_multi_device_curve_tracer_spice, sanitize_node_name, AnalysisConfig, DeckOptions,
     SanitizePolicy, WarmWorkerClient,
 };
@@ -105,6 +105,46 @@ fn pwr_flag_split_rails_separate_grounds_and_diff_pairs_never_short() {
         (v_neg + 12.0).abs() < 1e-3,
         "-12V auto-rail expected -12V, got {v_neg}"
     );
+
+    // Results carry the names KiCad has, and either name finds them.
+    let mut plot = db.plots[0].clone();
+    name_traces(&doc, &mut plot);
+    assert!(plot.traces.iter().any(|t| t.name == "+12V"));
+    assert!(plot.traces.iter().any(|t| t.name == "-12V"));
+    assert_eq!(plot.trace_real("-12V").unwrap()[0], v_neg);
+    assert_eq!(
+        plot.trace_real(&sanitize_node_name("-12V")).unwrap()[0],
+        v_neg
+    );
+}
+
+/// ngspice ignores case and the netlist has few characters to use, but these are four nets.
+#[test]
+fn nets_that_look_alike_to_spice_stay_apart() {
+    let labels = ["SDA", "sda", "A.B", "A_B"];
+    let drawn: Vec<String> = labels
+        .iter()
+        .chain(&["GND"])
+        .zip((20..).step_by(10))
+        .map(|(l, y)| format!("(wire (pts (xy 20 {y}) (xy 40 {y}))) (label \"{l}\" (at 20 {y} 0))"))
+        .collect();
+    let sch = format!(
+        "(kicad_sch (version 20231120) (lib_symbols) {})",
+        drawn.join(" ")
+    );
+    let doc = parse_kicad_sch_str(&sch, Path::new("alike.kicad_sch")).unwrap();
+    let gen = build_spice_deck(
+        &doc,
+        &AnalysisConfig::OperatingPoint,
+        &DeckOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(doc.nets.len(), labels.len() + 1, "{:?}", doc.nets);
+    let nodes: std::collections::HashSet<_> = labels
+        .iter()
+        .map(|l| gen.net_map[*l].to_ascii_lowercase())
+        .collect();
+    assert_eq!(nodes.len(), labels.len(), "{:?}", gen.net_map);
 }
 
 #[test]

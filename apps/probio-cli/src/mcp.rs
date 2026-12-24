@@ -19,7 +19,7 @@ use probio_kicad::{
     ParameterSeverity, ProbioConfig, SymbolPatch,
 };
 use probio_sim::{
-    build_spice_deck, check_board, check_spec, discover_environment, explain_net,
+    build_spice_deck, check_board, check_spec, discover_environment, explain_net, name_traces,
     required_analysis, stress_reports, suggest_tran_step, AcSweepKind, AnalysisConfig, CheckInput,
     DeckOptions, FaultMode, SanitizePolicy, VirtualBenchElement, WarmWorkerClient,
 };
@@ -462,11 +462,12 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
             let (db, _log, elapsed_ms) = client
                 .run_deck(&gen.spice_deck, "mcp_run")
                 .map_err(|e| e.to_string())?;
-            let plot = db
+            let mut plot = db
                 .plots
                 .into_iter()
                 .next()
                 .ok_or_else(|| "simulation returned empty plot".to_string())?;
+            name_traces(&doc, &mut plot);
 
             let mut trace_rows = Vec::new();
             for tr in &plot.traces {
@@ -617,11 +618,12 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
                         .run_deck(&gen.spice_deck, "mcp_verify")
                         .map_err(|e| e.to_string())?;
                     elapsed_ms += ms;
-                    let plot = db
+                    let mut plot = db
                         .plots
                         .into_iter()
                         .next()
                         .ok_or_else(|| "empty plot".to_string())?;
+                    name_traces(&doc, &mut plot);
                     runs.push((name, plot, gen));
                 }
                 if let Some((_, plot, gen)) = runs.iter().find(|(n, _, _)| *n == name) {

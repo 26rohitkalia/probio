@@ -5,6 +5,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
+pub use probio_core::signal::sanitize_node_name;
+use probio_core::signal::PlotData;
 use probio_core::value::{parse_engineering_value, parse_kicad_component_value};
 use probio_core::{ComponentId, NetId, PinId};
 use probio_kicad::part_data::bead_ohms;
@@ -593,23 +595,51 @@ fn format_volts(v: f64) -> String {
     format!("{text} V")
 }
 
+/// The SPICE node of every net. ngspice ignores case, so `SDA` and `sda` need different ones.
+fn node_names(doc: &SchematicDocument) -> HashMap<String, String> {
+    let mut taken = HashSet::new();
+    let mut out = HashMap::new();
+    for net in &doc.nets {
+        if out.contains_key(&net.name) {
+            continue;
+        }
+        let plain = sanitize_node_name(&net.name);
+        let mut node = if net.is_ground {
+            "0".to_string()
+        } else {
+            plain.clone()
+        };
+        let mut n = 2;
+        while !net.is_ground && !taken.insert(node.to_ascii_lowercase()) {
+            node = format!("{plain}_{n}");
+            n += 1;
+        }
+        out.insert(net.name.clone(), node);
+    }
+    out
+}
+
+/// Give voltages the names their nets have in KiCad. ngspice only knows its own: `_pos_3v3`.
+pub fn name_traces(doc: &SchematicDocument, plot: &mut PlotData) {
+    let nets: HashMap<String, String> = node_names(doc)
+        .into_iter()
+        .map(|(net, node)| (node.to_ascii_lowercase(), net))
+        .collect();
+    for trace in &mut plot.traces {
+        if let Some(net) = nets.get(&trace.name.to_ascii_lowercase()) {
+            trace.name.clone_from(net);
+        }
+    }
+}
+
 /// Generate a sanitized, ready-to-run SPICE deck from a parsed KiCad `SchematicDocument`.
 pub fn build_spice_deck(
     doc: &SchematicDocument,
     analysis: &AnalysisConfig,
     opts: &DeckOptions,
 ) -> Result<GeneratedDeck, DeckError> {
-    let mut net_map: HashMap<String, String> = HashMap::new();
-    let mut has_ground = false;
-    for net in &doc.nets {
-        let sp = if net.is_ground {
-            has_ground = true;
-            "0".to_string()
-        } else {
-            sanitize_node_name(&net.name)
-        };
-        net_map.insert(net.name.clone(), sp);
-    }
+    let net_map = node_names(doc);
+    let has_ground = doc.nets.iter().any(|n| n.is_ground);
     if !has_ground && !doc.nets.is_empty() {
         return Err(DeckError::MissingGround);
     }
@@ -2899,28 +2929,6 @@ fn ensure_prefix(name: &str, prefix: char) -> String {
         name.to_string()
     } else {
         format!("{prefix}_{name}")
-    }
-}
-
-/// Sanitize a KiCad net name into a collision-free valid SPICE node identifier.
-/// Crucially encodes `+` as `_pos_` and `-` as `_neg_` so split rails (`+12V`/`-12V`, `V+`/`V-`)
-/// and differential pairs (`USB_D+`/`USB_D-`, `IN+`/`IN-`) NEVER short together!
-#[must_use]
-pub fn sanitize_node_name(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len() + 8);
-    for ch in raw.chars() {
-        match ch {
-            '+' => out.push_str("_pos_"),
-            '-' => out.push_str("_neg_"),
-            '/' => out.push_str("_s_"),
-            c if c.is_ascii_alphanumeric() || c == '_' => out.push(c),
-            _ => out.push('_'),
-        }
-    }
-    if out.is_empty() {
-        "n_unnamed".to_string()
-    } else {
-        out
     }
 }
 

@@ -986,14 +986,14 @@ pub fn load_hierarchical_schematic(root_sch: &Path) -> Result<SchematicDocument,
         if l.kind == LabelKind::Global {
             if let Some(nid) = l.net {
                 global_net_by_key
-                    .entry(l.name.to_ascii_uppercase())
+                    .entry(l.name.clone())
                     .or_insert(nid.0 as usize);
             }
         }
     }
     for comp in &doc.components {
         if comp.is_power_symbol() && !comp.value.is_empty() {
-            let key = normalize_power_name(&comp.value);
+            let key = net_key(&comp.value);
             if let Some(&pid) = comp.pins.first() {
                 if let Some(nid) = doc.pins.get(pid.0 as usize).and_then(|p| p.net) {
                     global_net_by_key.entry(key).or_insert(nid.0 as usize);
@@ -1079,8 +1079,7 @@ pub fn load_hierarchical_schematic(root_sch: &Path) -> Result<SchematicDocument,
         for l in &sub_doc.labels {
             if l.kind == LabelKind::Global {
                 if let Some(sub_nid) = l.net {
-                    let key = l.name.to_ascii_uppercase();
-                    if let Some(&g_nid) = global_net_by_key.get(&key) {
+                    if let Some(&g_nid) = global_net_by_key.get(&l.name) {
                         sub_net_map.entry(sub_nid.0 as usize).or_insert(g_nid);
                     }
                 }
@@ -1088,7 +1087,7 @@ pub fn load_hierarchical_schematic(root_sch: &Path) -> Result<SchematicDocument,
         }
         for comp in &sub_doc.components {
             if comp.is_power_symbol() && !comp.value.is_empty() {
-                let key = normalize_power_name(&comp.value);
+                let key = net_key(&comp.value);
                 for &pid in &comp.pins {
                     if let Some(sub_nid) = sub_doc.pins.get(pid.0 as usize).and_then(|p| p.net) {
                         if let Some(&g_nid) = global_net_by_key.get(&key) {
@@ -1151,16 +1150,14 @@ pub fn load_hierarchical_schematic(root_sch: &Path) -> Result<SchematicDocument,
             if l.kind == LabelKind::Global {
                 if let Some(sub_nid) = l.net {
                     if let Some(&u_nid) = sub_net_map.get(&(sub_nid.0 as usize)) {
-                        global_net_by_key
-                            .entry(l.name.to_ascii_uppercase())
-                            .or_insert(u_nid);
+                        global_net_by_key.entry(l.name.clone()).or_insert(u_nid);
                     }
                 }
             }
         }
         for comp in &sub_doc.components {
             if comp.is_power_symbol() && !comp.value.is_empty() {
-                let key = normalize_power_name(&comp.value);
+                let key = net_key(&comp.value);
                 if let Some(&pid) = comp.pins.first() {
                     if let Some(sub_nid) = sub_doc.pins.get(pid.0 as usize).and_then(|p| p.net) {
                         if let Some(&u_nid) = sub_net_map.get(&(sub_nid.0 as usize)) {
@@ -1775,7 +1772,7 @@ fn build_electrical_nets(
                 .position(|w| point_to_segment_dist(l.x, l.y, w.x1, w.y1, w.x2, w.y2) < 0.05)
         });
         if let Some(node) = target {
-            let key = l.name.to_ascii_uppercase();
+            let key = net_key(&l.name);
             if let Some(&prev) = name_owner.get(&key) {
                 uf_union(&mut parent, prev, node);
             } else {
@@ -1785,7 +1782,7 @@ fn build_electrical_nets(
     }
     for comp in components.iter() {
         if comp.is_power_symbol() && !comp.value.is_empty() {
-            let key = normalize_power_name(&comp.value);
+            let key = net_key(&comp.value);
             for &pid in &comp.pins {
                 let p_node = w_n + pid.0 as usize;
                 if let Some(&prev) = name_owner.get(&key) {
@@ -1883,10 +1880,11 @@ pub fn is_ground_name(name: &str) -> bool {
     )
 }
 
-fn normalize_power_name(name: &str) -> String {
+/// What names have in common that name one net. As in KiCad, `SDA` and `sda` are two.
+fn net_key(name: &str) -> String {
     if is_ground_name(name) {
         "0".to_string()
     } else {
-        name.trim().to_ascii_uppercase()
+        name.trim().to_string()
     }
 }
