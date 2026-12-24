@@ -83,17 +83,11 @@ jobs:
         run: cargo build --workspace
 
       - name: Run workspace test suite
-        run: |
-          cargo test --workspace --all-targets --no-fail-fast 2>&1 | tee test.log || {
-            # Shown on the run's page, so a failure can be read without opening the log.
-            report=$(grep -E "panicked at|FAILED|^error" -A6 test.log | grep -vE "^--$|RUST_BACKTRACE" | head -c 12000)
-            report=${report//'%'/'%25'}; report=${report//$'\r'/}; printf '%s\n' "::error title=Failed tests::${report//$'\n'/'%0A'}"
-            exit 1
-          }
+        run: .github/report-failures.sh "Failed tests" cargo test --workspace --all-targets --no-fail-fast
 
       - name: Check the UI in WebKit
         if: runner.os == 'macOS'
-        run: apps/probio-desktop/ui-tests/webkit/run.sh
+        run: .github/report-failures.sh "Failed UI checks" apps/probio-desktop/ui-tests/webkit/run.sh
 
   ui-rules:
     name: UI interaction rules
