@@ -407,6 +407,7 @@ button:disabled {
 
 /* Segmented Controls (`TRAN · AC · DC`, `Bench · Split · Analysis`) */
 .seg, .view-switch {
+  position: relative;
   display: inline-flex;
   align-items: center;
   height: 30px;
@@ -418,7 +419,23 @@ button:disabled {
   flex: none;
 }
 
+.seg-thumb {
+  position: absolute;
+  top: 2px;
+  left: 0;
+  height: 24px;
+  border-radius: var(--r-sm);
+  background: var(--raised);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  pointer-events: none;
+  z-index: 0;
+  transition: transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1), width 180ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 120ms ease-out;
+  will-change: transform, width;
+}
+
 .seg button, .view-switch button {
+  position: relative;
+  z-index: 1;
   height: 24px;
   border: 0;
   border-radius: var(--r-sm);
@@ -428,7 +445,7 @@ button:disabled {
   font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
-  transition: color var(--dur-snap), background var(--dur-snap);
+  transition: color var(--dur-snap), background var(--dur-snap), transform 90ms ease-out;
 }
 
 .seg button:hover, .view-switch button:hover { color: var(--ink-1); }
@@ -436,6 +453,10 @@ button:disabled {
   color: var(--ink-1);
   background: var(--raised);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+}
+.seg.has-thumb button.on, .view-switch.has-thumb button.on {
+  background: transparent;
+  box-shadow: none;
 }
 
 /* Compact Span Input Pill */
@@ -714,7 +735,12 @@ button:disabled {
   transition: width var(--dur-glide) var(--ease-move);
 }
 
+.dock-left > * {
+  min-width: var(--dock-left-w);
+  transition: opacity 140ms var(--ease-move);
+}
 .dock-left.collapsed { width: 0; border-right: 0; }
+.dock-left.collapsed > * { opacity: 0; pointer-events: none; }
 
 .drawer-head {
   height: 38px;
@@ -1277,7 +1303,12 @@ button:disabled {
   transition: width var(--dur-glide) var(--ease-move);
 }
 
+.scope-channels > * {
+  min-width: var(--scope-ch-w);
+  transition: opacity 140ms var(--ease-move);
+}
 .scope-channels.collapsed { width: 0; border-right: 0; }
+.scope-channels.collapsed > * { opacity: 0; pointer-events: none; }
 
 .sc-ch-head {
   height: 30px;
@@ -1555,7 +1586,12 @@ input[type="range"].studio-range.hud-slider { width: 96px; flex: none; }
   transition: width var(--dur-glide) var(--ease-move);
 }
 
+.dock-right > * {
+  min-width: var(--dock-right-w);
+  transition: opacity 140ms var(--ease-move);
+}
 .dock-right.collapsed { width: 0; border-left: 0; }
+.dock-right.collapsed > * { opacity: 0; pointer-events: none; }
 
 .insp-scroll {
   flex: 1;
@@ -1728,6 +1764,27 @@ input[type="range"].studio-range:active::-webkit-slider-thumb {
 }
 .insp-sec.open .insp-sec-head .insp-chev { transform: rotate(90deg); color: var(--ink-1); }
 .insp-sec-head .insp-aside { margin-left: auto; font-family: var(--font-mono); letter-spacing: 0; text-transform: none; color: var(--ink-3); font-size: 11px; }
+.insp-sec-wrap {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows 180ms var(--ease-move), opacity 140ms var(--ease-move);
+}
+.insp-sec.open .insp-sec-wrap {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.insp-sec-wrap > .insp-sec-body {
+  display: flex;
+  overflow: hidden;
+  padding: 0 16px;
+  flex-direction: column;
+  gap: 10px;
+  transition: padding 180ms var(--ease-move);
+}
+.insp-sec.open .insp-sec-wrap > .insp-sec-body {
+  padding: 4px 16px 16px;
+}
 .insp-sec-body { display: none; padding: 4px 16px 16px; flex-direction: column; gap: 10px; }
 .insp-sec.open .insp-sec-body { display: flex; }
 
@@ -1878,13 +1935,86 @@ input[type="range"].studio-range:active::-webkit-slider-thumb {
  * 7. Popovers, Context Menus, Modals & Overlays
  * ========================================================================== */
 @keyframes probioDropIn {
-  from { opacity: 0; transform: translateY(-4px); }
-  to { opacity: 1; transform: translateY(0); }
+  from { opacity: 0; transform: translateY(-4px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes probioDropOut {
+  from { opacity: 1; transform: translateY(0) scale(1); }
+  to { opacity: 0; transform: translateY(-4px) scale(0.98); }
 }
 
 @keyframes probioModalIn {
   from { opacity: 0; transform: translateY(-8px) scale(0.985); }
   to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes probioModalOut {
+  from { opacity: 1; transform: translateY(0) scale(1); }
+  to { opacity: 0; transform: translateY(-6px) scale(0.985); }
+}
+
+@keyframes probioValFlash {
+  0% { color: var(--accent-text); text-shadow: 0 0 10px rgba(16, 232, 138, 0.35); }
+  100% { color: var(--ink-1); text-shadow: none; }
+}
+
+.val-flash {
+  animation: probioValFlash 220ms ease-out;
+}
+
+/* Tactile Press Micro-Physics (`:active`) */
+.btn-run:active:not(:disabled),
+.btn-live-split:active:not(:disabled),
+.pill-btn:active:not(:disabled),
+.sync-btn:active:not(:disabled),
+.cmdk-btn:active:not(:disabled),
+.icon-btn:active:not(:disabled),
+.icon-btn-sm:active:not(:disabled),
+.icon-btn-xs:active:not(:disabled),
+.rail-btn:active:not(:disabled),
+.cp-btn:active:not(:disabled),
+.sc-btn:active:not(:disabled),
+.btn-flat:active:not(:disabled),
+.btn-ghost:active:not(:disabled),
+.hud-play-btn:active:not(:disabled),
+.seg button:active:not(:disabled),
+.view-switch button:active:not(:disabled),
+.inst-tile:active {
+  transform: scale(0.965);
+}
+
+/* Scoped 120ms Theme Crossfade (never active during hover/drag) */
+html.theme-switching,
+html.theme-switching .topbar,
+html.theme-switching .activity-rail,
+html.theme-switching .dock-left,
+html.theme-switching .dock-right,
+html.theme-switching .scope-dock,
+html.theme-switching .scope-head,
+html.theme-switching .scope-channels,
+html.theme-switching .ch-card,
+html.theme-switching .inst-card,
+html.theme-switching .inst-tile,
+html.theme-switching .status-rail,
+html.theme-switching .canvas-pill,
+html.theme-switching .scope-float-hud {
+  transition: background-color 120ms ease-out, border-color 120ms ease-out, color 120ms ease-out !important;
+}
+
+.scope-more-menu.closing,
+.ctx-menu.closing {
+  animation: probioDropOut 110ms ease-out forwards;
+  pointer-events: none;
+}
+
+.modal-scrim.closing {
+  transition: opacity 110ms ease-out;
+  opacity: 0;
+  pointer-events: none;
+}
+.modal-scrim.closing .modal-card {
+  animation: probioModalOut 110ms ease-out forwards;
 }
 
 .dd-item {

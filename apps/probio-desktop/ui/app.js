@@ -136,13 +136,29 @@ function restoreCanvasFocus() {
   }
 }
 
-function hideContextMenu() {
-  elCtxMenu.classList.add('hidden');
-  elCtxMenu.innerHTML = '';
+let _ctxCloseTimer = null;
+function hideContextMenu(immediate = false) {
+  if (_ctxCloseTimer) { clearTimeout(_ctxCloseTimer); _ctxCloseTimer = null; }
+  if (elCtxMenu.classList.contains('hidden')) return;
+  if (immediate) {
+    elCtxMenu.classList.remove('closing');
+    elCtxMenu.classList.add('hidden');
+    elCtxMenu.innerHTML = '';
+    return;
+  }
+  elCtxMenu.classList.add('closing');
+  _ctxCloseTimer = setTimeout(() => {
+    _ctxCloseTimer = null;
+    elCtxMenu.classList.remove('closing');
+    elCtxMenu.classList.add('hidden');
+    elCtxMenu.innerHTML = '';
+  }, 110);
 }
 
 function showContextMenu(x, y, html, wireFn) {
-  closeTopMenus();
+  if (_ctxCloseTimer) { clearTimeout(_ctxCloseTimer); _ctxCloseTimer = null; }
+  elCtxMenu.classList.remove('closing');
+  closeTopMenus(true);
   elCtxMenu.innerHTML = html;
   elCtxMenu.classList.remove('hidden');
   elCtxMenu.style.left = `${Math.max(8, Math.min(window.innerWidth - 224, x))}px`;
@@ -232,10 +248,52 @@ function setStatus(msg) {
   elStatusMsg.textContent = msg;
 }
 
-function closeTopMenus() {
+let _moreMenuCloseTimer = null;
+function closeTopMenus(immediate = false) {
   state.openMenuName = null;
-  if (elScopeMoreMenu) elScopeMoreMenu.classList.add('hidden');
   document.getElementById('scope-more-btn')?.classList.remove('on');
+  if (!elScopeMoreMenu || elScopeMoreMenu.classList.contains('hidden')) return;
+  if (_moreMenuCloseTimer) { clearTimeout(_moreMenuCloseTimer); _moreMenuCloseTimer = null; }
+  if (immediate) {
+    elScopeMoreMenu.classList.remove('closing');
+    elScopeMoreMenu.classList.add('hidden');
+    return;
+  }
+  elScopeMoreMenu.classList.add('closing');
+  _moreMenuCloseTimer = setTimeout(() => {
+    _moreMenuCloseTimer = null;
+    elScopeMoreMenu.classList.remove('closing');
+    elScopeMoreMenu.classList.add('hidden');
+  }, 110);
+}
+
+function syncSegmentedThumbs(root = document) {
+  const containers = root.querySelectorAll('.seg, .view-switch');
+  containers.forEach((seg) => {
+    const active = seg.querySelector('button.on');
+    if (!active || active.offsetWidth === 0) return;
+    let thumb = seg.querySelector(':scope > .seg-thumb');
+    if (!thumb) {
+      thumb = document.createElement('span');
+      thumb.className = 'seg-thumb';
+      thumb.setAttribute('aria-hidden', 'true');
+      seg.prepend(thumb);
+      seg.classList.add('has-thumb');
+    }
+    thumb.style.width = `${active.offsetWidth}px`;
+    thumb.style.transform = `translateX(${active.offsetLeft}px)`;
+  });
+}
+
+function flashMetricEl(el, nextText) {
+  if (!el) return;
+  const prev = el.textContent;
+  el.textContent = nextText;
+  if (prev && prev !== '—' && prev !== nextText) {
+    el.classList.remove('val-flash');
+    void el.offsetWidth;
+    el.classList.add('val-flash');
+  }
 }
 
 function syncMenuCheckmarks() {
@@ -257,10 +315,17 @@ function syncMenuCheckmarks() {
   document.getElementById('btn-pin-right')?.classList.toggle('on', state.inspectorPinned);
 }
 
+let _themeSwitchTimer = null;
 function applyTheme(name) {
   const idx = THEMES.indexOf(name);
   state.themeIdx = idx >= 0 ? idx : 0;
+  if (_themeSwitchTimer) clearTimeout(_themeSwitchTimer);
+  document.documentElement.classList.add('theme-switching');
   document.documentElement.dataset.theme = THEMES[state.themeIdx];
+  _themeSwitchTimer = setTimeout(() => {
+    _themeSwitchTimer = null;
+    document.documentElement.classList.remove('theme-switching');
+  }, 140);
   syncMenuCheckmarks();
   syncTraceColors();
   schCanvas.renderStatic();
@@ -654,6 +719,7 @@ function setViewMode(mode) {
     b.classList.toggle('on', b.dataset.view === mode);
   });
   queueMicrotask(() => {
+    syncSegmentedThumbs();
     schCanvas.resize();
     scopeCanvas.resize();
   });
@@ -826,9 +892,9 @@ function updateInspectorLiveStats(comp) {
     elV.textContent = '—'; elI.textContent = '—'; elP.textContent = '—';
     return;
   }
-  elV.textContent = formatEngUnit(st.v_across, 'V', 3);
-  elI.textContent = formatEngUnit(st.i_amps, 'A', 3);
-  elP.textContent = formatEngUnit(st.power_w, 'W', 3);
+  flashMetricEl(elV, formatEngUnit(st.v_across, 'V', 3));
+  flashMetricEl(elI, formatEngUnit(st.i_amps, 'A', 3));
+  flashMetricEl(elP, formatEngUnit(st.power_w, 'W', 3));
 }
 
 function stopPlayback() {
@@ -939,6 +1005,7 @@ async function startLiveBench(resumeFromFrozen = false) {
   if (state.analysis === 'op' || state.analysis === 'ac') {
     state.analysis = 'tran';
     document.querySelectorAll('#analysis-seg button').forEach((b) => b.classList.toggle('on', b.dataset.analysis === 'tran'));
+    syncSegmentedThumbs();
     syncRangeInputFromState();
   }
   state.liveMode = true;
@@ -1098,6 +1165,7 @@ function applyLoadedProject(payload) {
   document.querySelectorAll('#analysis-seg button').forEach((b) => {
     b.classList.toggle('on', b.dataset.analysis === state.analysis);
   });
+  syncSegmentedThumbs();
   syncRangeInputFromState();
 
   syncTraceColors();
@@ -2918,6 +2986,15 @@ function renderInspector(comp) {
       </div>
     </section>` : ''}`;
 
+  // Wrap each accordion body in a 0fr->1fr CSS Grid container for silky collapse/expand
+  elInspector.querySelectorAll('.insp-sec > .insp-sec-body').forEach((body) => {
+    const wrap = document.createElement('div');
+    wrap.className = 'insp-sec-wrap';
+    body.parentNode.insertBefore(wrap, body);
+    wrap.appendChild(body);
+  });
+  requestAnimationFrame(() => syncSegmentedThumbs(elInspector));
+
   // Foldable section handlers
   elInspector.querySelectorAll('.insp-sec-head').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -3095,8 +3172,11 @@ function renderInspector(comp) {
 // ============================================================================
 // Modals: Diff & Sync, Command Palette, Settings, Shortcuts
 // ============================================================================
+let _modalCloseTimer = null;
 function openModal(kind, title, html) {
-  closeTopMenus();
+  if (_modalCloseTimer) { clearTimeout(_modalCloseTimer); _modalCloseTimer = null; }
+  elModalScrim.classList.remove('closing');
+  closeTopMenus(true);
   state.modalKind = kind;
   elModalTitle.textContent = title;
   elModalBody.innerHTML = html;
@@ -3104,11 +3184,23 @@ function openModal(kind, title, html) {
   elModalScrim.setAttribute('aria-hidden', 'false');
 }
 
-function closeModal() {
+function closeModal(immediate = false) {
+  if (_modalCloseTimer) { clearTimeout(_modalCloseTimer); _modalCloseTimer = null; }
   state.modalKind = null;
-  elModalScrim.classList.remove('open');
-  elModalScrim.setAttribute('aria-hidden', 'true');
-  restoreCanvasFocus();
+  if (!elModalScrim.classList.contains('open')) return;
+  if (immediate) {
+    elModalScrim.classList.remove('open', 'closing');
+    elModalScrim.setAttribute('aria-hidden', 'true');
+    restoreCanvasFocus();
+    return;
+  }
+  elModalScrim.classList.add('closing');
+  _modalCloseTimer = setTimeout(() => {
+    _modalCloseTimer = null;
+    elModalScrim.classList.remove('open', 'closing');
+    elModalScrim.setAttribute('aria-hidden', 'true');
+    restoreCanvasFocus();
+  }, 110);
 }
 
 async function openDiffGate() {
@@ -3828,6 +3920,7 @@ document.querySelectorAll('#analysis-seg button').forEach((btn) => {
   btn.addEventListener('click', () => {
     state.analysis = btn.dataset.analysis;
     document.querySelectorAll('#analysis-seg button').forEach((b) => b.classList.toggle('on', b === btn));
+    syncSegmentedThumbs();
     syncRangeInputFromState();
     if (!state.liveMode) runSimulation();
   });
@@ -3997,6 +4090,7 @@ window.addEventListener('keydown', async (e) => {
 window.addEventListener('resize', () => {
   schCanvas.resize();
   scopeCanvas.resize();
+  syncSegmentedThumbs();
 });
 
 (async function boot() {
@@ -4033,6 +4127,7 @@ window.addEventListener('resize', () => {
   setDockTab('scope');
   renderInstrumentLauncher();
   syncMenuCheckmarks();
+  requestAnimationFrame(() => syncSegmentedThumbs());
   const firstDemo = (state.demos[0] && state.demos[0].id) || 'rc-mosfet';
   await loadDemoById(firstDemo);
 })();
