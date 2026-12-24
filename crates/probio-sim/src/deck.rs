@@ -10,8 +10,8 @@ use probio_core::{ComponentId, NetId, PinId};
 use probio_kicad::part_data::bead_ohms;
 use probio_kicad::{
     harvest_ratings, match_model, model_from_params, raw_spice_letter, sim_params, source_settings,
-    source_wave, value_in_params, ComponentClass, ModelMatch, NetPcbParasitics, SchematicComponent,
-    SchematicDocument, SourceSettings,
+    source_wave, value_in_params, ChipLoad, ComponentClass, ModelMatch, NetPcbParasitics,
+    SchematicComponent, SchematicDocument, SourceSettings,
 };
 use probio_mcu::{
     builtin_firmware_hex_for_variant, canonical_mcu_pin, is_mcu_gpio_pin, ElfSymbol, McuRunSpec,
@@ -298,6 +298,8 @@ pub enum VirtualBenchElement {
         t_width_s: f64,
         t_period_s: f64,
     },
+    /// What a chip that is not simulated draws from one of its supplies.
+    ChipLoad(ChipLoad),
     /// Ideal supply that holds a net at a voltage.
     Supply { net_name: String, volts: f64 },
     /// Non-destructive node fault switch (Short-to-GND or Open-Series).
@@ -1385,6 +1387,18 @@ pub fn build_spice_deck(
                 let _ = writeln!(body_lines, "R_VJUMP_{i} {na} {nb} 1m");
             }
             VirtualBenchElement::Fault { .. } => {}
+            VirtualBenchElement::ChipLoad(load) => {
+                // Drawing on without any supply left would pull the net below ground.
+                if let Some(sp) = net_map.get(&load.net).filter(|sp| *sp != "0") {
+                    if load.amps.is_finite() {
+                        let _ = writeln!(
+                            body_lines,
+                            "B_LOAD_{i} {sp} 0 I={:e}*min(1,max(0,2*v({sp})))",
+                            load.amps
+                        );
+                    }
+                }
+            }
             VirtualBenchElement::Supply { net_name, volts } => {
                 let sp = net_map
                     .get(net_name)

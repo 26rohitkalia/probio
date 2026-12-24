@@ -40,3 +40,5 @@ Third-Party & Ecosystem Acknowledgments:
     LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
     SOFTWARE.
+- KiPI (GPL-3.0, https://github.com/drewsum/KiPI): the idea of solving the DC
+  voltage drop on the zone fills saved in a KiCad board. No code is taken from it.

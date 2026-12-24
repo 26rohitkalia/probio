@@ -8,6 +8,8 @@ const FINEST_MM: f64 = 0.1;
 const MOST_CELLS: f64 = 1.5e6;
 /// Squares grow to 2^5 = 32 times the finest.
 const LEVELS: usize = 5;
+/// No copper here.
+const NONE: u32 = u32::MAX;
 
 pub(super) struct Sheet {
     pub layer: usize,
@@ -208,7 +210,6 @@ impl Sheet {
             levels.push((nw, nh, next_whole, next_touched));
         }
 
-        const NONE: u32 = u32::MAX;
         let mut cell_of = vec![NONE; self.copper.len()];
         let mut sizes: Vec<usize> = Vec::new();
         let mut cells = Vec::new();

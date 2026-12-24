@@ -256,6 +256,8 @@ fn main() {
             analyses::run_loop_gain_spice,
             analyses::load_limits,
             analyses::save_limits,
+            analyses::load_chip_loads,
+            analyses::set_chip_load,
             sweeps::run_bode_spice,
             sweeps::run_fft_spice,
             sweeps::run_monte_carlo_suite,

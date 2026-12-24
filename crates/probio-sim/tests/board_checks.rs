@@ -5,11 +5,14 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
-use probio_kicad::{load_hierarchical_schematic, parse_kicad_sch_str, SchematicDocument};
+use probio_kicad::{
+    layout::read_layout, load_hierarchical_schematic, parse_kicad_sch_str, ChipLoad,
+    SchematicDocument,
+};
 use probio_sim::{
     build_spice_deck, check_board, discover_environment, sanitize_node_name, stress_reports,
-    AcSweepKind, AnalysisConfig, Basis, BoardReport, CheckInput, CircuitLintFinding, DeckOptions,
-    VerdictLevel, WarmWorkerClient,
+    AcSweepKind, AnalysisConfig, Basis, BoardCopper, BoardReport, CheckInput, CircuitLintFinding,
+    DeckOptions, VerdictLevel, VirtualBenchElement, WarmWorkerClient,
 };
 
 fn worker() -> Option<WarmWorkerClient> {
@@ -93,7 +96,21 @@ fn review(doc: &SchematicDocument) -> Option<BoardReport> {
 }
 
 fn review_with(doc: &SchematicDocument, analysis: &AnalysisConfig) -> Option<BoardReport> {
+    review_board(doc, analysis, &[], None)
+}
+
+fn review_board(
+    doc: &SchematicDocument,
+    analysis: &AnalysisConfig,
+    loads: &[ChipLoad],
+    copper: Option<&BoardCopper>,
+) -> Option<BoardReport> {
     let opts = DeckOptions {
+        virtual_bench: loads
+            .iter()
+            .cloned()
+            .map(VirtualBenchElement::ChipLoad)
+            .collect(),
         inject_ammeters: true,
         ..DeckOptions::default()
     };
@@ -112,6 +129,8 @@ fn review_with(doc: &SchematicDocument, analysis: &AnalysisConfig) -> Option<Boa
         rails: &gen.rails,
         stress: &stress,
         mcu_specs: &gen.mcu_specs,
+        loads,
+        copper,
     }))
 }
 
@@ -498,4 +517,115 @@ fn a_resistor_is_judged_by_its_average_power() {
     assert!(found(&short, "stress").is_empty(), "{:?}", short.findings);
     let long = review(&doc("900u")).unwrap();
     assert_eq!(found(&long, "stress").len(), 1, "{:?}", long.findings);
+}
+
+/// A connector, a regulator 10 mm away, and a chip 100 mm further. Each pin has one pad.
+fn long_board(width: f64) -> BoardCopper {
+    let part = |name: &str, x: f64, pads: [&str; 3]| {
+        let pads: Vec<String> = pads
+            .iter()
+            .enumerate()
+            .filter(|(_, net)| !net.is_empty())
+            .map(|(i, net)| {
+                let y = [0.0, 5.0, 10.0][i];
+                format!(
+                    r#"(pad "{}" smd rect (at 0 {y}) (size 0.2 0.2) (layers "F.Cu") (net "{net}"))"#,
+                    i + 1
+                )
+            })
+            .collect();
+        let pads = pads.concat();
+        format!(
+            r#"(footprint "f" (layer "F.Cu") (at {x} 0) (property "Reference" "{name}") {pads})"#
+        )
+    };
+    let track = |x1: f64, x2: f64, y: f64, w: f64, net: &str| {
+        format!(
+            r#"(segment (start {x1} {y}) (end {x2} {y}) (width {w}) (layer "F.Cu") (net "{net}"))"#
+        )
+    };
+    let source = format!(
+        r#"(kicad_pcb (general (thickness 1.6)) (layers (0 "F.Cu" signal) (2 "B.Cu" signal)) {} {} {} {} {} {})"#,
+        part("J1", 0.0, ["+5V", "GND", ""]),
+        part("U1", 10.0, ["+5V", "GND", "+3V3"]),
+        part("U2", 110.0, ["", "GND", "+3V3"]),
+        track(0.0, 10.0, 0.0, 2.0, "+5V"),
+        track(0.0, 110.0, 5.0, 1.0, "GND"),
+        track(10.0, 110.0, 10.0, width, "+3V3"),
+    );
+    BoardCopper::new(read_layout(&source).unwrap())
+}
+
+#[test]
+fn copper_takes_its_share_of_a_supply() {
+    let doc = sheet(
+        "J1 Connector:Conn_01x02 CONN 1=+5V 2=GND
+         #P1 power:+5V +5V 1:power_in=+5V
+         #P2 power:+3V3 +3V3 1:power_in=+3V3
+         U1 Regulator_Linear:AMS1117-3.3 AMS1117-3.3 VI:power_in=+5V GND:power_in=GND VO:power_out=+3V3 field:Footprint=Package_TO_SOT_SMD:SOT-223-3_TabPin2
+         C1 Device:C 10u/10V 1=+3V3 2=GND
+         U2 x:RADIO RADIO X:passive=x GND:power_in=GND VDD:power_in=+3V3",
+    );
+    let load = ChipLoad {
+        part: "U2".to_string(),
+        net: "+3V3".to_string(),
+        amps: 0.5,
+    };
+    let op = AnalysisConfig::OperatingPoint;
+    let run = |loads: &[ChipLoad], width| review_board(&doc, &op, loads, Some(&long_board(width)));
+
+    // Without a load there is nothing to check, and the report asks for it.
+    let Some(silent) = run(&[], 0.25) else { return };
+    assert_eq!(silent.supplies.len(), 1, "{:?}", silent.supplies);
+    assert_eq!(silent.supplies[0].amps, None);
+    let asks = |r: &BoardReport| {
+        r.coverage.iter().any(|c| {
+            c.skipped
+                .iter()
+                .any(|s| s.starts_with("U2: the current drawn"))
+        })
+    };
+    assert!(asks(&silent), "{:?}", silent.coverage);
+
+    // 100 mm of 0.25 mm is 0.2 Ω, and of 1 mm for the ground 0.05 Ω: 125 mV at 0.5 A.
+    let thin = run(std::slice::from_ref(&load), 0.25).unwrap();
+    assert!(!asks(&thin));
+    let drop = found(&thin, "copper-drop");
+    assert_eq!(drop.len(), 1, "{:?} {:?}", thin.findings, thin.coverage);
+    assert_eq!(drop[0].reference, "U2");
+    assert!(
+        drop[0]
+            .explanation
+            .starts_with("125 mV lost between U1 and U2: 100 mV in +3V3 and 25 mV in ground."),
+        "{}",
+        drop[0].explanation
+    );
+    assert!(
+        drop[0]
+            .explanation
+            .contains("100 mm of 0.25 mm track on F.Cu"),
+        "{}",
+        drop[0].explanation
+    );
+    assert_eq!(drop[0].basis, Basis::Calculated);
+    let wide = run(&[load], 2.0).unwrap();
+    assert!(
+        found(&wide, "copper-drop").is_empty(),
+        "{:?}",
+        wide.findings
+    );
+    assert!(found(&wide, "track-heat").is_empty(), "{:?}", wide.findings);
+    // The load reaches the regulator in the simulation too.
+    let heavy = ChipLoad {
+        part: "U2".to_string(),
+        net: "+3V3".to_string(),
+        amps: 2.0,
+    };
+    let hot = run(&[heavy], 0.25).unwrap();
+    assert_eq!(found(&hot, "track-heat").len(), 1, "{:?}", hot.findings);
+    assert!(
+        !found(&hot, "regulator-heat").is_empty(),
+        "{:?}",
+        hot.findings
+    );
 }

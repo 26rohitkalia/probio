@@ -15,14 +15,14 @@ use probio_core::signal::{PlotData, TraceValues};
 use probio_core::value::{format_engineering, parse_engineering_value};
 use probio_core::Unit;
 use probio_kicad::{
-    audit_component_parameters, load_hierarchical_schematic, ParameterSeverity, ProbioConfig,
-    SchematicDocument, SpecAssertion,
+    audit_component_parameters, load_hierarchical_schematic, ChipLoad, ParameterSeverity,
+    ProbioConfig, SchematicDocument, SpecAssertion,
 };
 use probio_sim::{
     audit_soa_stress, build_spice_deck, check_board, check_spec, discover_environment,
     extract_real_component_vi, required_analysis, stress_reports, suggest_tran_step, AcSweepKind,
-    AnalysisConfig, Basis, BoardReport, CheckInput, DeckOptions, ModelNote, SanitizePolicy,
-    VerdictLevel, WarmWorkerClient,
+    AnalysisConfig, Basis, BoardCopper, BoardReport, CheckInput, DeckOptions, ModelNote,
+    SanitizePolicy, VerdictLevel, VirtualBenchElement, WarmWorkerClient,
 };
 
 #[derive(Debug, Parser)]
@@ -401,6 +401,29 @@ fn warn_about_models(notes: &[ModelNote]) {
     }
 }
 
+/// What the project says its chips draw, and its board.
+fn board_facts(sch_path: &Path) -> Result<(Vec<ChipLoad>, Option<BoardCopper>), String> {
+    let config = sch_path.with_file_name("probio.toml");
+    let loads = if config.is_file() {
+        ProbioConfig::load(&config)
+            .map_err(|e| format!("{} can't be read: {e}", config.display()))?
+            .loads
+    } else {
+        Vec::new()
+    };
+    let copper = match BoardCopper::file_beside(sch_path) {
+        Some(file) => match BoardCopper::open(&file) {
+            Ok(copper) => Some(copper),
+            Err(e) => {
+                eprintln!("warning: {} can't be read: {e}", file.display());
+                None
+            }
+        },
+        None => None,
+    };
+    Ok((loads, copper))
+}
+
 fn run_sim_for_doc(
     sch_path: &Path,
     doc: &SchematicDocument,
@@ -413,8 +436,14 @@ fn run_sim_for_doc(
         .ok_or_else(|| "probio-sim-worker binary not found (run `probio doctor`)".to_string())?;
     let project_dir = sch_path.parent().map(Path::to_path_buf);
     let allowed_roots = project_dir.iter().cloned().collect::<Vec<_>>();
+    let (loads, copper) = board_facts(sch_path)?;
     let opts = DeckOptions {
         inject_ammeters: true,
+        virtual_bench: loads
+            .iter()
+            .cloned()
+            .map(VirtualBenchElement::ChipLoad)
+            .collect(),
         ac_source_ref: ac_source,
         sanitize_policy: SanitizePolicy {
             allowed_roots: allowed_roots.clone(),
@@ -447,6 +476,8 @@ fn run_sim_for_doc(
         rails: &gen.rails,
         stress: &stress,
         mcu_specs: &gen.mcu_specs,
+        loads: &loads,
+        copper: copper.as_ref(),
     });
     Ok(SimRun {
         checks,

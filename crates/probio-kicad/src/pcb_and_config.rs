@@ -144,6 +144,14 @@ pub struct SpecAssertion {
     pub analysis: Option<String>,
 }
 
+/// What a chip draws from one of its supplies, for chips that are not simulated.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChipLoad {
+    pub part: String,
+    pub net: String,
+    pub amps: f64,
+}
+
 /// Named Scope View Preset persisted in `probio.toml` (`SRS §3.10`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ScopeViewPreset {
@@ -167,6 +175,8 @@ pub struct ProbioConfig {
     #[serde(default)]
     pub specs: Vec<SpecAssertion>,
     #[serde(default)]
+    pub loads: Vec<ChipLoad>,
+    #[serde(default)]
     pub view_presets: Vec<ScopeViewPreset>,
     #[serde(flatten)]
     pub extra: toml::Table,
@@ -187,6 +197,7 @@ impl Default for ProbioConfig {
             notes_file: default_notes_file(),
             probes: Vec::new(),
             specs: Vec::new(),
+            loads: Vec::new(),
             view_presets: Vec::new(),
             extra: toml::Table::new(),
         }
@@ -202,14 +213,7 @@ impl ProbioConfig {
     /// Replace only the `[[specs]]` in a config file. Every other setting, and the comments on
     /// specs that are still there, stay as the user wrote them. Creates the file if needed.
     pub fn save_specs(path: &Path, specs: &[SpecAssertion]) -> Result<(), ConfigError> {
-        let text = match fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                "schema_version = 1\n".to_string()
-            }
-            Err(e) => return Err(e.into()),
-        };
-        let mut file: toml_edit::DocumentMut = text.parse()?;
+        let mut file = open_for_edit(path)?;
         let mut old: Vec<toml_edit::Table> = file
             .get("specs")
             .and_then(toml_edit::Item::as_array_of_tables)
@@ -243,10 +247,51 @@ impl ProbioConfig {
         Ok(())
     }
 
+    /// Replace only the `[[loads]]` in a config file, as [`Self::save_specs`] does the specs.
+    pub fn save_loads(path: &Path, loads: &[ChipLoad]) -> Result<(), ConfigError> {
+        let mut file = open_for_edit(path)?;
+        let old: Vec<toml_edit::Table> = file
+            .get("loads")
+            .and_then(toml_edit::Item::as_array_of_tables)
+            .map(|a| a.iter().cloned().collect())
+            .unwrap_or_default();
+        let mut tables = toml_edit::ArrayOfTables::new();
+        for load in loads {
+            let is = |t: &toml_edit::Table, key: &str, text: &str| {
+                t.get(key).and_then(toml_edit::Item::as_str) == Some(text)
+            };
+            let mut t = old
+                .iter()
+                .find(|t| is(t, "part", &load.part) && is(t, "net", &load.net))
+                .cloned()
+                .unwrap_or_default();
+            set_text(&mut t, "part", Some(&load.part));
+            set_text(&mut t, "net", Some(&load.net));
+            set_number(&mut t, "amps", Some(load.amps));
+            tables.push(t);
+        }
+        if tables.is_empty() {
+            file.remove("loads");
+        } else {
+            file["loads"] = toml_edit::Item::ArrayOfTables(tables);
+        }
+        fs::write(path, file.to_string())?;
+        Ok(())
+    }
+
     pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
         let text = toml::to_string_pretty(self)?;
         fs::write(path, text)?;
         Ok(())
+    }
+}
+
+/// The file as written, or a new one.
+fn open_for_edit(path: &Path) -> Result<toml_edit::DocumentMut, ConfigError> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(text.parse()?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok("schema_version = 1\n".parse()?),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -284,6 +329,28 @@ mod tests {
             unit: None,
             analysis: Some("tran".to_string()),
         }
+    }
+
+    #[test]
+    fn loads_are_kept_next_to_the_limits() {
+        let path = std::env::temp_dir().join(format!("probio_loads_{}.toml", std::process::id()));
+        fs::write(
+            &path,
+            "schema_version = 1\n# mine\n[[specs]]\nname = \"a\"\nexpression = \"V(a)\"\n",
+        )
+        .unwrap();
+        let load = |amps| ChipLoad {
+            part: "U3".to_string(),
+            net: "+3V3".to_string(),
+            amps,
+        };
+        ProbioConfig::save_loads(&path, &[load(0.12)]).unwrap();
+        ProbioConfig::save_specs(&path, &[spec("a", 1.0)]).unwrap();
+        assert_eq!(ProbioConfig::load(&path).unwrap().loads, [load(0.12)]);
+        ProbioConfig::save_loads(&path, &[]).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("# mine") && !text.contains("loads"), "{text}");
+        fs::remove_file(&path).unwrap();
     }
 
     #[test]

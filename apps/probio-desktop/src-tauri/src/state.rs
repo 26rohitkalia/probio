@@ -4,7 +4,8 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::SystemTime;
 
 use probio_core::dsp::{
     analyze_bode_stability, compute_fft, measure_waveform, BodeStability, FftResult,
@@ -14,15 +15,16 @@ use probio_core::signal::{PlotData, TraceValues};
 use probio_core::value::{format_engineering, parse_kicad_component_value};
 use probio_core::ComponentId;
 use probio_kicad::{
-    find_curated_model, harvest_ratings, source_wave, wave_period, ComponentClass,
+    find_curated_model, harvest_ratings, source_wave, wave_period, ChipLoad, ComponentClass,
     ImportedSpiceModel, ParameterIssue, SchematicDocument, SheetAnalysis, SpecAssertion,
 };
 use probio_mcu::{ElfSymbol, McuRunSpec, McuTelemetry};
 use probio_sim::{
     applies_to, audit_soa_stress, check_board, check_spec, extract_real_component_vi,
-    pin_voltage_at_idx, resolve_ordered_pin_ids, sanitize_node_name, CheckCoverage, CheckInput,
-    CircuitLintFinding, DeckOptions, EnvironmentReport, FaultMode, ModelNote, Rail,
-    SoaComponentReport, SpecResult, Verdict, VirtualBenchElement, WarmWorkerClient,
+    pin_voltage_at_idx, resolve_ordered_pin_ids, sanitize_node_name, BoardCopper, CheckCoverage,
+    CheckInput, ChipSupply, CircuitLintFinding, DeckOptions, EnvironmentReport, FaultMode,
+    ModelNote, PinDrop, Rail, SoaComponentReport, SpecResult, Verdict, VirtualBenchElement,
+    WarmWorkerClient,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
@@ -71,6 +73,9 @@ pub struct DesktopRuntime {
     pub last_has_signal: bool,
     /// Pass/fail limits of the open project, from `probio.toml` beside it.
     pub limits: Vec<SpecAssertion>,
+    /// What chips draw, from the same file.
+    pub loads: Vec<ChipLoad>,
+    pub board_file: Option<BoardFile>,
     /// Last full simulation arguments snapshot so live-tuning MCU circuits can perform a fast
     /// coalesced full re-simulation without failing.
     pub last_value_overrides: HashMap<u32, String>,
@@ -85,6 +90,16 @@ pub struct DesktopRuntime {
 }
 
 impl DesktopRuntime {
+    /// Signals and supplies the user added, and what chips draw.
+    pub fn added_elements(&self) -> Vec<VirtualBenchElement> {
+        let loads = self.loads.iter().cloned();
+        self.virtual_stimuli
+            .iter()
+            .map(|s| s.element.clone())
+            .chain(loads.map(VirtualBenchElement::ChipLoad))
+            .collect()
+    }
+
     /// The circuit as it is on screen: unsynced values, imported models, switch and potentiometer
     /// positions, bypassed parts and virtual instruments. Every instrument must start from this,
     /// not from the file.
@@ -109,12 +124,11 @@ impl DesktopRuntime {
                 mode,
             })
         });
-        let stimuli = self.virtual_stimuli.iter().map(|s| s.element.clone());
         let opts = DeckOptions {
             gshunt: self.last_gshunt,
             extra_models: self.extra_models.clone(),
             sanitize_policy: project_policy_for_path(self.current_path.as_deref()).2,
-            virtual_bench: faults.chain(stimuli).collect(),
+            virtual_bench: faults.chain(self.added_elements()).collect(),
             pot_wipers: by_component(&self.pot_wipers),
             switch_states: by_component(&self.switch_states),
             ..DeckOptions::default()
@@ -281,6 +295,10 @@ pub struct RunReport {
     /// The checks in one line, and how much of the board they covered.
     pub verdict: Verdict,
     pub coverage: Vec<CheckCoverage>,
+    /// Supplies of chips that are not simulated, with what the user says each draws.
+    pub supplies: Vec<ChipSupply>,
+    /// Voltage lost in the board's copper, by pin.
+    pub copper: Vec<PinDrop>,
     pub spice_deck: String,
     pub console_log: String,
     pub node_dc_voltages: HashMap<String, f64>,
@@ -450,6 +468,54 @@ pub fn is_internal_trace_name(name: &str) -> bool {
         || low.starts_with("v_mcu_")
 }
 
+/// What is known about the board beyond its schematic.
+#[derive(Debug, Clone, Default)]
+pub struct BoardFacts {
+    /// What the user says chips draw.
+    pub loads: Vec<ChipLoad>,
+    pub copper: Option<Arc<BoardCopper>>,
+}
+
+/// The board file last read, and when it was saved.
+#[derive(Debug, Clone)]
+pub struct BoardFile {
+    path: PathBuf,
+    saved: SystemTime,
+    copper: Option<Arc<BoardCopper>>,
+}
+
+/// Loads and copper of the open project. The board is read again after KiCad saves it, without
+/// holding up anything else that needs the project.
+pub fn board_facts(rt: &Mutex<DesktopRuntime>) -> BoardFacts {
+    let lock = || rt.lock().unwrap_or_else(PoisonError::into_inner);
+    let (loads, schematic, known) = {
+        let rt = lock();
+        (
+            rt.loads.clone(),
+            rt.current_path.clone(),
+            rt.board_file.clone(),
+        )
+    };
+    let on_disk = schematic
+        .as_deref()
+        .and_then(BoardCopper::file_beside)
+        .and_then(|p| Some((std::fs::metadata(&p).ok()?.modified().ok()?, p)));
+    let copper = on_disk.and_then(|(saved, path)| {
+        if let Some(k) = known.filter(|k| k.path == path && k.saved == saved) {
+            return k.copper;
+        }
+        // A board that can't be read is remembered as such, and not tried on every run.
+        let copper = BoardCopper::open(&path).ok().map(Arc::new);
+        lock().board_file = Some(BoardFile {
+            path,
+            saved,
+            copper: copper.clone(),
+        });
+        copper
+    });
+    BoardFacts { loads, copper }
+}
+
 /// What was simulated, for judging the result.
 #[derive(Clone, Copy)]
 pub struct RunSetup<'a> {
@@ -458,6 +524,7 @@ pub struct RunSetup<'a> {
     pub has_signal: bool,
     pub edits: &'a HashMap<ComponentId, String>,
     pub mcu_specs: &'a [McuRunSpec],
+    pub facts: &'a BoardFacts,
 }
 
 impl SimulationSummaryPayload {
@@ -540,6 +607,8 @@ pub fn summarize_plot(
         rails: setup.rails,
         stress: &soa,
         mcu_specs: setup.mcu_specs,
+        loads: &setup.facts.loads,
+        copper: setup.facts.copper.as_deref(),
     });
 
     summary.describe_setup(setup);
@@ -550,6 +619,8 @@ pub fn summarize_plot(
         lint_findings: checks.findings,
         verdict: checks.verdict,
         coverage: checks.coverage,
+        supplies: checks.supplies,
+        copper: checks.copper,
         spice_deck: deck,
         console_log: log,
         node_dc_voltages,
@@ -1038,6 +1109,7 @@ mod summary_tests {
                 has_signal: true,
                 edits: &HashMap::new(),
                 mcu_specs: &[],
+                facts: &super::BoardFacts::default(),
             },
         );
         let full = serde_json::to_value(full).expect("json");
@@ -1051,6 +1123,8 @@ mod summary_tests {
             "lint_findings",
             "verdict",
             "coverage",
+            "supplies",
+            "copper",
             "spice_deck",
             "console_log",
         ] {

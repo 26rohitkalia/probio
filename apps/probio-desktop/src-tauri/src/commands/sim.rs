@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{ipc::Response, AppHandle, State};
 
 use crate::state::{
-    build_time_frame, emit_progress, format_spice_safe_eng, infer_default_stop_s,
+    board_facts, build_time_frame, emit_progress, format_spice_safe_eng, infer_default_stop_s,
     is_internal_trace_name, summarize_plot, summarize_traces, AppRuntimeState,
     CursorReadoutPayload, DesktopRuntime, PendingTune, RunSetup, SimRunArgs,
     SimulationSummaryPayload, TimeFramePayload, VirtualStimulusEntry, STOPPED,
@@ -206,9 +206,7 @@ pub async fn run_simulation(
                     net_name: net.clone(),
                 });
         }
-        for vs in &rt.virtual_stimuli {
-            opts.virtual_bench.push(vs.element.clone());
-        }
+        opts.virtual_bench.extend(rt.added_elements());
 
         let gen = build_spice_deck(&doc, &analysis, &opts).map_err(|e| e.to_string())?;
         (doc, rt.current_path.clone(), gen, stop)
@@ -273,6 +271,7 @@ pub async fn run_simulation(
                 has_signal: gen.has_signal,
                 edits: &edited_values(&args.value_overrides),
                 mcu_specs: &gen.mcu_specs,
+                facts: &board_facts(&rt_arc),
             },
         );
 
@@ -436,7 +435,7 @@ pub async fn warm_tune_component(
             mcu_syms,
             pot_wipers,
             switch_states,
-            virtual_stimuli,
+            added_elements,
         ) = {
             let rt = rt_arc
                 .lock()
@@ -491,7 +490,7 @@ pub async fn warm_tune_component(
                 rt.mcu_symbols.clone(),
                 rt.pot_wipers.clone(),
                 rt.switch_states.clone(),
-                rt.virtual_stimuli.clone(),
+                rt.added_elements(),
             )
         };
 
@@ -565,6 +564,7 @@ pub async fn warm_tune_component(
                         has_signal,
                         edits: &edited_values(&value_overrides),
                         mcu_specs: &[],
+                        facts: &board_facts(&rt_arc),
                     },
                 );
                 {
@@ -647,9 +647,7 @@ pub async fn warm_tune_component(
                     net_name: net.clone(),
                 });
         }
-        for vs in &virtual_stimuli {
-            opts.virtual_bench.push(vs.element.clone());
-        }
+        opts.virtual_bench.extend(added_elements);
 
         let gen = build_spice_deck(&doc, &analysis, &opts).map_err(|e| e.to_string())?;
         let (db, log, elapsed_ms, mcu_telemetry) = {
@@ -685,6 +683,7 @@ pub async fn warm_tune_component(
                 has_signal: gen.has_signal,
                 edits: &edited_values(&value_overrides),
                 mcu_specs: &gen.mcu_specs,
+                facts: &board_facts(&rt_arc),
             },
         );
         {
@@ -841,9 +840,7 @@ pub async fn step_live_chunk(
                     net_name: net.clone(),
                 });
         }
-        for vs in &rt.virtual_stimuli {
-            opts.virtual_bench.push(vs.element.clone());
-        }
+        opts.virtual_bench.extend(rt.added_elements());
 
         let gen = build_spice_deck(&doc, &analysis, &opts).map_err(|e| e.to_string())?;
         (
@@ -959,6 +956,7 @@ pub async fn step_live_chunk(
             has_signal: gen.has_signal,
             edits: &edits,
             mcu_specs: &gen.mcu_specs,
+            facts: &board_facts(&rt_arc),
         };
         let mut summary = if args.report {
             summarize_plot(

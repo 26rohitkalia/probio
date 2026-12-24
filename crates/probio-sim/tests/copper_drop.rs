@@ -27,10 +27,11 @@ fn track(x1: f64, y1: f64, x2: f64, y2: f64, width: f64, layer: &str) -> String 
 }
 
 fn fill(points: &[(f64, f64)]) -> String {
-    let points: String = points
+    let points: Vec<String> = points
         .iter()
         .map(|(x, y)| format!("(xy {x} {y})"))
         .collect();
+    let points = points.concat();
     format!(r#"(zone (net 1) (layer "F.Cu") (filled_polygon (layer "F.Cu") (pts {points})))"#)
 }
 
@@ -67,12 +68,13 @@ fn a_track_is_its_length_over_its_width() {
 #[test]
 fn bends_made_of_short_pieces_are_not_bypassed() {
     let ends = pad("A", 0.0, 0.0, 0.1, 0.1, "rect") + &pad("B", 20.0, 0.0, 0.1, 0.1, "rect");
-    let pieces: String = (0..100)
+    let pieces: Vec<String> = (0..100)
         .map(|k| {
             let x = f64::from(k) * 0.2;
             track(x, 0.0, x + 0.2, 0.0, 1.0, "F.Cu")
         })
         .collect();
+    let pieces = pieces.concat();
     close(ohms(&(ends + &pieces)), 20.0 * SQUARE, 1.0);
 }
 

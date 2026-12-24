@@ -397,7 +397,13 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
 
             let project_dir = sch.parent().map(Path::to_path_buf);
             let allowed_roots = project_dir.iter().cloned().collect::<Vec<_>>();
+            let (loads, copper) = crate::board_facts(&sch)?;
             let mut opts = DeckOptions {
+                virtual_bench: loads
+                    .iter()
+                    .cloned()
+                    .map(VirtualBenchElement::ChipLoad)
+                    .collect(),
                 inject_ammeters: true,
                 sanitize_policy: SanitizePolicy {
                     allowed_roots: allowed_roots.clone(),
@@ -501,6 +507,8 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
                 rails: &gen.rails,
                 stress: &soa_rows,
                 mcu_specs: &gen.mcu_specs,
+                loads: &loads,
+                copper: copper.as_ref(),
             });
             Ok(json!({
                 "plot_name": plot.plot_name,
@@ -511,6 +519,7 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
                 "verdict": checks.verdict,
                 "lint_findings": checks.findings,
                 "checks_made": checks.coverage,
+                "chip_supplies": checks.supplies,
                 "parts_not_simulated_as_themselves": gen.model_notes,
             }))
         }

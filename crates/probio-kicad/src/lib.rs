@@ -16,7 +16,9 @@ pub mod sim_fields;
 use probio_core::{ComponentId, NetId};
 
 pub use model_match::{curated_model_for_part, match_model, ModelMatch};
-pub use pcb_and_config::{extract_pcb_parasitics, NetPcbParasitics, ProbioConfig, SpecAssertion};
+pub use pcb_and_config::{
+    extract_pcb_parasitics, ChipLoad, NetPcbParasitics, ProbioConfig, SpecAssertion,
+};
 pub use project_patch::{
     open_in_kicad, patches_for_whole_parts, plan_project_patches, write_project_patches,
     PlannedFile,

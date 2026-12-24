@@ -217,6 +217,7 @@ pub fn load_demo(
     rt.default_probes.clone_from(&default_probes);
     rt.last_plot = None;
     rt.limits.clear();
+    rt.loads.clear();
     rt.mcu_firmware_overrides.clear();
     rt.mcu_uart_rx.clear();
     rt.mcu_symbols.clear();
@@ -419,6 +420,7 @@ pub fn load_project(
         rt.default_probes.clone_from(&default_probes);
         rt.last_plot = None;
         rt.limits.clear();
+        rt.loads.clear();
         rt.mcu_firmware_overrides.clear();
         rt.mcu_uart_rx.clear();
         rt.mcu_symbols.clear();

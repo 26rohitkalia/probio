@@ -3,6 +3,7 @@
 //! Two rules keep the answers honest. A voltage is only used if everything that sets it was
 //! simulated. And a check that cannot be made is listed as such instead of passing.
 
+mod copper;
 mod parts;
 mod power;
 mod signals;
@@ -13,7 +14,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use probio_core::signal::PlotData;
 use probio_core::{ComponentId, NetId};
 use probio_kicad::{
-    is_fitted, ComponentClass, PinKind, PlacedPin, SchematicComponent, SchematicDocument,
+    is_fitted, ChipLoad, ComponentClass, PinKind, PlacedPin, SchematicComponent, SchematicDocument,
 };
 use probio_mcu::McuRunSpec;
 use serde::{Deserialize, Serialize};
@@ -21,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use crate::analyses::{
     audit_mcu_pin_stress, audit_soa_stress, CircuitLintFinding, SoaComponentReport,
 };
+use crate::copper::BoardCopper;
 use crate::deck::{sanitize_node_name, ModelNote, Rail, RailSource};
 use crate::instruments::extract_real_component_vi;
 use crate::regulators::{is_ground, pin_name, pins_of, regulator_output, stated_volts};
@@ -51,6 +53,30 @@ pub struct CheckInput<'a> {
     pub rails: &'a [Rail],
     pub stress: &'a [SoaComponentReport],
     pub mcu_specs: &'a [McuRunSpec],
+    /// What the user says chips draw.
+    pub loads: &'a [ChipLoad],
+    /// The board that goes with the schematic, if there is one.
+    pub copper: Option<&'a BoardCopper>,
+}
+
+/// A supply of a chip whose current the simulation doesn't know by itself.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChipSupply {
+    pub part: String,
+    pub net: String,
+    /// What the user said it draws.
+    pub amps: Option<f64>,
+}
+
+/// What the copper does to the voltage at one pin.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PinDrop {
+    /// Index into the schematic's pins.
+    pub pin: u32,
+    /// Relative to where the net gets its current from.
+    pub volts: f64,
+    /// Average current from the part into the net.
+    pub amps: f64,
 }
 
 /// Every part against the limits it has. Empty unless the run went over time.
@@ -107,6 +133,8 @@ pub struct BoardReport {
     /// Most serious first.
     pub findings: Vec<CircuitLintFinding>,
     pub coverage: Vec<CheckCoverage>,
+    pub supplies: Vec<ChipSupply>,
+    pub copper: Vec<PinDrop>,
 }
 
 /// Lowest, highest and final voltage of a net.
@@ -591,6 +619,8 @@ pub fn check_board(input: &CheckInput) -> BoardReport {
     power::check(&mut board);
     signals::check(&mut board);
     parts::check(&mut board);
+    let copper = copper::check(&mut board);
+    let supplies = copper::chip_supplies(&board);
     if let Some(plot) = input.plot.filter(|p| !p.is_complex) {
         board
             .findings
@@ -607,6 +637,8 @@ pub fn check_board(input: &CheckInput) -> BoardReport {
         verdict: board.verdict(),
         findings: board.findings,
         coverage: board.coverage,
+        supplies,
+        copper,
     }
 }
 

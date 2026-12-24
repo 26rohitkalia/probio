@@ -5,6 +5,12 @@
 //! potential. The idea of solving the voltage drop on the filled zones saved in a KiCad board
 //! follows KiPI (<https://github.com/drewsum/KiPI>); none of its code is used.
 
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use probio_kicad::layout::read_layout;
+
 mod grid;
 mod solve;
 
@@ -12,6 +18,59 @@ use probio_kicad::layout::{distance, BoardLayout, Pad, Point, Track};
 
 use grid::Sheet;
 use solve::Network;
+
+/// A board and the nets of it that were needed so far.
+#[derive(Debug, Default)]
+pub struct BoardCopper {
+    pub layout: BoardLayout,
+    nets: Mutex<HashMap<usize, Arc<Option<NetCopper>>>>,
+}
+
+impl BoardCopper {
+    #[must_use]
+    pub fn new(layout: BoardLayout) -> Self {
+        Self {
+            layout,
+            nets: Mutex::default(),
+        }
+    }
+
+    /// The board KiCad keeps next to a schematic, if it is there.
+    #[must_use]
+    pub fn file_beside(schematic: &Path) -> Option<std::path::PathBuf> {
+        Some(schematic.with_extension("kicad_pcb")).filter(|p| p.is_file())
+    }
+
+    /// Read a `.kicad_pcb`.
+    pub fn open(path: &Path) -> Result<Self, String> {
+        let source = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+        read_layout(&source)
+            .map(Self::new)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Prepare the nets with zones, which take longest, so that the first run doesn't wait for them.
+    pub fn warm_up(&self) {
+        let mut nets: Vec<usize> = self.layout.fills.iter().map(|f| f.net).collect();
+        nets.sort_unstable();
+        nets.dedup();
+        for net in nets {
+            let _ = self.net(net);
+        }
+    }
+
+    /// The copper of a net, worked out the first time and kept.
+    #[must_use]
+    pub fn net(&self, net: usize) -> Arc<Option<NetCopper>> {
+        let kept = |nets: &HashMap<usize, Arc<Option<NetCopper>>>| nets.get(&net).cloned();
+        let lock = || self.nets.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(found) = kept(&lock()) {
+            return found;
+        }
+        let built = Arc::new(NetCopper::build(&self.layout, net));
+        lock().entry(net).or_insert(built).clone()
+    }
+}
 
 /// Copper at 25 °C, in ohm-millimetres. Plated copper is a little worse than the textbook figure.
 const RHO_MM: f64 = 1.75e-5;

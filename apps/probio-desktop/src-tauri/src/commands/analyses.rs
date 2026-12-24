@@ -6,7 +6,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use probio_core::ComponentId;
-use probio_kicad::{parent_dir, ComponentClass, ProbioConfig, SchematicDocument, SpecAssertion};
+use probio_kicad::{
+    parent_dir, ChipLoad, ComponentClass, ProbioConfig, SchematicDocument, SpecAssertion,
+};
 use probio_sim::{
     loop_break_points, run_dc_sweep, run_loop_gain, run_noise, source_references, DcSweepResult,
     DeckOptions, LoopBreakPoint, LoopGainResult, NoiseResult, SpecResult, SweepVariable,
@@ -15,7 +17,7 @@ use probio_sim::{
 use serde::Serialize;
 use tauri::State;
 
-use crate::state::{AppRuntimeState, DesktopRuntime};
+use crate::state::{board_facts, AppRuntimeState, DesktopRuntime};
 use crate::worker_pool::spawn_fresh_worker_for;
 
 /// Result plus how long it took.
@@ -237,9 +239,103 @@ fn store_limits(rt: &mut DesktopRuntime, limits: Vec<SpecAssertion>) -> Result<(
     Ok(())
 }
 
+/// What chips draw, from the project's `probio.toml`. Also gets the board's copper ready.
+#[tauri::command]
+pub fn load_chip_loads(state: State<'_, AppRuntimeState>) -> Result<Vec<ChipLoad>, String> {
+    let loads = {
+        let mut rt = state
+            .rt
+            .lock()
+            .map_err(|_| "state lock poisoned".to_string())?;
+        rt.loads = read_loads(&rt)?;
+        rt.loads.clone()
+    };
+    let shared = Arc::clone(&state.rt);
+    std::thread::spawn(move || {
+        if let Some(copper) = board_facts(&shared).copper {
+            copper.warm_up();
+        }
+    });
+    Ok(loads)
+}
+
+/// Set what a chip draws from one of its supplies, or forget it.
+#[tauri::command]
+pub fn set_chip_load(
+    part: String,
+    net: String,
+    amps: Option<f64>,
+    state: State<'_, AppRuntimeState>,
+) -> Result<Vec<ChipLoad>, String> {
+    let mut rt = state
+        .rt
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?;
+    store_load(&mut rt, &part, &net, amps)?;
+    Ok(rt.loads.clone())
+}
+
+fn read_loads(rt: &DesktopRuntime) -> Result<Vec<ChipLoad>, String> {
+    match limits_file(rt) {
+        Some(file) if file.is_file() => ProbioConfig::load(&file)
+            .map(|c| c.loads)
+            .map_err(|e| format!("{} can't be read: {e}", file.display())),
+        Some(_) => Ok(Vec::new()),
+        None => Ok(rt.loads.clone()),
+    }
+}
+
+/// Change one load, on top of whatever the file says by now.
+fn store_load(
+    rt: &mut DesktopRuntime,
+    part: &str,
+    net: &str,
+    amps: Option<f64>,
+) -> Result<(), String> {
+    let mut loads = read_loads(rt)?;
+    let at = loads.iter().position(|l| l.part == part && l.net == net);
+    match (at, amps.filter(|a| a.is_finite())) {
+        (Some(i), Some(a)) => loads[i].amps = a,
+        (Some(i), None) => drop(loads.remove(i)),
+        (None, Some(amps)) => loads.push(ChipLoad {
+            part: part.to_string(),
+            net: net.to_string(),
+            amps,
+        }),
+        (None, None) => {}
+    }
+    if loads != rt.loads || at.is_some() {
+        if let Some(file) = limits_file(rt) {
+            ProbioConfig::save_loads(&file, &loads)
+                .map_err(|e| format!("{} can't be written: {e}", file.display()))?;
+        }
+    }
+    rt.loads = loads;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_chip_draws_is_kept_in_the_project() {
+        let dir = std::env::temp_dir().join(format!("probio_draws_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut rt = DesktopRuntime {
+            current_path: Some(dir.join("board.kicad_sch")),
+            ..DesktopRuntime::default()
+        };
+        store_load(&mut rt, "U1", "+5V", Some(0.1)).unwrap();
+        store_load(&mut rt, "U1", "+5V", Some(0.2)).unwrap();
+        store_load(&mut rt, "U2", "+3V3", Some(0.3)).unwrap();
+        assert_eq!(rt.added_elements().len(), 2);
+        store_load(&mut rt, "U2", "+3V3", None).unwrap();
+        let kept = read_loads(&rt).unwrap();
+        assert_eq!(kept.len(), 1);
+        assert!((kept[0].amps - 0.2).abs() < 1e-12);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn limits_live_in_the_project_and_outside_edits_are_not_overwritten() {
