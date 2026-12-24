@@ -72,6 +72,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sweeps run one simulation per physical core and leave room for the app. Release builds are optimised across crates.
 
 ### Fixed
+- A bandwidth limit made in the app always failed, because `bw(V(out))` was not understood.
 - The last points of a run could be thousands of volts of noise, when the simulator closed in on the stop time in ever smaller steps. They no longer count as peaks.
 - The board's copper counts the current of LEDs and Zener diodes.
 - Track heating uses the effective (RMS) current, so tracks that carry short bursts are no longer judged too cool.

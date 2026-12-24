@@ -169,6 +169,12 @@ fn find_exact_trace<'a>(
     if let Some(t) = plot.find_trace(clean) {
         return Some(t);
     }
+    // `V(out)` is how a net is written, `out` how it is plotted.
+    let clean = clean
+        .strip_suffix(')')
+        .and_then(|s| s.strip_prefix("v(").or_else(|| s.strip_prefix("V(")))
+        .filter(|net| !net.contains(['(', ',']))
+        .map_or(clean, str::trim);
     let sp = sanitize_node_name(clean);
     if let Some(t) = plot
         .find_trace(&sp)
@@ -483,6 +489,15 @@ mod tests {
         assert!(wrong.diagnostic.unwrap().contains("measures `V`"));
         assert!(!check("max(vout)", None, Some(9.0), Some("bananas")).pass);
         assert!(!check("max(nope)", None, Some(9.0), None).pass);
+    }
+
+    #[test]
+    fn a_net_is_found_as_it_is_written_and_as_it_is_plotted() {
+        let (plot, ammeters) = plot();
+        for name in ["vout", "V(vout)", "v( vout )"] {
+            assert!(find_exact_trace(&plot, name, &ammeters).is_some(), "{name}");
+        }
+        assert!(find_exact_trace(&plot, "V(vout) - V(vout)", &ammeters).is_none());
     }
 
     #[test]
