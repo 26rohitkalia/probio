@@ -5,6 +5,7 @@ use probio_core::value::{is_placeholder, parse_engineering_value, parse_kicad_co
 use probio_core::ComponentId;
 use serde::{Deserialize, Serialize};
 
+use crate::model_match::{curated_model_for_part, is_78xx, match_model, ModelMatch};
 use crate::schematic::SchematicComponent;
 
 /// Severity level for declarative component parameter enforcement rules.
@@ -39,6 +40,12 @@ pub enum ComponentClass {
 }
 
 impl ComponentClass {
+    /// Two-terminal junction parts, which share one SPICE device.
+    #[must_use]
+    pub const fn is_diode(self) -> bool {
+        matches!(self, Self::Diode | Self::Zener | Self::Led)
+    }
+
     /// Classify a KiCad schematic symbol cleanly using KiCad's canonical `Sim.Device` /
     /// `Spice_Primitive` first, then `lib_id` semantics, and finally RefDes prefixes without
     /// misclassifying `IC*`, `VR*`, `CN*`, `LED*`, `TH*`, `J*` JFETs, or `PWR_FLAG`.
@@ -148,6 +155,7 @@ impl ComponentClass {
             || lib.contains("CRYSTAL")
             || lib.contains("RESONATOR")
             || lib.contains("CONNECTOR")
+            || lib.contains(":CONN_")
             || lib.contains("MOUNTING")
             || lib.contains("TESTPOINT")
             || (rf.starts_with('H') && !lib.contains("IND"))
@@ -192,7 +200,10 @@ impl ComponentClass {
         if lib.contains("ZENER") || lib.contains("D_ZENER") {
             return Self::Zener;
         }
-        if lib.contains("NMOS") || lib.contains("PMOS") || lib.contains("MOSFET") {
+        if ["NMOS", "PMOS", "N-MOS", "P-MOS", "MOSFET"]
+            .iter()
+            .any(|k| lib.contains(k))
+        {
             return Self::Mosfet;
         }
         if lib.contains("Q_NPN") || lib.contains("Q_PNP") || lib.contains("BJT") {
@@ -215,7 +226,7 @@ impl ComponentClass {
             return Self::Switch;
         }
         if rf.starts_with("IC") {
-            return Self::Subcircuit;
+            return curated_model_for_part(&comp.value).map_or(Self::Subcircuit, |m| m.class);
         }
         if rf.starts_with("TH") || rf.starts_with("RT") || rf.starts_with("RV") {
             return Self::Resistor;
@@ -285,7 +296,7 @@ impl ComponentClass {
                 return Self::Comparator;
             }
             if lib.contains("REGULATOR")
-                || val.contains("LM78")
+                || is_78xx(&val)
                 || val.contains("AMS1117")
                 || val.contains("LDO")
             {
@@ -445,7 +456,17 @@ pub fn audit_component_parameters(components: &[SchematicComponent]) -> Vec<Para
                 comp.prop("Sim.Name").is_some() || comp.prop("Sim.Library").is_some();
             let has_curated = find_curated_model(&comp.value).is_some();
             if !has_explicit_model && !has_curated {
-                let suggestion = default_model_for_class(class).map(|m| m.name.to_string());
+                let sim_device = comp.prop("Sim.Device").unwrap_or("");
+                let (suggestion, outcome) =
+                    match match_model(class, &comp.value, &comp.lib_id, sim_device) {
+                        ModelMatch::Exact(m) => (Some(m.name.to_string()), String::new()),
+                        ModelMatch::StandIn { name, reason, .. } => {
+                            (Some(name), format!("; simulated as a {reason}"))
+                        }
+                        ModelMatch::LeftOut { reason } => {
+                            (None, format!("; left out of the simulation: {reason}"))
+                        }
+                    };
                 issues.push(ParameterIssue {
                     component: comp.id,
                     reference: comp.reference.clone(),
@@ -453,7 +474,7 @@ pub fn audit_component_parameters(components: &[SchematicComponent]) -> Vec<Para
                     field: "Sim.Name".to_string(),
                     severity: ParameterSeverity::RequiredBeforeRun,
                     message: format!(
-                        "{} (`{}`) has no assigned SPICE model in Sim.Name/Sim.Library",
+                        "{} (`{}`) has no assigned SPICE model in Sim.Name/Sim.Library{outcome}",
                         comp.reference, comp.value
                     ),
                     suggested_fix: suggestion,
@@ -938,9 +959,14 @@ pub const CURATED_MODELS: &[CuratedModel] = &[
     },
 ];
 
-/// Exact, case-insensitive, or standard KiCad logic-family alias lookup (`74LS00` / `CD4011` → `74HC00`).
+/// Built-in model for a part number, allowing for package suffixes (`TL072CD` -> `TL072`).
 #[must_use]
 pub fn find_curated_model(name: &str) -> Option<&'static CuratedModel> {
+    curated_model_for_part(name)
+}
+
+/// Built-in model with exactly this name, or a pin-compatible equivalent (`CD4011` → `74HC00`).
+pub(crate) fn curated_model_named(name: &str) -> Option<&'static CuratedModel> {
     let key = name.trim();
     if let Some(exact) = CURATED_MODELS
         .iter()
@@ -991,10 +1017,6 @@ pub fn search_curated_models(query: &str) -> Vec<&'static CuratedModel> {
             tokens.iter().all(|t| hay.contains(t.as_str()))
         })
         .collect()
-}
-
-fn default_model_for_class(class: ComponentClass) -> Option<&'static CuratedModel> {
-    CURATED_MODELS.iter().find(|m| m.class == class)
 }
 
 /// Top-level model or subcircuit parsed from a vendor `.lib`/`.mod`/`.cir` file (`SRS §3.8`).

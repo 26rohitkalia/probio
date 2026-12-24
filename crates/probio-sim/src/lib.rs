@@ -30,8 +30,8 @@ pub use bundled::{
 };
 pub use deck::{
     build_spice_deck, resolve_ordered_pin_ids, sanitize_node_name, suggest_tran_step, AcSweepKind,
-    AnalysisConfig, DeckError, DeckOptions, FunctionGenWaveform, GeneratedDeck, NodeFaultMode,
-    VirtualBenchElement,
+    AnalysisConfig, DeckError, DeckOptions, FunctionGenWaveform, GeneratedDeck, ModelNote,
+    NodeFaultMode, VirtualBenchElement,
 };
 pub use instruments::{
     extract_real_component_vi, pin_voltage_at_idx, run_bh_core_spice,

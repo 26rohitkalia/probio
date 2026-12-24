@@ -516,6 +516,7 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
                 "traces": trace_rows,
                 "soa": soa_rows,
                 "lint_findings": lint,
+                "parts_not_simulated_as_themselves": gen.model_notes,
             }))
         }
         "verify_specs" => {
@@ -617,6 +618,7 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
                 "all_pass": all_pass,
                 "elapsed_ms": elapsed_ms,
                 "specs": rows,
+                "parts_not_simulated_as_themselves": gen.model_notes,
             }))
         }
         "propose_kicad_patch" => {

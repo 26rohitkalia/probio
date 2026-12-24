@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 use probio_core::value::{parse_engineering_value, parse_kicad_component_value};
 use probio_core::{ComponentId, PinId};
 use probio_kicad::{
-    find_curated_model, harvest_ratings, ComponentClass, NetPcbParasitics, SchematicComponent,
+    harvest_ratings, match_model, ComponentClass, ModelMatch, NetPcbParasitics, SchematicComponent,
     SchematicDocument,
 };
 use probio_mcu::{
@@ -327,6 +327,43 @@ pub struct GeneratedDeck {
     pub net_map: HashMap<String, String>,
     /// Real pure-Rust AVR microcontroller specs coupled to `V_MCU_* external` sources in `spice_deck`.
     pub mcu_specs: Vec<McuRunSpec>,
+    /// Parts that are not simulated as themselves. Show these next to any result.
+    pub model_notes: Vec<ModelNote>,
+}
+
+/// One part whose behaviour in the simulation differs from the real part.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelNote {
+    pub component: ComponentId,
+    pub reference: String,
+    pub part: String,
+    /// True when the part does nothing in the simulation, false when something similar stands in.
+    pub left_out: bool,
+    pub reason: String,
+}
+
+fn add_note(notes: &mut Vec<ModelNote>, comp: &SchematicComponent, left_out: bool, reason: String) {
+    // Units of one chip share a reference; one note is enough.
+    if notes
+        .iter()
+        .any(|n| n.reference == comp.reference && n.reason == reason)
+    {
+        return;
+    }
+    notes.push(ModelNote {
+        component: comp.id,
+        reference: comp.reference.clone(),
+        part: comp.value.clone(),
+        left_out,
+        reason,
+    });
+}
+
+/// Keep a part's nets from floating without letting it affect the circuit.
+fn write_left_out(body: &mut String, safe_ref: &str, nodes: &[String]) {
+    for (i, n) in nodes.iter().enumerate().filter(|(_, n)| *n != "0") {
+        let _ = writeln!(body, "R_STUB_{safe_ref}_{i} {n} 0 10Meg");
+    }
 }
 
 /// Generate a sanitized, ready-to-run SPICE deck from a parsed KiCad `SchematicDocument`.
@@ -374,6 +411,7 @@ pub fn build_spice_deck(
     let mut param_bindings: HashMap<String, String> = HashMap::new();
     let mut ammeter_branches: HashMap<String, String> = HashMap::new();
     let mut mcu_specs: Vec<McuRunSpec> = Vec::new();
+    let mut model_notes: Vec<ModelNote> = Vec::new();
     let mut models_needed: BTreeSet<String> = BTreeSet::new();
     let mut includes_needed: BTreeSet<String> = BTreeSet::new();
     let mut param_lines = String::new();
@@ -418,6 +456,10 @@ pub fn build_spice_deck(
     for comp in &doc.components {
         let class = ComponentClass::classify(comp);
         if class == ComponentClass::DnpMechanical {
+            if comp.lib_id.to_ascii_uppercase().contains("CRYSTAL") && !comp.exclude_from_sim {
+                let reason = "crystals are not simulated".to_string();
+                add_note(&mut model_notes, comp, true, reason);
+            }
             continue;
         }
         // Skip pure power-only units of multi-unit OpAmp/Comparator symbols (their V+/V- pins
@@ -528,6 +570,8 @@ pub fn build_spice_deck(
                                     || l_up.contains("FERRITE")
                                     || safe_ref.to_ascii_uppercase().starts_with("FB"))
                             {
+                                let reason = "no value given; assumed 1 µH".to_string();
+                                add_note(&mut model_notes, comp, false, reason);
                                 probio_core::value::ParsedValue {
                                     value: 1.0e-6,
                                     unit: Some(probio_core::Unit::Henry),
@@ -558,6 +602,8 @@ pub fn build_spice_deck(
                                     || comp.reference.to_ascii_uppercase().starts_with("RV"))
                             {
                                 // Functional pot labels (e.g. "Bass", "Volume", "Gain") -> default 10k pot
+                                let reason = "no resistance given; assumed 10 kΩ".to_string();
+                                add_note(&mut model_notes, comp, false, reason);
                                 probio_core::value::ParsedValue {
                                     value: 10_000.0,
                                     unit: Some(probio_core::Unit::Ohm),
@@ -707,80 +753,17 @@ pub fn build_spice_deck(
                 }
                 let _ = writeln!(body_lines, "{elem} {} {} {spec}", nodes[0], nodes[1]);
             }
-            ComponentClass::Diode | ComponentClass::Zener | ComponentClass::Led => {
-                let elem = ensure_prefix(&safe_ref, 'D');
-                let (model, _) = resolve_model_name(
-                    comp,
-                    class,
-                    &user_defined_models,
-                    &opts.sanitize_policy,
-                    &mut models_needed,
-                    &mut includes_needed,
-                )?;
-                let _ = writeln!(body_lines, "{elem} {} {} {model}", nodes[0], nodes[1]);
-            }
-            ComponentClass::Bjt => {
-                if nodes.len() >= 3 {
-                    let elem = ensure_prefix(&safe_ref, 'Q');
-                    let (model, _) = resolve_model_name(
-                        comp,
-                        class,
-                        &user_defined_models,
-                        &opts.sanitize_policy,
-                        &mut models_needed,
-                        &mut includes_needed,
-                    )?;
-                    let _ = writeln!(
-                        body_lines,
-                        "{elem} {} {} {} {model}",
-                        nodes[0], nodes[1], nodes[2]
-                    );
-                }
-            }
-            ComponentClass::Mosfet => {
-                if nodes.len() >= 3 {
-                    let elem = ensure_prefix(&safe_ref, 'M');
-                    let (model, _) = resolve_model_name(
-                        comp,
-                        class,
-                        &user_defined_models,
-                        &opts.sanitize_policy,
-                        &mut models_needed,
-                        &mut includes_needed,
-                    )?;
-                    // 4-terminal MOSFET card: D G S B (bulk tied to source by default for 3-pin FET)
-                    let bulk = nodes.get(3).unwrap_or(&nodes[2]);
-                    let _ = writeln!(
-                        body_lines,
-                        "{elem} {} {} {} {bulk} {model}",
-                        nodes[0], nodes[1], nodes[2]
-                    );
-                }
-            }
-            ComponentClass::Jfet => {
-                if nodes.len() >= 3 {
-                    let elem = ensure_prefix(&safe_ref, 'J');
-                    let (model, _) = resolve_model_name(
-                        comp,
-                        class,
-                        &user_defined_models,
-                        &opts.sanitize_policy,
-                        &mut models_needed,
-                        &mut includes_needed,
-                    )?;
-                    let _ = writeln!(
-                        body_lines,
-                        "{elem} {} {} {} {model}",
-                        nodes[0], nodes[1], nodes[2]
-                    );
-                }
-            }
-            ComponentClass::OpAmp
+            ComponentClass::Diode
+            | ComponentClass::Zener
+            | ComponentClass::Led
+            | ComponentClass::Bjt
+            | ComponentClass::Mosfet
+            | ComponentClass::Jfet
+            | ComponentClass::OpAmp
             | ComponentClass::Comparator
             | ComponentClass::Regulator
             | ComponentClass::Subcircuit => {
-                let elem = ensure_prefix(&safe_ref, 'X');
-                let (model, has_known_def) = resolve_model_name(
+                let resolved = resolve_model(
                     comp,
                     class,
                     &user_defined_models,
@@ -788,43 +771,39 @@ pub fn build_spice_deck(
                     &mut models_needed,
                     &mut includes_needed,
                 )?;
-                if !has_known_def {
-                    // Arbitrary unmodeled board IC (e.g. USB hub, Ethernet PHY, ESD array) with no
-                    // vendor `.lib` imported yet: emit high-Z pin stubs so the rest of the schematic
-                    // simulates cleanly without ngspice aborting on `unknown subckt`!
-                    let _ = writeln!(
-                        body_lines,
-                        "* Unmodeled IC {} ({}) — import vendor .lib to simulate internally",
-                        comp.reference, model
-                    );
-                    for (pi, n) in nodes.iter().enumerate() {
-                        if n != "0" {
-                            let _ = writeln!(body_lines, "R_STUB_{safe_ref}_{pi} {n} 0 10Meg");
+                if let Some(reason) = resolved.stand_in {
+                    add_note(&mut model_notes, comp, false, reason);
+                }
+                let placed = resolved.name.and_then(|model| {
+                    device_card(
+                        doc,
+                        comp,
+                        class,
+                        &net_map,
+                        &nodes,
+                        &safe_ref,
+                        &model,
+                        resolved.pins,
+                    )
+                });
+                match placed {
+                    Ok(card) => {
+                        body_lines.push_str(&card);
+                        body_lines.push('\n');
+                        if class.is_diode() && comp.pins.len() > 2 {
+                            let reason = "only the first of its diodes is simulated".to_string();
+                            add_note(&mut model_notes, comp, false, reason);
                         }
                     }
-                } else if matches!(class, ComponentClass::OpAmp | ComponentClass::Comparator)
-                    && model == "LM358"
-                    && nodes.len() != 5
-                {
-                    // Multi-unit or 3-pin op-amp mapped to 5-pin behavioral `LM358 (in+ in- vcc vee out)`:
-                    // merge sibling power-unit pins if present, otherwise supply default rails!
-                    let mut merged = merge_opamp_5_nodes(doc, comp, &net_map, &nodes);
-                    if merged.len() == 5 {
-                        let _ = writeln!(body_lines, "{elem} {} {model}", merged.join(" "));
-                    } else {
-                        merged.resize(5, "0".to_string());
-                        let _ = writeln!(body_lines, "{elem} {} {model}", merged.join(" "));
+                    Err(reason) => {
+                        let _ = writeln!(
+                            body_lines,
+                            "* {} ({}) left out: {reason}",
+                            comp.reference, safe_val
+                        );
+                        write_left_out(&mut body_lines, &safe_ref, &nodes);
+                        add_note(&mut model_notes, comp, true, reason);
                     }
-                } else if class == ComponentClass::Regulator
-                    && (model == "LM7805" || model == "AMS1117_3V3")
-                    && nodes.len() != 3
-                {
-                    let n0 = nodes.first().cloned().unwrap_or_else(|| "0".to_string());
-                    let n1 = nodes.get(1).cloned().unwrap_or_else(|| "0".to_string());
-                    let n2 = nodes.get(2).cloned().unwrap_or_else(|| "0".to_string());
-                    let _ = writeln!(body_lines, "{elem} {n0} {n1} {n2} {model}");
-                } else {
-                    let _ = writeln!(body_lines, "{elem} {} {model}", nodes.join(" "));
                 }
             }
             ComponentClass::Switch => {
@@ -912,18 +891,24 @@ pub fn build_spice_deck(
                     .filter(|&f| f > 1e3 && f <= 64e6)
                     .unwrap_or(default_clk);
 
-                let firmware_hex = if let Some(ov) = opts.mcu_firmware_overrides.get(&comp.id) {
-                    ov.clone()
-                } else if let Some(fw_path) = comp
+                let sim_firmware = comp
                     .prop("Sim.Firmware")
                     .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    load_sandboxed_firmware_hex(fw_path, &opts.sanitize_policy)
-                        .unwrap_or_else(|| builtin_firmware_hex_for_variant(variant))
-                } else {
-                    builtin_firmware_hex_for_variant(variant)
-                };
+                    .filter(|s| !s.is_empty());
+                let firmware_hex = opts
+                    .mcu_firmware_overrides
+                    .get(&comp.id)
+                    .cloned()
+                    .or_else(|| load_sandboxed_firmware_hex(sim_firmware?, &opts.sanitize_policy))
+                    .unwrap_or_else(|| {
+                        let why = sim_firmware.map_or_else(
+                            || "no firmware loaded".to_string(),
+                            |f| format!("firmware `{f}` can't be read"),
+                        );
+                        let reason = format!("{why}; running the built-in example program");
+                        add_note(&mut model_notes, comp, false, reason);
+                        builtin_firmware_hex_for_variant(variant)
+                    });
 
                 let mut pin_nodes: HashMap<String, String> = HashMap::new();
                 let mut vcc_node = "0".to_string();
@@ -1352,6 +1337,7 @@ pub fn build_spice_deck(
         ammeter_branches,
         net_map,
         mcu_specs,
+        model_notes,
     })
 }
 
@@ -1558,17 +1544,27 @@ fn merge_opamp_5_nodes(
     ]
 }
 
-fn resolve_model_name(
+struct ResolvedModel {
+    /// Model to instantiate, or why the part has to be left out.
+    name: Result<String, String>,
+    /// Pin count of a built-in model. A user's own model is taken as it is.
+    pins: Option<usize>,
+    /// Set when `name` is similar to the part but not the part itself.
+    stand_in: Option<String>,
+}
+
+fn resolve_model(
     comp: &SchematicComponent,
     class: ComponentClass,
     user_defined_models: &BTreeSet<String>,
     policy: &SanitizePolicy,
     models_needed: &mut BTreeSet<String>,
     includes_needed: &mut BTreeSet<String>,
-) -> Result<(String, bool), DeckError> {
+) -> Result<ResolvedModel, DeckError> {
     // Emit `.include` for KiCad `Sim.Library` ONLY when the referenced file actually exists inside
     // authorized roots; otherwise gracefully fall back to curated/behavioral models!
     let mut external_lib_found = false;
+    let mut missing_lib = None;
     if let Some(lib_path) = comp
         .prop("Sim.Library")
         .map(str::trim)
@@ -1597,49 +1593,130 @@ fn resolve_model_name(
         if allowed_hit {
             includes_needed.insert(format!(".include \"{safe_lib}\""));
             external_lib_found = true;
+        } else {
+            missing_lib = Some(safe_lib);
         }
     }
 
-    let candidate = comp
-        .prop("Sim.Name")
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(&comp.value);
+    let named = comp.prop("Sim.Name").filter(|s| !s.trim().is_empty());
+    let candidate = named.unwrap_or(&comp.value);
     let cand_clean = sanitize_node_name(candidate);
 
     // 1. Explicitly defined in schematic directives, `extra_models`, or verified local `Sim.Library`
     if user_defined_models.contains(&cand_clean.to_ascii_uppercase()) || external_lib_found {
-        return Ok((cand_clean, true));
+        return Ok(ResolvedModel {
+            name: Ok(cand_clean),
+            pins: None,
+            stand_in: None,
+        });
     }
 
-    // 2. Curated library match
-    if let Some(curated) = find_curated_model(candidate) {
-        models_needed.insert(curated.spice_card.to_string());
-        return Ok((curated.name.to_string(), true));
-    }
-
-    // 3. Polarity-aware fallback for standard active/semiconductor classes
-    let lib_up = comp.lib_id.to_ascii_uppercase();
-    let val_up = candidate.to_ascii_uppercase();
-    let is_pmos = lib_up.contains("PMOS") || val_up.contains("PMOS");
-    let is_pnp = lib_up.contains("PNP") || val_up.contains("PNP");
-    let is_3v3_reg = val_up.contains("3V3") || val_up.contains("3.3") || val_up.contains("1117");
-
-    let fallback_name = match class {
-        ComponentClass::Mosfet => Some(if is_pmos { "BS250P" } else { "2N7002" }),
-        ComponentClass::Bjt => Some(if is_pnp { "2N3906" } else { "2N2222" }),
-        ComponentClass::Diode => Some("1N4148"),
-        ComponentClass::Zener => Some("BZX84C5V1"),
-        ComponentClass::Led => Some("LED_GREEN"),
-        ComponentClass::Jfet => Some("2N5457"),
-        ComponentClass::OpAmp | ComponentClass::Comparator => Some("LM358"),
-        ComponentClass::Regulator => Some(if is_3v3_reg { "AMS1117_3V3" } else { "LM7805" }),
-        _ => None,
+    // 2. Built-in models: exact, or a stand-in whose type is certain. Never a guess.
+    let because = |reason: String| match &missing_lib {
+        Some(lib) => format!("model file `{lib}` not found; {reason}"),
+        None => reason,
     };
-    if let Some(fb) = fallback_name.and_then(find_curated_model) {
-        models_needed.insert(fb.spice_card.to_string());
-        return Ok((fb.name.to_string(), true));
+    let sim_device = comp.prop("Sim.Device").unwrap_or("");
+    let mut found = match_model(class, candidate, &comp.lib_id, sim_device);
+    if named.is_some() && !matches!(found, ModelMatch::Exact(_)) {
+        // An unknown `Sim.Name` may still sit on a part whose value we know.
+        let by_value = match_model(class, &comp.value, &comp.lib_id, sim_device);
+        if !matches!(by_value, ModelMatch::LeftOut { .. }) {
+            found = by_value;
+        }
     }
-    Ok((cand_clean, false))
+    Ok(match found {
+        ModelMatch::Exact(m) => {
+            models_needed.insert(m.spice_card.to_string());
+            ResolvedModel {
+                name: Ok(m.name.to_string()),
+                pins: Some(m.pins.len()),
+                stand_in: missing_lib
+                    .as_ref()
+                    .map(|_| because(format!("using the built-in {}", m.name))),
+            }
+        }
+        ModelMatch::StandIn {
+            name,
+            card,
+            pins,
+            reason,
+        } => {
+            models_needed.insert(card);
+            ResolvedModel {
+                name: Ok(name),
+                pins: Some(pins),
+                stand_in: Some(because(format!("simulated as a {reason}"))),
+            }
+        }
+        ModelMatch::LeftOut { reason } => ResolvedModel {
+            name: Err(because(reason)),
+            pins: None,
+            stand_in: None,
+        },
+    })
+}
+
+/// SPICE line for a semiconductor or subcircuit, or why its pins don't fit the model.
+#[allow(clippy::too_many_arguments)]
+fn device_card(
+    doc: &SchematicDocument,
+    comp: &SchematicComponent,
+    class: ComponentClass,
+    net_map: &HashMap<String, String>,
+    nodes: &[String],
+    safe_ref: &str,
+    model: &str,
+    model_pins: Option<usize>,
+) -> Result<String, String> {
+    let needs = |n: usize| {
+        if nodes.len() >= n {
+            Ok(())
+        } else {
+            Err(format!("needs {n} connected pins, has {}", nodes.len()))
+        }
+    };
+    let three = |prefix| {
+        needs(3)?;
+        let elem = ensure_prefix(safe_ref, prefix);
+        Ok(format!("{elem} {} {} {}", nodes[0], nodes[1], nodes[2]))
+    };
+    match class {
+        ComponentClass::Diode | ComponentClass::Zener | ComponentClass::Led => {
+            let elem = ensure_prefix(safe_ref, 'D');
+            Ok(format!("{elem} {} {} {model}", nodes[0], nodes[1]))
+        }
+        ComponentClass::Bjt => three('Q').map(|card| format!("{card} {model}")),
+        ComponentClass::Jfet => three('J').map(|card| format!("{card} {model}")),
+        ComponentClass::Mosfet => {
+            // D G S B, with the bulk tied to the source on 3-pin parts
+            three('M').map(|card| format!("{card} {} {model}", nodes.get(3).unwrap_or(&nodes[2])))
+        }
+        _ => {
+            let elem = ensure_prefix(safe_ref, 'X');
+            let is_amp = matches!(class, ComponentClass::OpAmp | ComponentClass::Comparator);
+            match model_pins {
+                Some(5) if is_amp && nodes.len() != 5 => {
+                    // One unit of a multi-unit chip: its supply pins are on a sibling unit.
+                    let merged = merge_opamp_5_nodes(doc, comp, net_map, nodes);
+                    if merged[2] == merged[3] {
+                        return Err("its supply pins are not connected".to_string());
+                    }
+                    Ok(format!("{elem} {} {model}", merged.join(" ")))
+                }
+                Some(3) if class == ComponentClass::Regulator => {
+                    // Extra pins (tab, enable, second output) follow IN, GND, OUT.
+                    needs(3)?;
+                    Ok(format!("{elem} {} {model}", nodes[..3].join(" ")))
+                }
+                Some(n) if n != nodes.len() => Err(format!(
+                    "it has {} pins but the built-in {model} model has {n}",
+                    nodes.len()
+                )),
+                _ => Ok(format!("{elem} {} {model}", nodes.join(" "))),
+            }
+        }
+    }
 }
 
 /// Resolve a component's `PinId`s in exact SPICE node order (`[D, G, S]` for MOSFET, `[C, B, E]`

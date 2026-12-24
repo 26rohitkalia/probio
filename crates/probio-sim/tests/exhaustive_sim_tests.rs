@@ -518,3 +518,50 @@ fn an_unknown_ac_source_is_an_error_not_a_silent_substitution() {
     let err = deck("V99").unwrap_err().to_string();
     assert!(err.contains("V99") && err.contains("V1"), "{err}");
 }
+
+/// Parts without their own model must be named in the deck's notes, and never swapped for a part
+/// that behaves differently.
+#[test]
+fn parts_without_a_model_are_reported_and_never_swapped() {
+    let sch = |lib: &str, reference: &str, value: &str, pins: &[&str]| {
+        let pin_defs = pins
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let y = i * 10;
+                format!(
+                    "(pin passive line (at 0 -{y} 0) (length 0) (name \"{name}\") (number \"{}\"))",
+                    i + 1
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        format!(
+            "(kicad_sch (version 20231120) (lib_symbols (symbol \"{lib}\" (symbol \"x_1_1\" {pin_defs}))
+               (symbol \"power:GND\" (power) (symbol \"GND_1_1\" (pin power_in line (at 0 0 0) (length 0) (name \"GND\") (number \"1\")))))
+             (symbol (lib_id \"power:GND\") (at 50 50 0) (uuid \"g\") (property \"Reference\" \"#PWR1\") (property \"Value\" \"GND\"))
+             (symbol (lib_id \"{lib}\") (at 50 50 0) (uuid \"u\") (property \"Reference\" \"{reference}\") (property \"Value\" \"{value}\")))"
+        )
+    };
+    let build = |src: &str| {
+        let doc =
+            probio_kicad::parse_kicad_sch_str(src, std::path::Path::new("t.kicad_sch")).unwrap();
+        let op = probio_sim::AnalysisConfig::OperatingPoint;
+        probio_sim::build_spice_deck(&doc, &op, &probio_sim::DeckOptions::default()).unwrap()
+    };
+    let ce = ["C", "B", "E"];
+
+    let pnp = build(&sch("lib:MPSA92", "Q1", "MPSA92", &ce));
+    assert!(pnp.spice_deck.contains("2N3906") && !pnp.spice_deck.contains("2N2222"));
+    assert!(!pnp.model_notes[0].left_out && pnp.model_notes[0].reason.contains("PNP"));
+
+    let unknown = build(&sch("lib:Q", "Q1", "XYZ", &ce));
+    assert!(unknown.model_notes[0].left_out);
+    assert!(!unknown.spice_deck.contains("\nQ1 ") && unknown.spice_deck.contains("R_STUB_Q1_1"));
+
+    let zener = build(&sch("Device:D_Zener", "D1", "BZX84C12", &["K", "A"]));
+    assert!(zener.spice_deck.contains("BV=12"), "{}", zener.spice_deck);
+
+    let exact = build(&sch("lib:x", "Q1", "2N3904", &ce));
+    assert!(exact.model_notes.is_empty(), "{:?}", exact.model_notes);
+}

@@ -3,6 +3,7 @@
 //! lossless surgical write-back, `.kicad_pcb` trace parasitics, `probio.toml` config,
 //! and hexagonal IPC sync ports.
 
+pub mod model_match;
 pub mod pcb_and_config;
 pub mod project_patch;
 pub mod schema;
@@ -11,6 +12,7 @@ pub mod sexpr;
 
 use probio_core::{ComponentId, NetId};
 
+pub use model_match::{curated_model_for_part, match_model, ModelMatch};
 pub use pcb_and_config::{extract_pcb_parasitics, NetPcbParasitics, ProbioConfig, SpecAssertion};
 pub use project_patch::{plan_project_patches, write_project_patches, PlannedFile};
 pub use schema::{

@@ -23,7 +23,7 @@ use probio_kicad::{
 use probio_sim::{
     audit_soa_stress, build_spice_deck, discover_environment, extract_real_component_vi,
     lint_circuit_operating_point, suggest_tran_step, AcSweepKind, AnalysisConfig, DeckOptions,
-    SanitizePolicy, WarmWorkerClient,
+    ModelNote, SanitizePolicy, WarmWorkerClient,
 };
 
 #[derive(Debug, Parser)]
@@ -130,6 +130,9 @@ enum SubCmd {
         /// Optional path to write a Git PR Markdown regression report
         #[arg(long)]
         markdown: Option<PathBuf>,
+        /// Fail if any part is approximated or left out, not only if a spec fails
+        #[arg(long)]
+        require_models: bool,
     },
     /// Simulate and export a self-contained offline HTML Design Review Bundle (waveforms, SOA, lint, BOM).
     ExportHtml {
@@ -256,12 +259,52 @@ fn build_analysis(flags: &AnalysisFlags<'_>) -> Result<AnalysisConfig, String> {
     }
 }
 
+struct SimRun {
+    plot: PlotData,
+    ammeters: HashMap<String, String>,
+    elapsed_ms: f64,
+    model_notes: Vec<ModelNote>,
+}
+
+/// One line per distinct reason: `Q201, Q203: simulated as a generic PNP transistor`.
+fn describe_notes(notes: &[ModelNote]) -> Vec<String> {
+    let mut groups: Vec<(bool, &str, Vec<&str>)> = Vec::new();
+    for n in notes {
+        match groups
+            .iter_mut()
+            .find(|(out, reason, _)| *out == n.left_out && *reason == n.reason)
+        {
+            Some((_, _, refs)) => refs.push(&n.reference),
+            None => groups.push((n.left_out, &n.reason, vec![&n.reference])),
+        }
+    }
+    groups.sort_by_key(|(left_out, _, _)| !left_out);
+    groups
+        .into_iter()
+        .map(|(left_out, reason, refs)| {
+            let what = if left_out { "left out, " } else { "" };
+            format!("{}: {what}{reason}", refs.join(", "))
+        })
+        .collect()
+}
+
+/// Goes to stderr, so `--json` and `--csv` output stays clean.
+fn warn_about_models(notes: &[ModelNote]) {
+    if notes.is_empty() {
+        return;
+    }
+    eprintln!("warning: some parts are not simulated as themselves:");
+    for line in describe_notes(notes) {
+        eprintln!("  {line}");
+    }
+}
+
 fn run_sim_for_doc(
     sch_path: &Path,
     doc: &SchematicDocument,
     analysis: &AnalysisConfig,
     ac_source: Option<String>,
-) -> Result<(PlotData, HashMap<String, String>, f64), String> {
+) -> Result<SimRun, String> {
     let env = discover_environment();
     let worker_bin = env
         .worker_bin_path
@@ -292,7 +335,12 @@ fn run_sim_for_doc(
         .into_iter()
         .next()
         .ok_or_else(|| "simulation returned no plots".to_string())?;
-    Ok((plot, gen.ammeter_branches, elapsed_ms))
+    Ok(SimRun {
+        plot,
+        ammeters: gen.ammeter_branches,
+        elapsed_ms,
+        model_notes: gen.model_notes,
+    })
 }
 
 fn escape_html(raw: &str) -> String {
@@ -554,13 +602,17 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
-            let (plot, _ammeters, elapsed_ms) = match run_sim_for_doc(&sch, &doc, &cfg, ac_source) {
+            let run = match run_sim_for_doc(&sch, &doc, &cfg, ac_source) {
                 Ok(res) => res,
                 Err(e) => {
                     eprintln!("error: {e}");
                     return ExitCode::from(1);
                 }
             };
+            warn_about_models(&run.model_notes);
+            let SimRun {
+                plot, elapsed_ms, ..
+            } = run;
 
             if json {
                 println!(
@@ -670,6 +722,7 @@ fn main() -> ExitCode {
             points,
             ac_source,
             markdown,
+            require_models,
         } => {
             let sch = match resolve_sch_path(&project) {
                 Ok(p) => p,
@@ -728,20 +781,27 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
-            let (plot, ammeters, elapsed_ms) = match run_sim_for_doc(&sch, &doc, &cfg, ac_source) {
+            let run = match run_sim_for_doc(&sch, &doc, &cfg, ac_source) {
                 Ok(r) => r,
                 Err(e) => {
                     eprintln!("error: {e}");
                     return ExitCode::from(1);
                 }
             };
+            let SimRun {
+                plot,
+                ammeters,
+                elapsed_ms,
+                model_notes,
+            } = run;
 
             let rows: Vec<_> = config
                 .specs
                 .iter()
                 .map(|s| check_spec(s, &plot, &ammeters))
                 .collect();
-            let all_pass = !rows.is_empty() && rows.iter().all(|r| r.pass);
+            let models_ok = !require_models || model_notes.is_empty();
+            let all_pass = models_ok && !rows.is_empty() && rows.iter().all(|r| r.pass);
 
             let mut md = format!(
                 "# Probio Hardware Verification Report\n\n- **Schematic:** `{}`\n- **Spec File:** `{}`\n- **Runtime:** `{elapsed_ms:.1} ms` ({} traces)\n\n| Spec | Expression | Measured | Bounds | Status |\n|---|---|---|---|---|\n",
@@ -767,6 +827,16 @@ fn main() -> ExitCode {
             }
             if rows.is_empty() {
                 md.push_str("| (No specs defined in probio.toml) | — | — | — | **FAIL** |\n");
+            }
+
+            if !model_notes.is_empty() {
+                md.push_str("\n## Parts not simulated as themselves\n\n");
+                if require_models {
+                    md.push_str("**FAIL**: `--require-models` is set.\n\n");
+                }
+                for line in describe_notes(&model_notes) {
+                    let _ = writeln!(md, "- {line}");
+                }
             }
 
             if let Some(md_path) = markdown {
@@ -823,7 +893,20 @@ fn main() -> ExitCode {
 
             let mut sim_section = String::new();
             match sim_res {
-                Ok((plot, ammeters, elapsed_ms)) => {
+                Ok(SimRun {
+                    plot,
+                    ammeters,
+                    elapsed_ms,
+                    model_notes,
+                }) => {
+                    warn_about_models(&model_notes);
+                    if !model_notes.is_empty() {
+                        sim_section.push_str("<h2>Parts Not Simulated as Themselves</h2><ul>");
+                        for line in describe_notes(&model_notes) {
+                            let _ = writeln!(sim_section, "<li>{}</li>", escape_html(&line));
+                        }
+                        sim_section.push_str("</ul>");
+                    }
                     let svg = render_svg_waveforms(&plot);
                     let _ = writeln!(
                         sim_section,
