@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
 use std::process::Command as StdCommand;
 
 use probio_mcu::{encode_bytes_to_ihex, parse_ihex_to_bytes, parse_mcu_elf};

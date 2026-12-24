@@ -160,9 +160,9 @@ fn build_native_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri:
         )
         .build()?;
 
-    let mut builder = MenuBuilder::new(app);
+    let builder = MenuBuilder::new(app);
     #[cfg(target_os = "macos")]
-    {
+    let builder = {
         let app_menu = SubmenuBuilder::new(app, "Probio")
             .item(&PredefinedMenuItem::about(app, None, None)?)
             .separator()
@@ -178,8 +178,8 @@ fn build_native_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri:
             .separator()
             .item(&PredefinedMenuItem::quit(app, None)?)
             .build()?;
-        builder = builder.item(&app_menu);
-    }
+        builder.item(&app_menu)
+    };
 
     builder
         .item(&file_menu)
