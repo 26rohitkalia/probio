@@ -6,6 +6,9 @@ const SUFFIXES = [[1e12, 'T'], [1e9, 'G'], [1e6, 'Meg'], [1e3, 'k'], [1, ''], [1
 /** One amount: `4.7k`, `4k7`, `100nF`, `1e-6`. */
 const AMOUNT = /^(?:(\d+)([RrkKMmunpG])(\d+)|(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?\s*([mM][eE][gG]|[fpnumkKMGTPNU])?)([oO]hms?|[ΩFHVA])?(?![\w.%])/;
 
+/** `100n/50`: a capacitor and its voltage. With spaces, `100n / 50` is a division. The core reads values the same way. */
+const RATED = /^[\d.]+[pnuµμ]\d*F?\/(4|6\.3|10|16|25|35|50|63|100|200|250|400|450|500|630|1000|2000)$/i;
+
 /** Reads the amount `text` starts with, as `{ value, length, unit }`, or null. */
 function readAmount(text) {
   const m = AMOUNT.exec(text.replace(/[µμ]/g, 'u'));
@@ -83,6 +86,7 @@ export function workOut(text, current = '') {
     if (!relative && !/[*/×÷()]|[^eE\s+-]\s*[+-]/.test(typed)) return null; // a plain value
     // `10uF/16V` is a part with its rating, not a division.
     if (/\d\s*[a-zµμ]*\/\d[\d.]*\s*k?[VWA]/i.test(typed)) return null;
+    if (RATED.test(typed)) return null;
     const done = evaluate(relative ? `${start.value}${typed}` : typed);
     if (!done) return null;
     value = done.value;

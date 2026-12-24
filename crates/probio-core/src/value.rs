@@ -152,6 +152,29 @@ fn parse_leading_r(token: &str) -> Option<ParsedValue> {
     })
 }
 
+/// A voltage capacitors are sold for, written without its unit as in `100n/50`.
+fn is_voltage_rating(token: &str) -> bool {
+    matches!(
+        token,
+        "4" | "6.3"
+            | "10"
+            | "16"
+            | "25"
+            | "35"
+            | "50"
+            | "63"
+            | "100"
+            | "200"
+            | "250"
+            | "400"
+            | "450"
+            | "500"
+            | "630"
+            | "1000"
+            | "2000"
+    )
+}
+
 fn extract_kicad_primary_token(norm: &str) -> String {
     // 0. Normalize European comma decimals (`4,7K` -> `4.7K`, `2,2uF` -> `2.2uF`)
     let mut eu_norm = String::with_capacity(norm.len());
@@ -192,6 +215,7 @@ fn extract_kicad_primary_token(norm: &str) -> String {
                     second_up.as_str(),
                     "X7R" | "X5R" | "C0G" | "NP0" | "Y5V" | "0402" | "0603" | "0805" | "1206"
                 )
+                || (first.contains(['p', 'n', 'u', 'P', 'N', 'U']) && is_voltage_rating(second))
                 || parts.len() >= 3
                 || parse_single_literal(second).is_err();
             // Do not break genuine math division expressions with whitespace like `5V / 20mA`
@@ -881,6 +905,31 @@ impl ESeries {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_capacitor_with_a_bare_voltage_rating_is_not_a_division() {
+        let value = |s| parse_kicad_component_value(s, false).unwrap().value;
+        for (text, want) in [
+            ("100n/50", 100e-9),
+            ("10u/16", 10e-6),
+            ("4u7/6.3", 4.7e-6),
+            ("22\u{b5}/25", 22e-6),
+        ] {
+            assert!(
+                (value(text) - want).abs() < want * 1e-9,
+                "{text} = {}",
+                value(text)
+            );
+        }
+        // Not a rating, or clearly a sum.
+        for (text, want) in [("100n/2", 50e-9), ("100n / 50", 2e-9), ("10k/50", 200.0)] {
+            assert!(
+                (value(text) - want).abs() < want * 1e-9,
+                "{text} = {}",
+                value(text)
+            );
+        }
+    }
 
     #[test]
     fn parses_si_rkm_unicode_and_inline_math() {
