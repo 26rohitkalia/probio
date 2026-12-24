@@ -19,10 +19,10 @@ use probio_kicad::{
     ProbioConfig, SchematicDocument, SpecAssertion,
 };
 use probio_sim::{
-    audit_soa_stress, build_spice_deck, check_board, check_spec, discover_environment,
+    audit_soa_stress, build_spice_deck, check_board, check_spec, discover_environment, explain_net,
     extract_real_component_vi, required_analysis, stress_reports, suggest_tran_step, AcSweepKind,
-    AnalysisConfig, Basis, BoardCopper, BoardReport, CheckInput, DeckOptions, ModelNote,
-    SanitizePolicy, VerdictLevel, VirtualBenchElement, WarmWorkerClient,
+    AnalysisConfig, Basis, BoardCopper, BoardReport, CheckInput, DeckOptions, LimitedBy, ModelNote,
+    Rail, SanitizePolicy, Supply, VerdictLevel, VirtualBenchElement, WarmWorkerClient, Why,
 };
 
 #[derive(Debug, Parser)]
@@ -76,6 +76,18 @@ enum SubCmd {
         project: PathBuf,
         #[arg(long, value_enum, default_value_t = CliAnalysis::Tran)]
         analysis: CliAnalysis,
+        /// Transient stop time (e.g., `2m`, `500u`)
+        #[arg(long, default_value = "2m")]
+        stop: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Say why a net is at the voltage it is, part by part back to where it comes from.
+    Why {
+        /// Path to `.kicad_pro`, `.kicad_sch`, or project directory
+        project: PathBuf,
+        /// Name of the net, such as `+3V3`
+        net: String,
         /// Transient stop time (e.g., `2m`, `500u`)
         #[arg(long, default_value = "2m")]
         stop: String,
@@ -284,6 +296,8 @@ fn build_analysis(flags: &AnalysisFlags<'_>) -> Result<AnalysisConfig, String> {
 }
 
 struct SimRun {
+    rails: Vec<Rail>,
+    loads: Vec<ChipLoad>,
     plot: PlotData,
     ammeters: HashMap<String, String>,
     elapsed_ms: f64,
@@ -330,6 +344,73 @@ fn severity_word(severity: &str) -> &'static str {
     }
 }
 
+/// The supplies as a tree, a line for each.
+fn print_power(supplies: &[Supply]) {
+    if supplies.is_empty() {
+        return;
+    }
+    println!("\nPower:");
+    let depth = |i: usize| std::iter::successors(Some(i), |&k| supplies.get(k)?.parent).count();
+    // Each supply right under the one it is made from.
+    let mut todo: Vec<usize> = (0..supplies.len())
+        .rev()
+        .filter(|&i| supplies[i].parent.is_none())
+        .collect();
+    while let Some(i) = todo.pop() {
+        let s = &supplies[i];
+        let mut line = format!(
+            "{}{}  {}, {}",
+            "  ".repeat(depth(i)),
+            if s.named { &s.net } else { "(no name)" },
+            format_engineering(s.volts, Unit::Volt),
+            format_engineering(s.amps, Unit::Ampere)
+        );
+        if let Some(part) = &s.part {
+            let _ = write!(line, "  through {part}");
+        }
+        if let Some((most, by)) = s.limit {
+            let _ = write!(
+                line,
+                ", which can give {}{}",
+                format_engineering(most, Unit::Ampere),
+                if by == LimitedBy::Heat {
+                    " before it gets too hot"
+                } else {
+                    ""
+                }
+            );
+        }
+        if !s.unknown.is_empty() {
+            let _ = write!(line, "  (not counting {})", s.unknown.join(", "));
+        }
+        println!("{line}");
+        todo.extend(
+            (0..supplies.len())
+                .rev()
+                .filter(|&k| supplies[k].parent == Some(i)),
+        );
+    }
+}
+
+fn print_why(why: &Why) {
+    for (i, step) in why.steps.iter().enumerate() {
+        println!(
+            "{}{}  {}",
+            if i == 0 { "" } else { "← " },
+            step.net,
+            format_engineering(step.volts, Unit::Volt)
+        );
+        if let (0, Some((low, high))) = (i, why.moves) {
+            println!(
+                "  It moves between {} and {}. This is about its average.",
+                format_engineering(low, Unit::Volt),
+                format_engineering(high, Unit::Volt)
+            );
+        }
+        println!("  {}", step.text);
+    }
+}
+
 fn print_checks(checks: &BoardReport) {
     println!("{}", checks.verdict.headline);
     if !checks.verdict.detail.is_empty() {
@@ -348,6 +429,7 @@ fn print_checks(checks: &BoardReport) {
             println!("  {}", f.fix);
         }
     }
+    print_power(&checks.power);
     println!("\nChecked:");
     for c in &checks.coverage {
         println!("  {:>4}  {}", c.checked, c.title);
@@ -480,6 +562,8 @@ fn run_sim_for_doc(
         copper: copper.as_ref(),
     });
     Ok(SimRun {
+        rails: gen.rails,
+        loads,
         checks,
         plot,
         ammeters: gen.ammeter_branches,
@@ -744,6 +828,55 @@ fn main() -> ExitCode {
             } else {
                 ExitCode::SUCCESS
             }
+        }
+
+        SubCmd::Why {
+            project,
+            net,
+            stop,
+            json,
+        } => {
+            let answer = resolve_sch_path(&project).and_then(|sch| {
+                let doc = load_hierarchical_schematic(&sch).map_err(|e| e.to_string())?;
+                let cfg = build_analysis(&AnalysisFlags {
+                    kind: CliAnalysis::Tran,
+                    stop: &stop,
+                    start: "0",
+                    max_step: None,
+                    uic: false,
+                    f_start: "10",
+                    f_stop: "1Meg",
+                    points: 35,
+                })?;
+                let run = run_sim_for_doc(&sch, &doc, &cfg, None)?;
+                explain_net(
+                    &CheckInput {
+                        doc: &doc,
+                        edits: &HashMap::new(),
+                        plot: Some(&run.plot),
+                        ammeter_branches: &run.ammeters,
+                        model_notes: &run.model_notes,
+                        rails: &run.rails,
+                        stress: &[],
+                        mcu_specs: &[],
+                        loads: &run.loads,
+                        copper: None,
+                    },
+                    &net,
+                )
+            });
+            match answer {
+                Ok(why) if json => println!(
+                    "{}",
+                    serde_json::to_string_pretty(&why).unwrap_or_else(|_| "{}".to_string())
+                ),
+                Ok(why) => print_why(&why),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(2);
+                }
+            }
+            ExitCode::SUCCESS
         }
 
         SubCmd::Run {
@@ -1100,6 +1233,7 @@ fn main() -> ExitCode {
                     elapsed_ms,
                     model_notes,
                     checks,
+                    ..
                 }) => {
                     warn_about_models(&model_notes);
                     sim_section.push_str(&checks_as_html(&checks));

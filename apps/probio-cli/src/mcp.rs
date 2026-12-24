@@ -19,9 +19,9 @@ use probio_kicad::{
     ParameterSeverity, ProbioConfig, SymbolPatch,
 };
 use probio_sim::{
-    build_spice_deck, check_board, check_spec, discover_environment, required_analysis,
-    stress_reports, suggest_tran_step, AcSweepKind, AnalysisConfig, CheckInput, DeckOptions,
-    FaultMode, SanitizePolicy, VirtualBenchElement, WarmWorkerClient,
+    build_spice_deck, check_board, check_spec, discover_environment, explain_net,
+    required_analysis, stress_reports, suggest_tran_step, AcSweepKind, AnalysisConfig, CheckInput,
+    DeckOptions, FaultMode, SanitizePolicy, VirtualBenchElement, WarmWorkerClient,
 };
 use serde_json::{json, Value};
 
@@ -221,7 +221,8 @@ fn mcp_tool_definitions() -> Value {
                     "f_stop": { "type": "string", "default": "1Meg" },
                     "uic": { "type": "boolean", "default": false },
                     "overrides": { "type": "object", "description": "Map of RefDes -> temporary SPICE value (e.g. {\"R1\": \"4.7k\"})" },
-                    "bypasses": { "type": "object", "description": "Map of RefDes -> \"OPEN\" | \"SHORT\" non-destructive bypass" }
+                    "bypasses": { "type": "object", "description": "Map of RefDes -> \"OPEN\" | \"SHORT\" non-destructive bypass" },
+                    "why": { "type": "array", "items": { "type": "string" }, "description": "Nets whose voltage to explain, part by part back to its source" }
                 },
                 "required": ["project"]
             }
@@ -498,7 +499,7 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
                 }
             }
             let soa_rows = stress_reports(&doc, &plot, &gen.ammeter_branches);
-            let checks = check_board(&CheckInput {
+            let input = CheckInput {
                 doc: &doc,
                 edits: &opts.value_overrides,
                 plot: Some(&plot),
@@ -509,7 +510,22 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
                 mcu_specs: &gen.mcu_specs,
                 loads: &loads,
                 copper: copper.as_ref(),
-            });
+            };
+            let checks = check_board(&input);
+            let why: serde_json::Map<String, Value> = args
+                .get("why")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(|net| {
+                    let answer = match explain_net(&input, net) {
+                        Ok(why) => json!(why),
+                        Err(e) => json!({ "error": e }),
+                    };
+                    (net.to_string(), answer)
+                })
+                .collect();
             Ok(json!({
                 "plot_name": plot.plot_name,
                 "point_count": plot.x.len(),
@@ -520,6 +536,8 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
                 "lint_findings": checks.findings,
                 "checks_made": checks.coverage,
                 "chip_supplies": checks.supplies,
+                "power": checks.power,
+                "why": why,
                 "parts_not_simulated_as_themselves": gen.model_notes,
             }))
         }
