@@ -25,6 +25,8 @@ pub(super) struct Sheet {
 pub(super) struct Mesh {
     /// The middle of each cell.
     pub cells: Vec<Point>,
+    /// How wide each cell is, in mm.
+    pub widths: Vec<f64>,
     /// Cells and how many squares wide the copper between them is for its length.
     pub edges: Vec<(usize, usize, f64)>,
     pub contacts: Vec<(usize, Vec<usize>)>,
@@ -254,6 +256,7 @@ impl Sheet {
         }
         Mesh {
             cells,
+            widths: sizes.iter().map(|&s| real(s) * self.pitch).collect(),
             edges,
             contacts: contacts
                 .iter()

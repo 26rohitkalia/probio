@@ -3,12 +3,16 @@
 //! The currents are the averages of the simulation, plus what the user says each chip draws.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use probio_core::NetId;
-use probio_kicad::layout::distance;
+use probio_kicad::layout::{distance, Point};
 use probio_kicad::{ComponentClass, PinKind, PlacedPin, SchematicComponent};
 
-use super::{amps, list, volts, Basis, Board, ChipSupply, Draft, PinDrop, PROBLEM, RISK};
+use super::{
+    amps, list, volts, Basis, Board, BoardFlows, ChipSupply, Draft, NetFlow, PartHeat, PinDrop,
+    PROBLEM, RISK,
+};
 use crate::copper::{via_area_mm2, warming_c, BoardCopper, NetDrop};
 use crate::deck::resolve_ordered_pin_ids;
 use crate::instruments::extract_real_component_vi;
@@ -101,6 +105,8 @@ struct Pushes<'b, 'a> {
     ripples: Vec<Vec<f64>>,
     /// Which of them a pin has, and whether it pushes or takes it.
     ripple_at: HashMap<u32, (usize, f64)>,
+    /// Average watts each part turns into heat.
+    heat: BTreeMap<&'a str, f64>,
 }
 
 impl<'a> Pushes<'_, 'a> {
@@ -211,16 +217,16 @@ impl<'a> Pushes<'_, 'a> {
     }
 }
 
-struct Regulator<'a> {
-    part: &'a str,
-    input: NetId,
-    output: NetId,
-    shape: RegulatorShape,
+pub(super) struct Regulator<'a> {
+    pub part: &'a str,
+    pub input: NetId,
+    pub output: NetId,
+    pub shape: RegulatorShape,
     /// The coil between it and its output, with the net between the two.
     coil: Option<(&'a str, NetId)>,
 }
 
-fn regulators<'a>(board: &Board<'a>) -> Vec<Regulator<'a>> {
+pub(super) fn regulators<'a>(board: &Board<'a>) -> Vec<Regulator<'a>> {
     let doc = board.doc;
     let mut out = Vec::new();
     for (i, comp) in doc.components.iter().enumerate() {
@@ -274,13 +280,14 @@ fn is_entry(comp: &SchematicComponent) -> bool {
         )
 }
 
-fn currents<'b, 'a>(board: &'b Board<'a>, regulators: &[Regulator]) -> Pushes<'b, 'a> {
+fn currents<'b, 'a>(board: &'b Board<'a>, regulators: &[Regulator<'a>]) -> Pushes<'b, 'a> {
     let doc = board.doc;
     let mut pushes = Pushes {
         board,
         by_pin: HashMap::new(),
         ripples: Vec::new(),
         ripple_at: HashMap::new(),
+        heat: BTreeMap::new(),
     };
     let Some(plot) = board.input.plot else {
         return pushes;
@@ -301,7 +308,22 @@ fn currents<'b, 'a>(board: &'b Board<'a>, regulators: &[Regulator]) -> Pushes<'b
         let (Some(from), Some(to)) = (ordered.get(ends[0]), ordered.get(ends[1])) else {
             continue;
         };
-        let (_, through) = extract_real_component_vi(doc, comp, plot, board.input.ammeter_branches);
+        let (across, through) =
+            extract_real_component_vi(doc, comp, plot, board.input.ammeter_branches);
+        if !matches!(
+            board.class[i],
+            ComponentClass::Capacitor | ComponentClass::Inductor | ComponentClass::Source
+        ) {
+            let power: Vec<f64> = across
+                .iter()
+                .zip(through.iter())
+                .map(|(v, i)| v * i)
+                .collect();
+            let watts = average(&plot.x, &power).abs();
+            if watts.is_finite() {
+                *pushes.heat.entry(&comp.part).or_default() += watts;
+            }
+        }
         let mean = average(&plot.x, &through);
         if !mean.is_finite() {
             continue;
@@ -324,6 +346,10 @@ fn currents<'b, 'a>(board: &'b Board<'a>, regulators: &[Regulator]) -> Pushes<'b
         let net = doc.nets.iter().find(|n| n.name == load.net);
         if let Some(net) = net.filter(|n| board.raw_level(n.id).is_some_and(|l| l.max > 0.5)) {
             pushes.draw(&load.part, net.id, load.amps);
+            let part = doc.components.iter().find(|c| c.part == load.part);
+            if let (Some(part), Some(level)) = (part, board.raw_level(net.id)) {
+                *pushes.heat.entry(&part.part).or_default() += level.settled * load.amps;
+            }
         }
     }
     // A regulator takes in what its output needs, so those at the end of the chain come first.
@@ -344,6 +370,7 @@ fn currents<'b, 'a>(board: &'b Board<'a>, regulators: &[Regulator]) -> Pushes<'b
             RegulatorShape::Linear => out,
             _ => out * low / (0.9 * high.max(0.5)),
         };
+        *pushes.heat.entry(r.part).or_default() += (high * taken - low * out).max(0.0);
         let leaves = if let Some((coil, between)) = r.coil {
             pushes.add(coil, r.output, out);
             pushes.add(coil, between, -out);
@@ -361,13 +388,13 @@ fn currents<'b, 'a>(board: &'b Board<'a>, regulators: &[Regulator]) -> Pushes<'b
 }
 
 /// A schematic net on the board: its copper, and the pads of each pin.
-struct OnBoard<'a> {
-    net: usize,
-    pads: Vec<(&'a PlacedPin, Vec<usize>)>,
+pub(super) struct OnBoard<'a> {
+    pub net: usize,
+    pub pads: Vec<(&'a PlacedPin, Vec<usize>)>,
     missing: Vec<&'a str>,
 }
 
-fn find_on_board<'a>(
+pub(super) fn find_on_board<'a>(
     board: &Board<'a>,
     pads: &HashMap<(&str, &str), Vec<usize>>,
     copper: &BoardCopper,
@@ -568,13 +595,13 @@ fn is_supply(board: &Board, regulators: &[Regulator], net: NetId) -> bool {
         || stated_volts(board.net_name(net)).is_some()
 }
 
-pub(super) fn check(board: &mut Board) -> Vec<PinDrop> {
+pub(super) fn check(board: &mut Board) -> (Vec<PinDrop>, BoardFlows) {
     let input = board.input;
     let Some(copper) = input.copper else {
-        return Vec::new();
+        return Default::default();
     };
     if !input.plot.is_some_and(|p| !p.is_complex) {
-        return Vec::new();
+        return Default::default();
     }
     let doc = board.doc;
     let mut pads: HashMap<(&str, &str), Vec<usize>> = HashMap::new();
@@ -679,7 +706,7 @@ pub(super) fn check(board: &mut Board) -> Vec<PinDrop> {
     }
 
     let mut drops = Vec::new();
-    let mut drafts: Vec<(f64, Draft)> = Vec::new();
+    let mut drafts: Vec<(f64, Draft, Option<Point>)> = Vec::new();
     let mut checked = 0;
     for (net, solved) in &supplies {
         let name = board.net_name(*net);
@@ -746,6 +773,7 @@ pub(super) fn check(board: &mut Board) -> Vec<PinDrop> {
                     why,
                     fix: "Use wider tracks, a zone, or more vias on the way.".to_string(),
                 },
+                None,
             ));
         }
     }
@@ -764,9 +792,31 @@ pub(super) fn check(board: &mut Board) -> Vec<PinDrop> {
         }
         drafts.extend(warmest(board, copper, solved));
     }
+    let heat = pushes
+        .heat
+        .iter()
+        .filter(|(_, w)| **w > 1e-3)
+        .map(|(part, watts)| PartHeat {
+            part: (*part).to_string(),
+            watts: *watts,
+        })
+        .collect();
+    let nets = supplies
+        .into_iter()
+        .chain(grounds.into_iter().map(|(n, s)| (NetId(n), s)))
+        .map(|(net, s)| NetFlow {
+            net: s.on_board.net,
+            name: board.net_name(net).to_string(),
+            source: s.source.part.to_string(),
+            drop: Arc::new(s.drop),
+        })
+        .collect();
     drafts.sort_by(|a, b| b.0.total_cmp(&a.0));
-    for (_, draft) in drafts {
-        board.report(draft);
+    for (_, draft, place) in drafts {
+        match place {
+            Some(at) => board.report_at(draft, at),
+            None => board.report(draft),
+        }
     }
     if !unknown.is_empty() {
         skipped.push(format!(
@@ -775,7 +825,7 @@ pub(super) fn check(board: &mut Board) -> Vec<PinDrop> {
         ));
     }
     board.cover("Voltage lost in the board's copper", checked, skipped);
-    drops
+    (drops, BoardFlows { nets, heat })
 }
 
 /// The kind of track that most of the loss is in, if one stands out.
@@ -812,7 +862,7 @@ fn warmest<'a>(
     board: &Board<'a>,
     copper: &BoardCopper,
     solved: &Solved<'a>,
-) -> Option<(f64, Draft<'a>)> {
+) -> Option<(f64, Draft<'a>, Option<Point>)> {
     let layout = &copper.layout;
     let last = layout.layers.len().saturating_sub(1);
     let long_enough = |width: f64, amps: f64| {
@@ -833,7 +883,12 @@ fn warmest<'a>(
         let warm = warming_c(a, t.width * layout.layers[t.layer].thickness_mm, outside);
         (warm > 20.0 && long_enough(t.width, a)).then(|| {
             let what = format!("{} mm track on {}", t.width, layout.layers[t.layer].name);
-            (warm, a, what, t.from)
+            (
+                warm,
+                a,
+                what,
+                [(t.from[0] + t.to[0]) / 2.0, (t.from[1] + t.to[1]) / 2.0],
+            )
         })
     });
     let vias = solved.drop.vias.iter().filter_map(|f| {
@@ -860,5 +915,6 @@ fn warmest<'a>(
             ),
             fix: "Make it wider, or share the current between more tracks or vias.".to_string(),
         },
+        Some(at),
     ))
 }

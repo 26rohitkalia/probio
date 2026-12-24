@@ -12,7 +12,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use probio_kicad::layout::read_layout;
 
 mod grid;
+pub mod heat;
+pub mod room;
 mod solve;
+pub mod view;
 
 use probio_kicad::layout::{distance, BoardLayout, Pad, Point, Track};
 
@@ -23,6 +26,10 @@ use solve::Network;
 #[derive(Debug, Default)]
 pub struct BoardCopper {
     pub layout: BoardLayout,
+    /// Where it was read from, with the hash of what was there.
+    pub file: Option<(std::path::PathBuf, u64)>,
+    /// Least distance between copper of different nets, from the project's settings.
+    pub clearance_mm: f64,
     nets: Mutex<HashMap<usize, Arc<Option<NetCopper>>>>,
 }
 
@@ -31,7 +38,32 @@ impl BoardCopper {
     pub fn new(layout: BoardLayout) -> Self {
         Self {
             layout,
+            file: None,
+            clearance_mm: room::USUAL_CLEARANCE_MM,
             nets: Mutex::default(),
+        }
+    }
+
+    /// The same board with some tracks made another width, by index.
+    #[must_use]
+    pub fn with_widths(&self, widths: &[(usize, f64)]) -> Self {
+        let mut layout = self.layout.clone();
+        let mut nets = self
+            .nets
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        for &(track, width) in widths {
+            if let Some(t) = layout.tracks.get_mut(track) {
+                t.width = width;
+                nets.remove(&t.net);
+            }
+        }
+        Self {
+            layout,
+            file: self.file.clone(),
+            clearance_mm: self.clearance_mm,
+            nets: Mutex::new(nets),
         }
     }
 
@@ -44,9 +76,15 @@ impl BoardCopper {
     /// Read a `.kicad_pcb`.
     pub fn open(path: &Path) -> Result<Self, String> {
         let source = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-        read_layout(&source)
+        let mut board = read_layout(&source)
             .map(Self::new)
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        board.file = Some((
+            path.to_path_buf(),
+            probio_kicad::content_hash_fnv64(source.as_bytes()),
+        ));
+        board.clearance_mm = room::clearance_beside(path);
+        Ok(board)
     }
 
     /// Prepare the nets with zones, which take longest, so that the first run doesn't wait for them.
@@ -96,6 +134,19 @@ pub struct NetCopper {
     /// Index into the board's pads, and the node the pad is.
     pads: Vec<(usize, usize)>,
     pieces: Vec<(Piece, usize, usize, f64)>,
+    /// Squares the zones were cut into.
+    cells: Vec<Cell>,
+    /// Pairs of nodes next to each other in a zone, and the conductance between them.
+    links: Vec<(usize, usize, f64)>,
+}
+
+/// A square of a filled zone.
+#[derive(Debug, Clone, Copy)]
+struct Cell {
+    layer: usize,
+    at: Point,
+    width: f64,
+    node: usize,
 }
 
 /// What flows, and the voltages it causes.
@@ -106,6 +157,8 @@ pub struct NetDrop {
     pub pads: Vec<(usize, Option<f64>)>,
     pub tracks: Vec<Flow>,
     pub vias: Vec<Flow>,
+    /// At every node, relative to the reference pad.
+    volts: Vec<Option<f64>>,
 }
 
 /// Current in a track or via, where it carries most.
@@ -346,6 +399,7 @@ impl NetCopper {
 
         // Places where something else reaches into a zone.
         let mut edges: Vec<(usize, usize, f64)> = Vec::new();
+        let mut cells: Vec<Cell> = Vec::new();
         for sheet in &sheets {
             let mut contacts: Vec<(usize, Vec<usize>)> = Vec::new();
             for &(p, node) in &pads {
@@ -391,8 +445,13 @@ impl NetCopper {
             }
             let mesh = sheet.mesh(&contacts);
             let first = nodes.same.len();
-            for &cell in &mesh.cells {
-                nodes.add(cell);
+            for (&at, &width) in mesh.cells.iter().zip(&mesh.widths) {
+                cells.push(Cell {
+                    layer: sheet.layer,
+                    at,
+                    width,
+                    node: nodes.add(at),
+                });
             }
             for (node, cells) in &mesh.contacts {
                 for cell in cells {
@@ -519,8 +578,13 @@ impl NetCopper {
             number[r]
         };
         let mut all = Vec::with_capacity(edges.len() + pieces.len());
-        for (a, b, g) in edges {
-            all.push((id(&mut nodes, a), id(&mut nodes, b), g));
+        let links: Vec<(usize, usize, f64)> = edges
+            .into_iter()
+            .map(|(a, b, g)| (id(&mut nodes, a), id(&mut nodes, b), g))
+            .collect();
+        all.extend_from_slice(&links);
+        for cell in &mut cells {
+            cell.node = id(&mut nodes, cell.node);
         }
         for (_, a, b, g) in &mut pieces {
             *a = id(&mut nodes, *a);
@@ -535,6 +599,8 @@ impl NetCopper {
             network: Network::new(&places, &all),
             pads,
             pieces,
+            cells,
+            links,
         })
     }
 
@@ -605,6 +671,7 @@ impl NetCopper {
             pads: self.pads.iter().map(|&(p, n)| (p, volts[n])).collect(),
             tracks,
             vias,
+            volts,
         })
     }
 }

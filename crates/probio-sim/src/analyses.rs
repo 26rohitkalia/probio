@@ -955,6 +955,9 @@ pub struct CircuitLintFinding {
     /// What to do about it.
     #[serde(default)]
     pub fix: String,
+    /// Where on the board it is, in millimetres, if it is about one place.
+    #[serde(default)]
+    pub place: Option<[f64; 2]>,
 }
 
 /// Real electrical pin-stress linter for AVR microcontrollers (`>40 mA` pin current,
@@ -1006,6 +1009,7 @@ pub fn audit_mcu_pin_stress(
                 basis: crate::checks::Basis::Simulated,
                 fix: "Check the capacitors on its supply and what the regulator can deliver."
                     .to_string(),
+                place: None,
             });
         }
 
@@ -1066,6 +1070,7 @@ pub fn audit_mcu_pin_stress(
                     rule: "mcu-pin".to_string(),
                     basis: crate::checks::Basis::Simulated,
                     fix: "Add a series resistor, or drive the load with a transistor.".to_string(),
+                    place: None,
                 });
             } else if max_i_ma > warn_ma {
                 findings.push(CircuitLintFinding {
@@ -1078,6 +1083,7 @@ pub fn audit_mcu_pin_stress(
                     rule: "mcu-pin".to_string(),
                     basis: crate::checks::Basis::Simulated,
                     fix: "Lower the current, or drive the load with a transistor.".to_string(),
+                place: None,
                 });
             }
             let far = max_over_v.max(min_under_v) > 1.0;
@@ -1098,6 +1104,7 @@ pub fn audit_mcu_pin_stress(
                     basis: crate::checks::Basis::Simulated,
                     fix: "Lower the voltage with a divider, or limit the current with a series resistor."
                         .to_string(),
+                place: None,
                 });
             }
         }
@@ -1112,6 +1119,7 @@ pub fn audit_mcu_pin_stress(
                     basis: crate::checks::Basis::Simulated,
                     fix: "Spread the loads over other ports, or drive them with transistors."
                         .to_string(),
+                    place: None,
                 });
             }
         }

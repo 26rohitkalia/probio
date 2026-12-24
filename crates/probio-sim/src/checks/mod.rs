@@ -10,6 +10,7 @@ mod signals;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use probio_core::signal::PlotData;
 use probio_core::{ComponentId, NetId};
@@ -22,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use crate::analyses::{
     audit_mcu_pin_stress, audit_soa_stress, CircuitLintFinding, SoaComponentReport,
 };
-use crate::copper::BoardCopper;
+use crate::copper::{BoardCopper, NetDrop};
 use crate::deck::{sanitize_node_name, ModelNote, Rail, RailSource};
 use crate::instruments::extract_real_component_vi;
 use crate::regulators::{is_ground, pin_name, pins_of, regulator_output, stated_volts};
@@ -77,6 +78,32 @@ pub struct PinDrop {
     pub volts: f64,
     /// Average current from the part into the net.
     pub amps: f64,
+}
+
+/// What a run sends through the copper of the board.
+#[derive(Debug, Clone, Default)]
+pub struct BoardFlows {
+    pub nets: Vec<NetFlow>,
+    pub heat: Vec<PartHeat>,
+}
+
+/// One net, solved.
+#[derive(Debug, Clone)]
+pub struct NetFlow {
+    /// Into the nets of the board.
+    pub net: usize,
+    /// On the schematic.
+    pub name: String,
+    /// The part its current comes from, or for ground, goes back to.
+    pub source: String,
+    pub drop: Arc<NetDrop>,
+}
+
+/// Average power a part turns into heat.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PartHeat {
+    pub part: String,
+    pub watts: f64,
 }
 
 /// Every part against the limits it has. Empty unless the run went over time.
@@ -135,6 +162,9 @@ pub struct BoardReport {
     pub coverage: Vec<CheckCoverage>,
     pub supplies: Vec<ChipSupply>,
     pub copper: Vec<PinDrop>,
+    /// For drawing the board. Too much to send along with every run.
+    #[serde(skip)]
+    pub flows: BoardFlows,
 }
 
 /// Lowest, highest and final voltage of a net.
@@ -433,6 +463,15 @@ impl<'a> Board<'a> {
     }
 
     fn report(&mut self, d: Draft) {
+        self.add(d, None);
+    }
+
+    /// Report something about one place on the board.
+    fn report_at(&mut self, d: Draft, place: [f64; 2]) {
+        self.add(d, Some(place));
+    }
+
+    fn add(&mut self, d: Draft, place: Option<[f64; 2]>) {
         self.findings.push(CircuitLintFinding {
             reference: d.reference.to_string(),
             severity: d.severity.to_string(),
@@ -441,6 +480,7 @@ impl<'a> Board<'a> {
             rule: d.rule.to_string(),
             basis: d.basis,
             fix: d.fix,
+            place,
         });
     }
 
@@ -619,7 +659,7 @@ pub fn check_board(input: &CheckInput) -> BoardReport {
     power::check(&mut board);
     signals::check(&mut board);
     parts::check(&mut board);
-    let copper = copper::check(&mut board);
+    let (copper, flows) = copper::check(&mut board);
     let supplies = copper::chip_supplies(&board);
     if let Some(plot) = input.plot.filter(|p| !p.is_complex) {
         board
@@ -639,6 +679,7 @@ pub fn check_board(input: &CheckInput) -> BoardReport {
         coverage: board.coverage,
         supplies,
         copper,
+        flows,
     }
 }
 
