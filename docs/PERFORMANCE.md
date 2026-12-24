@@ -63,6 +63,8 @@ Real `libngspice` transient solves (`2N7002` RC-NMOS switching circuit, 10,000 p
 
 Automated end-to-end verification (parse → finite geometry → lossless CST property patch → SPICE netlist → live `libngspice` execution) across **6/6 (100%)** unmodified real-world open-source KiCad projects (see [MANIFEST.md](../crates/probio-sim/tests/wild_kicad_corpus/MANIFEST.md) for pinned repo URLs, commit SHAs, and licenses):
 
+The suite runs a 2 ms transient on every project with the same settings as pressing Run in the app. The timings below are from an earlier run that used an operating point for the larger boards.
+
 | Project | KiCad Version | Components | Nets | Parse | Deck Build | Live `libngspice` | Status |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | :---: |
 | `01_kicad_sallen_key` | KiCad 9 (`20250114`) | 18 | 7 | 1.35 ms | 0.11 ms | 4.42 ms | PASS |

@@ -27,6 +27,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `probio-desktop`: one visual system with four text sizes, two control heights, one corner style, and green kept for Run, active and passing states.
 
 ### Fixed
+- `probio-cli`: `verify` checked only the peak of a plain signal such as `V(vout)`, so a rail that sagged below `min` could pass. Both limits now apply to the whole waveform, and specs with no limits or a mismatched `unit` fail with a reason. `max()`, `min()`, `rms()`, `avg()` and `pp()` are accepted.
+- `probio-kicad`, `probio-desktop`: edits to parts on sub-sheets can be synced, each sheet is backed up, and either every file is written or none. The canvas shows the synced values, and saving a sub-sheet in KiCad now triggers a reload.
+- `probio-sim`: nodes reached only through capacitors no longer hang ngspice for 30 s (default `gshunt=1e-12`), and a circuit ngspice cannot solve reports its reason instead of an empty success.
+- `probio-sim`: an unknown AC source is an error instead of being silently replaced.
+- `probio-core`: values such as `R47` (0.47 Ω) are understood.
+- `probio-cli`: bare file names work, and the MCP `run_simulation` tool returns operating-point values.
+- `probio-desktop`: a late result can no longer land on another project, stopping is not shown as a failure, and unreadable part values are refused when typed.
 - `probio-desktop`: canvases stretching while panels moved, the view drifting during zoom, and probe colours differing between schematic and scope.
 - `probio-desktop`: schematic SVG export failing on sheets with junctions, rectangles or circles.
 - `probio-desktop`: single-letter shortcuts firing with `⌘` held, `⌥E` on Mac keyboards, drags getting stuck when interrupted, and the power clamp gesture being unreachable.
