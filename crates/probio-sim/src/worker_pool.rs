@@ -8,13 +8,17 @@ use std::sync::Mutex;
 
 use crate::worker_client::{WarmWorkerClient, WorkerError};
 
-/// Recommended bounded worker pool size: `min(num_cpus - 1, 6)` (always `>= 1`).
+/// How many simulations to run at once on this machine, from 1 to 6.
 #[must_use]
 pub fn default_pool_size() -> usize {
-    std::thread::available_parallelism()
-        .map_or(2, usize::from)
-        .saturating_sub(1)
-        .clamp(1, 6)
+    let threads = std::thread::available_parallelism().map_or(2, usize::from);
+    pool_size_for(num_cpus::get_physical(), threads)
+}
+
+/// One worker per physical core, always leaving a hardware thread for the app. A solver keeps a core
+/// busy by itself, so a second one on the same core adds heat and stutter rather than speed.
+fn pool_size_for(cores: usize, threads: usize) -> usize {
+    cores.min(threads.saturating_sub(1)).clamp(1, 6)
 }
 
 /// Pool of warm, crash-isolated `probio-sim-worker` OS processes (`libngspice` uses global C
@@ -165,5 +169,18 @@ impl WarmWorkerPool {
             }
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pool_size_for;
+
+    #[test]
+    fn pool_leaves_room_for_the_app() {
+        assert_eq!(pool_size_for(2, 4), 2); // 2015 MacBook Air
+        assert_eq!(pool_size_for(6, 6), 5);
+        assert_eq!(pool_size_for(1, 1), 1);
+        assert_eq!(pool_size_for(16, 32), 6);
     }
 }

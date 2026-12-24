@@ -9,6 +9,7 @@ repository.workspace = true
 description = "Simulation engine ports, sanitized SPICE deck builder, and parallel analysis runners for Probio."
 
 [dependencies]
+num_cpus = "1"
 probio-core = { path = "../probio-core" }
 probio-kicad = { path = "../probio-kicad" }
 probio-mcu = { path = "../probio-mcu" }

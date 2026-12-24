@@ -43,3 +43,10 @@ assert_is_empty = "allow"
 many_single_char_names = "allow"
 similar_names = "allow"
 too_many_lines = "allow"
+
+# Smaller and faster for people who download it, at the cost of a slower release build.
+# Panics must keep unwinding: the simulation worker catches them at the ngspice boundary.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true
