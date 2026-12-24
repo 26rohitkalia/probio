@@ -2061,6 +2061,7 @@ textarea.inst-text { flex: 1; min-height: 190px; resize: vertical; }
 .inst-message { color: var(--ink-2); font-size: var(--fs-sm); line-height: 1.5; max-width: 70ch; }
 .inst-note { color: var(--ink-3); font-size: var(--fs-xs); line-height: 1.5; max-width: 90ch; }
 .inst-verdict { display: flex; align-items: center; gap: 10px; font-size: var(--fs-md); color: var(--ink-1); }
+.inst-verdict > :first-child { flex: none; white-space: nowrap; }
 .inst-facts { display: flex; flex-wrap: wrap; gap: 8px 32px; }
 .inst-facts div { display: flex; flex-direction: column; gap: 2px; font-size: var(--fs-xs); color: var(--ink-3); }
 .inst-facts strong { font-size: var(--fs-md); font-weight: 600; color: var(--ink-1); }
