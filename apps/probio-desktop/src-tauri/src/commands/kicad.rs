@@ -62,7 +62,9 @@ pub async fn get_environment(
     tauri::async_runtime::spawn_blocking(move || {
         let env = discover_environment();
         let (cached_ver, cur_path) = {
-            let rt = rt_arc.lock().map_err(|_| "state lock poisoned".to_string())?;
+            let rt = rt_arc
+                .lock()
+                .map_err(|_| "state lock poisoned".to_string())?;
             (rt.engine_version.clone(), rt.current_path.clone())
         };
         let version = if cached_ver.is_some() {
@@ -259,9 +261,7 @@ fn start_schematic_watcher(
                 || p.extension()
                     .and_then(|e| e.to_str())
                     .is_some_and(|e| e.eq_ignore_ascii_case("kicad_sch"))
-                    && watched_files
-                        .iter()
-                        .any(|w| w.file_name() == p.file_name())
+                    && watched_files.iter().any(|w| w.file_name() == p.file_name())
         });
         if !matches {
             return;

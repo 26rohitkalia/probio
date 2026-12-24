@@ -991,7 +991,11 @@ impl ArmM0Mcu {
                 self.adc1.cycles_left = 0;
                 let ch = self.adc1.chselr.trailing_zeros().min(7);
                 let pin_name = format!("PA{ch}");
-                let v_in = self.analog_inputs.get(&pin_name).copied().unwrap_or(self.gnd_v);
+                let v_in = self
+                    .analog_inputs
+                    .get(&pin_name)
+                    .copied()
+                    .unwrap_or(self.gnd_v);
                 let v_ref = self.aref_v.unwrap_or(self.vcc_v) - self.gnd_v;
                 let ratio = if v_ref > 0.1 {
                     ((v_in - self.gnd_v) / v_ref).clamp(0.0, 1.0)
@@ -1089,20 +1093,20 @@ impl ArmM0Mcu {
 
     fn cond_passed(&self, cond: u16) -> bool {
         match cond & 0xF {
-            0x0 => self.flag_z,                                   // EQ
-            0x1 => !self.flag_z,                                  // NE
-            0x2 => self.flag_c,                                   // CS/HS
-            0x3 => !self.flag_c,                                  // CC/LO
-            0x4 => self.flag_n,                                   // MI
-            0x5 => !self.flag_n,                                  // PL
-            0x6 => self.flag_v,                                   // VS
-            0x7 => !self.flag_v,                                  // VC
-            0x8 => self.flag_c && !self.flag_z,                   // HI
-            0x9 => !self.flag_c || self.flag_z,                   // LS
-            0xA => self.flag_n == self.flag_v,                    // GE
-            0xB => self.flag_n != self.flag_v,                    // LT
-            0xC => !self.flag_z && (self.flag_n == self.flag_v),  // GT
-            0xD => self.flag_z || (self.flag_n != self.flag_v),   // LE
+            0x0 => self.flag_z,                                  // EQ
+            0x1 => !self.flag_z,                                 // NE
+            0x2 => self.flag_c,                                  // CS/HS
+            0x3 => !self.flag_c,                                 // CC/LO
+            0x4 => self.flag_n,                                  // MI
+            0x5 => !self.flag_n,                                 // PL
+            0x6 => self.flag_v,                                  // VS
+            0x7 => !self.flag_v,                                 // VC
+            0x8 => self.flag_c && !self.flag_z,                  // HI
+            0x9 => !self.flag_c || self.flag_z,                  // LS
+            0xA => self.flag_n == self.flag_v,                   // GE
+            0xB => self.flag_n != self.flag_v,                   // LT
+            0xC => !self.flag_z && (self.flag_n == self.flag_v), // GT
+            0xD => self.flag_z || (self.flag_n != self.flag_v),  // LE
             _ => true,
         }
     }
@@ -1169,7 +1173,11 @@ impl ArmM0Mcu {
                         let sh = if imm5 == 0 { 32 } else { imm5 };
                         self.flag_c = (((v as u32) >> (sh - 1)) & 1) != 0;
                         let res = if sh == 32 {
-                            if v < 0 { !0_u32 } else { 0 }
+                            if v < 0 {
+                                !0_u32
+                            } else {
+                                0
+                            }
                         } else {
                             (v >> sh) as u32
                         };
@@ -1279,7 +1287,11 @@ impl ArmM0Mcu {
                                 (sa >> sh) as u32
                             } else {
                                 self.flag_c = sa < 0;
-                                if sa < 0 { !0_u32 } else { 0 }
+                                if sa < 0 {
+                                    !0_u32
+                                } else {
+                                    0
+                                }
                             };
                             self.regs[rdn] = r;
                             self.set_nz(r);
@@ -1357,7 +1369,11 @@ impl ArmM0Mcu {
                             };
                             let sum = base.wrapping_add(rm_val);
                             self.regs[rdn] = if rdn == 15 { sum & !1 } else { sum };
-                            if rdn == 15 { 3 } else { 1 }
+                            if rdn == 15 {
+                                3
+                            } else {
+                                1
+                            }
                         }
                         1 => {
                             let _ = self.add_with_carry(self.regs[rdn], !rm_val, true);
@@ -1365,7 +1381,11 @@ impl ArmM0Mcu {
                         }
                         2 => {
                             self.regs[rdn] = if rdn == 15 { rm_val & !1 } else { rm_val };
-                            if rdn == 15 { 3 } else { 1 }
+                            if rdn == 15 {
+                                3
+                            } else {
+                                1
+                            }
                         }
                         _ => {
                             if (insn & 0x80) != 0 {

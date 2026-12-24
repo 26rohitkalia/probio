@@ -436,9 +436,10 @@ pub async fn warm_tune_component(
                     .iter()
                     .find(|c| c.reference.eq_ignore_ascii_case(&pending.reference))
                     .is_some_and(|c| ComponentClass::classify(c) == ComponentClass::Resistor);
-                let parsed = parse_kicad_component_value(&pending.new_value, is_res).map_err(|e| {
-                    format!("invalid engineering value `{}`: {e}", pending.new_value)
-                })?;
+                let parsed =
+                    parse_kicad_component_value(&pending.new_value, is_res).map_err(|e| {
+                        format!("invalid engineering value `{}`: {e}", pending.new_value)
+                    })?;
 
                 let (db, log, elapsed_ms) = {
                     let mut w_slot = worker_arc
@@ -653,8 +654,7 @@ pub async fn step_live_chunk(
                             if let TraceValues::Real(vec) = &tr.values {
                                 if let Some(&i) = vec.get(last_idx) {
                                     if i.is_finite() {
-                                        initial_inductor_currents
-                                            .insert(comp.reference.clone(), i);
+                                        initial_inductor_currents.insert(comp.reference.clone(), i);
                                     }
                                 }
                             }
@@ -785,10 +785,7 @@ pub async fn step_live_chunk(
 
         let retain_window = (window * 3.0).max(dt * 4.0);
         let prev_plot = if is_continuation {
-            rt_arc
-                .lock()
-                .ok()
-                .and_then(|mut rt| rt.last_plot.take())
+            rt_arc.lock().ok().and_then(|mut rt| rt.last_plot.take())
         } else {
             None
         };
@@ -923,11 +920,7 @@ pub fn get_plot_raw_traces_bin(
         .ok_or_else(|| "no simulation data".to_string())?;
     let n = plot.x.len();
     if n == 0 {
-        return Ok(Response::new(encode_binary_plot_frame(
-            false,
-            &[],
-            &[],
-        )?));
+        return Ok(Response::new(encode_binary_plot_frame(false, &[], &[])?));
     }
 
     let (start_i, end_i) = match (x_min, x_max) {
@@ -1454,14 +1447,21 @@ mod tests {
         let buf = encode_binary_plot_frame(
             false,
             &x,
-            &[("vout".to_string(), v1.clone()), ("vin".to_string(), v2.clone())],
+            &[
+                ("vout".to_string(), v1.clone()),
+                ("vin".to_string(), v2.clone()),
+            ],
         )
         .expect("encode PRBW frame");
 
         assert_eq!(&buf[0..4], b"PRBW");
         let meta_len = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]) as usize;
         let data_start = (8 + meta_len + 7) & !7;
-        assert_eq!(data_start % 8, 0, "Float64Array offset must be 8-byte aligned");
+        assert_eq!(
+            data_start % 8,
+            0,
+            "Float64Array offset must be 8-byte aligned"
+        );
         assert_eq!(buf.len(), data_start + (x.len() + v1.len() + v2.len()) * 8);
 
         let mut floats = Vec::new();

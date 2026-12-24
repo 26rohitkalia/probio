@@ -7,9 +7,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use probio_kicad::{
-    apply_symbol_patches_in_memory, load_hierarchical_schematic, SymbolPatch,
-};
+use probio_kicad::{apply_symbol_patches_in_memory, load_hierarchical_schematic, SymbolPatch};
 use probio_sim::{
     build_spice_deck, discover_environment, AnalysisConfig, DeckOptions, WarmWorkerClient,
 };
@@ -50,7 +48,8 @@ const WILD_PROJECTS: &[WildProjectCase] = &[
     },
     WildProjectCase {
         name: "04_kicad_multichannel_mixer",
-        rel_path: "tests/wild_kicad_corpus/04_kicad_multichannel_mixer/multichannel_mixer.kicad_sch",
+        rel_path:
+            "tests/wild_kicad_corpus/04_kicad_multichannel_mixer/multichannel_mixer.kicad_sch",
         min_components: 30,
         min_nets: 15,
         expect_sheets: true,
@@ -212,7 +211,12 @@ fn wild_github_kicad_8_9_10_unmodified_torture_suite() {
         let gen = match build_spice_deck(&doc, &analysis, &opts) {
             Ok(g) => g,
             Err(e) => {
-                eprintln!("FAIL_NETLIST [{}] comps={} nets={}: {e}", case.name, doc.components.len(), doc.nets.len());
+                eprintln!(
+                    "FAIL_NETLIST [{}] comps={} nets={}: {e}",
+                    case.name,
+                    doc.components.len(),
+                    doc.nets.len()
+                );
                 continue;
             }
         };

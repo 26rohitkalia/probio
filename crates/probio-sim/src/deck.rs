@@ -502,7 +502,8 @@ pub fn build_spice_deck(
                 };
                 let elem_name = ensure_prefix(&safe_ref, prefix);
                 let parsed =
-                    match parse_kicad_component_value(&safe_val, class == ComponentClass::Resistor) {
+                    match parse_kicad_component_value(&safe_val, class == ComponentClass::Resistor)
+                    {
                         Ok(p) => p,
                         Err(e) => {
                             // Real-world PCB schematics often place ferrite beads (`FB*`, `BLM*`),
@@ -1159,11 +1160,7 @@ pub fn build_spice_deck(
                                 if bit_idx == 0 {
                                     let _ = write!(pwl, "0 {v_lvl:e}");
                                 } else {
-                                    let _ = write!(
-                                        pwl,
-                                        " {:e} {v_lvl:e}",
-                                        t_cur + tr
-                                    );
+                                    let _ = write!(pwl, " {:e} {v_lvl:e}", t_cur + tr);
                                 }
                                 t_cur += bit_t;
                                 let _ = write!(pwl, " {t_cur:e} {v_lvl:e}");

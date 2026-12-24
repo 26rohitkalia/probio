@@ -431,8 +431,8 @@ fn binary_worker_ipc_roundtrip_and_precision() {
 
 #[test]
 fn live_warm_worker_pool_parallel_sweep_and_cancellation() {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use probio_sim::WarmWorkerPool;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     let env = discover_environment();
     let Some(lib_path) = env.libngspice_path else {

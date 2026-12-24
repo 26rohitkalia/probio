@@ -33,9 +33,7 @@ impl WarmWorkerPool {
         allowed_roots: &[PathBuf],
         requested_size: Option<usize>,
     ) -> Result<Self, WorkerError> {
-        let count = requested_size
-            .unwrap_or_else(default_pool_size)
-            .clamp(1, 6);
+        let count = requested_size.unwrap_or_else(default_pool_size).clamp(1, 6);
         // Spawn worker processes in parallel so cold startup of N workers takes ~1× instead of N×.
         let results: Vec<Result<WarmWorkerClient, WorkerError>> = std::thread::scope(|s| {
             let mut handles = Vec::with_capacity(count);

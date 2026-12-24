@@ -26,9 +26,8 @@ use crate::state::AppRuntimeState;
 fn build_native_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     let mut demos_sub = SubmenuBuilder::new(app, "Built-in Circuits");
     for d in demos::DEMOS {
-        demos_sub = demos_sub.item(
-            &MenuItemBuilder::with_id(format!("demo:{}", d.id), d.name).build(app)?,
-        );
+        demos_sub =
+            demos_sub.item(&MenuItemBuilder::with_id(format!("demo:{}", d.id), d.name).build(app)?);
     }
     let demos_menu = demos_sub.build()?;
 

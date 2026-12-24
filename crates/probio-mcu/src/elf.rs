@@ -35,9 +35,7 @@ pub enum ElfError {
     InvalidMagic,
     #[error("unsupported ELF class/endianness (expected 32-bit little-endian ELF32)")]
     UnsupportedFormat,
-    #[error(
-        "unsupported ELF machine `{0}` (expected EM_AVR=83, EM_ARM=40, or EM_RISCV=243)"
-    )]
+    #[error("unsupported ELF machine `{0}` (expected EM_AVR=83, EM_ARM=40, or EM_RISCV=243)")]
     WrongMachine(u16),
     #[error("no loadable Flash program segments found in ELF image")]
     NoFlashSegments,

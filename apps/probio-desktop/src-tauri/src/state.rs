@@ -6,18 +6,24 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex};
 
-use probio_core::dsp::{analyze_bode_stability, compute_fft, measure_waveform, BodeStability, FftResult, WaveformMeasurements, WindowKind};
+use probio_core::dsp::{
+    analyze_bode_stability, compute_fft, measure_waveform, BodeStability, FftResult,
+    WaveformMeasurements, WindowKind,
+};
 use probio_core::signal::{PlotData, TraceValues};
-use probio_core::value::{format_engineering, parse_engineering_value, parse_kicad_component_value};
+use probio_core::value::{
+    format_engineering, parse_engineering_value, parse_kicad_component_value,
+};
 use probio_kicad::{
     find_curated_model, harvest_ratings, ComponentClass, ImportedSpiceModel, ParameterIssue,
     SchematicDocument,
 };
 use probio_mcu::{ElfSymbol, McuRunSpec, McuTelemetry};
 use probio_sim::{
-    audit_mcu_pin_stress, audit_soa_stress, extract_real_component_vi, lint_circuit_operating_point,
-    pin_voltage_at_idx, resolve_ordered_pin_ids, sanitize_node_name, CircuitLintFinding,
-    EnvironmentReport, SoaComponentReport, VirtualBenchElement, WarmWorkerClient,
+    audit_mcu_pin_stress, audit_soa_stress, extract_real_component_vi,
+    lint_circuit_operating_point, pin_voltage_at_idx, resolve_ordered_pin_ids, sanitize_node_name,
+    CircuitLintFinding, EnvironmentReport, SoaComponentReport, VirtualBenchElement,
+    WarmWorkerClient,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};

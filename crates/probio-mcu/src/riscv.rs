@@ -435,7 +435,11 @@ impl Rv32Mcu {
                     self.gnd_v
                 },
                 conductance_s: 1.0 / 30.0,
-                mode_tag: if self.pwm.out_high { "PWM·H" } else { "PWM·L" },
+                mode_tag: if self.pwm.out_high {
+                    "PWM·H"
+                } else {
+                    "PWM·L"
+                },
             };
         }
 
@@ -449,7 +453,11 @@ impl Rv32Mcu {
                         self.gnd_v
                     },
                     conductance_s: 1.0 / 30.0,
-                    mode_tag: if self.spi.sck_high { "SCK·H" } else { "SCK·L" },
+                    mode_tag: if self.spi.sck_high {
+                        "SCK·H"
+                    } else {
+                        "SCK·L"
+                    },
                 };
             }
             if bit == 7 {
@@ -992,7 +1000,7 @@ impl Rv32Mcu {
                             | u32::from((insn >> 2) & 0x1F))
                             & 0x1F;
                         match (insn >> 10) & 0x3 {
-                            0 => self.x[rd_p] >>= shamt,                                // C.SRLI
+                            0 => self.x[rd_p] >>= shamt,                                 // C.SRLI
                             1 => self.x[rd_p] = ((self.x[rd_p] as i32) >> shamt) as u32, // C.SRAI
                             2 => self.x[rd_p] &= imm6 as u32,                            // C.ANDI
                             _ => match (insn >> 5) & 0x3 {
@@ -1084,8 +1092,8 @@ impl Rv32Mcu {
                     }
                     0b110 => {
                         // C.SWSP
-                        let off = (u32::from((insn >> 9) & 0xF) << 2)
-                            | (u32::from((insn >> 7) & 3) << 6);
+                        let off =
+                            (u32::from((insn >> 9) & 0xF) << 2) | (u32::from((insn >> 7) & 3) << 6);
                         self.write_u32(self.x[2].wrapping_add(off), self.x[rs2]);
                         2
                     }
@@ -1375,7 +1383,9 @@ impl RvAsm {
     }
 
     fn srli(&mut self, rd: u32, rs1: u32, shamt: u32) {
-        self.emit32(((shamt & 31) << 20) | ((rs1 & 31) << 15) | (5 << 12) | ((rd & 31) << 7) | 0x13);
+        self.emit32(
+            ((shamt & 31) << 20) | ((rs1 & 31) << 15) | (5 << 12) | ((rd & 31) << 7) | 0x13,
+        );
     }
 
     fn andi(&mut self, rd: u32, rs1: u32, imm: i32) {

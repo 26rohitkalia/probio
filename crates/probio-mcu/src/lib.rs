@@ -62,15 +62,21 @@ impl McuCore {
     /// Instantiate the appropriate CPU architecture core from an `McuRunSpec`.
     pub fn from_spec(spec: &McuRunSpec) -> Result<Self, IHexError> {
         let mut core = match spec.variant.arch() {
-            McuArch::Avr8 => {
-                Self::Avr(AvrMcu::from_ihex(spec.variant, spec.f_cpu_hz, &spec.firmware_hex)?)
-            }
-            McuArch::ArmCortexM0 => {
-                Self::ArmM0(ArmM0Mcu::from_ihex(spec.variant, spec.f_cpu_hz, &spec.firmware_hex)?)
-            }
-            McuArch::RiscV32 => {
-                Self::RiscV32(Rv32Mcu::from_ihex(spec.variant, spec.f_cpu_hz, &spec.firmware_hex)?)
-            }
+            McuArch::Avr8 => Self::Avr(AvrMcu::from_ihex(
+                spec.variant,
+                spec.f_cpu_hz,
+                &spec.firmware_hex,
+            )?),
+            McuArch::ArmCortexM0 => Self::ArmM0(ArmM0Mcu::from_ihex(
+                spec.variant,
+                spec.f_cpu_hz,
+                &spec.firmware_hex,
+            )?),
+            McuArch::RiscV32 => Self::RiscV32(Rv32Mcu::from_ihex(
+                spec.variant,
+                spec.f_cpu_hz,
+                &spec.firmware_hex,
+            )?),
         };
         if !spec.uart_rx_input.is_empty() {
             core.queue_uart_rx(spec.uart_rx_input.as_bytes());
@@ -387,14 +393,20 @@ mod tests {
                 _ => {}
             }
         }
-        assert!(saw_tx_low && saw_tx_high, "PA9 must physically shift 8N1 TX");
+        assert!(
+            saw_tx_low && saw_tx_high,
+            "PA9 must physically shift 8N1 TX"
+        );
         assert!(
             pwm_hi_cnt > 10 && pwm_lo_cnt > 5,
             "PA6 TIM2 PWM must toggle ({pwm_hi_cnt} hi, {pwm_lo_cnt} lo)"
         );
         assert_eq!(mcu.uart_tx(), "ARM\nM0");
         assert_eq!(mcu.pin_drive("PA5").mode_tag, "OUT·H");
-        let tel = mcu.telemetry("U1", &["PA1".to_string(), "PA5".to_string(), "PA6".to_string()]);
+        let tel = mcu.telemetry(
+            "U1",
+            &["PA1".to_string(), "PA5".to_string(), "PA6".to_string()],
+        );
         assert_eq!(tel.adc_bits, 12);
         assert!(
             (i32::from(tel.adc_last) - 3071).abs() <= 4,
@@ -460,7 +472,10 @@ mod tests {
                 _ => {}
             }
         }
-        assert!(saw_tx_low && saw_tx_high, "GPIO9 must physically shift 8N1 TX");
+        assert!(
+            saw_tx_low && saw_tx_high,
+            "GPIO9 must physically shift 8N1 TX"
+        );
         assert!(
             pwm_hi_cnt > 10 && pwm_lo_cnt > 5,
             "GPIO6 PWM must toggle ({pwm_hi_cnt} hi, {pwm_lo_cnt} lo)"
@@ -469,7 +484,11 @@ mod tests {
         assert_eq!(mcu.pin_drive("GPIO5").mode_tag, "OUT·H");
         let tel = mcu.telemetry(
             "U1",
-            &["GPIO1".to_string(), "GPIO5".to_string(), "GPIO6".to_string()],
+            &[
+                "GPIO1".to_string(),
+                "GPIO5".to_string(),
+                "GPIO6".to_string(),
+            ],
         );
         assert_eq!(tel.adc_bits, 12);
         assert!((i32::from(tel.adc_last) - 3071).abs() <= 4);

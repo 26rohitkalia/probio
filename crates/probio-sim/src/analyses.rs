@@ -46,7 +46,10 @@ pub fn discover_environment_with_bundle_dir(bundle_dir: Option<&Path>) -> Enviro
     let mut bundled_cm_dir: Option<PathBuf> = None;
 
     if let Some(dir) = bundle_dir {
-        if dir.join(crate::bundled::BUNDLED_MANIFEST_FILENAME).is_file() {
+        if dir
+            .join(crate::bundled::BUNDLED_MANIFEST_FILENAME)
+            .is_file()
+        {
             match crate::bundled::verify_bundled_spice_dir(dir) {
                 Ok(verified) => {
                     bundled_runtime_verified = true;

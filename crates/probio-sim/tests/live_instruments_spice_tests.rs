@@ -897,9 +897,7 @@ fn real_avr_physical_uart_analog_decode_pot_crystal_and_pin_stress_lint() {
 
 #[test]
 fn virtual_bench_stimuli_funcgen_stepload_and_node_fault_live_spice() {
-    use probio_sim::{
-        audit_soa_stress, FunctionGenWaveform, NodeFaultMode, VirtualBenchElement,
-    };
+    use probio_sim::{audit_soa_stress, FunctionGenWaveform, NodeFaultMode, VirtualBenchElement};
 
     let Some(mut worker) = spawn_live_worker() else {
         return;
@@ -928,16 +926,17 @@ fn virtual_bench_stimuli_funcgen_stepload_and_node_fault_live_spice() {
             inject_ammeters: true,
             ..DeckOptions::default()
         };
-        opts.virtual_bench.push(VirtualBenchElement::VirtualFunctionGen {
-            net_name: "vout".to_string(),
-            waveform: wf,
-            v_offset: 2.0,
-            v_amp: 1.0,
-            freq_hz: 5_000.0,
-            f_stop_hz: Some(25_000.0),
-            duty: Some(0.5),
-            r_series_ohm: Some(1.0),
-        });
+        opts.virtual_bench
+            .push(VirtualBenchElement::VirtualFunctionGen {
+                net_name: "vout".to_string(),
+                waveform: wf,
+                v_offset: 2.0,
+                v_amp: 1.0,
+                freq_hz: 5_000.0,
+                f_stop_hz: Some(25_000.0),
+                duty: Some(0.5),
+                r_series_ohm: Some(1.0),
+            });
         let gen = build_spice_deck(&doc, &analysis, &opts).expect("build VFG deck");
         let (db, _, _) = worker
             .run_deck(&gen.spice_deck, "vfg_test")
@@ -951,15 +950,17 @@ fn virtual_bench_stimuli_funcgen_stepload_and_node_fault_live_spice() {
         inject_ammeters: true,
         ..DeckOptions::default()
     };
-    opts_load.virtual_bench.push(VirtualBenchElement::DynamicStepLoad {
-        net_name: "vout".to_string(),
-        i_low_a: 0.0,
-        i_high_a: 0.05, // 50 mA step load across RD
-        t_delay_s: 200e-6,
-        t_rise_s: 2e-6,
-        t_width_s: 300e-6,
-        t_period_s: 1e-3,
-    });
+    opts_load
+        .virtual_bench
+        .push(VirtualBenchElement::DynamicStepLoad {
+            net_name: "vout".to_string(),
+            i_low_a: 0.0,
+            i_high_a: 0.05, // 50 mA step load across RD
+            t_delay_s: 200e-6,
+            t_rise_s: 2e-6,
+            t_width_s: 300e-6,
+            t_period_s: 1e-3,
+        });
     let gen_load = build_spice_deck(&doc, &analysis, &opts_load).expect("step load deck");
     let (db_load, _, _) = worker
         .run_deck(&gen_load.spice_deck, "step_load")
@@ -976,10 +977,12 @@ fn virtual_bench_stimuli_funcgen_stepload_and_node_fault_live_spice() {
         inject_ammeters: true,
         ..DeckOptions::default()
     };
-    opts_short.virtual_bench.push(VirtualBenchElement::NodeFaultSwitch {
-        net_name: "vout".to_string(),
-        mode: NodeFaultMode::ShortToGnd,
-    });
+    opts_short
+        .virtual_bench
+        .push(VirtualBenchElement::NodeFaultSwitch {
+            net_name: "vout".to_string(),
+            mode: NodeFaultMode::ShortToGnd,
+        });
     let gen_short = build_spice_deck(&doc, &analysis, &opts_short).expect("short fault deck");
     let (db_short, _, _) = worker
         .run_deck(&gen_short.spice_deck, "node_short")
@@ -1017,7 +1020,13 @@ fn phase4_arm_cortex_m0_and_riscv_rv32imac_live_libngspice_cosim_and_pin_stress(
     // Helper generating a minimal authentic KiCad 9 schematic for either STM32F0 (ARM Cortex-M0)
     // or RV32IMAC (RISC-V) with 3.3V supply, 75% divider (2.475V) -> ADC pin, PWM pin -> RC,
     // UART TX pin -> 100k load, LED pin -> R_led (180 ohm normal or 5 ohm short for stress test).
-    let make_sch = |lib_id: &str, val: &str, p_adc: &str, p_pwm: &str, p_tx: &str, p_led: &str, r_led: &str| {
+    let make_sch = |lib_id: &str,
+                    val: &str,
+                    p_adc: &str,
+                    p_pwm: &str,
+                    p_tx: &str,
+                    p_led: &str,
+                    r_led: &str| {
         format!(
             r##"(kicad_sch (version 20231120) (generator "eeschema")
   (lib_symbols
@@ -1177,7 +1186,8 @@ fn phase4_arm_cortex_m0_and_riscv_rv32imac_live_libngspice_cosim_and_pin_stress(
             .expect("short deck solves");
         let lint = audit_mcu_pin_stress(&short_db.plots[0], &short_gen.mcu_specs);
         assert!(
-            lint.iter().any(|f| f.severity == "ERROR" && f.headline.contains("over-current")),
+            lint.iter()
+                .any(|f| f.severity == "ERROR" && f.headline.contains("over-current")),
             "{label} pin-stress linter must flag over-current on 5-ohm shorted GPIO (got {lint:?})"
         );
     }

@@ -130,7 +130,9 @@ M1 vout vgate 0 0 2N7002
     let mut seq_worker =
         WarmWorkerClient::spawn(worker_bin.clone(), lib_path.clone()).expect("spawn worker");
     // Warm up single worker
-    let _ = seq_worker.run_deck(&pvt_decks[0].0, "warmup").expect("warmup");
+    let _ = seq_worker
+        .run_deck(&pvt_decks[0].0, "warmup")
+        .expect("warmup");
     let t_seq_pvt = Instant::now();
     for (d, lbl) in &pvt_decks {
         let _ = seq_worker.run_deck(d, lbl).expect("seq pvt run");
@@ -204,7 +206,10 @@ fn bench_wild_kicad_corpus() {
         ("01_kicad_sallen_key", "sallen_key.kicad_sch"),
         ("02_kicad_rectifier", "rectifier.kicad_sch"),
         ("03_kicad_complex_hierarchy", "complex_hierarchy.kicad_sch"),
-        ("04_kicad_multichannel_mixer", "multichannel_mixer.kicad_sch"),
+        (
+            "04_kicad_multichannel_mixer",
+            "multichannel_mixer.kicad_sch",
+        ),
         ("05_kicad_stickhub", "StickHub.kicad_sch"),
         ("06_olimex_esp32_poe", "ESP32-PoE_Rev_M2.kicad_sch"),
     ];
@@ -217,8 +222,12 @@ fn bench_wild_kicad_corpus() {
         let parse_ms = t0.elapsed().as_secs_f64() * 1e3;
 
         let t1 = Instant::now();
-        let deck = build_spice_deck(&doc, &AnalysisConfig::OperatingPoint, &DeckOptions::default())
-            .expect("deck");
+        let deck = build_spice_deck(
+            &doc,
+            &AnalysisConfig::OperatingPoint,
+            &DeckOptions::default(),
+        )
+        .expect("deck");
         let deck_ms = t1.elapsed().as_secs_f64() * 1e3;
 
         let t2 = Instant::now();

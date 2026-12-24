@@ -112,9 +112,7 @@ pub fn load_mcu_firmware(
 }
 
 #[tauri::command]
-pub fn check_mcu_firmware_reload(
-    state: State<'_, AppRuntimeState>,
-) -> Result<Vec<String>, String> {
+pub fn check_mcu_firmware_reload(state: State<'_, AppRuntimeState>) -> Result<Vec<String>, String> {
     let mut rt = state
         .rt
         .lock()

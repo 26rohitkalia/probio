@@ -156,8 +156,7 @@ impl McuVariant {
             Some(Self::ATtiny85)
         } else if up.contains("RP2040") || up.contains("PICO") {
             Some(Self::Rp2040)
-        } else if up.contains("STM32G0") || up.contains("CORTEX-M0+") || up.contains("CORTEX_M0+")
-        {
+        } else if up.contains("STM32G0") || up.contains("CORTEX-M0+") || up.contains("CORTEX_M0+") {
             Some(Self::Stm32G0)
         } else if up.contains("STM32F0")
             || up.contains("STM32")

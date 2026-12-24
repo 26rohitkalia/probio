@@ -20,8 +20,8 @@ use probio_sim::{
     run_bh_core_spice_with_config, run_device_curve_tracer_with_card, run_electro_thermal_spice,
     run_pdn_impedance_spice_range, sanitize_node_name, suggest_tran_step, AcSweepKind,
     AnalysisConfig, BhCoreConfig, BhLoopResult, DeckOptions, DeterministicRng, FaultMode,
-    MonteCarloReport, MultiDeviceCurveResult, PdnSpiceResult, PvtCornerResult,
-    ThermalPackageModel, ThermalTrajectory, TornadoBar, VirtualBenchElement, WorkerError,
+    MonteCarloReport, MultiDeviceCurveResult, PdnSpiceResult, PvtCornerResult, ThermalPackageModel,
+    ThermalTrajectory, TornadoBar, VirtualBenchElement, WorkerError,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
@@ -280,7 +280,12 @@ pub async fn run_bode_spice(
         let gen = build_spice_deck(&doc, &analysis, &opts).map_err(|e| e.to_string())?;
         let mut worker = spawn_fresh_worker_for(current_path.as_deref())?;
         let (db, _, _, _) = worker
-            .run_deck_with_mcus_cancellable(&gen.spice_deck, &[], "bode_ac", Some(cancel_arc.as_ref()))
+            .run_deck_with_mcus_cancellable(
+                &gen.spice_deck,
+                &[],
+                "bode_ac",
+                Some(cancel_arc.as_ref()),
+            )
             .map_err(|e| e.to_string())?;
         let plot = db
             .plots
@@ -422,7 +427,12 @@ pub async fn run_fft_spice(
         let gen = build_spice_deck(&doc, &analysis, &opts).map_err(|e| e.to_string())?;
         let mut worker = spawn_fresh_worker_for(current_path.as_deref())?;
         let (db, _, _, _) = worker
-            .run_deck_with_mcus_cancellable(&gen.spice_deck, &[], "fft_tran", Some(cancel_arc.as_ref()))
+            .run_deck_with_mcus_cancellable(
+                &gen.spice_deck,
+                &[],
+                "fft_tran",
+                Some(cancel_arc.as_ref()),
+            )
             .map_err(|e| e.to_string())?;
         let plot = db
             .plots
@@ -1605,9 +1615,12 @@ pub async fn run_goal_seek_spice(
                 .execute_batch(
                     &cands,
                     cancel_arc.as_ref(),
-                    |w, _, (cand, deck), c| match w
-                        .run_deck_with_mcus_cancellable(deck, &[], "opt_step", Some(c))
-                    {
+                    |w, _, (cand, deck), c| match w.run_deck_with_mcus_cancellable(
+                        deck,
+                        &[],
+                        "opt_step",
+                        Some(c),
+                    ) {
                         Ok((db, _, _, _)) => {
                             let pl = &db.plots[0];
                             let ys = pl
