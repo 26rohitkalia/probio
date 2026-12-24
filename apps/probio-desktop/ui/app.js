@@ -518,7 +518,7 @@ const scopeCanvas = new ScopeCanvas(
       const trigB = document.getElementById('scope-trig-badge');
       if (tEl && ro.timePerDiv) tEl.textContent = ro.timePerDiv;
       if (vEl && ro.yPerDiv) vEl.textContent = ro.yLocked ? `${ro.yPerDiv}*` : ro.yPerDiv;
-      // Refresh live per-channel V/div readouts inside the Saleae Channel Strip with zero innerHTML thrash
+      // Refresh live per-channel V/div readouts inside the Left Channel Strip with zero innerHTML thrash
       elScopeLegend.querySelectorAll('.ch-card[data-chip-trace]').forEach((card) => {
         const scEl = card.querySelector('.ch-scale');
         if (scEl && scopeCanvas.getChannelYPerDiv) {
@@ -2327,7 +2327,7 @@ async function exportScopePng() {
 }
 
 // ============================================================================
-// Saleae-Style Left Channel Strip Cards (Dot=Mute, Body=Solo, Drag=Reorder, ×=Remove)
+// Dedicated Left Channel Strip Cards (Dot=Mute, Body=Solo, Drag=Reorder, ×=Remove)
 // ============================================================================
 let _dragChannelName = null;
 

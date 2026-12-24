@@ -1038,7 +1038,7 @@ export class SchematicCanvas {
       ctx.restore();
     }
 
-    // 4.4. Inline Value Scrubbing Highlight (Figma/Blender horizontal drag affordance!)
+    // 4.4. Inline Value Scrubbing Highlight (horizontal drag affordance)
     if (this.hoveredValueCompId != null || this._scrubbingValue) {
       const targetCid = this._scrubbingValue ? this._scrubbingValue.comp.id : this.hoveredValueCompId;
       const vr = this._valueLabelRects.find((r) => r.cid === targetCid);
@@ -1895,7 +1895,7 @@ export class SchematicCanvas {
         }
       }
 
-      // 0.8. Hit-test passive R/C/L Value Label for Figma/Blender horizontal E24/E96 scrubbing!
+      // 0.8. Hit-test passive R/C/L Value Label for inline horizontal E24/E96 scrubbing
       if (!e.altKey && !e.shiftKey && this.mode === 'select') {
         const valComp = this._hitTestValueLabel(sx, sy);
         if (valComp) {

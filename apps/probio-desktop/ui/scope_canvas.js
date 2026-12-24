@@ -1385,7 +1385,7 @@ export class ScopeCanvas {
           const v = tr.verts;
           if (!v || v.length < 4) continue;
 
-          // Ultra-subtle 6% vertical area tint under active solid traces (Saleae/Keysight depth)
+          // Ultra-subtle 6% vertical area tint under active solid traces for studio depth
           if (!dashed && alpha > 0.85) {
             ctx.save();
             const grad = ctx.createLinearGradient(0, pr.y, 0, pr.y + pr.h);

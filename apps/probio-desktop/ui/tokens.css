@@ -965,7 +965,7 @@ button:disabled {
 .sash-h:hover, .sash-h.dragging { background: var(--accent); }
 
 /* ============================================================================
- * Center Workspace — Full-Width Canvas Over Saleae/Keysight Scope
+ * Center Workspace — Full-Width Canvas Over Bench Oscilloscope
  * ========================================================================== */
 .center-col {
   flex: 1;
@@ -1029,7 +1029,7 @@ button:disabled {
 
 .canvas-layer.overlay { pointer-events: none; }
 
-/* Figma-Style Floating Frosted-Glass Schematic Pill Toolbar */
+/* Floating Frosted-Glass Schematic Pill Toolbar */
 .canvas-pill {
   position: absolute;
   left: 50%;
@@ -1127,7 +1127,7 @@ button:disabled {
 .fc-btn.active { border-color: var(--accent); color: var(--accent-text); background: var(--accent-tint); }
 
 /* ============================================================================
- * 3. Saleae Logic 2 / Keysight HD3 Scope Dock
+ * 3. Bench-Grade Oscilloscope & Instruments Dock
  * ========================================================================== */
 .scope-dock {
   height: var(--scope-h);
@@ -1264,7 +1264,7 @@ button:disabled {
   overflow: hidden;
 }
 
-/* Saleae-Style Dedicated Left Channel Strip (184px, collapsible) */
+/* Dedicated Left Channel Strip (collapsible) */
 .scope-channels {
   width: var(--scope-ch-w);
   flex-shrink: 0;
@@ -1313,7 +1313,7 @@ button:disabled {
   line-height: 1.4;
 }
 
-/* Crisp Color-Coded Channel Card (Saleae Logic 2 inspired) */
+/* Crisp Color-Coded Channel Card */
 .ch-card {
   position: relative;
   display: flex;
