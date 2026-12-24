@@ -15,7 +15,7 @@ const kindOf = (name) => (/^(FB|L)\d/i.test(name) ? 'L' : /^[RC]\d/i.test(name) 
 export const ratingsOf = (name) => RATINGS[kindOf(name)] || OTHERS;
 
 /** The answer in one badge and one sentence. */
-export function judgeSubstitute(report, value) {
+export function judgeSubstitute(report, value, part) {
   const { changes, after, failed, stand_in: standIn } = report;
   if (failed) return ['err', 'No solution', `The circuit can’t be solved with ${value}: ${failed}`];
   const over = [['volts', 'V', 'voltage'], ['amps', 'A', 'current'], ['watts', 'W', 'power']]
@@ -28,6 +28,8 @@ export function judgeSubstitute(report, value) {
   if (standIn) return ['warn', 'Can’t tell', `Probio has no model of ${value}, so this ran with a common part instead: ${standIn}.`];
   const [risk] = changes.new_findings.filter((f) => f.severity === 'WARNING');
   if (risk) return ['warn', 'Look closer', `${risk.reference}: ${risk.headline}`];
+  const unknown = ratingsOf(part).filter(([key]) => key !== 'ohms' && after[`most_${key}`] == null).map(([, label]) => label.toLowerCase());
+  if (unknown.length) return ['', 'Works so far', `Nothing gets worse, but its ${unknown.join(' and ')} ${unknown.length === 1 ? 'is' : 'are'} not known. Enter ${unknown.length === 1 ? 'it' : 'them'} to be sure.`];
   return ['ok', 'Fits', changes.voltages.length ? 'Nothing gets worse. A few voltages move, listed below.' : 'Nothing gets worse and no voltage moves.'];
 }
 
@@ -67,7 +69,7 @@ export async function renderSubstitute(root, state, api, { title, part }) {
     return { ask, missing, was: valueOf(chosen()), report: await api.trySubstitute(ask) };
   }, ({ ask, missing, was, report }) => {
     const { before, after, changes } = report;
-    at('verdict').innerHTML = verdict(...judgeSubstitute(report, ask.value));
+    at('verdict').innerHTML = verdict(...judgeSubstitute(report, ask.value, ask.part));
     const use = (load, key, unit) => {
       if (!load) return '—';
       const most = load[`most_${key}`];
@@ -84,7 +86,7 @@ export async function renderSubstitute(root, state, api, { title, part }) {
     const moved = [...changes.limits.map(limitRow), ...[...changes.voltages.slice(0, 12), ...changes.currents].map((c) => [c.what, c.before, c.after].map(escapeHtml))];
     at('changes').innerHTML = moved.length ? table(['What moves', escapeHtml(was), escapeHtml(ask.value)], moved) : '';
     at('notes').innerHTML = [
-      missing.length && kindOf(ask.part) !== '' ? `Its ${missing.join(' and ')} ${missing.length === 1 ? 'is' : 'are'} not given, so ${missing.length === 1 ? 'that was' : 'those were'} not checked${kindOf(ask.part) === 'R' ? ' beyond what a resistor of this size usually takes' : ''}.` : '',
+      missing.length && kindOf(ask.part) === 'R' && after?.most_watts != null ? 'Its rated power is not given, so it was judged by what a resistor of this size usually takes.' : '',
       'Compare the package, the pinout and the temperature range in the datasheet. They are not checked here.',
       kindOf(ask.part) === 'C' ? 'A ceramic capacitor also loses capacitance as its voltage goes up. Enter what is left at this voltage to check that.' : '',
     ].filter(Boolean).map((t) => `<p>${escapeHtml(t)}</p>`).join('');

@@ -4,11 +4,12 @@ import { test } from 'node:test';
 import { judgeSubstitute, ratingsOf } from '../ui/substitute.js';
 
 const changes = (more) => ({ limits: [], new_findings: [], gone_findings: [], voltages: [], currents: [], ...more });
-const load = (more) => ({ volts: 5, amps: 0.1, watts: 0.5, most_volts: null, most_amps: null, most_watts: null, ...more });
-const head = (report) => judgeSubstitute({ changes: changes(), after: load(), failed: null, stand_in: null, ...report }, 'X1')[1];
+const load = (more) => ({ volts: 5, amps: 0.1, watts: 0.5, most_volts: 50, most_amps: null, most_watts: null, ...more });
+const head = (report) => judgeSubstitute({ changes: changes(), after: load(), failed: null, stand_in: null, ...report }, 'X1', 'C1')[1];
 
 test('the worst that is known decides', () => {
   assert.equal(head({}), 'Fits');
+  assert.equal(head({ after: load({ most_volts: null }) }), 'Works so far');
   assert.equal(head({ failed: 'singular matrix', after: null }), 'No solution');
   assert.equal(head({ after: load({ most_volts: 4 }) }), 'Don’t use');
   assert.equal(head({ after: load({ most_volts: 6 }) }), 'Fits');
