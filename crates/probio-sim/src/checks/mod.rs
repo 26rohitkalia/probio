@@ -4,6 +4,7 @@
 //! simulated. And a check that cannot be made is listed as such instead of passing.
 
 mod copper;
+mod layout;
 mod parts;
 mod power;
 mod signals;
@@ -660,6 +661,7 @@ pub fn check_board(input: &CheckInput) -> BoardReport {
     signals::check(&mut board);
     parts::check(&mut board);
     let (copper, flows) = copper::check(&mut board);
+    layout::check(&mut board);
     let supplies = copper::chip_supplies(&board);
     if let Some(plot) = input.plot.filter(|p| !p.is_complex) {
         board

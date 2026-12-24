@@ -672,3 +672,74 @@ fn short_bursts_warm_a_track_by_more_than_their_average() {
         .unwrap();
     assert!((amps - 1.9).abs() < 0.06, "{amps}");
 }
+
+#[test]
+fn a_fast_signal_is_followed_over_its_ground() {
+    let doc = sheet(
+        "V1 Simulation_SPICE:VPULSE PULSE(0,3.3,0,2n,2n,500n,1u) 1=DRIVE 2=GND
+         R1 Device:R 1k 1=DRIVE 2=GND",
+    );
+    let board = |ground: &[[f64; 4]], via: Option<[f64; 2]>| {
+        let part = |name: &str, x: f64| {
+            format!(
+                r#"(footprint "f" (layer "F.Cu") (at {x} 0) (property "Reference" "{name}")
+                (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net "DRIVE"))
+                (pad "2" smd rect (at 0 3) (size 1 1) (layers "F.Cu") (net "GND")))"#
+            )
+        };
+        let fills: Vec<String> = ground
+            .iter()
+            .map(|[x0, y0, x1, y1]| {
+                format!("(filled_polygon (layer \"B.Cu\") (pts (xy {x0} {y0}) (xy {x1} {y0}) (xy {x1} {y1}) (xy {x0} {y1})))")
+            })
+            .collect();
+        let via = via.map_or(String::new(), |[x, y]| {
+            format!(
+                r#"(via (at 40 0) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "DRIVE"))
+                (via (at {x} {y}) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "GND"))"#
+            )
+        });
+        BoardCopper::new(
+            read_layout(&format!(
+                r#"(kicad_pcb (general (thickness 1.6)) (layers (0 "F.Cu" signal) (2 "B.Cu" signal)) {} {}
+                (segment (start 0 0) (end 60 0) (width 0.3) (layer "F.Cu") (net "DRIVE")) {via}
+                (zone (net "GND") (layer "B.Cu") {}))"#,
+                part("V1", 0.0),
+                part("R1", 60.0),
+                fills.concat()
+            ))
+            .unwrap(),
+        )
+    };
+    let run = |copper: &BoardCopper| review_board(&doc, &over(1e-9, 4e-6), &[], Some(copper));
+    let Some(whole) = run(&board(&[[-5.0, -5.0, 65.0, 5.0]], Some([41.0, 1.0]))) else {
+        return;
+    };
+    assert!(
+        found(&whole, "return-gap").is_empty(),
+        "{:?}",
+        whole.findings
+    );
+    assert!(
+        found(&whole, "lonely-via").is_empty(),
+        "{:?}",
+        whole.findings
+    );
+    // R1 takes 3.3 V at 1 kΩ for half the time.
+    let heat = &whole.flows.heat;
+    let r1 = heat.iter().find(|h| h.part == "R1").expect("heat of R1");
+    assert!((r1.watts - 0.00546).abs() < 2e-4, "{}", r1.watts);
+
+    let slit = board(
+        &[[-5.0, -5.0, 20.0, 5.0], [28.0, -5.0, 65.0, 5.0]],
+        Some([20.0, 3.0]),
+    );
+    let slit = run(&slit).unwrap();
+    let gap = found(&slit, "return-gap");
+    assert_eq!(gap.len(), 1, "{:?}", slit.findings);
+    assert!(gap[0].headline.contains("runs 8 mm"), "{}", gap[0].headline);
+    assert_eq!(gap[0].basis, Basis::Simulated);
+    assert!(gap[0].place.is_some());
+    assert_eq!(found(&slit, "lonely-via").len(), 1, "{:?}", slit.findings);
+    assert_eq!(slit.verdict.level, VerdictLevel::Clear);
+}
