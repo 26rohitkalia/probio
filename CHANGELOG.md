@@ -54,6 +54,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sweeps run one simulation per physical core and leave room for the app. Release builds are optimised across crates.
 
 ### Fixed
+- Boards with a capacitor that leads nowhere no longer depend on ngspice's fallbacks to find an operating point, which could hang.
+- A surge protector (`TVS1`) is named as a part without a model instead of being simulated as a transformer or a transistor.
 - On Windows, op-amps and logic gates simulate when KiCad is in a folder with a space in its name, such as `Program Files`, and netlists can no longer include files from outside the project through paths like `/etc/...`.
 - `probio doctor` says when ngspice's code models are missing, and no longer hides a failed check of the bundled engine.
 - The notification about a finished long job arrives even when the window is hidden.

@@ -222,7 +222,9 @@ fn wild_github_kicad_8_9_10_unmodified_torture_suite() {
         // 4. Live `libngspice` Execution!
         if let Some(ref mut w) = worker {
             match w.run_deck(&gen.spice_deck, case.name) {
-                Ok((db, _log, elapsed_ms)) => {
+                Ok((db, log, elapsed_ms)) => {
+                    // The first try at the operating point must have a chance: the fallbacks can hang.
+                    assert!(!log.contains("singular matrix"), "[{}] {log}", case.name);
                     assert!(
                         !db.plots.is_empty() && !db.plots[0].traces.is_empty(),
                         "[{}] libngspice returned empty plot",
@@ -288,4 +290,44 @@ fn a_circuit_ngspice_cannot_solve_reports_why() {
     let deck = build_spice_deck(&doc, &tran, &DeckOptions::default()).unwrap();
     let err = worker.run_deck(&deck.spice_deck, "ampli_ht").unwrap_err();
     assert!(err.to_string().contains("could not solve"), "{err}");
+}
+
+/// Capacitors to nowhere, one in each channel, must not need ngspice's fallbacks, and a net that parts feed must not get a path that hides its missing supply.
+#[test]
+fn only_nets_behind_capacitors_get_a_path_to_ground() {
+    let deck = |file: &str| {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/wild_kicad_corpus")
+            .join(file);
+        let doc = load_hierarchical_schematic(&path).unwrap();
+        let op = AnalysisConfig::Transient {
+            step_s: 4e-6,
+            stop_s: 2e-3,
+            start_s: 0.0,
+            max_step_s: None,
+            uic: false,
+        };
+        build_spice_deck(&doc, &op, &DeckOptions::default())
+            .unwrap()
+            .spice_deck
+    };
+    let leaks = |deck: &str| {
+        deck.lines()
+            .filter_map(|l| l.strip_prefix("G_LEAK_")?.split(' ').next())
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        leaks(&deck(
+            "04_kicad_multichannel_mixer/multichannel_mixer.kicad_sch"
+        )),
+        [
+            "CH1_Net_20",
+            "CH2_Net_20",
+            "CH3_Net_20",
+            "CH4_Net_20",
+            "Net_7"
+        ]
+    );
+    assert!(leaks(&deck("03_kicad_complex_hierarchy/ampli_ht.kicad_sch")).is_empty());
 }

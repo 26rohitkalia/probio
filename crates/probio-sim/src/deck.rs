@@ -2,7 +2,7 @@
 //! explicit `Sim.Params` (`ESR`/`DCR`/`Rser`) parasitic expansion, curated model injection,
 //! `.kicad_pcb` copper trace parasitics, and warm-worker `.param` binding.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 
 use probio_core::value::{parse_engineering_value, parse_kicad_component_value};
@@ -427,6 +427,85 @@ fn write_left_out(body: &mut String, safe_ref: &str, nodes: &[String]) {
     }
 }
 
+/// A path to ground for each group of nets that only capacitors tie to the rest of the circuit.
+///
+/// ngspice leaves `gshunt` out of its first try at the operating point, so such a group made that
+/// try fail every time and left the result to fallbacks that may never end. Only these groups get
+/// one: no direct current flows into them, so it changes nothing, while on a net that a part feeds
+/// (a supply pin without a supply) it would turn a missing connection into a gigavolt "result".
+/// A `G` element, unlike a resistor, adds no noise.
+fn leaks_for_floating_nets(elements: &str, siemens: f64) -> String {
+    fn root(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    let mut index: BTreeMap<&str, usize> = BTreeMap::from([("0", 0)]);
+    let mut parent = vec![0];
+    let mut in_subckt = false;
+    for line in elements.lines() {
+        let mut words = line.split_whitespace();
+        let Some(name) = words.next() else { continue };
+        let words: Vec<&str> = words.collect();
+        match name.to_ascii_lowercase().as_str() {
+            ".subckt" => in_subckt = true,
+            ".ends" => in_subckt = false,
+            _ => {}
+        }
+        if in_subckt {
+            continue;
+        }
+        // Which nodes the element has, and which of them direct current can pass between.
+        let (nodes, tied): (usize, &[usize]) = match name.as_bytes()[0].to_ascii_uppercase() {
+            b'C' => (2, &[]),
+            b'R' | b'L' | b'V' | b'I' | b'D' => (2, &[0, 1]),
+            b'Q' | b'J' => (3, &[0, 1, 2]),
+            b'M' => (4, &[0, 2, 3]),
+            b'.' | b'*' | b'K' => continue,
+            // Anything else may hold a path to ground of its own, so it counts as one.
+            _ => {
+                for word in &words {
+                    let next = parent.len();
+                    let i = *index.entry(word).or_insert(next);
+                    if i == next {
+                        parent.push(0);
+                    } else {
+                        let r = root(&mut parent, i);
+                        parent[r] = 0;
+                    }
+                }
+                continue;
+            }
+        };
+        let mut ids = Vec::with_capacity(nodes);
+        for word in words.iter().take(nodes) {
+            let next = parent.len();
+            let i = *index.entry(word).or_insert(next);
+            if i == next {
+                parent.push(next);
+            }
+            ids.push(i);
+        }
+        for pair in tied.windows(2) {
+            if let (Some(&a), Some(&b)) = (ids.get(pair[0]), ids.get(pair[1])) {
+                let (a, b) = (root(&mut parent, a), root(&mut parent, b));
+                // Ground is number 0, and the lower number stays the root.
+                parent[a.max(b)] = a.min(b);
+            }
+        }
+    }
+    let mut done = BTreeSet::from([0]);
+    let mut out = String::new();
+    for (net, i) in index {
+        if done.insert(root(&mut parent, i)) {
+            let _ = writeln!(out, "G_LEAK_{net} {net} 0 {net} 0 {siemens:e}");
+        }
+    }
+    out
+}
+
 /// Generate a sanitized, ready-to-run SPICE deck from a parsed KiCad `SchematicDocument`.
 pub fn build_spice_deck(
     doc: &SchematicDocument,
@@ -459,11 +538,8 @@ pub fn build_spice_deck(
     if let Some(t) = opts.temp_c {
         let _ = writeln!(deck, ".temp {t:.2}");
     }
-    let _ = write!(
-        deck,
-        ".options gshunt={:e}",
-        opts.gshunt.unwrap_or(DEFAULT_GSHUNT_S)
-    );
+    let leak = opts.gshunt.unwrap_or(DEFAULT_GSHUNT_S);
+    let _ = write!(deck, ".options gshunt={leak:e}");
     if let Some(r) = opts.reltol {
         let _ = write!(deck, " reltol={r:e}");
     }
@@ -1386,6 +1462,7 @@ pub fn build_spice_deck(
     }
     deck.push_str(&param_lines);
     deck.push_str(&body_lines);
+    deck.push_str(&leaks_for_floating_nets(&body_lines, leak));
 
     for dir in &doc.spice_directives {
         deck.push_str(dir);
