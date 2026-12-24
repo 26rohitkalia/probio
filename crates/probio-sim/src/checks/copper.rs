@@ -299,6 +299,8 @@ fn currents<'b, 'a>(board: &'b Board<'a>, regulators: &[Regulator<'a>]) -> Pushe
             | ComponentClass::Capacitor
             | ComponentClass::Inductor
             | ComponentClass::Diode
+            | ComponentClass::Zener
+            | ComponentClass::Led
             | ComponentClass::Switch
             | ComponentClass::Source => [0, 1],
             ComponentClass::Mosfet | ComponentClass::Bjt | ComponentClass::Jfet => [0, 2],
