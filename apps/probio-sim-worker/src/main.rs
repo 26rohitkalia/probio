@@ -602,7 +602,9 @@ mod ngspice_ffi {
                 return Err((format!("ngspice run failed (code {run_rc})"), log));
             }
 
-            let db = self.extract_current_plot().map_err(|e| (e, log.clone()))?;
+            let db = self
+                .extract_current_plot()
+                .map_err(|e| (solver_failure(&log).unwrap_or(e), log.clone()))?;
             let telemetry = self.collect_mcu_telemetry();
             Ok((db, log, telemetry))
         }
@@ -700,7 +702,9 @@ mod ngspice_ffi {
                     log,
                 ));
             }
-            let db = self.extract_current_plot().map_err(|e| (e, log.clone()))?;
+            let db = self
+                .extract_current_plot()
+                .map_err(|e| (solver_failure(&log).unwrap_or(e), log.clone()))?;
             let telemetry = self.collect_mcu_telemetry();
             Ok((db, log, telemetry))
         }
@@ -752,8 +756,11 @@ mod ngspice_ffi {
 
             let mut plots = Vec::with_capacity(plot_names.len());
             for plot_name in plot_names {
+                // A failed analysis leaves an empty plot behind; that is not a result.
                 if let Ok(p) = self.extract_named_plot(&plot_name) {
-                    plots.push(p);
+                    if !p.x.is_empty() {
+                        plots.push(p);
+                    }
                 }
             }
             if plots.is_empty() {
@@ -866,6 +873,17 @@ mod ngspice_ffi {
 
             Ok(plot)
         }
+    }
+
+    /// The reason ngspice gave for not producing data, if it gave one.
+    fn solver_failure(log: &str) -> Option<String> {
+        let line = |needle: &str| {
+            log.lines()
+                .map(|l| l.trim_start_matches("stderr ").trim())
+                .find(|l| l.contains(needle))
+        };
+        let reason = line("doAnalyses:").or_else(|| line("Error:"))?;
+        Some(format!("ngspice could not solve this circuit: {reason}"))
     }
 
     fn infer_unit_from_ngspice(v_type: c_int, name: &str) -> Unit {

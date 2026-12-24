@@ -495,3 +495,26 @@ fn live_warm_worker_pool_parallel_sweep_and_cancellation() {
     );
     assert!(matches!(cancelled, Err(WorkerError::Cancelled)));
 }
+
+#[test]
+fn an_unknown_ac_source_is_an_error_not_a_silent_substitution() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/rc-mosfet-test/rc-mosfet-test.kicad_sch");
+    let doc = probio_kicad::load_hierarchical_schematic(&path).unwrap();
+    let ac = probio_sim::AnalysisConfig::AcSmallSignal {
+        sweep: probio_sim::AcSweepKind::Decade,
+        points: 10,
+        f_start_hz: 10.0,
+        f_stop_hz: 1e6,
+    };
+    let deck = |source: &str| {
+        let opts = probio_sim::DeckOptions {
+            ac_source_ref: Some(source.to_string()),
+            ..probio_sim::DeckOptions::default()
+        };
+        probio_sim::build_spice_deck(&doc, &ac, &opts)
+    };
+    assert!(deck("v1").is_ok());
+    let err = deck("V99").unwrap_err().to_string();
+    assert!(err.contains("V99") && err.contains("V1"), "{err}");
+}

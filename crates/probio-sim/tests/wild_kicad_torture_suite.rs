@@ -18,7 +18,6 @@ struct WildProjectCase {
     min_components: usize,
     min_nets: usize,
     expect_sheets: bool,
-    run_transient: bool,
 }
 
 const WILD_PROJECTS: &[WildProjectCase] = &[
@@ -28,7 +27,6 @@ const WILD_PROJECTS: &[WildProjectCase] = &[
         min_components: 5,
         min_nets: 4,
         expect_sheets: false,
-        run_transient: true,
     },
     WildProjectCase {
         name: "02_kicad_rectifier",
@@ -36,7 +34,6 @@ const WILD_PROJECTS: &[WildProjectCase] = &[
         min_components: 4,
         min_nets: 3,
         expect_sheets: false,
-        run_transient: true,
     },
     WildProjectCase {
         name: "03_kicad_complex_hierarchy",
@@ -44,7 +41,6 @@ const WILD_PROJECTS: &[WildProjectCase] = &[
         min_components: 20,
         min_nets: 10,
         expect_sheets: true,
-        run_transient: false,
     },
     WildProjectCase {
         name: "04_kicad_multichannel_mixer",
@@ -53,7 +49,6 @@ const WILD_PROJECTS: &[WildProjectCase] = &[
         min_components: 30,
         min_nets: 15,
         expect_sheets: true,
-        run_transient: false,
     },
     WildProjectCase {
         name: "05_kicad_stickhub",
@@ -61,7 +56,6 @@ const WILD_PROJECTS: &[WildProjectCase] = &[
         min_components: 20,
         min_nets: 10,
         expect_sheets: false,
-        run_transient: false,
     },
     WildProjectCase {
         name: "06_olimex_esp32_poe",
@@ -69,7 +63,6 @@ const WILD_PROJECTS: &[WildProjectCase] = &[
         min_components: 80,
         min_nets: 30,
         expect_sheets: false,
-        run_transient: false,
     },
 ];
 
@@ -188,20 +181,16 @@ fn wild_github_kicad_8_9_10_unmodified_torture_suite() {
         passed_cst += 1;
 
         // 3. SPICE Netlist Generation (must gracefully handle wild values, DNP, custom power, multi-unit!)
-        let analysis = if case.run_transient {
-            AnalysisConfig::Transient {
-                step_s: 10e-6,
-                stop_s: 1e-3,
-                start_s: 0.0,
-                max_step_s: Some(20e-6),
-                uic: false,
-            }
-        } else {
-            AnalysisConfig::OperatingPoint
+        // Same settings as pressing Run in the app: helping the solver here would hide real hangs.
+        let analysis = AnalysisConfig::Transient {
+            step_s: 4e-6,
+            stop_s: 2e-3,
+            start_s: 0.0,
+            max_step_s: None,
+            uic: false,
         };
         let mut opts = DeckOptions {
-            gshunt: Some(1e-9),
-            inject_ammeters: false,
+            inject_ammeters: true,
             ..DeckOptions::default()
         };
         if let Some(dir) = sch_path.parent() {
@@ -273,4 +262,27 @@ fn wild_github_kicad_8_9_10_unmodified_torture_suite() {
     if worker.is_some() {
         assert_eq!(passed_live_spice, WILD_PROJECTS.len());
     }
+}
+
+/// This sheet has no negative supply when opened on its own, so ngspice cannot solve it. That must
+/// surface as an error with ngspice's reason, never as a successful run without data.
+#[test]
+fn a_circuit_ngspice_cannot_solve_reports_why() {
+    let Some(mut worker) = spawn_live_worker() else {
+        eprintln!("skipped: libngspice worker not available");
+        return;
+    };
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/wild_kicad_corpus/03_kicad_complex_hierarchy/ampli_ht.kicad_sch");
+    let doc = load_hierarchical_schematic(&path).unwrap();
+    let tran = AnalysisConfig::Transient {
+        step_s: 4e-6,
+        stop_s: 2e-3,
+        start_s: 0.0,
+        max_step_s: None,
+        uic: false,
+    };
+    let deck = build_spice_deck(&doc, &tran, &DeckOptions::default()).unwrap();
+    let err = worker.run_deck(&deck.spice_deck, "ampli_ht").unwrap_err();
+    assert!(err.to_string().contains("could not solve"), "{err}");
 }

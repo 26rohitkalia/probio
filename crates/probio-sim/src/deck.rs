@@ -21,6 +21,11 @@ use thiserror::Error;
 use crate::sanitizer::{sanitize_spice_deck, sanitize_spice_token, SanitizeError, SanitizePolicy};
 use crate::{AnalysisKind, FaultMode};
 
+/// Leak from every node to ground unless overridden: 1 TΩ, the same as ngspice's own `gmin`.
+/// Without it a node reached only through capacitors has no DC solution, and ngspice's last-resort
+/// `OPtran` search can loop until the worker times out.
+pub const DEFAULT_GSHUNT_S: f64 = 1e-12;
+
 #[derive(Debug, Error)]
 pub enum DeckError {
     #[error("security sanitizer rejected deck: {0}")]
@@ -34,6 +39,11 @@ pub enum DeckError {
         reference: String,
         value: String,
         reason: String,
+    },
+    #[error("AC source `{requested}` not found; sources in this schematic: {available}")]
+    UnknownAcSource {
+        requested: String,
+        available: String,
     },
 }
 
@@ -351,16 +361,15 @@ pub fn build_spice_deck(
     if let Some(t) = opts.temp_c {
         let _ = writeln!(deck, ".temp {t:.2}");
     }
-    if opts.gshunt.is_some() || opts.reltol.is_some() {
-        deck.push_str(".options");
-        if let Some(g) = opts.gshunt {
-            let _ = write!(deck, " gshunt={g:e}");
-        }
-        if let Some(r) = opts.reltol {
-            let _ = write!(deck, " reltol={r:e}");
-        }
-        deck.push('\n');
+    let _ = write!(
+        deck,
+        ".options gshunt={:e}",
+        opts.gshunt.unwrap_or(DEFAULT_GSHUNT_S)
+    );
+    if let Some(r) = opts.reltol {
+        let _ = write!(deck, " reltol={r:e}");
     }
+    deck.push('\n');
 
     let mut param_bindings: HashMap<String, String> = HashMap::new();
     let mut ammeter_branches: HashMap<String, String> = HashMap::new();
@@ -387,7 +396,7 @@ pub fn build_spice_deck(
 
     // Choose the single best AC excitation source cleanly (user-specified > explicit AC > signal source > VIN > first source)
     let chosen_ac_source: Option<ComponentId> = if is_ac_analysis {
-        choose_ac_excitation_source(doc, opts)
+        choose_ac_excitation_source(doc, opts)?
     } else {
         None
     };
@@ -1373,22 +1382,40 @@ fn load_sandboxed_firmware_hex(raw_path: &str, policy: &SanitizePolicy) -> Optio
     std::fs::read_to_string(canon).ok()
 }
 
-fn choose_ac_excitation_source(doc: &SchematicDocument, opts: &DeckOptions) -> Option<ComponentId> {
+fn choose_ac_excitation_source(
+    doc: &SchematicDocument,
+    opts: &DeckOptions,
+) -> Result<Option<ComponentId>, DeckError> {
     let sources: Vec<&SchematicComponent> = doc
         .components
         .iter()
         .filter(|c| ComponentClass::classify(c) == ComponentClass::Source)
         .collect();
+    let Some(ref requested) = opts.ac_source_ref else {
+        return Ok(default_ac_source(&sources));
+    };
+    // Exciting a different source than the one asked for would give a plausible but wrong answer.
+    sources
+        .iter()
+        .find(|c| c.reference.eq_ignore_ascii_case(requested))
+        .map(|c| Some(c.id))
+        .ok_or_else(|| DeckError::UnknownAcSource {
+            requested: requested.clone(),
+            available: if sources.is_empty() {
+                "none".to_string()
+            } else {
+                sources
+                    .iter()
+                    .map(|c| c.reference.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            },
+        })
+}
+
+fn default_ac_source(sources: &[&SchematicComponent]) -> Option<ComponentId> {
     if sources.is_empty() {
         return None;
-    }
-    if let Some(ref explicit) = opts.ac_source_ref {
-        if let Some(s) = sources
-            .iter()
-            .find(|c| c.reference.eq_ignore_ascii_case(explicit))
-        {
-            return Some(s.id);
-        }
     }
     // 1. Source already declaring explicit `AC`
     if let Some(s) = sources.iter().find(|c| {

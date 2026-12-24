@@ -100,6 +100,9 @@ pub fn parse_kicad_component_value(
     let primary_candidate = extract_kicad_primary_token(&norm);
 
     // 2. Try direct single-literal parse on the primary token first
+    if let Some(parsed) = parse_leading_r(&primary_candidate) {
+        return Ok(parsed);
+    }
     if let Ok(mut parsed) = parse_single_literal(&primary_candidate) {
         if treat_uppercase_m_as_mega && parsed.spice_milli_mega_hazard {
             // In KiCad schematics, `1M` / `10M` / `2M2` on a resistor means Megaohm (1e6), not milli!
@@ -118,6 +121,22 @@ pub fn parse_kicad_component_value(
         parsed.suggested_fix = None;
     }
     Ok(parsed)
+}
+
+/// RKM code with the decimal point first: `R47` = 0.47 Ω, `R005` = 5 mΩ. Longer digit runs are
+/// package codes (`R0402`, `R1206`), not values.
+fn parse_leading_r(token: &str) -> Option<ParsedValue> {
+    let digits = token.strip_prefix(['R', 'r'])?;
+    if digits.is_empty() || digits.len() > 3 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(ParsedValue {
+        value: format!("0.{digits}").parse().ok()?,
+        unit: Some(Unit::Ohm),
+        spice_milli_mega_hazard: false,
+        suggested_fix: None,
+        source_formula: None,
+    })
 }
 
 fn extract_kicad_primary_token(norm: &str) -> String {
@@ -260,6 +279,10 @@ pub fn parse_engineering_value(raw: &str) -> Result<ParsedValue, ValueError> {
     }
     if is_placeholder(&norm) {
         return Err(ValueError::Placeholder(norm));
+    }
+
+    if let Some(parsed) = parse_leading_r(&norm) {
+        return Ok(parsed);
     }
 
     // Try fast single-literal parse first; if operators are present, invoke expression evaluator.
@@ -869,6 +892,25 @@ mod tests {
 
         let fc = parse_engineering_value("1 / (2 * pi * 10k * 10n)").unwrap();
         assert!((fc.value - 1_591.549_430_918_953_5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn reads_rkm_values_that_start_with_r_but_not_package_codes() {
+        for (text, ohms) in [
+            ("R47", 0.47),
+            ("r1", 0.1),
+            ("R005", 0.005),
+            ("R47 1%", 0.47),
+        ] {
+            let got = parse_kicad_component_value(text, true).unwrap();
+            assert!((got.value - ohms).abs() < 1e-12, "{text}");
+            assert_eq!(got.unit, Some(Unit::Ohm));
+        }
+        for text in ["R", "R0402", "R1206", "RED"] {
+            assert!(parse_kicad_component_value(text, true).is_err(), "{text}");
+        }
+        let bom = parse_kicad_component_value("R1206_10K_1%", true).unwrap();
+        assert!((bom.value - 10_000.0).abs() < 1e-9);
     }
 
     #[test]
