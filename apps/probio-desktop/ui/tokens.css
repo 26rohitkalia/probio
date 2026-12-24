@@ -1970,6 +1970,59 @@ input[type="range"].studio-range:active::-webkit-slider-thumb {
   display: block;
 }
 
+.inst-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
+.inst-field { display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-xs); color: var(--ink-3); }
+.inst-field .eng-input { width: 84px; }
+.inst-field .pill-select { max-width: 240px; }
+.inst-result { display: flex; flex-direction: column; gap: 14px; }
+.inst-card figure { min-width: 0; margin: 0; }
+.inst-card figcaption { margin-bottom: 6px; font-size: var(--fs-xs); color: var(--ink-3); }
+.inst-message { color: var(--ink-2); font-size: var(--fs-sm); line-height: 1.5; max-width: 70ch; }
+.inst-note { color: var(--ink-3); font-size: var(--fs-xs); line-height: 1.5; max-width: 90ch; }
+.inst-verdict { display: flex; align-items: center; gap: 10px; font-size: var(--fs-md); color: var(--ink-1); }
+.inst-facts { display: flex; flex-wrap: wrap; gap: 8px 32px; }
+.inst-facts div { display: flex; flex-direction: column; gap: 2px; font-size: var(--fs-xs); color: var(--ink-3); }
+.inst-facts strong { font-size: var(--fs-md); font-weight: 600; color: var(--ink-1); }
+.inst-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.inst-chip {
+  display: inline-flex; align-items: center; gap: 7px;
+  height: 24px; padding: 0 4px 0 9px;
+  border: 1px solid var(--rule); border-radius: var(--r-sm); background: var(--raised);
+  font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--ink-1);
+}
+.inst-chip i { width: 8px; height: 8px; border-radius: 50%; background: var(--ch-color); }
+.inst-chip button { width: 18px; height: 18px; border: 0; background: transparent; color: var(--ink-3); }
+.inst-chip button:hover:not(:disabled) { color: var(--ink-1); }
+.inst-chip button:disabled { visibility: hidden; }
+
+.noise-parts { display: flex; flex-direction: column; gap: 2px; }
+.noise-part {
+  display: grid; grid-template-columns: 56px 1fr 52px 80px; align-items: center; gap: 10px;
+  height: 26px; padding: 0 8px;
+  border: 0; border-radius: var(--r-sm); background: transparent;
+  color: var(--ink-2); font-size: var(--fs-xs); text-align: left;
+}
+.noise-part:hover { background: var(--hover); }
+.noise-part strong { color: var(--ink-1); }
+.noise-part .mono:not(strong) { text-align: right; }
+.noise-bar { height: 6px; border-radius: 3px; background: var(--raised); overflow: hidden; }
+.noise-bar i { display: block; height: 100%; min-width: 1px; background: var(--accent); }
+
+.limits { flex: 1; overflow: auto; background: var(--ground); }
+.limits-table th { position: sticky; top: 0; z-index: 1; }
+.limits-table td { vertical-align: middle; white-space: nowrap; }
+.limits-table td:last-child { width: 32px; }
+.limits-table .eng-input { width: 104px; font-size: var(--fs-sm); }
+.limits-table .limit-name { width: 100%; min-width: 130px; font-family: inherit; border-color: transparent; background: transparent; }
+.limits-table .limit-name:hover, .limits-table .limit-name:focus { border-color: var(--rule-strong); background: var(--ground); }
+.limits-table .limit-broken { border-color: var(--crimson); color: var(--crimson); }
+.limits-table .pill-select { max-width: 170px; }
+.limit-why { color: var(--ink-3); font-family: var(--font-ui); white-space: normal; }
+.limits-empty { padding: 20px 18px 6px; color: var(--ink-1); font-size: var(--fs-md); }
+.limits-empty p { margin-top: 4px; max-width: 64ch; color: var(--ink-3); font-size: var(--fs-sm); line-height: 1.5; }
+.limits-foot { display: flex; align-items: center; gap: 14px; padding: 12px 18px; color: var(--ink-3); font-size: var(--fs-xs); }
+.count-badge.err { background: var(--crimson-bg); color: var(--crimson); }
+
 .data-table { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
 .data-table th {
   text-align: left;
@@ -2019,14 +2072,16 @@ input[type="range"].studio-range:active::-webkit-slider-thumb {
 .statusbar b { color: var(--ink-1); font-weight: 500; }
 .statusbar .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
-.status-models {
+.status-models, .status-limits {
   border: 0;
   background: transparent;
   color: var(--amber);
   font-size: var(--fs-xs);
   font-weight: 500;
 }
-.status-models:hover { text-decoration: underline; }
+.status-limits { color: var(--ink-3); }
+.status-limits.err { color: var(--crimson); }
+.status-models:hover, .status-limits:hover { text-decoration: underline; }
 
 .model-note { align-items: baseline; justify-content: flex-start; }
 .model-note strong { flex: none; min-width: 40px; }

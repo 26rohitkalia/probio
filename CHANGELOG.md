@@ -19,6 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `probio-desktop`: sub-sheets can be opened (double-click, the sheet path menu, or `⌘K`) and left with `⌥↑`. Find Part, diagnostics and "Show on Schematic" open the right sheet.
 - `probio-desktop`: the last project reopens with its sheet, probes, analysis and unsynced edits, and recent projects are listed in the project menu.
 - Parts that are not simulated as themselves are now named next to every result: on the schematic and status bar, in the inspector and review panel, by `probio run`, `verify` and `export-html`, and over MCP. `probio verify --require-models` fails on them.
+- Loop gain: phase and gain margin of a feedback loop, measured without changing the operating point, with a plain verdict on stability.
+- Noise: output noise density and totals, and a ranking of the parts that cause it.
+- DC sweep of a source, a resistor or the temperature, plotting any voltages and currents.
+- `probio-desktop`: pass/fail limits on any signal, set in the new Limits tab or from a scope channel. Every run is judged against them, and the scope marks where a signal leaves its range. They are saved in the project's `probio.toml`, which `probio verify` checks too.
+- `probio.toml`: a spec can name its `analysis` (`tran`, `ac` or `op`). `probio verify` and the MCP tool run each analysis the specs need.
 - `apps/probio-desktop/ui-tests/webkit`: about 90 checks that drive the real UI in WebKit with real schematics.
 
 ### Changed
@@ -31,6 +36,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `probio-desktop`: one visual system with four text sizes, two control heights, one corner style, and green kept for Run, active and passing states.
 
 ### Fixed
+- `probio-desktop`: Bode, FFT, PDN, Monte Carlo, PVT, FMEA and Goal-Seek simulated the saved file. They now use the circuit on screen, with unsynced values, bypassed parts, switch positions and imported models.
+- `probio-desktop`: menu names containing `&` lost it.
+- `probio-sim`: both halves of a dual op-amp were wired to the same pins. Each now has its own inputs and output, and only the supplies are shared.
+- `probio-sim`: Monte Carlo read a `1M` resistor as 1 mΩ and misread values such as `100nF/10V`.
 - `probio-sim`: parts without a model are never swapped for one that behaves differently. Transistor polarity, Zener voltage and regulator voltage come from the part, or the part is left out. Before, a PNP could be simulated as an NPN, any Zener as 5.1 V, and an LM7812 as a 5 V regulator.
 - `probio-kicad`: part numbers with package codes (`TL072CD`, `2N2222A`, `1N5819S4(SOD-123)`) use the built-in model.
 - CI: every run failed at checkout because `actions/checkout` cannot fetch this repository's SHA-256 commits. It now runs, on every branch, with ngspice installed.

@@ -77,7 +77,7 @@
         <button class="rail-btn" data-rail="probes" title="Probes & Electrical Nets (⌘B)">
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65"><circle cx="10" cy="10" r="3.2"/><path d="M10 2.5V5.5M10 14.5V17.5M2.5 10H5.5M14.5 10H17.5"/></svg>
         </button>
-        <button class="rail-btn" data-rail="instruments" title="12 SPICE Instruments Launcher">
+        <button class="rail-btn" data-rail="instruments" title="SPICE Instruments">
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65"><rect x="3" y="3" width="5.8" height="5.8" rx="1.2"/><rect x="11.2" y="3" width="5.8" height="5.8" rx="1.2"/><rect x="3" y="11.2" width="5.8" height="5.8" rx="1.2"/><rect x="11.2" y="11.2" width="5.8" height="5.8" rx="1.2"/></svg>
         </button>
         <button class="rail-btn" data-rail="review" title="Diagnostics, Readiness & SOA Stress">
@@ -135,7 +135,7 @@
           <!-- PANE 2: INSTRUMENT LIST -->
           <section class="rail-pane" id="rail-pane-instruments">
             <div class="panel-sec" style="border-bottom:0">
-              <h3><span>SPICE Instruments</span><span class="mono">12</span></h3>
+              <h3><span>SPICE Instruments</span></h3>
               <div class="inst-launcher-grid" id="inst-launcher-grid"></div>
             </div>
           </section>
@@ -305,6 +305,7 @@
               <button id="active-instrument-tab" data-dock="instrument" class="hidden"></button>
               <button id="btn-add-instrument" class="stab-plus" title="Open SPICE Instrument Launcher">+</button>
               <span class="sep"></span>
+              <button data-dock="limits">Limits <span id="limits-count" class="count-badge hidden"></span></button>
               <button data-dock="linter">Linter <span id="lint-count" class="count-badge">0</span></button>
               <button data-dock="console">Console</button>
             </div>
@@ -420,6 +421,8 @@
             <div class="instrument-view" id="instrument-root"></div>
           </div>
 
+          <div class="scope-body hidden" id="dock-body-limits"></div>
+
           <div class="scope-body hidden" id="dock-body-linter">
             <pre class="console-pre" id="linter-pre">Run simulation to audit DC operating point anomalies.</pre>
           </div>
@@ -458,6 +461,7 @@
         <b id="status-engine">libngspice</b>
       </span>
       <span class="grow" id="status-msg">Ready</span>
+      <button class="status-limits hidden" id="status-limits" title="Show the pass/fail limits"></button>
       <button class="status-models hidden" id="status-models" title="Parts that are not simulated as themselves"></button>
       <span class="mono" id="status-coords" style="color:var(--ink-3)"></span>
       <span class="mono" id="status-stats">0 pts · 0.0 ms</span>

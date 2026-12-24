@@ -8,7 +8,9 @@ import { SchematicCanvas } from './schematic_canvas.js';
 import { ScopeCanvas, activeTracePalette, formatEngUnit } from './scope_canvas.js';
 import { isUnnamedNet, loadPrefs, savePrefs, shortcutFor } from './interaction.js';
 import { forgetProject, loadSession, markOpened, restoreView, saveView } from './session.js';
-import { renderInstrumentView, escapeHtml, parseEngNumber } from './instruments.js';
+import { renderInstrumentView } from './instruments.js';
+import { escapeHtml, parseEngNumber } from './instrument_kit.js';
+import { createLimitsPanel, scopeLimitLines, tally } from './limits.js';
 
 const invoke = (cmd, args = {}) => {
   if (window.__TAURI__ && window.__TAURI__.core) {
@@ -906,6 +908,7 @@ function setDockTab(tab) {
   });
   document.getElementById('dock-body-scope').classList.toggle('hidden', tab !== 'scope');
   document.getElementById('dock-body-instrument').classList.toggle('hidden', tab !== 'instrument');
+  document.getElementById('dock-body-limits').classList.toggle('hidden', tab !== 'limits');
   document.getElementById('dock-body-linter').classList.toggle('hidden', tab !== 'linter');
   document.getElementById('dock-body-console').classList.toggle('hidden', tab !== 'console');
   elScopeLegend.classList.toggle('hidden', tab !== 'scope');
@@ -945,7 +948,10 @@ function selectRailPanel(panel, { toggleIfOpen = false } = {}) {
 }
 
 const INSTRUMENT_CATALOG = [
-  { kind: 'bode', name: 'Bode / AC', tag: '.ac', desc: 'Gain, phase & stability margins', icon: '<path d="M2.5 14C6 14 7.5 4.5 11.5 4.5C14.5 4.5 15.5 10.5 17.5 13"/>' },
+  { kind: 'bode', name: 'Bode / AC', tag: '.ac', desc: 'Gain and phase from an input to an output', icon: '<path d="M2.5 14C6 14 7.5 4.5 11.5 4.5C14.5 4.5 15.5 10.5 17.5 13"/>' },
+  { kind: 'loop', name: 'Loop Gain', tag: 'PM', desc: 'Is the feedback stable? Phase and gain margin', icon: '<path d="M4 7H14.5A2.5 2.5 0 0117 9.5V11A2.5 2.5 0 0114.5 13.5H4"/><path d="M6.5 4.5L4 7L6.5 9.5"/>' },
+  { kind: 'noise', name: 'Noise', tag: 'nV/√Hz', desc: 'Noise at an output and the parts that cause it', icon: '<path d="M2.5 10L4.5 7L6 13L8 5L10 15L12 6.5L14 12.5L15.5 9L17.5 10"/>' },
+  { kind: 'dcsweep', name: 'DC Sweep', tag: '.dc', desc: 'Sweep a source, resistor or temperature', icon: '<path d="M3 16V4M3 16H17"/><path d="M5 14C9 14 9 6 16 6"/>' },
   { kind: 'fft', name: 'FFT & THD', tag: 'FFT', desc: 'Harmonic spectrum & noise floor', icon: '<path d="M3 16V12M6.5 16V5M10 16V9M13.5 16V11M17 16V14"/>' },
   { kind: 'pdn', name: 'PDN Z(f)', tag: 'Z(f)', desc: 'Rail impedance vs. target mask', icon: '<path d="M3 14L7 11L10.5 5L14 10L17 7"/><path d="M3 8H17" stroke-dasharray="2 2" opacity="0.5"/>' },
   { kind: 'mc', name: 'Monte Carlo', tag: 'MC', desc: 'Yield, Cpk & Tornado sensitivity', icon: '<path d="M3 16C6 16 7.5 4 10 4C12.5 4 14 16 17 16"/>' },
@@ -1129,6 +1135,7 @@ async function requestNextLiveChunk() {
     state.simSummary = chunk.summary;
     syncTraceColors();
     scopeCanvas.appendLiveChunk(chunk.chunk_x, chunk.chunk_traces, chunk.summary, state.probedNets);
+    limitsPanel.setResults(chunk.summary.limits);
     renderScopeLegend();
     renderSuggestedProbes();
     applyFramePayload(chunk.latest_frame);
@@ -1251,6 +1258,7 @@ async function loadDemoById(demoId) {
   setStatus(`Loading ${demoId}…`);
   const payload = await invoke('load_demo', { demoId });
   if (state.runToken !== token) return;
+  limitsPanel.reset();
   state.demoId = demoId;
   if (!isPopout) markOpened(localStorage, { demo: demoId });
   applyLoadedProject(payload);
@@ -1282,6 +1290,7 @@ async function loadLocalProject(path) {
   const saved = loadSession(localStorage).recents.find((r) => r.path === key)?.view;
   if (!isPopout) markOpened(localStorage, { path: key, title: payload.title });
   applyLoadedProject(payload, saved && Object.keys(saved).length ? restoreView(saved, payload.schematic) : null);
+  await limitsPanel.load();
   if (!state.liveMode) await runSimulation();
   else setStatus(`Loaded ${payload.title} · press F5 to start Live`);
   return true;
@@ -1447,6 +1456,7 @@ async function applySimulationSummary(summary, isWarm) {
   const { schematic } = state;
   state.simSummary = summary;
   syncModelNotes();
+  limitsPanel.setResults(summary.limits);
   schCanvas.nodeVoltages = new Map(Object.entries(summary.node_dc_voltages || {}));
   // Populate per-net Vpp/RMS/Avg stats for hover ghost HUD pills!
   schCanvas.traceStats.clear();
@@ -1848,6 +1858,38 @@ function syncModelNotes() {
   el.classList.toggle('hidden', !all.length);
   el.textContent = [near && `≈ ${near} approximated`, out && `${out} left out`].filter(Boolean).join(' · ');
 }
+
+const limitsPanel = createLimitsPanel({
+  host: document.getElementById('dock-body-limits'),
+  invoke,
+  signals: () => {
+    const plotted = scopeCanvas.visibleTraces.map((t) => t.name);
+    const others = (state.simSummary?.traces || []).map((t) => t.name).filter((n) => !plotted.includes(n) && !n.includes('#'));
+    return [...plotted, ...others];
+  },
+  analysis: () => state.analysis,
+  toast: showToast,
+  onChange: (limits, results) => {
+    scopeCanvas.setLimitLines(scopeLimitLines(limits, results));
+    const { checked, passed } = tally(results);
+    const failing = passed < checked;
+    const count = document.getElementById('limits-count');
+    count.classList.toggle('hidden', !limits.length);
+    count.classList.toggle('err', failing);
+    count.textContent = checked ? `${passed}/${checked}` : String(limits.length);
+    const status = document.getElementById('status-limits');
+    status.classList.toggle('hidden', !checked);
+    status.classList.toggle('err', failing);
+    status.textContent = failing ? `${checked - passed} of ${checked} limits fail` : checked === 1 ? 'Limit passes' : `All ${checked} limits pass`;
+  },
+});
+/** Show the Limits tab, with a new limit for `signal` ready to fill in. */
+function openLimits(signal = null) {
+  setDockTab('limits');
+  if (signal) limitsPanel.add(signal);
+}
+// Limits can be edited in another window or in an editor meanwhile.
+window.addEventListener('focus', () => { if (state.schematic) limitsPanel.load({ quiet: true }); });
 
 function renderModelNotes() {
   const rows = [...schCanvas.modelNotes].sort((a, b) => b[1].left_out - a[1].left_out);
@@ -2476,6 +2518,7 @@ function openTraceChipContextMenu(traceName, x, y, isMath = false) {
     <button class="ctx-item" data-cx="p2"><span>${curPane === 2 ? '✓ ' : ''}Pane 3 (Bottom)</span></button>
     <hr class="ctx-hr" />
     ${!isMath ? '<button class="ctx-item" data-cx="show"><span>Show on Schematic</span></button>' : ''}
+    ${!isMath ? '<button class="ctx-item" data-cx="limits"><span>Set Limits…</span></button>' : ''}
     ${!isMath ? '<button class="ctx-item" data-cx="trig"><span>Set as Trigger Channel</span></button>' : ''}
     ${!isMath ? '<button class="ctx-item" data-cx="fft"><span>Inspect in FFT Spectrum…</span></button>' : ''}
     <button class="ctx-item" data-cx="rem" style="color:var(--crimson)"><span>Remove Trace</span></button>`, (menu) => {
@@ -2488,6 +2531,7 @@ function openTraceChipContextMenu(traceName, x, y, isMath = false) {
       menu.querySelector(`[data-cx="p${p}"]`).addEventListener('click', () => { hideContextMenu(); scopeCanvas.setTracePane(traceName, p); renderScopeLegend(); });
     }
     menu.querySelector('[data-cx="show"]')?.addEventListener('click', () => { hideContextMenu(); revealNet(traceName); });
+    menu.querySelector('[data-cx="limits"]')?.addEventListener('click', () => { hideContextMenu(); openLimits(traceName); });
     const trigBtn = menu.querySelector('[data-cx="trig"]');
     if (trigBtn) trigBtn.addEventListener('click', () => {
       hideContextMenu();
@@ -2858,7 +2902,7 @@ function handleSchematicExternalDragDrop(payload) {
     openInstrument(hit.kind, meta ? meta.name : hit.name);
     queueMicrotask(() => {
       if (kind === 'net' && netName) {
-        const netSelectIds = ['bode-out-sel', 'fft-net-sel', 'pdn-rail-sel', 'mc-net-sel', 'pvt-net-sel', 'fmea-net-sel'];
+        const netSelectIds = ['bode-out-sel', 'fft-net-sel', 'pdn-rail-sel', 'mc-net-sel', 'pvt-net-sel', 'fmea-net-sel', 'noise-out'];
         for (const sid of netSelectIds) {
           const sel = document.getElementById(sid);
           if (sel) {
@@ -4019,6 +4063,10 @@ function openCommandPalette({ partsOnly = false } = {}) {
     { label: 'Open KiCad Project…', hint: '⌘O', run: () => pickAndOpenKicad() },
     { label: 'Review & Sync KiCad Diff…', hint: '⌥↵', run: () => openDiffGate() },
     { label: 'Instrument: Bode / AC Transfer Function', hint: '.ac', run: () => openInstrument('bode', 'Bode / AC') },
+    { label: 'Instrument: Loop Gain & Phase Margin', hint: 'Stability', run: () => openInstrument('loop', 'Loop Gain') },
+    { label: 'Instrument: Noise', hint: '.noise', run: () => openInstrument('noise', 'Noise') },
+    { label: 'Instrument: DC Sweep (Source, Resistor, Temperature)', hint: '.dc', run: () => openInstrument('dcsweep', 'DC Sweep') },
+    { label: 'Pass/Fail Limits', hint: 'Limits', run: () => openLimits() },
     { label: 'Instrument: PDN Target Impedance Z(f)', hint: 'Z(f)', run: () => openInstrument('pdn', 'PDN Z(f)') },
     { label: 'Instrument: Monte Carlo & Tornado', hint: 'MC', run: () => openInstrument('mc', 'Monte Carlo') },
     { label: 'Instrument: 27-Corner PVT Matrix', hint: 'PVT', run: () => openInstrument('pvt', 'PVT Matrix') },
@@ -4163,6 +4211,11 @@ function openShortcutsModal() {
 }
 
 const instApi = {
+  analysisInputs: () => invoke('analysis_inputs'),
+  runLoopGain: (p) => invoke('run_loop_gain_spice', p),
+  runNoise: (p) => invoke('run_noise_spice', p),
+  runDcSweep: (p) => invoke('run_dc_sweep_spice', p),
+  showPart: (reference) => spotlightComponent(state.schematic?.components.find((c) => c.reference === reference)),
   runBodeSpice: (p) => invoke('run_bode_spice', p),
   runFftSpice: (p) => invoke('run_fft_spice', p),
   runPdnSpice: (p) => invoke('run_pdn_cmd', p),
@@ -4661,6 +4714,7 @@ document.getElementById('btn-theme-quick')?.addEventListener('click', () => {
   setStatus(`Theme: ${next[0].toUpperCase()}${next.slice(1)}`);
 });
 document.getElementById('btn-settings-quick')?.addEventListener('click', openSettingsModal);
+document.getElementById('status-limits').addEventListener('click', () => openLimits());
 document.getElementById('status-models').addEventListener('click', () => selectRailPanel('review'));
 document.getElementById('btn-add-instrument')?.addEventListener('click', () => selectRailPanel('instruments'));
 
@@ -5103,6 +5157,7 @@ window.addEventListener('resize', () => {
     if (existing) {
       state.demoId = state.demos.find((d) => d.name === existing.title)?.id ?? null;
       applyLoadedProject(existing);
+      await limitsPanel.load();
       if (popout.startsWith('inst:')) {
         const k = popout.slice(5);
         openInstrument(k, k.toUpperCase());

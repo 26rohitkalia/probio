@@ -86,6 +86,8 @@ export class ScopeCanvas {
     this._packetHitRects = [];    // Clickable protocol decoder pills [{ x, y, w, h, pkt }]
     this._inspectedPacketNote = '';
 
+    this.limitLines = []; // [{ signal, value, side: 'min' | 'max' }], see limits.js
+
     this.sigDigits = 4;
     this.showStatsStrip = false;
     this.visibleTraces = [];
@@ -990,6 +992,23 @@ export class ScopeCanvas {
     this.emitReadout();
   }
 
+  /** Pass/fail limits to draw. They only stretch the axis when they are near the signal. */
+  setLimitLines(lines) {
+    if (JSON.stringify(lines) === JSON.stringify(this.limitLines)) return;
+    this.limitLines = lines;
+    if (!this.summary || this.liveActive) return;
+    this._autoScaleUnlockedPanes({ expandOnly: false });
+    this.refreshVertices();
+  }
+
+  _limitsOf(traceName) {
+    const name = String(traceName).toLowerCase();
+    const isAc = !!this.summary?.is_complex;
+    return this.limitLines
+      .filter((l) => (l.signal === name || `v(${l.signal})` === name) && (!isAc || l.value > 0))
+      .map((l) => ({ ...l, y: isAc ? 20 * Math.log10(l.value) : l.value }));
+  }
+
   _activeTraceList() {
     if (!this.summary) return [];
     const candidates = this.probedSet && this.probedSet.size > 0
@@ -1019,6 +1038,12 @@ export class ScopeCanvas {
         pushBounds(paneId, Math.max(-140, minDb), maxDb);
       } else if (tr.measurements) {
         pushBounds(paneId, tr.measurements.min, tr.measurements.max);
+      }
+      const seen = byPane.get(paneId);
+      const { lo, hi } = seen || {};
+      const near = Math.max(hi - lo, Math.abs(hi) * 0.25);
+      for (const { y } of seen ? this._limitsOf(tr.name) : []) {
+        if (y >= lo - near && y <= hi + near) pushBounds(paneId, y, y);
       }
     }
 
@@ -1646,6 +1671,7 @@ export class ScopeCanvas {
         }
         drawList(paneTraces, pr, false, 1.0);
       }
+      this._drawLimits(ctx, tok, pr, yr, paneTraces);
 
       // Subtle pane index tag only when multi-pane is active (top-left inside margin, zero trace overlap)
       if (panes.length > 1) {
@@ -1655,6 +1681,58 @@ export class ScopeCanvas {
         ctx.textAlign = 'left';
         ctx.textBaseline = 'top';
         ctx.fillText(`P${pr.paneId + 1}`, pr.x + 5, pr.y + 4);
+        ctx.restore();
+      }
+    }
+  }
+
+  /** Dashed line per limit, and the parts of the trace beyond it redrawn in red. */
+  _drawLimits(ctx, tok, pr, yr, traces) {
+    if (!this.limitLines.length || this._laneMorphT < 0.999) return;
+    for (const tr of traces) {
+      if (!this.isTraceVisible(tr.name)) continue;
+      for (const l of this._limitsOf(tr.name)) {
+        const y = pr.y + ((yr.yMax - l.y) / Math.max(1e-15, yr.yMax - yr.yMin)) * pr.h;
+        const isMax = l.side === 'max';
+        const top = isMax ? pr.y : Math.max(pr.y, y);
+        const bottom = isMax ? Math.min(pr.y + pr.h, y) : pr.y + pr.h;
+        ctx.save();
+        ctx.strokeStyle = tok.crimson;
+        ctx.fillStyle = tok.crimson;
+        if (bottom > top && tr.verts?.length >= 4) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(pr.x, top, pr.w, bottom - top);
+          ctx.clip();
+          ctx.lineWidth = 2;
+          ctx.lineJoin = 'round';
+          ctx.beginPath();
+          let started = false;
+          for (let i = 0; i < tr.verts.length; i += 2) {
+            const [sx, sy] = [tr.verts[i], tr.verts[i + 1]];
+            if (!Number.isFinite(sx) || !Number.isFinite(sy)) { started = false; continue; }
+            ctx[started ? 'lineTo' : 'moveTo'](pr.x + sx, pr.y + sy);
+            started = true;
+          }
+          ctx.stroke();
+          ctx.restore();
+        }
+        if (y > pr.y && y < pr.y + pr.h) {
+          ctx.globalAlpha = 0.75;
+          ctx.setLineDash([5, 4]);
+          ctx.beginPath();
+          ctx.moveTo(pr.x, Math.round(y) + 0.5);
+          ctx.lineTo(pr.x + pr.w, Math.round(y) + 0.5);
+          ctx.stroke();
+          ctx.globalAlpha = 1;
+          ctx.font = FONT_MONO_STRONG;
+          ctx.textAlign = 'right';
+          // On the side the signal should not be on, unless there is no room for it there.
+          const above = isMax ? y - pr.y > 14 : pr.y + pr.h - y < 14;
+          ctx.textBaseline = above ? 'bottom' : 'top';
+          const shown = this.summary?.is_complex ? `${l.y.toFixed(1)} dB` : formatEngUnit(l.value, tr.summary?.unit_symbol || 'V', 4);
+          ctx.fillText(`${l.side} ${shown}`, pr.x + pr.w - 6, above ? y - 3 : y + 4);
+        }
         ctx.restore();
       }
     }
@@ -2915,7 +2993,7 @@ function lowerBound(arr, target) {
   return lo;
 }
 
-function compute125Ticks(min, max, target) {
+export function compute125Ticks(min, max, target) {
   if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min) return [];
   const span = max - min;
   const approx = span / Math.max(2, target);
@@ -2931,7 +3009,7 @@ function compute125Ticks(min, max, target) {
   return ticks;
 }
 
-function computeLogTicks(min, max) {
+export function computeLogTicks(min, max) {
   const lo = Math.floor(Math.log10(Math.max(1e-12, min)));
   const hi = Math.ceil(Math.log10(Math.max(1e-12, max)));
   const ticks = [];

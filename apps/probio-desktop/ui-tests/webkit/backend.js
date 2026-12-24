@@ -56,6 +56,20 @@ const frame = (f) => {
     ],
   };
 };
+// Limits, kept like the real ones: in the file of a project, or for as long as a built-in circuit is open.
+let limits = [];
+const judge = () => limits.map((l) => {
+  const [, fn, net] = /^(?:(max|min)\()?V\((\w+)\)\)?$/i.exec(l.expression) || [];
+  if (l.analysis && l.analysis !== 'tran') return null;
+  const base = { name: l.name, expression: l.expression, min: l.min ?? null, max: l.max ?? null, measured: null, pass: false, diagnostic: null };
+  if (!T[net]) return { ...base, diagnostic: `trace \`${net}\` not found in simulation output` };
+  const [lo, hi] = [Math.min(...T[net]), Math.max(...T[net])];
+  const measured = { min: fn === 'max' ? hi : lo, max: fn === 'min' ? lo : hi, unit: 'Volt' };
+  return { ...base, measured, pass: (l.min == null || measured.min >= l.min) && (l.max == null || measured.max <= l.max) };
+});
+const limitsReply = () => JSON.parse(JSON.stringify({ limits, results: judge(), file: window.__limitsFile || null }));
+const decades = (a, b, n = 200) => Array.from({ length: n }, (_, i) => a * (b / a) ** (i / (n - 1)));
+
 window.__TAURI__ = {
   event: { listen: async () => () => {} },
   core: {
@@ -70,6 +84,7 @@ window.__TAURI__ = {
             { id: 'buck', name: 'Buck Converter (12 V → 5 V)' },
           ];
         case 'load_demo': {
+          limits = [];
           const s = await (await fetch('doc_' + (window.__doc || 'rc') + '.json')).json();
           return {
             title: 'RC Filter + NMOS Stage',
@@ -132,7 +147,7 @@ window.__TAURI__ = {
             spice_deck: '* deck',
             console_log: 'ok',
             node_dc_voltages: { vin: 0, vgate: 0, vout: 12, vdd: 12 },
-            mcu_telemetry: [], model_notes: window.__modelNotes || [],
+            mcu_telemetry: [], model_notes: window.__modelNotes || [], limits: judge(),
           };
         case 'get_plot_raw_traces_bin':
           return bin();
@@ -184,6 +199,44 @@ window.__TAURI__ = {
           const s = JSON.parse(JSON.stringify(window.__t.state.schematic));
           for (const p of a.patches) for (const c of s.components) if (c.uuid === p.symbol_uuid) c.value = p.new_value;
           return { message: 'Synced 1 KiCad sheet', schematic: s, issues: [], readiness: null };
+        }
+        case 'load_limits':
+          return limitsReply();
+        case 'save_limits':
+          await new Promise((r) => setTimeout(r, 30));
+          if (window.__limitsError) throw window.__limitsError;
+          limits = a.limits;
+          return limitsReply();
+        case 'analysis_inputs':
+          return window.__inputs || {
+            sources: ['V1', 'V2'], resistors: ['R1', 'R2'], has_op_amps: true,
+            loop_points: [{ component: 3, reference: 'M1', pin: '1', pin_name: 'G', net: 'vgate' }],
+          };
+        case 'run_loop_gain_spice': {
+          const freqs_hz = decades(a.fStartHz, a.fStopHz);
+          const [p1, p2, dc] = [10, 2e5, 1e4];
+          return {
+            freqs_hz, elapsed_ms: 9,
+            mag_db: freqs_hz.map((f) => 20 * Math.log10(dc / Math.hypot(1, f / p1) / Math.hypot(1, f / p2))),
+            phase_deg: freqs_hz.map((f) => -(Math.atan(f / p1) + Math.atan(f / p2)) * 180 / Math.PI),
+            stability: { cutoff_minus_3db_hz: 10, gain_crossover_hz: 9.1e4, phase_margin_deg: window.__pm ?? 65.5, phase_crossover_hz: null, gain_margin_db: null },
+          };
+        }
+        case 'run_noise_spice': {
+          if (a.source === 'V2') throw 'noise needs an input source to refer to';
+          const freqs_hz = decades(a.fStartHz, a.fStopHz);
+          const d = freqs_hz.map((f) => 4e-9 / Math.hypot(1, f / 1e4));
+          return { source: a.source, freqs_hz, output_density: d, input_density: d, input_unit: 'Volt', output_total_v: 6.4e-7, input_total: 6.4e-7, elapsed_ms: 5, contributors: [{ reference: 'R1', output_v: 5.5e-7, share: 0.75 }, { reference: 'M1', output_v: 3.2e-7, share: 0.25 }] };
+        }
+        case 'run_dc_sweep_spice': {
+          const x = Array.from({ length: a.points }, (_, i) => a.start + (a.stop - a.start) * i / (a.points - 1));
+          return {
+            x, x_name: a.variable.reference || 'Temperature', x_unit: { source: 'Volt', resistor: 'Ohm', temperature: 'Celsius' }[a.variable.kind], elapsed_ms: 5,
+            traces: [
+              ...a.nets.map((n, k) => ({ name: `V(${n})`, unit: 'Volt', values: x.map((v) => 12 / (1 + Math.exp(4 * (v - 2 - k)))) })),
+              ...a.parts.map((n) => ({ name: `I(${n})`, unit: 'Ampere', values: x.map((v) => v * 1e-3) })),
+            ],
+          };
         }
         case 'search_models':
         case 'list_virtual_stimuli':
