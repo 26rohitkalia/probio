@@ -1212,6 +1212,26 @@ button:disabled {
 
 .stabs button:hover { color: var(--ink-1); background: var(--raised); }
 .stabs button.on { color: var(--ink-1); background: var(--raised); }
+.stabs button.tab-running {
+  position: relative;
+  overflow: hidden;
+  color: var(--accent-text);
+}
+.stabs button.tab-running::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  background-size: 200% 100%;
+  animation: probioTabShimmer 1.1s linear infinite;
+}
+@keyframes probioTabShimmer {
+  0% { background-position: 100% 0; }
+  100% { background-position: -100% 0; }
+}
 .stabs .stab-plus {
   width: 24px;
   padding: 0;
@@ -2110,6 +2130,127 @@ html.theme-switching .scope-float-hud {
 }
 .modal-scrim.closing .modal-card {
   animation: probioModalOut 110ms ease-out forwards;
+}
+
+/* Crisp Emerald Keyboard Focus Rings (`:focus-visible`) */
+.rail-btn:focus-visible,
+.ch-card:focus-visible,
+.inst-tile:focus-visible,
+.ctx-item:focus-visible,
+.dd-item:focus-visible,
+.cp-btn:focus-visible,
+.sc-btn:focus-visible,
+.btn-flat:focus-visible,
+.btn-run:focus-visible,
+.btn-live-split:focus-visible,
+.pill-btn:focus-visible,
+.sync-btn:focus-visible,
+.cmdk-btn:focus-visible,
+.icon-btn:focus-visible,
+.icon-btn-sm:focus-visible,
+.seg button:focus-visible,
+.view-switch button:focus-visible,
+.hrow:focus-visible,
+.linter-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.hrow.cmdk-active {
+  background: var(--hover);
+  box-shadow: inset 2.5px 0 0 var(--accent);
+}
+
+/* Studio Toast Stack (Bottom-Right above status bar) */
+.toast-stack {
+  position: fixed;
+  right: 14px;
+  bottom: 36px;
+  z-index: 250;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.studio-toast {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 380px;
+  padding: 8px 12px;
+  border-radius: var(--r-md);
+  background: var(--hud-glass);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--rule-strong);
+  box-shadow: var(--shadow-float);
+  color: var(--ink-1);
+  font-size: 12px;
+  font-weight: 500;
+  animation: probioToastIn 160ms var(--ease-move);
+}
+.studio-toast.ok { border-left: 3px solid var(--accent); }
+.studio-toast.warn { border-left: 3px solid var(--amber); }
+.studio-toast.err { border-left: 3px solid var(--crimson); }
+.studio-toast.closing {
+  animation: probioToastOut 130ms ease-out forwards;
+}
+.toast-action {
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-xs);
+  background: var(--raised);
+  color: var(--accent-text);
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  height: 22px;
+  cursor: pointer;
+}
+.toast-action:hover { background: var(--hover); border-color: var(--accent); }
+
+@keyframes probioToastIn {
+  from { opacity: 0; transform: translateY(8px) scale(0.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes probioToastOut {
+  from { opacity: 1; transform: translateY(0) scale(1); }
+  to { opacity: 0; transform: translateY(4px) scale(0.97); }
+}
+
+/* Custom Studio Tooltip (delayed 350ms, instant-switch between neighbors, crisp keycaps) */
+.studio-tooltip {
+  position: fixed;
+  z-index: 260;
+  pointer-events: none;
+  max-width: 300px;
+  padding: 5px 9px;
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  border: 1px solid var(--rule-strong);
+  box-shadow: var(--shadow-float);
+  color: var(--ink-1);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.35;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  animation: probioDropIn 100ms ease-out;
+}
+.studio-tooltip.hidden { display: none; }
+.studio-tooltip .tip-kbd {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--ground);
+  border: 1px solid var(--rule-strong);
+  color: var(--ink-2);
+  white-space: nowrap;
 }
 
 .dd-item {

@@ -41,6 +41,10 @@ export class SchematicCanvas {
     this.hoveredValueCompId = null;
     this._fileDropTarget = null; // { compIds: number[], label: string }
     this.externalHighlight = null; // { netName?: string, compId?: number }
+    this.modKeys = { alt: false, shift: false };
+    this.trackpadPanMode = false;
+    this._benchActionHit = null; // { kind: 'switch'|'pot', comp, x, y, w, h }
+    this._draggingPot = null;    // { comp, startX, startWiper, curWiper }
     this.selectedCompId = null;
     this.spotlightCompId = null;
     this.probedNets = new Set();
@@ -1023,7 +1027,7 @@ export class SchematicCanvas {
       ctx.fillStyle = d.targetNet ? '#0D0D0D' : t.accent;
       ctx.fillText('−', d.curSx, d.curSy + 0.5);
 
-      const tag = d.targetNet ? `V(${d.netA}) − V(${d.targetNet})` : `Drag from ${d.netA} to Wire B…`;
+      const tag = d.targetNet ? `V(${d.netA}) − V(${d.targetNet})` : `V(${d.netA}) − V(?) · Drag to wire or Scope`;
       ctx.font = '600 10px "SF Mono", Menlo, monospace';
       const tw = Math.ceil(ctx.measureText(tag).width + 12);
       const bx = Math.min(this.width - tw - 8, Math.max(8, d.curSx + 12));
@@ -1128,6 +1132,83 @@ export class SchematicCanvas {
         ctx.fill();
         ctx.stroke();
         ctx.restore();
+      }
+    }
+
+    // 4.55. Modifier-Key Live Clamp Hint (`Alt` = I(ref), `Shift+Alt` = P(ref)) & Direct Pot/Switch Canvas Controls
+    this._benchActionHit = null;
+    if (this.hoveredCompId != null && !this._dragDiff && !this._scrubbingValue) {
+      const hComp = this._compById(this.hoveredCompId);
+      const b = hComp ? this._compScreenBox(hComp) : null;
+      if (hComp && b) {
+        if (this.modKeys.alt) {
+          const isPwr = this.modKeys.shift;
+          const lbl = isPwr ? `P(${hComp.reference}) = V·I  [⇧⌥+Click]` : `I(${hComp.reference})  [⌥+Click]`;
+          ctx.save();
+          ctx.font = '700 10.5px "SF Mono", Menlo, monospace';
+          const tw = Math.ceil(ctx.measureText(lbl).width + 14);
+          const bx = Math.round(b.x + b.w * 0.5 - tw * 0.5);
+          const by = Math.round(b.y - 26);
+          ctx.fillStyle = t.hudGlass;
+          ctx.strokeStyle = isPwr ? '#F472B6' : '#FB923C';
+          ctx.lineWidth = 1.25;
+          drawRoundRect(ctx, bx, by, tw, 20, 10);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = isPwr ? '#F472B6' : '#FB923C';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(lbl, bx + tw * 0.5, by + 10.5);
+          ctx.restore();
+        } else {
+          const refUp = (hComp.reference || '').toUpperCase();
+          const libUp = (hComp.lib_id || '').toUpperCase();
+          const isSw = refUp.startsWith('SW') || libUp.includes('SW_PUSH') || libUp.includes('SWITCH');
+          const isPot = refUp.startsWith('RV') || libUp.includes('POT');
+          if (isSw) {
+            const st = this.componentStates.get(hComp.reference);
+            const closed = !!(st && st.switch_closed);
+            const lbl = closed ? 'CLOSED · Click to Open' : 'OPEN · Click to Close';
+            ctx.save();
+            ctx.font = '700 10px "SF Mono", Menlo, monospace';
+            const tw = Math.ceil(ctx.measureText(lbl).width + 14);
+            const bx = Math.round(b.x + b.w * 0.5 - tw * 0.5);
+            const by = Math.round(b.y - 25);
+            ctx.fillStyle = t.hudGlass;
+            ctx.strokeStyle = closed ? t.accent : t.amber;
+            ctx.lineWidth = 1.2;
+            drawRoundRect(ctx, bx, by, tw, 19, 9.5);
+            ctx.fill();
+            ctx.stroke();
+            ctx.fillStyle = closed ? t.accentText : t.amber;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(lbl, bx + tw * 0.5, by + 10);
+            ctx.restore();
+            this._benchActionHit = { kind: 'switch', comp: hComp, x: bx, y: by, w: tw, h: 19 };
+          } else if (isPot || this._draggingPot?.comp.id === hComp.id) {
+            const wVal = this._draggingPot?.comp.id === hComp.id ? this._draggingPot.curWiper : (this.cb.getPotWiper?.(hComp) ?? 0.5);
+            const pct = Math.round(wVal * 100);
+            const lbl = `◄ ${hComp.reference} ${pct}% ►`;
+            ctx.save();
+            ctx.font = '700 10px "SF Mono", Menlo, monospace';
+            const tw = Math.ceil(ctx.measureText(lbl).width + 14);
+            const bx = Math.round(b.x + b.w * 0.5 - tw * 0.5);
+            const by = Math.round(b.y - 25);
+            ctx.fillStyle = t.hudGlass;
+            ctx.strokeStyle = t.accent;
+            ctx.lineWidth = 1.2;
+            drawRoundRect(ctx, bx, by, tw, 19, 9.5);
+            ctx.fill();
+            ctx.stroke();
+            ctx.fillStyle = t.accentText;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(lbl, bx + tw * 0.5, by + 10);
+            ctx.restore();
+            this._benchActionHit = { kind: 'pot', comp: hComp, x: bx, y: by, w: tw, h: 19 };
+          }
+        }
       }
     }
 
@@ -1964,6 +2045,17 @@ export class SchematicCanvas {
     return best;
   }
 
+  setModifierKeys({ alt, shift }) {
+    const a = !!alt, s = !!shift;
+    if (a === this.modKeys.alt && s === this.modKeys.shift) return;
+    this.modKeys = { alt: a, shift: s };
+    if (this.hoveredCompId != null) this.renderOverlay();
+  }
+
+  setTrackpadPanMode(enabled) {
+    this.trackpadPanMode = !!enabled;
+  }
+
   setExternalHighlight(hl) {
     const next = hl && (hl.netName || hl.compId != null) ? hl : null;
     if (
@@ -1986,6 +2078,22 @@ export class SchematicCanvas {
       const rect = cv.getBoundingClientRect();
       const sx = e.clientX - rect.left;
       const sy = e.clientY - rect.top;
+
+      // 0.2. Direct On-Canvas Interactive Switch Toggle or Potentiometer Drag Pill!
+      const ba = this._benchActionHit;
+      if (ba && sx >= ba.x - 4 && sx <= ba.x + ba.w + 4 && sy >= ba.y - 4 && sy <= ba.y + ba.h + 4) {
+        if (ba.kind === 'switch') {
+          this.cb.onToggleSwitchCanvas?.(ba.comp);
+          this._triggerProbePulse(sx, sy, this._tokens().accent);
+          return;
+        }
+        if (ba.kind === 'pot') {
+          const curW = this.cb.getPotWiper?.(ba.comp) ?? 0.5;
+          this._draggingPot = { comp: ba.comp, startX: sx, startWiper: curW, curWiper: curW };
+          cv.setPointerCapture(e.pointerId);
+          return;
+        }
+      }
 
       // 0. Hit-test clickable inline "Smoke & Stress" badges -> jump Scope to peak violation!
       for (let i = this._stressBadgeRects.length - 1; i >= 0; i--) {
@@ -2124,6 +2232,15 @@ export class SchematicCanvas {
         return;
       }
 
+      if (this._draggingPot) {
+        const nextW = Math.max(0.01, Math.min(0.99, this._draggingPot.startWiper + (sx - this._draggingPot.startX) / 110));
+        this._draggingPot.curWiper = nextW;
+        this.cb.onDragPotWiper?.(this._draggingPot.comp, nextW);
+        cv.style.cursor = 'ew-resize';
+        this.renderOverlay();
+        return;
+      }
+
       if (this._compDownPending) {
         const cd = this._compDownPending;
         const outOfCanvas = sx < 0 || sy < 0 || sx > this.width || sy > this.height;
@@ -2236,6 +2353,13 @@ export class SchematicCanvas {
     });
 
     cv.addEventListener('pointerup', (e) => {
+      if (this._draggingPot) {
+        const dp = this._draggingPot;
+        this._draggingPot = null;
+        this.cb.onDragPotWiper?.(dp.comp, dp.curWiper, true);
+        this.renderOverlay();
+        return;
+      }
       if (this._compDownPending) {
         const cd = this._compDownPending;
         this._compDownPending = null;
@@ -2338,6 +2462,19 @@ export class SchematicCanvas {
           this.cb.onAltScrollTune(comp, step);
           return;
         }
+      }
+
+      // macOS Trackpad Pan Mode: two-finger scroll pans smoothly; pinch (`ctrlKey`) zooms toward cursor!
+      if (this.trackpadPanMode && !e.ctrlKey && !e.metaKey) {
+        this.cam.x += e.deltaX / this.cam.scale;
+        this.cam.y += e.deltaY / this.cam.scale;
+        this.targetCam.x = this.cam.x;
+        this.targetCam.y = this.cam.y;
+        this.targetCam.scale = this.cam.scale;
+        this._selBox = this._targetSelBox();
+        this.renderStatic();
+        this.renderOverlay();
+        return;
       }
 
       // Smooth 120Hz damped wheel zoom toward pointer cursor!
