@@ -12,6 +12,7 @@
 import {
   FONT_MONO, FONT_MONO_BODY, FONT_MONO_LG, FONT_MONO_STRONG, FONT_UI_BODY, FONT_UI_LG, textWidth,
 } from './canvas_type.js';
+import { rampColors } from './board_canvas.js';
 import { oncePerFrame, themeCached } from './frame.js';
 import { isOtherUnit, marksInside } from './design_map.js';
 import { placeLabels } from './label_layout.js';
@@ -85,7 +86,7 @@ export class SchematicCanvas {
     this.spotlightCompId = null;
     this.probedNets = new Set();
     this.diffProbes = [];             // [{ id, netA, netB, color, label }]
-    this.changed = null;              // while the Changes tab is open: { nets, parts } that moved
+    this.marks = null;                // the answer shown in colour: { nets, parts }, each name → 0…1
     this.stressBadges = [];           // [{ compId, reference, severity, label, reason, violationTimeS }]
     this.virtualStimuli = [];         // [{ id, net_name, label, element }]
     this.traceStats = new Map();      // netName -> { vpp_formatted, rms_formatted, mean_formatted }
@@ -289,6 +290,7 @@ export class SchematicCanvas {
     const isLight = document.documentElement.dataset.theme === 'light';
     return {
       isLight,
+      ramp: ['--ramp-0', '--ramp-1', '--ramp-2', '--ramp-3'].map((name) => cs.getPropertyValue(name).trim()),
       bg: cs.getPropertyValue('--sch-bg').trim() || '#0C0F14',
       grid: cs.getPropertyValue('--sch-grid').trim() || 'rgba(148, 163, 184, 0.18)',
       wireZero: cs.getPropertyValue('--sch-wire-zero').trim() || '#6B7C93',
@@ -1157,24 +1159,39 @@ export class SchematicCanvas {
     ctx.restore();
   }
 
-  /** Nets and parts that moved since the run being compared with. */
-  _drawChanged(ctx, t) {
-    ctx.save();
-    ctx.strokeStyle = t.amber;
-    ctx.lineWidth = this._stroke(1.6);
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    for (const w of this.view.wires) {
-      if (!this.changed.nets.has(this._netById(w.net)?.name)) continue;
-      ctx.moveTo(...this.worldToScreen(w.x1, w.y1));
-      ctx.lineTo(...this.worldToScreen(w.x2, w.y2));
+  /** The nets and parts that an answer is about, brighter where there is more to it. */
+  _drawMarks(ctx, t) {
+    const { nets, parts } = this.marks;
+    // From where a colour can be told from an ordinary wire.
+    if (this._markColorsOf !== t) {
+      this._markColorsOf = t;
+      const ramp = rampColors(t.ramp);
+      this._markColors = Array.from({ length: 6 }, (_, i) => ramp[Math.round((0.45 + (0.55 * i) / 5) * (ramp.length - 1))].join(' '));
     }
-    ctx.stroke();
+    const colorOf = (share) => this._markColors[Math.round(Math.max(0, Math.min(1, share)) * 5)];
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineWidth = this._stroke(1.6);
+    const wires = new Map();
+    for (const w of this.view.wires) {
+      const share = nets.get(this._netById(w.net)?.name);
+      if (share == null) continue;
+      const color = colorOf(share);
+      if (!wires.has(color)) wires.set(color, new Path2D());
+      wires.get(color).moveTo(...this.worldToScreen(w.x1, w.y1));
+      wires.get(color).lineTo(...this.worldToScreen(w.x2, w.y2));
+    }
+    for (const [color, path] of wires) { ctx.strokeStyle = `rgb(${color})`; ctx.stroke(path); }
     ctx.lineWidth = 1.25;
     for (const comp of this.view.components) {
-      if (!this.changed.parts.has(comp.reference)) continue;
+      const share = parts.get(comp.reference);
+      if (share == null) continue;
       const b = this._compScreenBox(comp);
+      const color = colorOf(share);
       drawRoundRect(ctx, Math.round(b.x) + 0.5, Math.round(b.y) + 0.5, Math.round(b.w), Math.round(b.h), 4);
+      ctx.fillStyle = `rgb(${color} / ${(0.1 + 0.2 * share).toFixed(2)})`;
+      ctx.fill();
+      ctx.strokeStyle = `rgb(${color})`;
       ctx.stroke();
     }
     ctx.restore();
@@ -1390,7 +1407,7 @@ export class SchematicCanvas {
       }
     }
 
-    if (this.changed) this._drawChanged(ctx, t);
+    if (this.marks) this._drawMarks(ctx, t);
 
     // 2. Opt-In Smooth Round-Capped Traveling Current Beads (along wires + component leads!)
     const showFlow = this.flowActive || this.signalFlow || (this.hoveredNetName && this.probedNets.has(this.hoveredNetName));
@@ -2095,7 +2112,7 @@ export class SchematicCanvas {
     }
 
     // 9. Slim Click-Through Voltage Color Scale Legend (bottom-right, live hover marker!)
-    if (this.showVoltageLegend && this.biasMap && this.nodeVoltages.size > 0 && this.height >= 180) {
+    if (this.showVoltageLegend && !this.marks && this.biasMap && this.nodeVoltages.size > 0 && this.height >= 180) {
       this._renderVoltageLegend(ctx, t);
     }
 

@@ -47,6 +47,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `probio-desktop`: the board in place of the schematic (`G`), with the selection shared between the two. The copper is coloured by voltage lost, current or an estimate of how warm the board gets.
 - `probio-desktop`: click a track to see its current, warming and how wide it can get. Another width is tried in the simulation first and written to the `.kicad_pcb` with the other changes.
 - Notes on layout that makes a board noisy: fast signals without ground under them, layer changes far from a ground via, large switching loops and distant capacitors. A click on one goes to the place on the board.
+- **Why is it at this voltage?** The inspector of a net walks back through the solved circuit, part by part, to where the voltage comes from. It says so when the trail ends. Also `probio why <project> <net>`, and `why` in the MCP server.
+- **What matters most.** Each resistor, capacitor and coil is moved to both ends of its tolerance, and the schematic is coloured by how far that moves the net.
+- **Power.** The Energy panel is now Power. It lists every supply under the one it is made from, with its current, the heat of the part that makes it, and how much more that part could give. `probio review` prints the same.
+- Opening or shorting a part colours what that changes on the schematic and sums it up in the inspector.
+- A finding for a regulator that gives nearly all or more than the current it is made for. An `Imax` field on the symbol sets the limit.
 
 ### Changed
 - `probio-desktop`: undo also covers probes, plotted expressions, and signals and supplies you added. A value that can't be used is refused where it was typed. Clicking away from a changed span runs it.
@@ -68,6 +73,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - The last points of a run could be thousands of volts of noise, when the simulator closed in on the stop time in ever smaller steps. They no longer count as peaks.
+- The board's copper counts the current of LEDs and Zener diodes.
 - Track heating uses the effective (RMS) current, so tracks that carry short bursts are no longer judged too cool.
 - `probio-sim`: a supply fed by a regulator was also held at the voltage in its name, which hid a wrongly set regulator. A regulator with nothing at its input could draw over 100 A.
 - `probio-sim`: a linear regulator draws its load current from its input, so its heat and the load on the supply before it are right.

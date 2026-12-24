@@ -22,6 +22,9 @@ import { dropHtml, dropsByPin, loadsHtml, parseAmps, suppliesOf } from './chip_l
 import { createLimitsPanel, scopeLimitLines, tally } from './limits.js';
 import { workOut } from './value_math.js';
 import { createBoardView } from './board_view.js';
+import { createCircuitAnswers, effects } from './circuit_answers.js';
+import { createMarks } from './circuit_marks.js';
+import { powerTreeHtml } from './power_tree.js';
 
 const invoke = (cmd, args = {}) => {
   if (window.__TAURI__ && window.__TAURI__.core) {
@@ -1452,6 +1455,7 @@ function applyLoadedProject(payload, saved = null) {
   for (const e of saved?.edits || []) state.valueOverrides.set(e.id, e.value);
   state.propertyPatches.clear();
   state.faults.clear();
+  marks.clear();
   state.mcuFirmwareNames.clear();
   state.potWipers.clear();
   state.switchStates.clear();
@@ -1661,6 +1665,39 @@ function drawWaves(canvas, before, now) {
   draw(now, css.getPropertyValue('--accent-text'), []);
 }
 
+/** Colour what has moved: while the Changes tab is open, and after a part was opened or shorted to see what that does. */
+function markChanges(rows, from) {
+  const broken = [...state.faults].map(([id, mode]) => `${compById(id)?.reference} ${FAULT_NAMES[mode]}`);
+  const wanted = state.dockTab === 'changes' || (broken.length && !state.faultMarksClosed);
+  if (!wanted || !rows.length) { marks.clear('changes'); return; }
+  const most = Math.max(...rows.map((r) => r.share));
+  const shareOf = (kind) => new Map(rows.filter((r) => r.kind === kind).map((r) => [r.name, r.share / most]));
+  marks.show({
+    key: 'changes',
+    title: broken.length === 1 ? `What ${broken[0]} does` : 'What has changed',
+    least: 'Moved a little', most: 'A lot',
+    note: `Compared with ${from.from}`,
+    nets: shareOf('net'), parts: shareOf('part'),
+    onClose: () => { state.faultMarksClosed = true; },
+  });
+}
+
+/** Under the Open and Short buttons of a part: what breaking it did, in a line. */
+function paintFaultNote() {
+  const rows = state.changeRows;
+  const el = document.getElementById('insp-fault-note');
+  if (!el || !state.selectedComp) return;
+  const broken = state.faults.has(state.selectedComp.id);
+  const count = (kind, one) => { const n = rows.filter((r) => r.kind === kind).length; return n && `${n} ${one}${n === 1 ? '' : 's'}`; };
+  const moved = rows && [count('net', 'net'), count('part', 'part')].filter(Boolean).join(' and ');
+  const over = rows?.filter((r) => r.alarm).map((r) => r.name) ?? [];
+  el.innerHTML = !broken ? 'Break it to see what that does to the rest of the circuit.'
+    : !rows ? 'Run Transient or DC to see what this does.'
+      : !moved ? 'Nothing else moves noticeably.'
+        : `${moved} changed${over.length ? `. ${escapeHtml(over.slice(0, 3).join(', '))} now over ${over.length === 1 ? 'its' : 'their'} limit` : ''}. <button type="button" class="link-btn" id="insp-fault-more">${rows.length === 1 ? 'Show it' : 'Show them all'}</button>`;
+  document.getElementById('insp-fault-more')?.addEventListener('click', () => { if (state.viewMode === 'analysis') setViewMode('bench'); setDockTab('changes'); });
+}
+
 /** The Changes tab, its count, and the marks on the schematic while it is open. */
 function renderChanges() {
   const root = document.getElementById('changes-panel');
@@ -1670,10 +1707,9 @@ function renderChanges() {
   const rows = usable ? compareRuns(from, now) : [];
   count.textContent = String(rows.length);
   count.classList.toggle('hidden', !rows.length);
-  schCanvas.changed = state.dockTab === 'changes' && rows.length
-    ? { nets: new Set(rows.filter((r) => r.kind === 'net').map((r) => r.name)), parts: new Set(rows.filter((r) => r.kind === 'part').map((r) => r.name)) }
-    : null;
-  schCanvas.renderOverlay();
+  state.changeRows = usable ? rows : null;
+  markChanges(rows, from);
+  paintFaultNote();
   endChangePreview();
   if (state.dockTab !== 'changes') return;
   const SHOWN = 60;
@@ -1714,6 +1750,8 @@ async function applySimulationSummary(summary, isWarm, setup = null) {
   endPeek();
   keepReferenceWaves();
   state.simSummary = summary;
+  answers.onRun();
+  marks.clear('matters');
   trackChanges(summary, setup);
   syncModelNotes();
   limitsPanel.setResults(summary.limits);
@@ -1929,6 +1967,7 @@ async function cycleComponentBypass(comp, explicitMode = null, opts = {}) {
     entry = record({ name: comp.reference, prev: FAULT_NAMES[prev], next: FAULT_NAMES[next], undo: () => set(prev), redo: () => set(next) });
   }
 
+  state.faultMarksClosed = false;
   if (next === 'NORMAL') state.faults.delete(comp.id);
   else state.faults.set(comp.id, next);
 
@@ -2173,6 +2212,7 @@ function renderNetInspector() {
       <div class="insp-stat"><span class="eyebrow">Peak to peak</span><span class="figure">${escapeHtml(stats?.vpp_formatted ?? '—')}</span></div>
     </div>
     ${boardView.trackHtml()}
+    ${net.is_ground ? '' : answers.html(net.name, stats?.avg_formatted ?? (Number.isFinite(v) ? formatEngUnit(v, 'V', 3) : ''))}
     ${places.map((p) => `
     <section class="insp-sec open net-place">
       <button class="insp-sec-head" type="button" data-net-sheet="${escapeHtml(p.path)}"><span>${escapeHtml(nameOf(p))}</span><span class="insp-aside">${p.path === schCanvas.sheetPath ? 'open' : 'show'}</span></button>
@@ -2182,6 +2222,7 @@ function renderNetInspector() {
       </div>
     </section>`).join('')}`;
   boardView.wireTrack(elInspector);
+  if (!net.is_ground) answers.wire(elInspector);
   document.getElementById('net-probe-btn')?.addEventListener('click', async () => { await toggleProbe(net.name); renderNetInspector(); });
   elInspector.querySelectorAll('[data-net-sheet]').forEach((b) => b.addEventListener('click', () => revealNet(net.name, b.dataset.netSheet)));
   // Look at each end without losing the net: hovering frames the part, a click goes to it.
@@ -2377,6 +2418,24 @@ function selectFromBoard(reference) {
   if (comp) selectComponent(comp);
   else { selectComponent(null); boardView.canvas.select({ part: reference }); setStatus(`${reference} · not on the schematic`); }
 }
+
+const marks = createMarks(schCanvas, document.getElementById('sch-marks'));
+
+const answers = createCircuitAnswers(invoke, {
+  chevron: () => CHEV_SVG,
+  showNet: revealNet,
+  showPart: (reference) => spotlightComponent(partNamed(reference)),
+  point: (reference) => schCanvas.setExternalHighlight(reference && partNamed(reference) ? { compId: partNamed(reference).id } : null),
+  parts: () => (state.simSummary?.verdict ? (state.schematic?.components || []).filter((c) => !c.exclude_from_sim && /^(R|C|L)\d/i.test(c.reference)).length : 0),
+  running: () => state.simRunning || state.liveState !== 'stopped',
+  mark: (result) => {
+    boardView.show(false);
+    marks.show({
+      key: 'matters', title: `What moves ${result.net}`, note: 'Within each part’s tolerance', least: 'Less', most: 'Most',
+      nets: new Map([[result.net, 1]]), parts: new Map(effects(result).map((p) => [p.reference, p.share])),
+    });
+  },
+});
 
 const boardView = createBoardView(invoke, {
   selectPart: selectFromBoard,
@@ -2873,6 +2932,14 @@ function renderEnergyLedger() {
     }
   }
   rows.sort((a, b) => b.p - a.p);
+  const tree = document.getElementById('el-tree');
+  tree.innerHTML = powerTreeHtml(state.simSummary?.power || []);
+  tree.querySelectorAll('[data-supply-net]').forEach((b) => {
+    const maker = partNamed(b.dataset.supplyPart);
+    b.addEventListener('pointerenter', () => schCanvas.setExternalHighlight(maker ? { compId: maker.id } : { netName: b.dataset.supplyNet }));
+    b.addEventListener('pointerleave', () => schCanvas.setExternalHighlight(null));
+    b.addEventListener('click', () => { schCanvas.setExternalHighlight(null); revealNet(b.dataset.supplyNet); });
+  });
   const eff = pIn > 1e-12 && pLoad > 0 ? `${Math.min(100, (pLoad / pIn) * 100).toFixed(1)}%` : '—';
   document.getElementById('el-eff').textContent = eff === '—' ? 'No load' : `η ${eff}`;
   document.getElementById('el-summary').innerHTML = `
@@ -3053,6 +3120,7 @@ function openSchematicContextMenu(comp, netName, x, y) {
     showContextMenu(x, y, `
       <div class="ctx-head">Net: ${escapeHtml(netName)}</div>
       <button class="ctx-item" data-cx="probe"><span>${isProbed ? 'Remove Voltage Probe' : 'Probe Voltage V(' + escapeHtml(netName) + ')'}</span></button>
+      <button class="ctx-item" data-cx="why"><span>Why This Voltage?</span></button>
       <button class="ctx-item" data-cx="math"><span>Add V(${escapeHtml(netName)}) to Scope Math…</span></button>
       <hr class="ctx-hr" />
       <button class="ctx-item" data-cx="vfg"><span>Add Function Generator…</span></button>
@@ -3061,6 +3129,7 @@ function openSchematicContextMenu(comp, netName, x, y) {
       <hr class="ctx-hr" />
       <button class="ctx-item" data-cx="fit"><span>Fit Schematic</span><span class="kbd">F</span></button>`, (menu) => {
       menu.querySelector('[data-cx="probe"]').addEventListener('click', () => { hideContextMenu(); toggleProbe(netName); });
+      menu.querySelector('[data-cx="why"]').addEventListener('click', () => { hideContextMenu(); revealNet(netName, schCanvas.sheetPath); });
       menu.querySelector('[data-cx="math"]').addEventListener('click', () => {
         hideContextMenu();
         document.getElementById('scope-math-bar').classList.remove('hidden');
@@ -3089,7 +3158,7 @@ function openSchematicContextMenu(comp, netName, x, y) {
   showContextMenu(x, y, `
     <div class="ctx-head">Schematic Canvas</div>
     <button class="ctx-item" data-cx="fit"><span>Fit Schematic</span><span class="kbd">F</span></button>
-    <button class="ctx-item" data-cx="energy"><span>${state.energyLedgerOpen ? 'Hide' : 'Show'} Energy</span><span class="kbd">⌥E</span></button>
+    <button class="ctx-item" data-cx="energy"><span>${state.energyLedgerOpen ? 'Hide' : 'Show'} Power</span><span class="kbd">⌥E</span></button>
     <button class="ctx-item" data-cx="svg"><span>Export SVG…</span></button>`, (menu) => {
     menu.querySelector('[data-cx="fit"]').addEventListener('click', () => { hideContextMenu(); schCanvas.fitToView(false); });
     menu.querySelector('[data-cx="energy"]').addEventListener('click', () => { hideContextMenu(); toggleEnergyLedger(); });
@@ -4334,6 +4403,7 @@ function renderInspector(comp) {
           <button class="grow ${fault === 'OPEN' ? 'on' : ''}" data-fault="OPEN">Open</button>
           <button class="grow ${fault === 'SHORT' ? 'on' : ''}" data-fault="SHORT">Short</button>
         </div>
+        <div class="t-dim t-sm" id="insp-fault-note"></div>
       </div>
     </section>
 
@@ -4363,6 +4433,8 @@ function renderInspector(comp) {
     wrap.appendChild(body);
   });
   scheduleSyncSegmentedThumbs(elInspector);
+
+  paintFaultNote();
 
   // Foldable section handlers
   elInspector.querySelectorAll('.insp-sec-head').forEach((btn) => {
@@ -4881,7 +4953,7 @@ function openShortcutsModal() {
         <tr><td>⌘1 / ⌘\\ / ⌘3</td><td>Bench, Split, Analysis layout</td></tr>
         <tr><td>⌘B / ⌘I / ⌘O</td><td>Left panel / inspector / open KiCad project</td></tr>
         <tr><td>G</td><td>Schematic or board</td></tr>
-        <tr><td>B / L / ⌥E</td><td>Net voltages / current flow / energy</td></tr>
+        <tr><td>B / L / ⌥E</td><td>Net voltages / current flow / power</td></tr>
         <tr><td>Scope scroll</td><td>Zoom time. Shift zooms volts, ⌘ zooms both</td></tr>
         <tr><td>Scope drag</td><td>Pan. Shift+drag box-zooms, dragging an axis scales it, double-click fits</td></tr>
         <tr><td>W / [</td><td>Compare with baseline / previous zoom</td></tr>
@@ -5693,7 +5765,8 @@ function handleEscape() {
   }
   if (schCanvas.selectedNetName) { schCanvas.selectNet(null); return; }
   if (boardView.on && state.selectedNet) { selectComponent(null); return; }
-  if (state.selectedComp) selectComponent(null);
+  if (state.selectedComp) { selectComponent(null); return; }
+  marks.close();
 }
 
 /** Delete removes the focused scope channel, or the probe on the selected net. */

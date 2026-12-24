@@ -19,9 +19,9 @@ use probio_sim::{
     build_spice_deck, extract_real_component_vi, harvest_toleranced_parts,
     run_bh_core_spice_with_config, run_device_curve_tracer_with_card, run_electro_thermal_spice,
     run_pdn_impedance_spice_range, sanitize_node_name, suggest_tran_step, AcSweepKind,
-    AnalysisConfig, BhCoreConfig, BhLoopResult, DeckOptions, DeterministicRng, FaultMode,
-    MonteCarloReport, MultiDeviceCurveResult, PdnSpiceResult, PvtCornerResult, ThermalPackageModel,
-    ThermalTrajectory, TornadoBar, VirtualBenchElement, WorkerError,
+    AnalysisConfig, Bench, BhCoreConfig, BhLoopResult, DeckOptions, DeterministicRng, FaultMode,
+    MonteCarloReport, MultiDeviceCurveResult, PartsThatMatter, PdnSpiceResult, PvtCornerResult,
+    ThermalPackageModel, ThermalTrajectory, TornadoBar, VirtualBenchElement, WorkerError,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
@@ -461,6 +461,60 @@ pub async fn run_fft_spice(
     .map_err(|e| e.to_string())?
 }
 
+fn over_time(stop_s: f64) -> AnalysisConfig {
+    AnalysisConfig::Transient {
+        step_s: suggest_tran_step(stop_s, None),
+        stop_s,
+        start_s: 0.0,
+        max_step_s: None,
+        uic: false,
+    }
+}
+
+/// Which parts a net depends on most, each moved to both ends of its tolerance.
+#[tauri::command]
+pub async fn find_parts_that_matter(
+    app: AppHandle,
+    net: String,
+    state: State<'_, AppRuntimeState>,
+) -> Result<PartsThatMatter, String> {
+    const JOB: &str = "Parts That Matter";
+    state.cancel_flag.store(false, Ordering::SeqCst);
+    let cancel = Arc::clone(&state.cancel_flag);
+    let (doc, opts, path, stop) = {
+        let rt = state
+            .rt
+            .lock()
+            .map_err(|_| "state lock poisoned".to_string())?;
+        let (doc, opts) = rt.bench()?;
+        let stop = if rt.last_stop_s > 0.0 {
+            rt.last_stop_s
+        } else {
+            infer_default_stop_s(&doc)
+        };
+        (doc, opts, rt.current_path.clone(), stop)
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let total = harvest_toleranced_parts(&doc.components).len() * 2;
+        emit_progress(&app, JOB, 0, total, "Starting", false);
+        let found = Bench {
+            doc: &doc,
+            opts: &opts,
+            analysis: &over_time(stop),
+            pool: &spawn_worker_pool_for(path.as_deref(), total)?,
+            cancel: cancel.as_ref(),
+        }
+        .parts_that_matter(&net, |done| {
+            let doing = format!("{done} of {total} runs");
+            emit_progress(&app, JOB, done, total, &doing, false);
+        })?;
+        emit_progress(&app, JOB, total, total, "Done", true);
+        Ok(found)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Parallelized REAL SPICE Monte Carlo & OAT Tornado Sensitivity across `WarmWorkerPool`
 /// with live per-trial progress streaming!
 #[tauri::command]
@@ -619,63 +673,32 @@ pub async fn run_monte_carlo_suite(
             }
         }
 
-        // Parallel OAT Tornado sensitivity runs (2 * parts.len()) across WarmWorkerPool!
-        let mut tornado_jobs: Vec<(String, String)> = Vec::with_capacity(parts.len() * 2);
-        for p in &parts {
-            for val in [
-                p.nominal * (1.0 - p.tolerance_frac),
-                p.nominal * (1.0 + p.tolerance_frac),
-            ] {
-                let mut opts = bench.clone();
-                opts.value_overrides.insert(p.id, format!("{val:e}"));
-                let gen = build_spice_deck(&doc, &analysis, &opts).map_err(|e| e.to_string())?;
-                tornado_jobs.push((p.reference.clone(), gen.spice_deck));
+        let tornado = Bench {
+                doc: &doc,
+                opts: &bench,
+                analysis: &analysis,
+                pool: &pool,
+                cancel: cancel_arc.as_ref(),
             }
-        }
-
-        let tornado_vals = pool
-            .execute_batch(
-                &tornado_jobs,
-                cancel_arc.as_ref(),
-                |w, _, (ref_name, deck), c| {
-                    let (db, _, _, _) =
-                        w.run_deck_with_mcus_cancellable(deck, &[], ref_name, Some(c))?;
-                    let pl = &db.plots[0];
-                    let ys = pl
-                        .find_trace(&target_trace)
-                        .map_or_else(Vec::new, |t| t.values.magnitude());
-                    extract_waveform_metric(&pl.x, &ys, &metric_kind).map_err(|e| {
-                        WorkerError::Engine {
-                            message: e,
-                            console_log: String::new(),
-                        }
-                    })
-                },
-                |_, done_n, _| {
-                    emit_progress(
-                        &app,
-                        "Monte Carlo",
-                        n_runs + done_n,
-                        total_steps,
-                        &format!("Parallel Tornado sensitivity ({done_n}/{})", parts.len() * 2),
-                        false,
-                    );
-                },
-            )
-            .map_err(|e| e.to_string())?;
-
-        let mut tornado = Vec::with_capacity(parts.len());
-        for (i, p) in parts.iter().enumerate() {
-            let m_lo = tornado_vals.get(i * 2).copied().unwrap_or(base_metric);
-            let m_hi = tornado_vals.get(i * 2 + 1).copied().unwrap_or(base_metric);
-            tornado.push(TornadoBar {
-                reference: p.reference.clone(),
-                metric_at_low: m_lo,
-                metric_at_high: m_hi,
-                span: (m_hi - m_lo).abs(),
-            });
-        }
-        tornado.sort_by(|a, b| b.span.total_cmp(&a.span));
+            .one_at_a_time(
+            &parts,
+            |plot| {
+                let ys = plot
+                    .find_trace(&target_trace)
+                    .map_or_else(Vec::new, |t| t.values.magnitude());
+                extract_waveform_metric(&plot.x, &ys, &metric_kind)
+            },
+            |done| {
+                emit_progress(
+                    &app,
+                    "Monte Carlo",
+                    n_runs + done,
+                    total_steps,
+                    &format!("Each part on its own, {done} of {}", parts.len() * 2),
+                    false,
+                );
+            },
+        )?;
 
         let executed = 1 + n_runs + parts.len() * 2;
         let frac = tol_pct / 100.0;

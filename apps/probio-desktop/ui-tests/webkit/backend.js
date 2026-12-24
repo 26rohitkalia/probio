@@ -162,6 +162,7 @@ window.__TAURI__ = {
             coverage: window.__coverage || [],
             supplies: (window.__supplies || []).map((s) => ({ ...s, amps: window.__loads?.[s.net] ?? null })),
             copper: window.__copper || [],
+            power: window.__power || [],
             spice_deck: '* deck',
             console_log: 'ok',
             node_dc_voltages: { vin: 0, vgate: 0, vout: 12, vdd: 12 },
@@ -173,7 +174,7 @@ window.__TAURI__ = {
           const first = Math.round(t_start_s / step);
           const at = Array.from({ length: Math.round(dt_s / step) + 1 }, (_, i) => first + i);
           const summary = await window.__TAURI__.core.invoke('run_simulation', {});
-          if (!report) for (const k of ['fft', 'bode', 'soa', 'lint_findings', 'verdict', 'coverage', 'supplies', 'copper', 'spice_deck', 'console_log', 'node_dc_voltages']) delete summary[k];
+          if (!report) for (const k of ['fft', 'bode', 'soa', 'lint_findings', 'verdict', 'coverage', 'supplies', 'copper', 'power', 'spice_deck', 'console_log', 'node_dc_voltages']) delete summary[k];
           const ys = Object.fromEntries(Object.keys(T).map((n) => [n, at.map((i) => T[n][i % N])]));
           return bin(at.map((i) => i * step), ys, { summary, latest_frame: frame((at.at(-1) % N) / N), t_end_s: at.at(-1) * step });
         }
@@ -205,6 +206,14 @@ window.__TAURI__ = {
           }
           return String(+(E24[k] * d).toPrecision(3)) + m[2];
         }
+        case 'explain_voltage': {
+          const why = window.__why?.[a.net];
+          if (!why) throw `${a.net} was not simulated`;
+          return why;
+        }
+        case 'find_parts_that_matter':
+          await new Promise((r) => setTimeout(r, 60));
+          return window.__matters;
         case 'check_component_value':
           if (/^(banana|x+|abc)$/.test(a.newValue)) throw 'invalid engineering value';
           return null;

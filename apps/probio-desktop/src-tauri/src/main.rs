@@ -87,7 +87,7 @@ fn build_native_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri:
         .item(&MenuItemBuilder::with_id("toggle-bias", "Net Voltages").build(app)?)
         .item(&MenuItemBuilder::with_id("toggle-flow", "Current Flow").build(app)?)
         .item(&MenuItemBuilder::with_id("toggle-legend", "Voltage Colors").build(app)?)
-        .item(&MenuItemBuilder::with_id("toggle-energy", "Energy").build(app)?)
+        .item(&MenuItemBuilder::with_id("toggle-energy", "Power").build(app)?)
         .item(&MenuItemBuilder::with_id("toggle-minimap", "Minimap").build(app)?)
         .separator()
         .item(
@@ -237,6 +237,7 @@ fn main() {
             sim::sample_cursor_readout,
             sim::step_e24_value,
             sim::check_component_value,
+            sim::explain_voltage,
             sim::set_virtual_stimulus,
             sim::remove_virtual_stimulus,
             sim::list_virtual_stimuli,
@@ -268,6 +269,7 @@ fn main() {
             sweeps::run_bode_spice,
             sweeps::run_fft_spice,
             sweeps::run_monte_carlo_suite,
+            sweeps::find_parts_that_matter,
             sweeps::run_pvt_suite,
             sweeps::run_curve_tracer_spice,
             sweeps::run_electro_thermal_cmd,

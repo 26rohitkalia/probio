@@ -77,12 +77,12 @@ $('#insp-e24-up').click();
 await wait(700);
 const cells = () => [...document.querySelectorAll('#changes-panel tbody tr')].map((r) => r.innerText.replace(/\s+/g, ' '));
 check('an edit lists what moved', cells().length === 1 && /^vout Peak to peak .*−/.test(cells()[0]) && $('#changes-count').textContent === '1', [cells(), $('#changes-panel').innerText]);
-check('and marks it on the schematic', canvas.changed?.nets.has('vout'));
+check('and marks it on the schematic', canvas.marks?.nets.has('vout'));
 await screenshot('design-changes');
 $('#changes-from-here').click();
-check('any run can be the one to compare with', $('#changes-panel').innerText.includes('the run you chose') && !canvas.changed);
+check('any run can be the one to compare with', $('#changes-panel').innerText.includes('the run you chose') && !canvas.marks);
 $('[data-dock="scope"]').click();
-check('marks go with the tab', canvas.changed === null);
+check('marks go with the tab', canvas.marks === null);
 
 // Writing back
 window.__kicadOpen = true;

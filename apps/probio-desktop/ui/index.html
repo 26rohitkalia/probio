@@ -223,6 +223,7 @@
             <canvas id="board-overlay" class="canvas-layer overlay"></canvas>
           </div>
           <div class="board-scale hidden" id="board-scale" role="status"></div>
+          <div class="board-scale marks-card hidden" id="sch-marks" role="status"></div>
 
           <nav class="sheet-crumbs hidden" id="sheet-crumbs" aria-label="Schematic sheets"></nav>
 
@@ -282,13 +283,15 @@
           </div>
 
           <!-- Toggleable Energy & Power Loss Ledger (Alt+E) -->
-          <aside class="energy-ledger hidden" id="energy-ledger" aria-label="Energy">
+          <aside class="energy-ledger hidden" id="energy-ledger" aria-label="Power">
             <div class="el-head">
-              <strong>Energy</strong>
+              <strong>Power</strong>
               <span class="t-ok mono" id="el-eff">—</span>
-              <button class="el-close" id="btn-close-energy" title="Close Energy (⌥E)">×</button>
+              <button class="el-close" id="btn-close-energy" title="Close Power (⌥E)">×</button>
             </div>
             <div class="el-summary" id="el-summary"></div>
+            <div class="el-tree" id="el-tree"></div>
+            <div class="el-caption">Now, by part</div>
             <div class="el-parts" id="el-parts"></div>
           </aside>
 

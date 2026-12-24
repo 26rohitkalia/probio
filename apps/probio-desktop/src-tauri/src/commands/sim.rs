@@ -20,9 +20,9 @@ use probio_core::value::{
 use probio_core::{ComponentId, Unit};
 use probio_kicad::{ComponentClass, SchematicDocument};
 use probio_sim::{
-    build_spice_deck, pinpoint_convergence_root_cause, sanitize_node_name, suggest_tran_step,
-    AcSweepKind, AnalysisConfig, ConvergenceDiagnosis, DeckError, DeckOptions, FaultMode,
-    VirtualBenchElement,
+    build_spice_deck, explain_net, pinpoint_convergence_root_cause, sanitize_node_name,
+    suggest_tran_step, AcSweepKind, AnalysisConfig, CheckInput, ConvergenceDiagnosis, DeckError,
+    DeckOptions, FaultMode, VirtualBenchElement, Why,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{ipc::Response, AppHandle, State};
@@ -319,6 +319,30 @@ fn ensure_same_project(rt: &DesktopRuntime, solved: &SchematicDocument) -> Resul
     } else {
         Err("simulation superseded: the schematic changed while it was running".to_string())
     }
+}
+
+/// Why a net is at the voltage it had in the last run.
+#[tauri::command]
+pub fn explain_voltage(net: String, state: State<'_, AppRuntimeState>) -> Result<Why, String> {
+    let rt = state
+        .rt
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?;
+    explain_net(
+        &CheckInput {
+            doc: rt.doc.as_ref().ok_or("no schematic loaded")?,
+            edits: &edited_values(&rt.last_value_overrides),
+            plot: rt.last_plot.as_ref(),
+            ammeter_branches: &rt.ammeter_branches,
+            model_notes: &rt.last_model_notes,
+            rails: &rt.last_rails,
+            stress: &[],
+            mcu_specs: &[],
+            loads: &rt.loads,
+            copper: None,
+        },
+        &net,
+    )
 }
 
 /// Check a typed value with the same rules the netlister uses, before it becomes an edit.

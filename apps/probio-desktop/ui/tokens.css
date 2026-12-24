@@ -2777,3 +2777,36 @@ body.reduced-motion .refused { animation-name: probioValFlash; }
 .load-row span { flex: 1; min-width: 0; font-size: var(--fs-sm); color: var(--ink-2); }
 .load-row .eng-input { width: 110px; flex: none; text-align: right; }
 .net-pin strong { flex: none; min-width: 52px; }
+
+/* Answers in the net inspector, and their colours on the schematic */
+.why-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; font-size: var(--fs-sm); color: var(--ink-2); line-height: 1.45; }
+.why-steps li { position: relative; padding-left: 14px; border-left: 1px solid var(--rule-strong); }
+.why-steps li::before { content: ''; position: absolute; left: -4px; top: 6px; width: 7px; height: 7px; border-radius: 50%; background: var(--ink-3); }
+.why-steps li:first-child::before { background: var(--accent); }
+.why-steps .link-btn { color: var(--ink-1); text-decoration: underline; text-decoration-color: var(--rule-strong); text-underline-offset: 3px; }
+.why-steps .link-btn:hover { text-decoration-color: currentColor; }
+.why-place { display: flex; justify-content: space-between; gap: 8px; color: var(--ink-1); }
+.why-place .link-btn { text-decoration: none; }
+.effects { display: flex; flex-direction: column; }
+.effect { width: calc(100% + 16px); border: 0; background: none; color: inherit; font: inherit; font-size: var(--fs-sm); min-height: 26px; padding: 3px 8px; text-align: left; }
+.effect strong { min-width: 40px; }
+.effect-bar { flex: 1; height: 6px; border-radius: var(--r-xs); background: var(--raised); overflow: hidden; }
+.effect-bar i, .pt-bar i { display: block; height: 100%; border-radius: inherit; background: var(--ramp-2); }
+.marks-card { pointer-events: auto; z-index: 14; }
+.marks-ramp { background: linear-gradient(90deg, color-mix(in srgb, var(--ramp-1) 65%, var(--ramp-2)), var(--ramp-2) 40%, var(--ramp-3)); }
+
+/* Power: the supplies as a tree */
+.energy-ledger { width: 288px; max-height: calc(100% - 84px); overflow-y: auto; }
+.el-tree { display: flex; flex-direction: column; padding: 6px 8px; border-bottom: 1px solid var(--rule); }
+.el-tree:empty { display: none; }
+.el-caption { padding: 8px 14px 0; font-size: var(--fs-xs); color: var(--ink-3); }
+.pt-row { position: relative; display: flex; flex-direction: column; gap: 3px; padding: 5px 6px 5px calc(6px + var(--depth) * 14px); border: 0; border-radius: var(--r-sm); background: none; color: var(--ink-2); font: inherit; font-size: var(--fs-sm); text-align: left; }
+.pt-row:hover { background: var(--raised); }
+.pt-head { display: flex; gap: 8px; align-items: baseline; }
+.pt-head strong { flex: 1; min-width: 0; color: var(--ink-1); font-weight: 500; }
+.pt-amps { min-width: 58px; text-align: right; color: var(--ink-1); }
+.pt-facts { font-size: var(--fs-xs); color: var(--ink-3); }
+.pt-bar { height: 4px; border-radius: var(--r-xs); background: var(--raised); overflow: hidden; }
+.pt-bar i { background: var(--ink-3); }
+.pt-bar.warn i { background: var(--amber); }
+.pt-bar.bad i { background: var(--crimson); }

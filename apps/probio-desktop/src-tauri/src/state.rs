@@ -23,7 +23,7 @@ use probio_sim::{
     applies_to, audit_soa_stress, check_board, check_spec, extract_real_component_vi,
     pin_voltage_at_idx, resolve_ordered_pin_ids, sanitize_node_name, BoardCopper, BoardFlows,
     CheckCoverage, CheckInput, ChipSupply, CircuitLintFinding, DeckOptions, EnvironmentReport,
-    FaultMode, ModelNote, PinDrop, Rail, SoaComponentReport, SpecResult, Verdict,
+    FaultMode, ModelNote, PinDrop, Rail, SoaComponentReport, SpecResult, Supply, Verdict,
     VirtualBenchElement, WarmWorkerClient,
 };
 use serde::{Deserialize, Serialize};
@@ -307,6 +307,8 @@ pub struct RunReport {
     pub supplies: Vec<ChipSupply>,
     /// Voltage lost in the board's copper, by pin.
     pub copper: Vec<PinDrop>,
+    /// Every supply, from the inputs down.
+    pub power: Vec<Supply>,
     pub spice_deck: String,
     pub console_log: String,
     pub node_dc_voltages: HashMap<String, f64>,
@@ -685,6 +687,7 @@ pub fn summarize_plot(
         coverage: checks.coverage,
         supplies: checks.supplies,
         copper: checks.copper,
+        power: checks.power,
         spice_deck: deck,
         console_log: log,
         node_dc_voltages,
