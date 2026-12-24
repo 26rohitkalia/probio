@@ -3190,12 +3190,20 @@ function openSchematicContextMenu(comp, netName, x, y) {
     });
     return;
   }
+  const box = schCanvas.hoveredSheet;
+  const target = box?.path ?? schCanvas.sheetPath;
+  const canSave = canBeBlock(target);
   showContextMenu(x, y, `
-    <div class="ctx-head">Schematic Canvas</div>
+    <div class="ctx-head">${box ? escapeHtml(box.name) : 'Schematic Canvas'}</div>
+    ${box ? '<button class="ctx-item" data-cx="open"><span>Open Sheet</span><span class="kbd">DblClick</span></button>' : ''}
+    ${canSave ? '<button class="ctx-item" data-cx="block"><span>Save as KiCad Block…</span></button>' : ''}
+    ${box || canSave ? '<hr class="ctx-hr" />' : ''}
     <button class="ctx-item" data-cx="fit"><span>Fit Schematic</span><span class="kbd">F</span></button>
     <button class="ctx-item" data-cx="energy"><span>${state.energyLedgerOpen ? 'Hide' : 'Show'} Power</span><span class="kbd">⌥E</span></button>
     <button class="ctx-item" data-cx="svg"><span>Export SVG…</span></button>`, (menu) => {
     menu.querySelector('[data-cx="fit"]').addEventListener('click', () => { hideContextMenu(); schCanvas.fitToView(false); });
+    menu.querySelector('[data-cx="open"]')?.addEventListener('click', () => { hideContextMenu(); openSheet(target); });
+    menu.querySelector('[data-cx="block"]')?.addEventListener('click', () => { hideContextMenu(); openSaveBlock(target); });
     menu.querySelector('[data-cx="energy"]').addEventListener('click', () => { hideContextMenu(); toggleEnergyLedger(); });
     menu.querySelector('[data-cx="svg"]').addEventListener('click', () => { hideContextMenu(); exportSchematicSvg(); });
   });
@@ -3410,6 +3418,63 @@ function openVirtualFuncGenModal(fixedNet) {
       },
     };
     await addStimulus(entry, `Added a function generator to ${netName}`, { probe: netName });
+  });
+}
+
+/** A block is one sheet from a file, with no other sheets on it. */
+function canBeBlock(path) {
+  const view = path === '/' ? state.schematic : state.schematic?.sub_sheets?.find((v) => v.path === path);
+  return !!(state.projectPath && view && !view.sheet_symbols?.length);
+}
+
+/** Save a sheet where KiCad finds it again, with the limits that are about it. */
+async function openSaveBlock(path) {
+  if (!canBeBlock(path)) {
+    showToast(state.projectPath ? 'This sheet has others on it. Open one of those to save it as a block.' : 'Open a KiCad project first. A built-in circuit has no file to save.', { tone: 'warn' });
+    return;
+  }
+  const libraries = await invoke('design_block_libraries').catch(() => ({ known: [], new: null }));
+  const places = [...libraries.known.map((l) => ({ folder: l.folder, label: l.name })), ...(libraries.new ? [{ folder: libraries.new, label: `New library ${libraries.new.split(/[\\/]/).pop()}`, isNew: true }] : [])];
+  if (!places.length) { showToast('KiCad has no design block library to save in. Add one there first.', { tone: 'warn' }); return; }
+  const name = path === '/' ? state.projectTitle : sheetTrail(path).at(-1).name;
+  openModal('block', 'Save as KiCad Block', `
+    <div class="t-sm t-soft">Place it in any project with KiCad’s Place Design Blocks. The limits about this sheet go with it.${state.valueOverrides.size ? ' Values you have not written to KiCad yet do not.' : ''}</div>
+    <form id="block-form" class="block-form">
+      <label>Name<input id="block-name" value="${escapeHtml(name)}" /></label>
+      <label>What it does<input id="block-about" placeholder="Shown in KiCad’s list" /></label>
+      <label>Library<select id="block-library" class="pill-select">${places.map((p, i) => `<option value="${i}">${escapeHtml(p.label)}</option>`).join('')}</select></label>
+      <p id="block-message" class="inst-message hidden" role="status"></p>
+      <div class="row-end gap-8 mt-8">
+        <button type="button" id="block-cancel" class="btn-flat">Cancel</button>
+        <button id="block-save" class="btn-flat accent">Save</button>
+      </div>
+    </form>`);
+  const el = (id) => document.getElementById(`block-${id}`);
+  const say = (text) => { el('message').textContent = text; el('message').classList.toggle('hidden', !text); };
+  let replace = false;
+  const ask = (again) => { replace = again; el('save').textContent = again ? 'Replace' : 'Save'; };
+  el('name').select();
+  el('cancel').addEventListener('click', () => closeModal());
+  for (const id of ['name', 'library']) el(id).addEventListener('input', () => { ask(false); say(''); });
+  el('form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const place = places[Number(el('library').value)];
+    try {
+      const saved = await invoke('save_design_block', { library: place.folder, name: el('name').value, description: el('about').value, sheet: path, replace });
+      if (!el('form')) return;
+      if (!saved) { ask(true); say(`${place.label} already has a block called ${el('name').value.trim()}.`); return; }
+      const count = (n) => (n === 1 ? '1 limit' : `${n} limits`);
+      const facts = [saved.limits ? `${count(saved.limits)} went with it.` : '', saved.left_behind.length ? `Not ${saved.left_behind.join(', ')}: ${saved.left_behind.length === 1 ? 'it depends' : 'they depend'} on a part number or on a net without a label.` : ''].filter(Boolean).join(' ');
+      if (!place.isNew && !saved.left_behind.length) { closeModal(); showToast(`Saved in ${place.label}. ${facts}`.trim(), { tone: 'ok' }); return; }
+      elModalBody.innerHTML = `<div class="t-sm">Saved ${escapeHtml(saved.folder)}. ${escapeHtml(facts)}</div>
+        ${place.isNew ? `<div class="t-sm mt-8">KiCad doesn’t know this library yet. In the schematic editor, choose Preferences, Manage Design Block Libraries, and add this folder once:</div><code class="block-path">${escapeHtml(place.folder)}</code>` : ''}
+        <div class="row-end gap-8 mt-8">${place.isNew ? '<button id="block-copy" class="btn-flat">Copy Folder</button>' : ''}<button id="block-done" class="btn-flat accent">Done</button></div>`;
+      el('copy')?.addEventListener('click', () => copyText(place.folder));
+      el('done').addEventListener('click', () => closeModal());
+      el('done').focus();
+    } catch (err) {
+      say(String(err));
+    }
   });
 }
 
@@ -4878,6 +4943,7 @@ function openCommandPalette({ partsOnly = false } = {}) {
       ...[['volts', 'Voltage Lost'], ['amps', 'Current'], ['heat', 'Heat']].map(([mode, name]) => ({ label: `Board: ${name}`, hint: 'Board', run: () => { boardView.show(true); boardView.setMode(mode); } })),
     ] : []),
     { label: 'Limits', hint: 'Pass/fail', run: () => openLimits() },
+    { label: 'Save Sheet as KiCad Block…', hint: 'File', words: 'design block reuse library', run: () => openSaveBlock(schCanvas.sheetPath) },
     { label: 'Share Result…', hint: 'File', words: 'export html report browser send', run: () => shareResult() },
     ...state.demos.map((d) => ({ label: `Open Demo: ${d.name}`, hint: 'Demo', run: () => loadDemoById(d.id) })),
     ...sheetItems,
@@ -5322,6 +5388,7 @@ const MENU_ACTIONS = {
   'diff-sync': () => openDiffGate(),
   'save-snap': () => saveDesignSnapshot(),
   'share': () => shareResult(),
+  'save-block': () => openSaveBlock(schCanvas.sheetPath),
   'export-svg': () => exportSchematicSvg(),
   'export-csv': () => exportScopeCsv(),
   'export-png': () => exportScopePng(),

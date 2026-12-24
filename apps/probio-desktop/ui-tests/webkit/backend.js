@@ -80,7 +80,7 @@ const judge = () => limits.map((l) => {
   const measured = { min: fn === 'max' ? hi : lo, max: fn === 'min' ? lo : hi, unit: 'Volt' };
   return { ...base, measured, pass: (l.min == null || measured.min >= l.min) && (l.max == null || measured.max <= l.max) };
 });
-const limitsReply = () => JSON.parse(JSON.stringify({ limits, results: judge(), file: window.__limitsFile || null }));
+const limitsReply = () => JSON.parse(JSON.stringify({ limits, results: judge(), file: window.__limitsFile || null, offered: (window.__offered || []).filter((o) => !limits.some((l) => l.expression === o.expression)) }));
 const decades = (a, b, n = 200) => Array.from({ length: n }, (_, i) => a * (b / a) ** (i / (n - 1)));
 
 window.__TAURI__ = {
@@ -386,6 +386,12 @@ window.__TAURI__ = {
           const turn = Array.from({ length: 200 }, (_, i) => i * Math.PI / 100);
           return { loop_data: { h_a_per_m: turn.map((p) => h * Math.cos(p)), b_tesla: turn.map((p) => a.bsTesla * Math.tanh(2 * Math.cos(p - 0.3))), core_loss_w: 0.012 }, derived_from_inductor: a.inductorRef, h_peak_used: h, freq_hz_used: a.freqHz ?? 1e5, elapsed_ms: 6 };
         }
+        case 'design_block_libraries':
+          return window.__libraries || { known: [], new: '/home/u/Documents/KiCad/Probio.kicad_blocks' };
+        case 'save_design_block':
+          if (window.__blocks?.includes(a.name) && !a.replace) return null;
+          window.__blocks = [...(window.__blocks || []), a.name];
+          return { folder: `${a.library}/${a.name}.kicad_block`, limits: 1, left_behind: window.__leftBehind || [] };
         case 'share_result':
           return '/p/result.html';
         case 'read_lab_notebook':

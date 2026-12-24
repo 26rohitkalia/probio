@@ -11,6 +11,8 @@ use probio_core::{ComponentId, NetId, PinId, WireId};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::design_block::limits_in_text;
+use crate::pcb_and_config::SpecAssertion;
 use crate::schema::ComponentClass;
 use crate::sexpr::{content_hash_fnv64, parse_sexpr, CstError, SexP};
 use crate::sim_fields::{
@@ -346,6 +348,9 @@ pub struct SheetView {
     pub junctions: Vec<(f64, f64)>,
     pub labels: Vec<NetLabel>,
     pub sheet_symbols: Vec<SheetSymbol>,
+    /// Limits written on it, with the names it uses itself.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub limits: Vec<SpecAssertion>,
 }
 
 /// Fast uniform 2D spatial grid for `< 0.1 ms` hover/click hit-testing on 2,000+ components.
@@ -490,6 +495,9 @@ pub struct SchematicDocument {
     /// Analysis written on the sheet, such as `.tran 1u 10m`.
     #[serde(default)]
     pub analysis: Option<SheetAnalysis>,
+    /// Limits written on the root sheet by a design block.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub limits: Vec<SpecAssertion>,
     #[serde(skip)]
     pub spatial_index: SpatialIndex,
 }
@@ -848,6 +856,7 @@ fn parse_sheet(
     // Harvest embedded SPICE directives from schematic `(text "...")` boxes
     let mut spice_directives = Vec::new();
     let mut analysis = None;
+    let mut limits = Vec::new();
     for txt in root
         .children_with_head("text")
         .chain(root.children_with_head("text_box"))
@@ -860,6 +869,7 @@ fn parse_sheet(
             let (statements, asked) = read_sheet_text(body);
             spice_directives.extend(statements);
             analysis = analysis.or(asked);
+            limits.extend(limits_in_text(body));
         }
     }
 
@@ -899,6 +909,7 @@ fn parse_sheet(
         sheets,
         spice_directives,
         analysis,
+        limits,
         spatial_index,
     })
 }
@@ -1221,6 +1232,7 @@ pub fn load_hierarchical_schematic(root_sch: &Path) -> Result<SchematicDocument,
             junctions: sub_doc.junctions,
             labels,
             sheet_symbols,
+            limits: sub_doc.limits,
         });
         sheet_wires_by_path.insert(sh.uuid_path.clone(), remapped_sub_wires);
 

@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use probio_core::ComponentId;
+use probio_kicad::design_block::limits_on_sheets;
 use probio_kicad::{
     parent_dir, ChipLoad, ComponentClass, ProbioConfig, SchematicDocument, SpecAssertion,
 };
@@ -170,6 +171,8 @@ pub struct LimitsPayload {
     pub results: Vec<Option<SpecResult>>,
     /// File the limits live in, or `None` for a built-in circuit.
     pub file: Option<String>,
+    /// Limits that came on the sheets, with a design block, and are not in the file yet.
+    pub offered: Vec<SpecAssertion>,
 }
 
 pub(super) fn limits_file(rt: &DesktopRuntime) -> Option<PathBuf> {
@@ -197,6 +200,10 @@ fn payload(rt: &DesktopRuntime) -> LimitsPayload {
             |plot| rt.evaluate_limits(plot, &rt.ammeter_branches),
         ),
         file: limits_file(rt).map(|f| f.display().to_string()),
+        offered: rt
+            .doc
+            .as_ref()
+            .map_or_else(Vec::new, |d| limits_on_sheets(d, &rt.limits)),
     }
 }
 

@@ -90,6 +90,7 @@ export function createLimitsPanel(env) {
   let limits = [];
   let results = [];
   let file = null;
+  let offered = []; // limits that a design block brought along
   let draft = null; // a new row that has no numbers yet, so it is not saved
   let queue = Promise.resolve();
   let nextId = 1; // rows keep their identity across saves, so a quick second edit still finds its row
@@ -99,6 +100,7 @@ export function createLimitsPanel(env) {
     limits = payload.limits.map((l, i) => ({ ...toBaseUnits(l), id: ids[i] ?? nextId++ }));
     results = payload.results;
     file = payload.file;
+    offered = (payload.offered || []).map(toBaseUnits);
     render();
     env.onChange(limits, results);
   };
@@ -210,6 +212,7 @@ export function createLimitsPanel(env) {
           <thead><tr><th>Result</th><th>Name</th><th>What to check</th><th>Measured</th><th>Minimum</th><th>Maximum</th><th></th></tr></thead>
           <tbody>${list.map(rowHtml).join('')}</tbody>
         </table>` : `<div class="limits-empty"><strong>No limits yet</strong><p>Set the range a signal must stay in, and every run tells you whether it did. You can also right-click a channel in the scope.</p></div>`}
+        ${offered.length ? `<div class="limits-offer"><span>${offered.length === 1 ? 'A limit came' : `${offered.length} limits came`} with a block on the sheet: ${escapeHtml(offered.map((l) => l.name).join(', '))}</span><button class="btn-flat accent" data-take>${offered.length === 1 ? 'Add it' : 'Add them'}</button></div>` : ''}
         <div class="limits-foot">
           <button class="btn-flat" data-add>Add limit</button>
           <span>${file ? `Saved in <code>${escapeHtml(file.split(/[\\/]/).pop())}</code> beside the project. <code>probio verify</code> checks the same limits.` : 'Built-in circuit: these limits last until you open another one.'}</span>
@@ -261,6 +264,7 @@ export function createLimitsPanel(env) {
     if (e.key === 'Escape') { e.target.value = e.target.defaultValue; e.target.blur(); e.stopPropagation(); }
   });
   env.host.addEventListener('click', (e) => {
+    if (e.target.closest('[data-take]')) { const more = offered; change((list) => [...list, ...more.map((l) => ({ ...l, id: nextId++ }))], `Added ${more.length === 1 ? 'the limit' : `${more.length} limits`} of the block`); return; }
     if (e.target.closest('[data-add]')) { add(env.signals()[0]); return; }
     const remove = e.target.closest('[data-remove]');
     if (!remove) return;

@@ -25,6 +25,21 @@ await wait(50);
 check('an empty list explains itself', panel.innerText.includes('No limits yet'));
 check('nothing in the status bar without limits', $('#status-limits').classList.contains('hidden'));
 
+window.__offered = [{ name: 'Ripple', expression: 'vpp(V(vdd))', min: null, max: 50, unit: 'mV', analysis: 'tran' }];
+window.dispatchEvent(new Event('focus'));
+await wait(100);
+check('limits of a block are offered', panel.innerText.includes('A limit came with a block'), panel.innerText);
+await screenshot('limits-offer');
+panel.querySelector('[data-take]').click();
+await wait(150);
+check('and taken', saved().at(-1)[0].max === 0.05 && !panel.querySelector('[data-take]'), saved());
+panel.querySelector('[data-remove]').click();
+await wait(150);
+window.__offered = [];
+window.dispatchEvent(new Event('focus'));
+await wait(100);
+__calls.length = 0;
+
 await setLimitOn('vout');
 check('"Set Limits" opens a new row on that signal, ready to type', document.activeElement === cell(0, 'max') && cell(0, 'signal').value === 'vout');
 check('a row without numbers is not saved', saved().length === 0);

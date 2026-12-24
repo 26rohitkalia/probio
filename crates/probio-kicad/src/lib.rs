@@ -3,6 +3,7 @@
 //! lossless surgical write-back, `.kicad_pcb` trace parasitics, `probio.toml` config,
 //! and hexagonal IPC sync ports.
 
+pub mod design_block;
 pub mod layout;
 pub mod model_match;
 pub mod part_data;
