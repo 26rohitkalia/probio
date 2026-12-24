@@ -441,7 +441,15 @@ fn beside(doc: &SchematicDocument, net: usize) -> String {
 /// Findings of one version the other doesn't have. The numbers in them may differ, but one that got
 /// more serious counts as new.
 fn only_in(these: &[CircuitLintFinding], those: &[CircuitLintFinding]) -> Vec<CircuitLintFinding> {
-    let key = |f: &CircuitLintFinding| (f.rule.clone(), f.reference.clone(), f.severity.clone());
+    let key = |f: &CircuitLintFinding| {
+        // One finding for all parts with the same conflict: which of them comes first says nothing.
+        let about = if f.rule == "rating-conflict" {
+            &f.headline
+        } else {
+            &f.reference
+        };
+        (f.rule.clone(), about.clone(), f.severity.clone())
+    };
     let mut known: HashMap<_, usize> = HashMap::new();
     for f in those {
         *known.entry(key(f)).or_default() += 1;

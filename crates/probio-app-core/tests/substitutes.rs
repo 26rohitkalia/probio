@@ -13,13 +13,13 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+fn board(path: &str) -> SchematicDocument {
+    let corpus = root().join("crates/probio-sim/tests/wild_kicad_corpus");
+    load_hierarchical_schematic(&corpus.join(path)).unwrap()
+}
+
 fn rectifier() -> SchematicDocument {
-    load_hierarchical_schematic(
-        &root().join(
-            "crates/probio-sim/tests/wild_kicad_corpus/02_kicad_rectifier/rectifier.kicad_sch",
-        ),
-    )
-    .unwrap()
+    board("02_kicad_rectifier/rectifier.kicad_sch")
 }
 
 fn other(part: &str, value: &str) -> Substitute {
@@ -32,6 +32,14 @@ fn other(part: &str, value: &str) -> Substitute {
 
 /// None without a simulator.
 fn run(new: &Substitute, limits: &[SpecAssertion]) -> Option<SubstituteReport> {
+    run_on(&rectifier(), new, limits)
+}
+
+fn run_on(
+    doc: &SchematicDocument,
+    new: &Substitute,
+    limits: &[SpecAssertion],
+) -> Option<SubstituteReport> {
     let lib = discover_environment().libngspice_path?;
     let bin = ["debug", "release"]
         .iter()
@@ -44,7 +52,7 @@ fn run(new: &Substitute, limits: &[SpecAssertion]) -> Option<SubstituteReport> {
         .find(|p| p.is_file())?;
     let pool = WarmWorkerPool::spawn(&bin, Some(&lib), None, &[], Some(1)).unwrap();
     let bench = Bench {
-        doc: &rectifier(),
+        doc,
         opts: &DeckOptions::default(),
         analysis: &AnalysisConfig::Transient {
             step_s: 1e-5,
@@ -114,4 +122,19 @@ fn a_part_that_is_too_weak_or_too_small_is_found_out() {
     // A part number nobody knows is simulated as a common one, and that is said.
     let unknown = run(&other("D1", "XYZ123"), &[]).unwrap();
     assert!(unknown.stand_in.unwrap().contains("diode"));
+}
+
+#[test]
+fn a_part_in_place_of_itself_changes_nothing() {
+    // Several capacitors here share one finding, and it is named after the first of them.
+    let doc = board("05_kicad_stickhub/StickHub.kicad_sch");
+    let Some(report) = run_on(&doc, &other("C17", "0.1uF 100V"), &[]) else {
+        return;
+    };
+    assert!(report.failed.is_none());
+    let changes = &report.changes;
+    assert!(
+        changes.new_findings.is_empty() && changes.gone_findings.is_empty(),
+        "{changes:?}"
+    );
 }
