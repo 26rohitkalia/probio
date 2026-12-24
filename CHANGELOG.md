@@ -54,6 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sweeps run one simulation per physical core and leave room for the app. Release builds are optimised across crates.
 
 ### Fixed
+- `probio-desktop`: clicking Run right after typing a value stopped the run that leaving the box had started. Live could stall when resumed quickly after a pause.
 - `probio-desktop`: kept and fading waveforms were drawn on the wrong scale when the new run changed the axes.
 - `probio-desktop`: removing the soloed channel left the plot empty, and removing a difference trace left its mark on the schematic.
 - `probio-desktop`: an unusable value was accepted if another part on the sheet had a problem too.

@@ -65,7 +65,7 @@ check('and fails', text('#pdn-verdict').includes('Above target') && text('#pdn-v
 
 window.__slow = 15;
 $('[data-inst="mc"]').click();
-await pause(200);
+for (let i = 0; i < 100 && !(/ of 35 runs done/.test(message()?.textContent) && drawn('mc-hist')); i++) await pause(10);
 check('Monte Carlo shows its progress', /\d+ of 35 runs done/.test(message().textContent) && root.querySelector('.inst-result').classList.contains('partial') && drawn('mc-hist') && !root.querySelector('#mc-facts').offsetParent, message().textContent);
 for (let i = 0; i < 60 && !message().classList.contains('hidden'); i++) await pause(50);
 window.__slow = 0;

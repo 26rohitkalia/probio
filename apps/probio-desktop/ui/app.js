@@ -582,11 +582,17 @@ listenEvent('kicad-schematic-reloaded', async (ev) => {
 
 /** After a long job, a system notification if the user has gone to another app meanwhile. */
 const LONG_JOB_MS = 5000;
-const _jobStarted = new Map(); // task -> when it began
-function trackJob(task, done, outcome = 'Finished') {
-  if (!done) { if (!_jobStarted.has(task)) _jobStarted.set(task, performance.now()); return; }
-  const took = performance.now() - (_jobStarted.get(task) ?? Infinity);
-  _jobStarted.delete(task);
+const _jobs = new Map(); // task -> { began, step }
+function trackJob(task, done, outcome = 'Finished', step = 0) {
+  const job = _jobs.get(task);
+  if (!done) {
+    // Back at the first step: a new job, after one that failed without a word.
+    const isNew = !job || step === 0 || (step === 1 && job.step > 1);
+    _jobs.set(task, { began: isNew ? performance.now() : job.began, step });
+    return;
+  }
+  _jobs.delete(task);
+  const took = performance.now() - (job?.began ?? Infinity);
   if (outcome && took >= LONG_JOB_MS) {
     invoke('notify_if_away', { title: `${task}: ${outcome.toLowerCase()}`, body: `${state.projectTitle} · ${formatEngUnit(took / 1000, 's', 3)}` }).catch(() => {});
   }
@@ -594,7 +600,7 @@ function trackJob(task, done, outcome = 'Finished') {
 
 listenEvent('sim-progress', (ev) => {
   const p = ev.payload || {};
-  if (p.task) trackJob(p.task, p.done, p.detail === 'Stopped' ? null : 'Finished');
+  if (p.task) trackJob(p.task, p.done, p.detail === 'Stopped' ? null : 'Finished', p.current);
   const frac = p.total > 0 ? Math.min(1, p.current / p.total) : 0.5;
   const pct = Math.round(frac * 100);
   if (state.simRunning) elRunProgFill.style.transform = `scaleX(${Math.max(0.15, frac)})`;
@@ -936,7 +942,9 @@ function commitRange({ always = false } = {}) {
   if (!understood) {
     shakeInput(elSimRange);
     showToast(`“${typed}” isn’t a ${state.analysis === 'ac' ? 'frequency range, such as 10..100k' : 'time, such as 2m or 500u'}. Kept ${elSimRange.value}.`, { tone: 'err', durationMs: 4500 });
-  } else if (always || span() !== before) {
+  } else if (state.liveState === 'running') {
+    if (span() !== before) startLiveBench();
+  } else if (state.liveState === 'stopped' && (always || span() !== before)) {
     runSimulation();
   }
 }
@@ -1265,6 +1273,7 @@ async function requestNextLiveChunk() {
     showSpiceErrorBanner(err);
   } finally {
     _liveChunkInFlight = false;
+    if (state.liveLoopToken !== token) requestNextLiveChunk(); // Live was restarted meanwhile, and its first request turned away
   }
 }
 
@@ -4776,8 +4785,14 @@ async function pickAndOpenKicad() {
   }
 }
 
+let _runningAtPress = null; // was a run under way when Run was pressed? Null for the keyboard and menus
+elBtnRun.addEventListener('pointerdown', () => { _runningAtPress = state.simRunning; });
+
 async function handleRunBeaconClick() {
   elBtnRun.blur();
+  const startedByPress = _runningAtPress === false && state.simRunning;
+  _runningAtPress = null;
+  if (startedByPress) return; // leaving a box the user had typed in already began this run
   if (state.simRunning) {
     await stopActiveSimOrLive();
   } else {
