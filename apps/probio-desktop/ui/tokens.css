@@ -1708,7 +1708,35 @@ input[type="range"].studio-range:active::-webkit-slider-thumb {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  flex-wrap: wrap;
 }
+
+.inst-card .btn-run {
+  border-radius: var(--r-sm);
+  height: 28px;
+  padding: 0 12px;
+}
+
+.knob-box {
+  background: var(--raised);
+  border: 1px solid var(--rule);
+  border-radius: var(--r-sm);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.knob-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+
+.knob-row strong { color: var(--ink-1); font-weight: 700; }
 
 .inst-canvas {
   width: 100%;
