@@ -268,6 +268,11 @@ impl ComponentClass {
         if rf.starts_with('C') {
             return Self::Capacitor;
         }
+        // A surge protector is neither a transformer nor a transistor. Without a model it is named
+        // as a part that is not simulated.
+        if rf.starts_with("TVS") {
+            return Self::Subcircuit;
+        }
         if rf.starts_with('T') {
             if lib.contains("TRANSISTOR")
                 || lib.contains("NPN")
