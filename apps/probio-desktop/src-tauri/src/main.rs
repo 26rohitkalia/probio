@@ -149,6 +149,7 @@ fn build_native_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri:
         .item(&MenuItemBuilder::with_id("inst:pvt", "Corners").build(app)?)
         .item(&MenuItemBuilder::with_id("inst:fmea", "Fault Sweep").build(app)?)
         .item(&MenuItemBuilder::with_id("inst:abuse", "Abuse Tests").build(app)?)
+        .item(&MenuItemBuilder::with_id("inst:bringup", "Bring-Up").build(app)?)
         .item(&MenuItemBuilder::with_id("inst:soa", "Stress && Heat").build(app)?)
         .separator()
         .item(&MenuItemBuilder::with_id("inst:curve", "Curve Tracer").build(app)?)

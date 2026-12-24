@@ -5042,6 +5042,7 @@ const instApi = {
   runBatteryLife: (p) => invoke('run_battery_life', p),
   runPowerUp: (p) => invoke('run_power_up', p),
   runAbuse: () => invoke('run_abuse'),
+  limits: () => limitsPanel.withResults(),
   savedLimits: () => limitsPanel.saved(),
   computeBhLoop: (p) => invoke('compute_bh_loop', p),
   /** The last run over time: { x, signals: [{ name, unit, y }] }, probed signals first. */

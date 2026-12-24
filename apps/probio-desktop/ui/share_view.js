@@ -1,5 +1,6 @@
 /** The page inside a shared result (`share.html`): the app's own views, showing one finished run. */
 
+import { bringUpSteps, marksOf, showBringUp } from './bring_up.js';
 import { boardVerdict, describeChanges, renderChecks } from './checks.js';
 import { badge, chips, escapeHtml, UNIT_SYMBOL } from './instrument_kit.js';
 import { describe, show, statusOf, tally } from './limits.js';
@@ -16,8 +17,13 @@ const partOf = (name) => schematic.components.find((c) => c.reference === name) 
 
 let shown = (data.probes || []).filter(traceOf);
 if (!shown.length && plot) {
-  // Nobody chose any: named signals say more than unnamed ones, and those that move more than those that don't.
-  const interest = (t) => (/(^|_)net[-_]|^n\$?\d/i.test(t.name) ? 0 : 1e6) + Math.min(1e5, Math.max(...t.y) - Math.min(...t.y));
+  // Nobody chose any: named signals that move say most, and if nothing moves, the supplies.
+  const supplies = new Set((checks.power || []).map((p) => p.net));
+  const interest = (t) => {
+    const vpp = Math.max(...t.y) - Math.min(...t.y);
+    if (vpp > 0.02) return (/(^|_)net[-_]|^n\$?\d/i.test(t.name) ? 0 : 1e6) + Math.min(1e5, vpp);
+    return supplies.has(t.name) ? 0.01 : 0;
+  };
   shown = plot.traces.filter((t) => t.unit === 'V').map((t) => [interest(t), t.name]).sort((a, b) => b[0] - a[0]).slice(0, 2).map(([, name]) => name);
 }
 
@@ -134,7 +140,8 @@ function measured(r) {
 function paintSide() {
   const results = data.limits.map(([, r]) => r);
   const section = (title, html, id = '') => (html ? `<section ${id ? `id="${id}"` : ''}>${title ? `<h2>${title}</h2>` : ''}${html}</section>` : '');
-  const list = (items) => (items?.length ? `<ul>${items.map((t) => `<li>${escapeHtml(t)}</li>`).join('')}</ul>` : '');
+  const bullets = (items) => (items?.length ? `<ul>${items.map((t) => `<li>${escapeHtml(t)}</li>`).join('')}</ul>` : '');
+  const steps = checks.power && !plot?.is_complex ? bringUpSteps({ power: checks.power, schematic, limits: data.limits, model_notes: data.stand_ins.filter((t) => /left out/.test(t)).map(() => ({ left_out: true })) }) : [];
   $('side').innerHTML = [
     section('', ' ', 'checks'),
     section('Limits', data.limits.map(([l, r]) => {
@@ -143,7 +150,8 @@ function paintSide() {
     }).join('')),
     section('Tried here, not in KiCad', data.changes.length ? `<p>${escapeHtml(describeChanges(data.changes))}</p>` : ''),
     section('Supplies', checks.power?.length ? powerTreeHtml(checks.power, { canEdit: false }) : ''),
-    section('Not simulated as themselves', list(data.stand_ins)),
+    section('Not simulated as themselves', bullets(data.stand_ins)),
+    section('', steps.some((s) => s.expect) ? '<details id="bring-up"><summary><h2>First power on the real board</h2></summary><div class="inst-result"></div></details>' : ''),
     section('Notes', data.notes.trim() ? `<pre>${escapeHtml(data.notes)}</pre>` : ''),
   ].join('');
   // There is no simulator here to try a value with.
@@ -153,6 +161,8 @@ function paintSide() {
     point: (id) => sheet.setExternalHighlight(id == null ? null : { compId: id }),
     go: (id) => goTo(schematic.components.find((c) => c.id === id)),
   });
+  const list = $('bring-up')?.querySelector('.inst-result');
+  if (list) showBringUp(list, steps, marksOf(localStorage, `shared:${data.title}:${data.made}`), (part) => goTo(partOf(part)));
   $('side').querySelectorAll('[data-supply-net]').forEach((b) => b.addEventListener('click', () => {
     if (b.dataset.supplyPart) goTo(partOf(b.dataset.supplyPart));
     else sheet.showNet(b.dataset.supplyNet);

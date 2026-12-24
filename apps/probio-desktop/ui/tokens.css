@@ -2833,5 +2833,13 @@ body.reduced-motion .refused { animation-name: probioValFlash; }
 .ab-row .step-badge { justify-self: start; }
 .ab-row ul { margin: 0; padding: 0; list-style: none; color: var(--ink-2); }
 .ab-row li + li { margin-top: 3px; }
+.bu-group h4 { margin: 0 0 4px; font-size: var(--fs-sm); font-weight: 500; color: var(--ink-1); }
+.bu-group ~ .link-btn { align-self: flex-start; }
+.bu-row { display: grid; grid-template-columns: minmax(0, 1fr) auto 92px 64px; align-items: center; gap: 12px; padding: 7px 0; border-top: 1px solid var(--rule); font-size: var(--fs-sm); color: var(--ink-2); }
+.bu-row .t-dim { margin-top: 2px; }
+.bu-row input[type="checkbox"] { grid-column: 3; justify-self: start; width: 16px; height: 16px; accent-color: var(--accent); }
+.bu-row .eng-input { width: 92px; }
+.bu-expect { color: var(--ink-3); white-space: nowrap; }
+.bu-mark { grid-column: 4; }
 .fv-parts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .fv-part { display: inline-flex; align-items: center; gap: 6px; height: var(--ctl-h); padding: 0 4px 0 10px; border: 1px solid var(--rule-strong); border-radius: var(--r-sm); background: var(--raised); }

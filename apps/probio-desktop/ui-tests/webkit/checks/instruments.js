@@ -152,6 +152,28 @@ await run();
 check('abuse says who is hurt and what it can not know', text('#ab-verdict').includes('1 of 4 hurt') && text('#ab-tests').includes('No solution') && text('#ab-notes').includes('estimates'), text('#ab-verdict'));
 await screenshot('abuse');
 
+window.__power = [{ net: 'vdd', named: true, volts: 12, amps: 0.12, parent: null, from: 'source', part: null, heat: null, limit: null, takes: [], unknown: [] }, { net: 'vout', named: true, volts: 5, amps: 0.1, parent: 0, from: 'passed', part: 'R2', heat: 0.7, limit: null, takes: [], unknown: [] }];
+await window.__t.state.simSummary && (window.__t.state.simSummary.power = window.__power);
+localStorage.removeItem('probio.bringup');
+await open('bringup');
+const reading = (name, value) => {
+  const input = [...root.querySelectorAll('.bu-row input')].find((i) => i.getAttribute('aria-label').startsWith(name));
+  if (input.type === 'checkbox') input.checked = value; else input.value = value;
+  input.dispatchEvent(new Event('change', { bubbles: true }));
+};
+check('bring-up says where to start and what to expect', text('[data-standing]').includes('0 of') && root.innerText.includes('11.4 V to 12.6 V') && root.querySelectorAll('.bu-row [data-ref]').length > 2, root.innerText);
+reading('Voltage of vout', '2.1 V');
+check('a wrong reading points up the tree', text('[data-standing]').includes('Stop here') && text('[data-standing]').includes('Measure vdd first'), text('[data-standing]'));
+reading('Voltage of vdd', '12.02');
+check('then at the part that makes it', text('[data-standing]').includes('look at R2 itself'), text('[data-standing]'));
+await screenshot('bring-up');
+await open('abuse');
+await open('bringup');
+check('readings are kept', root.querySelectorAll('.bu-mark .step-badge').length === 2);
+root.querySelector('[data-restart]').click();
+check('and can be cleared', !root.querySelector('.bu-mark .step-badge'));
+window.__power = [];
+
 await open('soa');
 check('the hottest part comes first', root.querySelector('#tj-comp-sel').value === 'M1' && text('#tj-facts').includes('54.5 °C') && drawn('tj-plot') && root.innerText.includes('Over its limit'), text('#tj-facts'));
 
