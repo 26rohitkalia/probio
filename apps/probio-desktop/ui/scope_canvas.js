@@ -12,6 +12,7 @@
  * - Zero Clutter Over Waveforms: Cursors OFF by default, zero floating pills covering traces,
  *   100% local in-memory 120fps hover interpolation (ZERO IPC spam & ZERO schematic redraws on hover!)
  */
+import { FONT_MONO, FONT_MONO_LG, FONT_MONO_STRONG, FONT_UI } from './canvas_type.js';
 
 export const JEWEL_PALETTE = [
   '#38BDF8', '#FFE14D', '#F472B6', '#A78BFA',
@@ -152,6 +153,8 @@ export class ScopeCanvas {
       emerald: cs.getPropertyValue('--accent').trim() || '#10E88A',
       emeraldBright: cs.getPropertyValue('--accent-text').trim() || '#10E88A',
       amber: cs.getPropertyValue('--amber').trim() || '#F59E0B',
+      crimson: cs.getPropertyValue('--crimson').trim() || '#F43F5E',
+      info: cs.getPropertyValue('--info').trim() || '#38BDF8',
     };
   }
 
@@ -1475,7 +1478,7 @@ export class ScopeCanvas {
       ctx.fillRect(pr.x, pr.y, pr.w, pr.h);
 
       // 1. Calm Dotted Major/Minor `1-2-5` Y Graticule
-      ctx.font = '500 10.5px "SF Mono", Menlo, monospace';
+      ctx.font = FONT_MONO_LG;
       ctx.fillStyle = tok.ink3;
 
       const targetYTicks = Math.max(3, Math.min(6, Math.floor(pr.h / 36)));
@@ -1671,7 +1674,7 @@ export class ScopeCanvas {
       if (panes.length > 1) {
         ctx.save();
         ctx.fillStyle = tok.ink3;
-        ctx.font = '600 9px "SF Mono", Menlo, monospace';
+        ctx.font = FONT_MONO_STRONG;
         ctx.textAlign = 'left';
         ctx.textBaseline = 'top';
         ctx.fillText(`P${pr.paneId + 1}`, pr.x + 5, pr.y + 4);
@@ -1730,7 +1733,7 @@ export class ScopeCanvas {
           ctx.setLineDash([]);
           const arrow = this.triggerSlope === 'falling' ? '↘' : '↗';
           const tlbl = `Trig ${formatEngUnit(lvl, 'V', 3)} ${arrow}`;
-          ctx.font = '700 10px "SF Mono", Menlo, monospace';
+          ctx.font = FONT_MONO_STRONG;
           const tw = Math.ceil(ctx.measureText(tlbl).width + 12);
           const bx = rx - tw - 6;
           const by = Math.max(pane.y + 4, Math.min(pane.y + pane.h - 21, ty - 9));
@@ -1751,7 +1754,7 @@ export class ScopeCanvas {
     if (this._hoverAxis && !this._dragTarget) {
       ctx.save();
       const hint = this._hoverAxis === 'y' ? 'Drag Y to scale V/div · Dbl-click to fit' : 'Drag X to scale T/div · Dbl-click to fit';
-      ctx.font = '600 10px "Inter", system-ui, sans-serif';
+      ctx.font = FONT_UI;
       const tw = Math.ceil(ctx.measureText(hint).width + 14);
       if (this._hoverAxis === 'y') {
         const hp = panes.find((p) => p.paneId === this._hoverAxisPaneId) || panes[0];
@@ -1793,7 +1796,7 @@ export class ScopeCanvas {
       const xa = Math.round(prAll.x + this.cursorAFrac * prAll.w) + 0.5;
       const xb = Math.round(prAll.x + this.cursorBFrac * prAll.w) + 0.5;
       this._drawCursorRail(ctx, xa, prAll, 'A', tok.emerald);
-      this._drawCursorRail(ctx, xb, prAll, 'B', '#38BDF8');
+      this._drawCursorRail(ctx, xb, prAll, 'B', tok.info);
     }
 
     // 2.5. World-Time-Aligned Clickable Analog Protocol Decoder Ribbon (UART / PWM / I²C / SPI)
@@ -1806,7 +1809,7 @@ export class ScopeCanvas {
       ctx.beginPath();
       ctx.rect(prAll.x, prAll.y, prAll.w, prAll.h);
       ctx.clip();
-      ctx.font = '600 9.5px "SF Mono", Menlo, monospace';
+      ctx.font = FONT_MONO_STRONG;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       for (const pkt of this.decodedPackets) {
@@ -1817,14 +1820,14 @@ export class ScopeCanvas {
         const cx = x0 + (x1 - x0) * 0.5;
         const px0 = x1 - x0 < 18 ? cx - 9 : x0;
         const accent = !pkt.ok
-          ? '#F87171'
+          ? tok.crimson
           : pkt.protocol === 'PWM'
-          ? '#38BDF8'
+          ? tok.info
           : pkt.protocol === 'I2C'
-          ? '#F59E0B'
+          ? tok.amber
           : pkt.protocol === 'SPI'
           ? '#A78BFA'
-          : '#00E676';
+          : tok.emerald;
         ctx.fillStyle = tok.isLight ? 'rgba(255,255,255,0.92)' : 'rgba(13,17,15,0.88)';
         ctx.strokeStyle = accent;
         ctx.lineWidth = 1.2;
@@ -1878,7 +1881,7 @@ export class ScopeCanvas {
             ctx.setLineDash([]);
             ctx.globalAlpha = 1;
             const tag = `Ghost Preview: V(${this.hoverGhostNet}) [double-click wire to probe]`;
-            ctx.font = '600 10px "SF Mono", Menlo, monospace';
+            ctx.font = FONT_MONO_STRONG;
             const tw = Math.ceil(ctx.measureText(tag).width + 12);
             ctx.fillStyle = tok.surface;
             ctx.strokeStyle = tok.emerald;
@@ -1923,7 +1926,7 @@ export class ScopeCanvas {
       if (this._dragTarget === 'playhead') {
         const tVal = this._fracToX(this.playheadFrac);
         const lbl = formatEngUnit(tVal - this.xOriginOffset, this.summary.x_unit || 's', 3);
-        ctx.font = '700 10px "SF Mono", Menlo, monospace';
+        ctx.font = FONT_MONO_STRONG;
         const tw = Math.ceil(ctx.measureText(lbl).width + 12);
         const bx = Math.min(prAll.x + prAll.w - tw - 4, Math.max(prAll.x + 4, px + 10));
         const by = prAll.y + 3;
@@ -1944,7 +1947,7 @@ export class ScopeCanvas {
     if (this._cursorSnapInfo && (this._dragTarget === 'A' || this._dragTarget === 'B')) {
       const sn = this._cursorSnapInfo;
       ctx.save();
-      const col = sn.which === 'A' ? tok.emerald : '#38BDF8';
+      const col = sn.which === 'A' ? tok.emerald : tok.info;
       ctx.fillStyle = col;
       ctx.strokeStyle = tok.surface;
       ctx.lineWidth = 1.5;
@@ -1956,7 +1959,7 @@ export class ScopeCanvas {
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
-      ctx.font = '700 9.5px "SF Mono", Menlo, monospace';
+      ctx.font = FONT_MONO_STRONG;
       const tw = Math.ceil(ctx.measureText(sn.label).width + 10);
       const bx = Math.min(prAll.x + prAll.w - tw - 4, sn.x + 9);
       const by = Math.max(prAll.y + 4, sn.y - 10);
@@ -2005,12 +2008,12 @@ export class ScopeCanvas {
         const bin = byte.toString(2).padStart(8, '0');
         detail = `UART 8N1  0x${byte.toString(16).toUpperCase().padStart(2, '0')} (${ascii}) · ${bin}b · Δt ${formatEngUnit(dur, 's', 3)}`;
       }
-      ctx.font = '600 10.5px "SF Mono", Menlo, monospace';
+      ctx.font = FONT_MONO_LG;
       const tw = Math.ceil(ctx.measureText(detail).width + 16);
       const bx = Math.min(prAll.x + prAll.w - tw - 6, Math.max(prAll.x + 6, hp.x));
       const by = hp.y + hp.h + 5;
       ctx.fillStyle = tok.hudGlass;
-      ctx.strokeStyle = '#38BDF8';
+      ctx.strokeStyle = tok.info;
       ctx.lineWidth = 1;
       ctx.fillRect(bx, by, tw, 22);
       ctx.strokeRect(bx, by, tw, 22);
@@ -2085,7 +2088,7 @@ export class ScopeCanvas {
         }
         const disp = tr.name.includes('(') || tr.name.includes('#') ? tr.name : `V(${tr.name})`;
         const txt = `${disp}: ${formatEngUnit(yv, unit, 3)}${extra}`;
-        ctx.font = '600 10.5px "SF Mono", Menlo, monospace';
+        ctx.font = FONT_MONO_LG;
         const tw = Math.ceil(ctx.measureText(txt).width + 14);
         const bx = px + 12 + tw > prAll.x + prAll.w ? px - tw - 10 : px + 12;
         const by = Math.max(prAll.y + 6, Math.min(prAll.y + prAll.h - 24, absY - 11));
@@ -2110,7 +2113,7 @@ export class ScopeCanvas {
         const u = tr.summary.unit_symbol || 'V';
         const line = `${tr.name}: Min ${formatEngUnit(m.min, u, 3)} · Max ${formatEngUnit(m.max, u, 3)} · Vpp ${formatEngUnit(m.max - m.min, u, 3)} · RMS ${formatEngUnit(m.rms, u, 3)}`;
         ctx.save();
-        ctx.font = '500 9.5px "SF Mono", Menlo, monospace';
+        ctx.font = FONT_MONO;
         const tw = ctx.measureText(line).width + 12;
         ctx.fillStyle = tok.surface;
         ctx.strokeStyle = tok.border;
@@ -2172,7 +2175,7 @@ export class ScopeCanvas {
     ctx.fillStyle = color;
     ctx.fillRect(Math.round(x - 7), Math.round(pr.y), 14, 13);
     ctx.fillStyle = '#0D0D0D';
-    ctx.font = '800 9px "SF Mono", monospace';
+    ctx.font = FONT_MONO_STRONG;
     ctx.textAlign = 'center';
     ctx.fillText(tag, x, pr.y + 9.5);
     ctx.restore();

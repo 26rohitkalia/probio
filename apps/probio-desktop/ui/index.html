@@ -94,10 +94,10 @@
         <div class="rail-spacer"></div>
 
         <button class="rail-btn" id="btn-theme-quick" title="Cycle Theme (Obsidian / Graphite / Light)">
-          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65"><circle cx="10" cy="10" r="4"/><path d="M10 2.5V4.2M10 15.8V17.5M2.5 10H4.2M15.8 10H17.5M4.7 4.7L5.9 5.9M14.1 14.1L15.3 15.3M15.3 4.7L14.1 5.9M5.9 14.1L4.7 15.3"/></svg>
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65"><circle cx="10" cy="10" r="6.5"/><path d="M10 3.5A6.5 6.5 0 0110 16.5Z" fill="currentColor"/></svg>
         </button>
         <button class="rail-btn" id="btn-settings-quick" title="Preferences & Toolchain Doctor (⌘,)">
-          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="10" cy="10" r="2.6"/><path d="M10 3.2V5M10 15V16.8M3.2 10H5M15 10H16.8M5.2 5.2L6.5 6.5M13.5 13.5L14.8 14.8M14.8 5.2L13.5 6.5M6.5 13.5L5.2 14.8"/></svg>
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65"><path d="M3 6H9M13 6H17M3 14H7M11 14H17"/><circle cx="11" cy="6" r="2"/><circle cx="9" cy="14" r="2"/></svg>
         </button>
       </nav>
 
@@ -132,7 +132,7 @@
             </div>
           </section>
 
-          <!-- PANE 2: VISUAL 2-COLUMN 12-INSTRUMENT LAUNCHER -->
+          <!-- PANE 2: INSTRUMENT LIST -->
           <section class="rail-pane" id="rail-pane-instruments">
             <div class="panel-sec" style="border-bottom:0">
               <h3><span>SPICE Instruments</span><span class="mono">12</span></h3>
@@ -183,7 +183,7 @@
                 <span>Candidates (<span id="history-badge" class="mono">0</span>)</span>
                 <button id="btn-save-snapshot" class="link-btn" title="Save Starred Snapshot (⌘⇧S)">+ Snapshot</button>
               </h3>
-              <div style="font-size:12px;color:var(--ink-3)">Hover to ghost-peek · Click to Wipe-compare.</div>
+              <div style="font-size:var(--fs-sm);color:var(--ink-3)">Hover to ghost-peek · Click to Wipe-compare.</div>
               <div id="step-history-list" class="hlist"></div>
             </div>
           </section>
@@ -192,7 +192,7 @@
           <section class="rail-pane" id="rail-pane-calc">
             <div class="panel-sec">
               <h3><span>Design Calculator</span><span class="mono">f64 Rust</span></h3>
-              <select id="calc-kind-select" class="select-flat" style="width:100%;max-width:none;height:32px">
+              <select id="calc-kind-select" class="select-flat" style="width:100%;max-width:none;height:var(--ctl-h)">
                 <option value="rc_filter">RC Low/High-Pass Filter</option>
                 <option value="voltage_divider">Voltage Divider (E24/E96)</option>
                 <option value="buck_converter">Buck Inductor &amp; Ripple</option>
@@ -309,9 +309,9 @@
                 <button class="sc-btn" id="scope-more-btn" title="More Scope Options (UIC, Baseline, Wipe, Export, Popout)">⋯</button>
                 <div class="popover-menu right hidden" id="scope-more-menu" role="menu">
                   <button class="dd-item" id="btn-uic-toggle"><span><span class="dd-ck" id="ck-uic"></span>Use Initial Conditions (.tran uic)</span></button>
-                  <button class="dd-item" id="scope-pin-base"><span><span class="dd-ck"></span>Pin Wipe Curtain Baseline</span><span class="kbd">W</span></button>
-                  <button class="dd-item" id="scope-wipe-btn"><span><span class="dd-ck" id="ck-wipe"></span>Baseline Wipe Curtain</span><span class="kbd">W</span></button>
-                  <button class="dd-item" id="scope-pop-zoom"><span><span class="dd-ck"></span>Pop Zoom History</span><span class="kbd">[</span></button>
+                  <button class="dd-item" id="scope-pin-base"><span><span class="dd-ck"></span>Set Wipe Baseline</span></button>
+                  <button class="dd-item" id="scope-wipe-btn"><span><span class="dd-ck" id="ck-wipe"></span>Compare with Baseline (Wipe)</span><span class="kbd">W</span></button>
+                  <button class="dd-item" id="scope-pop-zoom"><span><span class="dd-ck"></span>Previous Zoom</span><span class="kbd">[</span></button>
                   <hr class="dd-hr" />
                   <button class="dd-item" id="btn-toggle-channels-menu"><span><span class="dd-ck" id="ck-channels">✓</span>Left Channel Strip</span></button>
                   <hr class="dd-hr" />
@@ -327,12 +327,12 @@
           <div class="scope-math-bar hidden" id="scope-math-bar">
             <span class="eyebrow">Math</span>
             <input id="scope-math-input" class="mono" placeholder="V(vout) - V(vin)  or  V(vout) * I(R2)  or  deriv(V(vgate))" />
-            <select id="scope-math-pane" class="select-flat" style="height:28px;font-size:12px;padding:0 8px" title="Target oscilloscope pane">
+            <select id="scope-math-pane" class="select-flat" style="height:var(--ctl-h);font-size:var(--fs-sm)" title="Target oscilloscope pane">
               <option value="0">Pane 1</option>
               <option value="1">Pane 2</option>
               <option value="2">Pane 3</option>
             </select>
-            <button id="scope-math-add" class="sc-btn on" style="height:28px">+ Plot</button>
+            <button id="scope-math-add" class="sc-btn on" style="height:var(--ctl-h)">+ Plot</button>
             <div id="scope-math-presets" style="display:flex;gap:5px"></div>
             <div id="scope-math-list" style="display:flex;gap:5px;flex-wrap:wrap"></div>
           </div>
@@ -340,18 +340,18 @@
           <!-- Analog-Voltage Protocol Decoder Bar (UART / PWM / I2C / SPI) -->
           <div class="scope-math-bar hidden" id="scope-decode-bar">
             <span class="eyebrow">Decode</span>
-            <select id="decode-proto-sel" class="select-flat" style="height:28px;font-size:12px;padding:0 8px">
+            <select id="decode-proto-sel" class="select-flat" style="height:var(--ctl-h);font-size:var(--fs-sm)">
               <option value="UART">UART (8N1)</option>
               <option value="PWM">PWM Duty/Freq</option>
               <option value="I2C">I²C (SCL+SDA)</option>
               <option value="SPI">SPI (SCK+MOSI)</option>
             </select>
-            <select id="decode-net1-sel" class="select-flat mono" style="height:28px;font-size:12px;padding:0 8px" title="Primary signal net"></select>
-            <select id="decode-net2-sel" class="select-flat mono hidden" style="height:28px;font-size:12px;padding:0 8px" title="Secondary signal net (SDA / MOSI)"></select>
+            <select id="decode-net1-sel" class="select-flat mono" style="height:var(--ctl-h);font-size:var(--fs-sm)" title="Primary signal net"></select>
+            <select id="decode-net2-sel" class="select-flat mono hidden" style="height:var(--ctl-h);font-size:var(--fs-sm)" title="Secondary signal net (SDA / MOSI)"></select>
             <input id="decode-baud-inp" class="mono" style="width:104px;flex:0 0 auto" placeholder="Auto baud" title="Optional baud rate (e.g. 115200, blank = auto-baud)" />
-            <button id="decode-run-btn" class="sc-btn on" style="height:28px">Run</button>
-            <button id="decode-clear-btn" class="sc-btn" style="height:28px">Clear</button>
-            <span id="decode-summary" class="mono" style="font-size:12px;color:var(--ink-3)"></span>
+            <button id="decode-run-btn" class="sc-btn on" style="height:var(--ctl-h)">Run</button>
+            <button id="decode-clear-btn" class="sc-btn" style="height:var(--ctl-h)">Clear</button>
+            <span id="decode-summary" class="mono" style="font-size:var(--fs-sm);color:var(--ink-3)"></span>
           </div>
 
           <!-- Smart Suggested Probes Strip (shown when Scope has no probed nets) -->
@@ -369,12 +369,12 @@
                 </div>
                 <div class="sc-ch-list" id="scope-legend"></div>
                 <div class="sc-ch-trig hidden" id="scope-trig-grp">
-                  <div class="seg" style="width:100%;height:26px">
-                    <button class="on" id="scope-mode-trig" style="flex:1;font-size:11px" title="Edge-Triggered Sweep">Trig</button>
-                    <button id="scope-mode-roll" style="flex:1;font-size:11px" title="Continuous Roll">Roll</button>
+                  <div class="seg" style="width:100%;height:var(--ctl-h-sm)">
+                    <button class="on" id="scope-mode-trig" style="flex:1;font-size:var(--fs-xs)" title="Edge-Triggered Sweep">Trig</button>
+                    <button id="scope-mode-roll" style="flex:1;font-size:var(--fs-xs)" title="Continuous Roll">Roll</button>
                   </div>
                   <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
-                    <button class="sc-btn mono" id="scope-trig-slope" style="height:24px" title="Toggle Trigger Slope">↗ Rise</button>
+                    <button class="sc-btn mono" id="scope-trig-slope" style="height:var(--ctl-h-sm)" title="Toggle Trigger Slope">↗ Rise</button>
                     <span class="tag-flat ok" id="scope-trig-badge">TRIG</span>
                   </div>
                 </div>
@@ -451,7 +451,7 @@
       <span class="mono" id="status-coords" style="color:var(--ink-3)"></span>
       <span class="mono" id="status-stats">0 pts · 0.0 ms</span>
       <span class="mono hidden" id="read-solve-val">—</span>
-      <span class="mono" id="status-activity" style="color:var(--accent-text)">Idle (0% CPU)</span>
+      <span class="mono" id="status-activity">Idle (0% CPU)</span>
       <button id="btn-shortcuts" class="status-q-btn" title="Keyboard Shortcuts (?)">?</button>
     </footer>
   </div>
@@ -463,7 +463,7 @@
   <div class="drop-scrim hidden" id="drop-scrim">
     <div class="drop-card">
       <strong>Drop KiCad Schematic, SPICE Library, or MCU Firmware</strong>
-      <span style="color:var(--ink-3);font-size:12.5px">Accepts .kicad_sch · .kicad_pro · .lib · .mod · .hex · .elf</span>
+      <span style="color:var(--ink-3);font-size:var(--fs-sm)">Accepts .kicad_sch · .kicad_pro · .lib · .mod · .hex · .elf</span>
     </div>
   </div>
 
@@ -471,8 +471,8 @@
   <div class="modal-scrim" id="modal-scrim" aria-hidden="true">
     <div class="modal-card" id="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title" tabindex="-1">
       <div class="modal-head">
-        <strong id="modal-title" style="font-size:14.5px">Modal</strong>
-        <button id="btn-modal-close" class="pill-btn" style="height:26px">Esc</button>
+        <strong id="modal-title" style="font-size:var(--fs-lg)">Modal</strong>
+        <button id="btn-modal-close" class="pill-btn" style="height:var(--ctl-h-sm)">Esc</button>
       </div>
       <div class="modal-body" id="modal-body"></div>
     </div>

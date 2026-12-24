@@ -5,6 +5,7 @@
  * Zero hardcoded demo nets, zero hardcoded packages, zero `Math.min(...arr)` stack overflows!
  */
 
+import { FONT_MONO, FONT_MONO_STRONG } from './canvas_type.js';
 import { JEWEL_PALETTE, formatEngUnit } from './scope_canvas.js';
 
 // Persistent Ghost Baseline (`W`) store for Bode, FFT, and PDN comparison overlays!
@@ -105,33 +106,33 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
         <h3>
           <span>Bode / AC Small-Signal Analyzer (Real libngspice .ac)</span>
           <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
-            <select id="bode-out-sel" class="pill-select" style="height:28px" title="Output net">${netOpts}</select>
-            <select id="bode-in-sel" class="pill-select" style="height:28px" title="Reference input net for H(jω)=V(out)/V(in)">${inOpts}</select>
-            <input id="bode-f0" class="eng-input mono" style="width:62px;height:28px;padding:0 8px" value="10" title="Start Hz" />
-            <input id="bode-f1" class="eng-input mono" style="width:68px;height:28px;padding:0 8px" value="1Meg" title="Stop Hz" />
+            <select id="bode-out-sel" class="pill-select" style="height:var(--ctl-h)" title="Output net">${netOpts}</select>
+            <select id="bode-in-sel" class="pill-select" style="height:var(--ctl-h)" title="Reference input net for H(jω)=V(out)/V(in)">${inOpts}</select>
+            <input id="bode-f0" class="eng-input mono" style="width:62px;height:var(--ctl-h);padding:0 8px" value="10" title="Start Hz" />
+            <input id="bode-f1" class="eng-input mono" style="width:68px;height:var(--ctl-h);padding:0 8px" value="1Meg" title="Stop Hz" />
             <span id="bode-meta" class="step-badge ok mono">Ready</span>
-            <button id="btn-bode-pin" class="sc-btn" style="height:28px" title="Pin current Bode curves as Ghost Baseline">Pin Base</button>
-            <button id="btn-bode-ghost" class="sc-btn ${_instBaselines.showGhost.bode ? 'on' : ''}" style="height:28px" title="Toggle Ghost Baseline Overlay (W)">Ghost</button>
-            <button id="btn-run-bode" class="btn-run" style="height:28px">▶ Run .ac</button>
+            <button id="btn-bode-pin" class="sc-btn" style="height:var(--ctl-h)" title="Pin current Bode curves as Ghost Baseline">Pin Base</button>
+            <button id="btn-bode-ghost" class="sc-btn ${_instBaselines.showGhost.bode ? 'on' : ''}" style="height:var(--ctl-h)" title="Toggle Ghost Baseline Overlay (W)">Ghost</button>
+            <button id="btn-run-bode" class="btn-run" style="height:var(--ctl-h)">▶ Run .ac</button>
           </div>
         </h3>
         <div class="inst-grid-2">
           <div class="knob-box mono">
-            <div class="knob-row"><span>−3 dB Bandwidth</span><strong id="bode-bw" style="color:var(--emerald-bright)">—</strong></div>
+            <div class="knob-row"><span>−3 dB Bandwidth</span><strong id="bode-bw" style="color:var(--accent-text)">—</strong></div>
             <div class="knob-row"><span>Unity-Gain Crossover</span><strong id="bode-ugf">—</strong></div>
           </div>
           <div class="knob-box mono">
-            <div class="knob-row"><span>Phase Margin</span><strong id="bode-pm" style="color:var(--emerald-bright)">—</strong></div>
+            <div class="knob-row"><span>Phase Margin</span><strong id="bode-pm" style="color:var(--accent-text)">—</strong></div>
             <div class="knob-row"><span>Gain Margin</span><strong id="bode-gm">—</strong></div>
           </div>
         </div>
         <div class="inst-grid-2">
           <div>
-            <div style="font-size:10.5px;color:var(--ink-3);margin-bottom:4px">Magnitude |H(jω)| (dB vs Frequency)</div>
+            <div style="font-size:var(--fs-xs);color:var(--ink-3);margin-bottom:4px">Magnitude |H(jω)| (dB vs Frequency)</div>
             <canvas id="bode-mag-cv" class="inst-canvas"></canvas>
           </div>
           <div>
-            <div style="font-size:10.5px;color:var(--ink-3);margin-bottom:4px">Unwrapped Phase ∠H(jω) (deg vs Frequency)</div>
+            <div style="font-size:var(--fs-xs);color:var(--ink-3);margin-bottom:4px">Unwrapped Phase ∠H(jω) (deg vs Frequency)</div>
             <canvas id="bode-phase-cv" class="inst-canvas"></canvas>
           </div>
         </div>
@@ -207,17 +208,17 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
         <h3>
           <span>FFT Spectrum &amp; Distortion Analyzer (Real libngspice .tran + 2048-pt FFT)</span>
           <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
-            <select id="fft-net-sel" class="pill-select" style="height:28px" title="Target net">${netOpts}</select>
-            <select id="fft-win-sel" class="pill-select" style="height:28px">
+            <select id="fft-net-sel" class="pill-select" style="height:var(--ctl-h)" title="Target net">${netOpts}</select>
+            <select id="fft-win-sel" class="pill-select" style="height:var(--ctl-h)">
               <option value="hann" selected>Hann</option>
               <option value="blackman">Blackman-Harris</option>
               <option value="flattop">Flat-Top</option>
               <option value="rect">Rectangular</option>
             </select>
-            <input id="fft-stop" class="eng-input mono" style="width:68px;height:28px;padding:0 8px" value="${escapeHtml(defaultStopStr)}" title="Window stop time (s)" />
-            <button id="btn-fft-pin" class="sc-btn" style="height:28px" title="Pin current FFT spectrum as Ghost Baseline">Pin Base</button>
-            <button id="btn-fft-ghost" class="sc-btn ${_instBaselines.showGhost.fft ? 'on' : ''}" style="height:28px" title="Toggle Ghost Baseline Overlay (W)">Ghost</button>
-            <button id="btn-run-fft" class="btn-run" style="height:28px">▶ Run FFT</button>
+            <input id="fft-stop" class="eng-input mono" style="width:68px;height:var(--ctl-h);padding:0 8px" value="${escapeHtml(defaultStopStr)}" title="Window stop time (s)" />
+            <button id="btn-fft-pin" class="sc-btn" style="height:var(--ctl-h)" title="Pin current FFT spectrum as Ghost Baseline">Pin Base</button>
+            <button id="btn-fft-ghost" class="sc-btn ${_instBaselines.showGhost.fft ? 'on' : ''}" style="height:var(--ctl-h)" title="Toggle Ghost Baseline Overlay (W)">Ghost</button>
+            <button id="btn-run-fft" class="btn-run" style="height:var(--ctl-h)">▶ Run FFT</button>
           </div>
         </h3>
         <canvas id="fft-canvas" class="inst-canvas" style="height:240px"></canvas>
@@ -238,7 +239,7 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
           <div class="inst-grid-2">
             <div class="knob-box mono">
               <div class="knob-row"><span>Fundamental f0</span><strong>${formatEngUnit(f.fundamental_hz, 'Hz')}</strong></div>
-              <div class="knob-row"><span>THD</span><strong style="color:var(--emerald-bright)">${f.thd_pct.toFixed(2)} %</strong></div>
+              <div class="knob-row"><span>THD</span><strong style="color:var(--accent-text)">${f.thd_pct.toFixed(2)} %</strong></div>
               <div class="knob-row"><span>SFDR</span><strong>${f.sfdr_db.toFixed(1)} dB</strong></div>
             </div>
             <div class="knob-box mono">
@@ -247,7 +248,7 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
               <div class="knob-row"><span>libngspice Runtime</span><span>${res.elapsed_ms.toFixed(0)} ms · V(${escapeHtml(res.trace_name)})</span></div>
             </div>
           </div>
-          ${harms.length ? `<div class="knob-box mono" style="margin-top:8px;font-size:11px"><div style="color:var(--ink-3);margin-bottom:4px">Harmonic Spurs (dBc)</div><div style="display:flex;gap:14px;flex-wrap:wrap">${harms.map(([ord, hz, dbc]) => `<span>H${ord} (${formatEngUnit(hz, 'Hz')}): <strong style="color:var(--amber)">${dbc.toFixed(1)} dBc</strong></span>`).join('')}</div></div>` : ''}`;
+          ${harms.length ? `<div class="knob-box mono" style="margin-top:8px;font-size:var(--fs-xs)"><div style="color:var(--ink-3);margin-bottom:4px">Harmonic Spurs (dBc)</div><div style="display:flex;gap:14px;flex-wrap:wrap">${harms.map(([ord, hz, dbc]) => `<span>H${ord} (${formatEngUnit(hz, 'Hz')}): <strong style="color:var(--amber)">${dbc.toFixed(1)} dBc</strong></span>`).join('')}</div></div>` : ''}`;
         // Plot log-frequency spectrum (skipping DC bin 0) so low fundamentals aren't squashed into 1 px!
         const logF = [];
         const dbVals = [];
@@ -297,13 +298,13 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
         <h3>
           <span>PDN Target Impedance Z(f) (Real libngspice 1 A AC Injection · Log-Log)</span>
           <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
-            <select id="pdn-rail-sel" class="pill-select" style="height:28px">${netOpts}</select>
-            <input id="pdn-ztarget" class="eng-input mono" style="width:64px;height:28px;padding:0 8px" value="10" title="Z_target (Ω)" />
-            <input id="pdn-f0" class="eng-input mono" style="width:56px;height:28px;padding:0 8px" value="100" title="Start Hz" />
-            <input id="pdn-f1" class="eng-input mono" style="width:72px;height:28px;padding:0 8px" value="100Meg" title="Stop Hz" />
-            <button id="btn-pdn-pin" class="sc-btn" style="height:28px" title="Pin current PDN Z(f) as Ghost Baseline">Pin Base</button>
-            <button id="btn-pdn-ghost" class="sc-btn ${_instBaselines.showGhost.pdn ? 'on' : ''}" style="height:28px" title="Toggle Ghost Baseline Overlay (W)">Ghost</button>
-            <button id="btn-run-pdn" class="btn-run" style="height:28px">▶ Sweep Z(f)</button>
+            <select id="pdn-rail-sel" class="pill-select" style="height:var(--ctl-h)">${netOpts}</select>
+            <input id="pdn-ztarget" class="eng-input mono" style="width:64px;height:var(--ctl-h);padding:0 8px" value="10" title="Z_target (Ω)" />
+            <input id="pdn-f0" class="eng-input mono" style="width:56px;height:var(--ctl-h);padding:0 8px" value="100" title="Start Hz" />
+            <input id="pdn-f1" class="eng-input mono" style="width:72px;height:var(--ctl-h);padding:0 8px" value="100Meg" title="Stop Hz" />
+            <button id="btn-pdn-pin" class="sc-btn" style="height:var(--ctl-h)" title="Pin current PDN Z(f) as Ghost Baseline">Pin Base</button>
+            <button id="btn-pdn-ghost" class="sc-btn ${_instBaselines.showGhost.pdn ? 'on' : ''}" style="height:var(--ctl-h)" title="Toggle Ghost Baseline Overlay (W)">Ghost</button>
+            <button id="btn-run-pdn" class="btn-run" style="height:var(--ctl-h)">▶ Sweep Z(f)</button>
           </div>
         </h3>
         <canvas id="pdn-canvas" class="inst-canvas" style="height:260px"></canvas>
@@ -347,7 +348,7 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
         document.getElementById('pdn-metrics').innerHTML = `
           <div class="knob-box mono">
             <div class="knob-row"><span>Rail Probed (1 A AC)</span><strong>${escapeHtml(res.rail_net)}</strong></div>
-            <div class="knob-row"><span>Peak Impedance |Z_max|</span><strong style="color:${res.pass ? 'var(--emerald-bright)' : 'var(--crimson)'}">${formatEngUnit(res.peak_z_ohm, 'Ω')} @ ${formatEngUnit(res.peak_freq_hz, 'Hz')} (${res.pass ? 'PASS' : 'EXCEEDS TARGET'})</strong></div>
+            <div class="knob-row"><span>Peak Impedance |Z_max|</span><strong style="color:${res.pass ? 'var(--accent-text)' : 'var(--crimson)'}">${formatEngUnit(res.peak_z_ohm, 'Ω')} @ ${formatEngUnit(res.peak_freq_hz, 'Hz')} (${res.pass ? 'PASS' : 'EXCEEDS TARGET'})</strong></div>
             <div class="knob-row"><span>libngspice Runtime</span><span>${res.elapsed_ms.toFixed(0)} ms (${res.freqs_hz.length} freq pts)</span></div>
           </div>`;
       } catch (err) {
@@ -370,15 +371,15 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
         <h3>
           <span>Monte Carlo &amp; Tornado Sensitivity (Real libngspice Trials)</span>
           <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
-            <select id="mc-net-sel" class="pill-select" style="height:28px" title="Target net">${netOpts}</select>
-            <select id="mc-metric-sel" class="pill-select" style="height:28px" title="Measured metric">${metricSelectOptions('rms')}</select>
-            <input id="mc-tol-pct" class="eng-input mono" style="width:52px;height:28px;padding:0 8px" value="10" title="Spec tolerance ±%" />
-            <select id="mc-runs-sel" class="pill-select" style="height:28px">
+            <select id="mc-net-sel" class="pill-select" style="height:var(--ctl-h)" title="Target net">${netOpts}</select>
+            <select id="mc-metric-sel" class="pill-select" style="height:var(--ctl-h)" title="Measured metric">${metricSelectOptions('rms')}</select>
+            <input id="mc-tol-pct" class="eng-input mono" style="width:52px;height:var(--ctl-h);padding:0 8px" value="10" title="Spec tolerance ±%" />
+            <select id="mc-runs-sel" class="pill-select" style="height:var(--ctl-h)">
               <option value="20">20 Runs</option>
               <option value="35" selected>35 Runs</option>
               <option value="60">60 Runs</option>
             </select>
-            <button id="btn-run-mc" class="btn-run" style="height:28px">▶ Run SPICE MC</button>
+            <button id="btn-run-mc" class="btn-run" style="height:var(--ctl-h)">▶ Run SPICE MC</button>
           </div>
         </h3>
         <div id="mc-results-host"><div style="color:var(--ink-3);padding:12px">Choose target net, metric, and spec tolerance, then click <strong>▶ Run SPICE MC</strong>.</div></div>
@@ -415,7 +416,7 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
         if (typeof unlisten === 'function') unlisten();
         const y = b.mc.yield_summary;
         const rows = b.tornado
-          .map((t) => `<tr><td class="mono" style="font-weight:700">${escapeHtml(t.reference)}</td><td class="mono">${formatEngUnit(t.metric_at_low, 'V')}</td><td class="mono">${formatEngUnit(t.metric_at_high, 'V')}</td><td class="mono" style="color:var(--emerald-bright)">${formatEngUnit(t.span, 'V')}</td></tr>`)
+          .map((t) => `<tr><td class="mono" style="font-weight:600">${escapeHtml(t.reference)}</td><td class="mono">${formatEngUnit(t.metric_at_low, 'V')}</td><td class="mono">${formatEngUnit(t.metric_at_high, 'V')}</td><td class="mono" style="color:var(--accent-text)">${formatEngUnit(t.span, 'V')}</td></tr>`)
           .join('');
         document.getElementById('mc-results-host').innerHTML = `
           <div class="inst-grid-2">
@@ -431,7 +432,7 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
           <div class="inst-grid-2" style="margin-top:10px">
             <div class="knob-box mono">
               <div class="knob-row"><span>Mean / σ</span><strong>${formatEngUnit(y.mean, 'V')} / ±${formatEngUnit(y.sigma, 'V')}</strong></div>
-              <div class="knob-row"><span>Cp / Cpk (±${b.spec_tol_pct.toFixed(1)}% Spec)</span><strong style="color:var(--emerald-bright)">${y.cp ? y.cp.toFixed(2) : '—'} / ${y.cpk ? y.cpk.toFixed(2) : '—'}</strong></div>
+              <div class="knob-row"><span>Cp / Cpk (±${b.spec_tol_pct.toFixed(1)}% Spec)</span><strong style="color:var(--accent-text)">${y.cp ? y.cp.toFixed(2) : '—'} / ${y.cpk ? y.cpk.toFixed(2) : '—'}</strong></div>
               <div class="knob-row"><span>Top-Leverage BOM Part</span><strong style="color:var(--amber)">${escapeHtml(b.mc.top_leverage_part || '—')}</strong></div>
             </div>
             <div class="knob-box">
@@ -464,10 +465,10 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
         <h3>
           <span>27-Corner PVT Matrix (Real libngspice Silicon FF/TT/SS × Supply × .temp)</span>
           <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
-            <select id="pvt-net-sel" class="pill-select" style="height:28px">${netOpts}</select>
-            <select id="pvt-metric-sel" class="pill-select" style="height:28px">${metricSelectOptions('rms')}</select>
-            <input id="pvt-tol-pct" class="eng-input mono" style="width:52px;height:28px;padding:0 8px" value="15" title="Spec pass/fail ±%" />
-            <button id="btn-run-pvt" class="btn-run" style="height:28px">▶ Run 27 Corners</button>
+            <select id="pvt-net-sel" class="pill-select" style="height:var(--ctl-h)">${netOpts}</select>
+            <select id="pvt-metric-sel" class="pill-select" style="height:var(--ctl-h)">${metricSelectOptions('rms')}</select>
+            <input id="pvt-tol-pct" class="eng-input mono" style="width:52px;height:var(--ctl-h);padding:0 8px" value="15" title="Spec pass/fail ±%" />
+            <button id="btn-run-pvt" class="btn-run" style="height:var(--ctl-h)">▶ Run 27 Corners</button>
           </div>
         </h3>
         <div id="pvt-host"><div style="color:var(--ink-3);padding:12px">Select target net, metric, and pass/fail tolerance, then click <strong>▶ Run 27 Corners</strong>.</div></div>
@@ -481,7 +482,7 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
       btn.textContent = 'Solving 27 corners in parallel…';
       const pvtHost = document.getElementById('pvt-host');
       pvtHost.innerHTML = `
-        <div id="pvt-live-status" style="font-size:11px;color:var(--ink-2);margin-bottom:6px">Streaming corners from WarmWorkerPool…</div>
+        <div id="pvt-live-status" style="font-size:var(--fs-xs);color:var(--ink-2);margin-bottom:6px">Streaming corners from WarmWorkerPool…</div>
         <table class="data-table">
           <thead><tr><th>Process (.model)</th><th>Supply</th><th>Temp (.temp)</th><th>SPICE Value</th><th>Status (±${specTolPct.toFixed(0)}%)</th></tr></thead>
           <tbody id="pvt-live-tbody"></tbody>
@@ -524,7 +525,7 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
         if (typeof unlistenPvt === 'function') unlistenPvt();
         const rows = res.corners
           .map((c) => `<tr>
-            <td class="mono" style="font-weight:700">${escapeHtml(c.process)}</td>
+            <td class="mono" style="font-weight:600">${escapeHtml(c.process)}</td>
             <td class="mono">${c.supply_v.toFixed(0)}% Vdd</td>
             <td class="mono">${c.temp_c.toFixed(0)} °C</td>
             <td class="mono">${formatEngUnit(c.metric, 'V')}</td>
@@ -532,7 +533,7 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
           </tr>`)
           .join('');
         document.getElementById('pvt-host').innerHTML = `
-          <div style="font-size:11px;color:var(--ink-2);margin-bottom:6px">Measured <strong>${escapeHtml(res.metric_label)}</strong> across ${res.corners.length} real libngspice corners in <strong class="mono">${res.elapsed_ms.toFixed(0)} ms</strong>.</div>
+          <div style="font-size:var(--fs-xs);color:var(--ink-2);margin-bottom:6px">Measured <strong>${escapeHtml(res.metric_label)}</strong> across ${res.corners.length} real libngspice corners in <strong class="mono">${res.elapsed_ms.toFixed(0)} ms</strong>.</div>
           <table class="data-table">
             <thead><tr><th>Process (.model)</th><th>Supply</th><th>Temp (.temp)</th><th>SPICE Value</th><th>Status (±${res.spec_tol_pct.toFixed(0)}%)</th></tr></thead>
             <tbody>${rows}</tbody>
@@ -561,13 +562,13 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
         <h3>
           <span>Multi-Device Curve Tracer (Real libngspice .dc Sweep)</span>
           <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
-            <select id="ct-model-sel" class="pill-select" style="height:28px;max-width:290px">${devOpts}</select>
-            <input id="ct-vmax" class="eng-input mono" style="width:58px;height:28px;padding:0 8px" value="12" title="Max sweep voltage (V)" />
-            <button id="btn-run-ct" class="btn-run" style="height:28px">▶ Trace in SPICE</button>
+            <select id="ct-model-sel" class="pill-select" style="height:var(--ctl-h);max-width:290px">${devOpts}</select>
+            <input id="ct-vmax" class="eng-input mono" style="width:58px;height:var(--ctl-h);padding:0 8px" value="12" title="Max sweep voltage (V)" />
+            <button id="btn-run-ct" class="btn-run" style="height:var(--ctl-h)">▶ Trace in SPICE</button>
           </div>
         </h3>
         <canvas id="ct-canvas" class="inst-canvas" style="height:300px"></canvas>
-        <div id="ct-legend" class="mono" style="display:flex;gap:12px;flex-wrap:wrap;font-size:11px"></div>
+        <div id="ct-legend" class="mono" style="display:flex;gap:12px;flex-wrap:wrap;font-size:var(--fs-xs)"></div>
       </div>`;
 
     const execCt = async () => {
@@ -613,9 +614,9 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
         <h3>
           <span>Automated FMEA — OPEN / SHORT Fault Sweep (Real libngspice)</span>
           <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
-            <select id="fmea-net-sel" class="pill-select" style="height:28px">${netOpts}</select>
-            <select id="fmea-metric-sel" class="pill-select" style="height:28px"><option value="auto" selected>Auto (Vpp / DC RMS)</option>${metricSelectOptions('')}</select>
-            <button id="btn-run-fmea" class="btn-run" style="height:28px">▶ Run FMEA Sweep</button>
+            <select id="fmea-net-sel" class="pill-select" style="height:var(--ctl-h)">${netOpts}</select>
+            <select id="fmea-metric-sel" class="pill-select" style="height:var(--ctl-h)"><option value="auto" selected>Auto (Vpp / DC RMS)</option>${metricSelectOptions('')}</select>
+            <button id="btn-run-fmea" class="btn-run" style="height:var(--ctl-h)">▶ Run FMEA Sweep</button>
           </div>
         </h3>
         <div id="fmea-host"><div style="color:var(--ink-3);padding:12px">Click <strong>▶ Run FMEA Sweep</strong> to evaluate OPEN and SHORT faults across all components in libngspice.</div></div>
@@ -630,17 +631,17 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
         const res = await api.runFmea({ targetNet, metric, stopS: state.stopS });
         const rows = res.rows
           .map((r) => `<tr>
-            <td class="mono" style="font-weight:700">${escapeHtml(r.reference)}</td>
+            <td class="mono" style="font-weight:600">${escapeHtml(r.reference)}</td>
             <td><span class="step-badge ${r.fault === 'OPEN' ? 'warn' : 'err'}">${escapeHtml(r.fault)}</span></td>
             <td class="mono">${formatEngUnit(r.nominal_metric, 'V')}</td>
             <td class="mono">${formatEngUnit(r.faulted_metric, 'V')}</td>
             <td class="mono" style="color:${r.delta_pct >= 50 ? 'var(--crimson)' : 'var(--amber)'}">${r.delta_pct.toFixed(1)}%</td>
             <td><span class="step-badge ${r.severity === 'CRITICAL' ? 'err' : r.severity === 'MAJOR' ? 'warn' : 'ok'}">${escapeHtml(r.severity)}</span></td>
-            <td><button class="btn-ghost" style="height:20px;font-size:10px" data-inject-cid="${r.component_id}" data-inject-mode="${escapeHtml(r.fault)}">Inject Live</button></td>
+            <td><button class="btn-ghost" style="height:20px;font-size:var(--fs-xs)" data-inject-cid="${r.component_id}" data-inject-mode="${escapeHtml(r.fault)}">Inject Live</button></td>
           </tr>`)
           .join('');
         document.getElementById('fmea-host').innerHTML = `
-          <div style="font-size:11px;color:var(--ink-2);margin-bottom:6px">Evaluated <strong>${res.rows.length} real SPICE fault scenarios</strong> on <strong>${escapeHtml(res.metric_label)}</strong> in <strong class="mono">${res.elapsed_ms.toFixed(0)} ms</strong>.</div>
+          <div style="font-size:var(--fs-xs);color:var(--ink-2);margin-bottom:6px">Evaluated <strong>${res.rows.length} real SPICE fault scenarios</strong> on <strong>${escapeHtml(res.metric_label)}</strong> in <strong class="mono">${res.elapsed_ms.toFixed(0)} ms</strong>.</div>
           <table class="data-table">
             <thead><tr><th>Part</th><th>Fault</th><th>Nominal</th><th>Faulted</th><th>Δ Deviation</th><th>Severity</th><th>Action</th></tr></thead>
             <tbody>${rows}</tbody>
@@ -675,18 +676,18 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
       <div class="inst-card">
         <h3>
           <span>E24 Goal-Seek Optimizer (Real libngspice in the Loop)</span>
-          <button id="btn-run-opt" class="btn-run" style="height:28px">▶ Optimize in SPICE</button>
+          <button id="btn-run-opt" class="btn-run" style="height:var(--ctl-h)">▶ Optimize in SPICE</button>
         </h3>
         <div class="inst-grid-2">
           <div class="field-group">
             <label class="field-label"><span>Tunable Component</span></label>
-            <select id="opt-comp-sel" class="pill-select" style="height:28px">${optsHtml || '<option value="">(no passives)</option>'}</select>
+            <select id="opt-comp-sel" class="pill-select" style="height:var(--ctl-h)">${optsHtml || '<option value="">(no passives)</option>'}</select>
           </div>
           <div class="field-group">
             <label class="field-label"><span>Target Net &amp; Metric</span></label>
             <div style="display:flex;gap:6px">
-              <select id="opt-net-sel" class="pill-select" style="height:28px;flex:1">${netOpts}</select>
-              <select id="opt-metric-sel" class="pill-select" style="height:28px">${metricSelectOptions('rms')}</select>
+              <select id="opt-net-sel" class="pill-select" style="height:var(--ctl-h);flex:1">${netOpts}</select>
+              <select id="opt-metric-sel" class="pill-select" style="height:var(--ctl-h)">${metricSelectOptions('rms')}</select>
             </div>
           </div>
         </div>
@@ -715,7 +716,7 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
           <div class="inst-grid-2">
             <div class="knob-box mono">
               <div class="knob-row"><span>Continuous Optimum</span><strong>${escapeHtml(res.best_formatted)}</strong></div>
-              <div class="knob-row"><span>Snapped E24 Value</span><strong style="color:var(--emerald-bright)">${escapeHtml(res.snapped_formatted)}</strong></div>
+              <div class="knob-row"><span>Snapped E24 Value</span><strong style="color:var(--accent-text)">${escapeHtml(res.snapped_formatted)}</strong></div>
               <div class="knob-row"><span>Achieved ${escapeHtml(res.metric_label)}</span><strong>${formatEngUnit(res.achieved_v, 'V')} (err ${formatEngUnit(res.error_v, 'V')})</strong></div>
               <div class="knob-row"><span>SPICE Runtime</span><span>${res.elapsed_ms.toFixed(0)} ms (${res.history.length} iters)</span></div>
               <button id="btn-apply-e24" class="btn-run" style="margin-top:6px;justify-content:center">Apply E24 (${escapeHtml(res.snapped_formatted)}) to ${escapeHtml(res.reference)}</button>
@@ -749,7 +750,7 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
     const compOpts = soa.map((r) => `<option value="${escapeHtml(r.reference)}">${escapeHtml(r.reference)} (${formatEngUnit(r.peak_p_w, 'W')})</option>`).join('');
     const rows = soa
       .map((r) => `<tr>
-        <td class="mono" style="font-weight:700">${escapeHtml(r.reference)}</td>
+        <td class="mono" style="font-weight:600">${escapeHtml(r.reference)}</td>
         <td class="mono">${formatEngUnit(r.peak_v, 'V')}</td>
         <td class="mono">${formatEngUnit(r.peak_i, 'A')}</td>
         <td class="mono">${formatEngUnit(r.peak_p_w, 'W')}</td>
@@ -772,8 +773,8 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
             <span id="tj-peak-badge" class="step-badge ok mono">—</span>
           </h3>
           <div style="display:flex;gap:6px;flex-wrap:wrap">
-            <select id="tj-comp-sel" class="pill-select" style="height:28px;flex:1">${compOpts || '<option value="">(run TRAN first)</option>'}</select>
-            <select id="tj-pkg-sel" class="pill-select" style="height:28px" title="Auto-detects KiCad Footprint or pick package">
+            <select id="tj-comp-sel" class="pill-select" style="height:var(--ctl-h);flex:1">${compOpts || '<option value="">(run TRAN first)</option>'}</select>
+            <select id="tj-pkg-sel" class="pill-select" style="height:var(--ctl-h)" title="Auto-detects KiCad Footprint or pick package">
               <option value="auto" selected>Auto (Footprint)</option>
               <option value="0402">0402 SMD</option>
               <option value="0603">0603 SMD</option>
@@ -785,8 +786,8 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
               <option value="TO-220">TO-220</option>
               <option value="TO-247">TO-247</option>
             </select>
-            <input id="tj-amb-in" class="eng-input mono" style="width:54px;height:28px;padding:0 8px" value="25" title="Ambient °C" />
-            <button id="btn-run-tj" class="btn-run" style="height:28px">▶ Solve Tj(t)</button>
+            <input id="tj-amb-in" class="eng-input mono" style="width:54px;height:var(--ctl-h);padding:0 8px" value="25" title="Ambient °C" />
+            <button id="btn-run-tj" class="btn-run" style="height:var(--ctl-h)">▶ Solve Tj(t)</button>
           </div>
           <canvas id="tj-canvas" class="inst-canvas"></canvas>
         </div>
@@ -807,7 +808,7 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
         badge.className = `step-badge ${res.trajectory.thermal_runaway ? 'err' : 'ok'} mono`;
         drawLineCanvas('tj-canvas', res.time_s, res.trajectory.tj_c, '#FB923C', 's', '°C', { xEng: true });
       } catch (err) {
-        document.getElementById('tj-peak-badge').textContent = `Err: ${err}`;
+        setBadge('tj-peak-badge', `Error: ${err}`, 'err');
       } finally {
         btn.disabled = false;
         btn.textContent = '▶ Solve Tj(t)';
@@ -829,15 +830,15 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
       <div class="inst-card">
         <h3><span>Nonlinear Magnetic Core B–H Hysteresis (Real libngspice .tran)</span><span id="bh-loss-badge" class="step-badge ok mono">—</span></h3>
         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
-          <select id="bh-ind-sel" class="pill-select" style="height:28px">${lOpts}</select>
-          <input id="bh-hpeak" class="eng-input mono" style="width:66px;height:28px;padding:0 8px" value="260" title="H_peak (A/m)" />
-          <input id="bh-freq" class="eng-input mono" style="width:68px;height:28px;padding:0 8px" value="100k" title="Frequency (Hz)" />
-          <input id="bh-bs" class="eng-input mono" style="width:52px;height:28px;padding:0 8px" value="0.42" title="Bs (T)" />
-          <button id="btn-run-bh" class="btn-run" style="height:28px">▶ Solve B–H</button>
+          <select id="bh-ind-sel" class="pill-select" style="height:var(--ctl-h)">${lOpts}</select>
+          <input id="bh-hpeak" class="eng-input mono" style="width:66px;height:var(--ctl-h);padding:0 8px" value="260" title="H_peak (A/m)" />
+          <input id="bh-freq" class="eng-input mono" style="width:68px;height:var(--ctl-h);padding:0 8px" value="100k" title="Frequency (Hz)" />
+          <input id="bh-bs" class="eng-input mono" style="width:52px;height:var(--ctl-h);padding:0 8px" value="0.42" title="Bs (T)" />
+          <button id="btn-run-bh" class="btn-run" style="height:var(--ctl-h)">▶ Solve B–H</button>
         </div>
         <div class="knob-box">
           <div class="knob-row"><span>Core Air Gap (lg — physical permeability shear)</span><strong id="bh-gap-val" class="mono">0.20 mm</strong></div>
-          <input id="bh-gap-slider" class="knob-slider" type="range" min="0" max="200" value="20" />
+          <input id="bh-gap-slider" class="studio-range" type="range" min="0" max="200" value="20" />
         </div>
         <canvas id="bh-canvas" class="inst-canvas" style="height:270px"></canvas>
       </div>`;
@@ -861,10 +862,10 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
         });
         const loop = res.loop_data;
         const srcTxt = res.derived_from_inductor ? `from ${res.derived_from_inductor} (${res.h_peak_used.toFixed(0)} A/m)` : `${res.h_peak_used.toFixed(0)} A/m`;
-        document.getElementById('bh-loss-badge').textContent = `P_core = ${formatEngUnit(loop.core_loss_w, 'W')} @ ${formatEngUnit(res.freq_hz_used, 'Hz')} · ${srcTxt} · ${res.elapsed_ms.toFixed(0)} ms`;
+        setBadge('bh-loss-badge', `P_core = ${formatEngUnit(loop.core_loss_w, 'W')} @ ${formatEngUnit(res.freq_hz_used, 'Hz')} · ${srcTxt} · ${res.elapsed_ms.toFixed(0)} ms`);
         drawXYCanvas('bh-canvas', loop.h_a_per_m, loop.b_tesla, '#2CF296', 'H (A/m)', 'B (T)');
       } catch (err) {
-        document.getElementById('bh-loss-badge').textContent = `Err: ${err}`;
+        setBadge('bh-loss-badge', `Error: ${err}`, 'err');
       } finally {
         bhBusy = false;
       }
@@ -879,7 +880,7 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
     rootEl.innerHTML = `
       <div class="inst-card">
         <h3><span>Sanitized SPICE Netlist Deck (NFR-SEC-01 Verified)</span><span class="step-badge ok mono">Exact Deck Sent to libngspice</span></h3>
-        <pre class="mono" style="background:var(--p0-canvas);border:1px solid var(--seam);border-radius:6px;padding:12px;overflow:auto;color:var(--ink-2);font-size:11.5px;line-height:1.5">${escapeHtml((sim && sim.spice_deck) || '* Run simulation to view generated SPICE deck')}</pre>
+        <pre class="mono" style="background:var(--p0-canvas);border:1px solid var(--seam);border-radius:6px;padding:12px;overflow:auto;color:var(--ink-2);font-size:var(--fs-sm);line-height:1.5">${escapeHtml((sim && sim.spice_deck) || '* Run simulation to view generated SPICE deck')}</pre>
       </div>`;
     return;
   }
@@ -901,9 +902,9 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
           <span>Living Lab Notebook (${escapeHtml(nb.backing_path || 'Session Memory')})</span>
           <span id="notes-save-badge" class="step-badge ok mono">Live SPICE Interpolation</span>
         </h3>
-        <textarea id="notes-editor" class="mono" style="flex:1;min-height:190px;background:var(--p0-canvas);color:var(--ink-1);border:1px solid var(--seam-strong);border-radius:6px;padding:12px;font-size:12px;resize:vertical">${escapeHtml(nb.content)}</textarea>
-        <div style="font-size:10.5px;color:var(--ink-3);margin-top:6px">Live Resolved Preview (from latest libngspice run)</div>
-        <pre id="notes-preview" class="mono" style="background:var(--p0-canvas);border:1px solid var(--seam);border-radius:6px;padding:10px;white-space:pre-wrap;color:var(--emerald-bright);font-size:11.5px;margin:0">${escapeHtml(interpolate(nb.content))}</pre>
+        <textarea id="notes-editor" class="mono" style="flex:1;min-height:190px;background:var(--p0-canvas);color:var(--ink-1);border:1px solid var(--seam-strong);border-radius:6px;padding:12px;font-size:var(--fs-sm);resize:vertical">${escapeHtml(nb.content)}</textarea>
+        <div style="font-size:var(--fs-xs);color:var(--ink-3);margin-top:6px">Live Resolved Preview (from latest libngspice run)</div>
+        <pre id="notes-preview" class="mono" style="background:var(--p0-canvas);border:1px solid var(--seam);border-radius:6px;padding:10px;white-space:pre-wrap;color:var(--accent-text);font-size:var(--fs-sm);margin:0">${escapeHtml(interpolate(nb.content))}</pre>
       </div>`;
     let saveTimer = null;
     document.getElementById('notes-editor').addEventListener('input', (e) => {
@@ -994,7 +995,7 @@ function drawLineCanvas(id, xs, ys, color, xUnit, yUnit, opts = {}) {
     ctx.stroke();
     if (opts.refLineLabel) {
       ctx.fillStyle = '#F87171';
-      ctx.font = '600 10px "SF Mono", monospace';
+      ctx.font = FONT_MONO_STRONG;
       ctx.fillText(opts.refLineLabel, pad.l + 8, ry - 5);
     }
     ctx.restore();
@@ -1046,7 +1047,7 @@ function drawLineCanvas(id, xs, ys, color, xUnit, yUnit, opts = {}) {
   const fmtY = (v) => opts.yLog10 ? formatEngUnit(Math.pow(10, v), yUnit) : `${v.toFixed(1)} ${yUnit}`;
   const fmtX = (v) => opts.xLog10 ? formatEngUnit(Math.pow(10, v), xUnit) : opts.xEng ? formatEngUnit(v, xUnit) : `${v.toFixed(1)} ${xUnit}`;
   ctx.fillStyle = colors.axis;
-  ctx.font = '10px "SF Mono", monospace';
+  ctx.font = FONT_MONO;
   ctx.fillText(fmtY(yMax), 4, pad.t + 9);
   ctx.fillText(fmtY((yMax + yMin) * 0.5), 4, pad.t + ph * 0.5 + 3);
   ctx.fillText(fmtY(yMin), 4, pad.t + ph);
@@ -1100,7 +1101,7 @@ function drawSpaghettiCanvas(id, xs, runs, color) {
   }
   ctx.globalAlpha = 1;
   ctx.fillStyle = colors.axis;
-  ctx.font = '10px "SF Mono", monospace';
+  ctx.font = FONT_MONO;
   ctx.fillText(formatEngUnit(yMax, 'V'), 4, pad.t + 9);
   ctx.fillText(formatEngUnit(yMin, 'V'), 4, pad.t + ph);
 }
@@ -1157,7 +1158,7 @@ function drawMultiCurveCanvas(id, curves, xLabel, yLabel) {
   }
 
   ctx.fillStyle = colors.axis;
-  ctx.font = '10px "SF Mono", monospace';
+  ctx.font = FONT_MONO;
   ctx.fillText(`${yMax.toFixed(1)} ${yLabel}`, 4, pad.t + 9);
   ctx.fillText(`${yMin.toFixed(1)}`, 4, pad.t + ph);
   ctx.fillText(`${xMin.toFixed(1)}`, pad.l, h - 8);
@@ -1207,7 +1208,7 @@ function drawHistogramCanvas(id, samples, color) {
   ctx.stroke();
 
   ctx.fillStyle = colors.axis;
-  ctx.font = '10px "SF Mono", monospace';
+  ctx.font = FONT_MONO;
   ctx.fillText(lo.toFixed(3), pad, h - 6);
   ctx.textAlign = 'right';
   ctx.fillText(hi.toFixed(3), w - pad, h - 6);
@@ -1247,9 +1248,17 @@ function drawXYCanvas(id, xs, ys, color, xLabel, yLabel) {
   ctx.stroke();
 
   ctx.fillStyle = colors.axis;
-  ctx.font = '10px "SF Mono", monospace';
+  ctx.font = FONT_MONO;
   ctx.fillText(yLabel, pad + pw * 0.5 + 6, pad + 12);
   ctx.textAlign = 'right';
   ctx.fillText(xLabel, pad + pw - 6, pad + ph * 0.5 - 6);
   ctx.textAlign = 'left';
+}
+
+function setBadge(id, text, tone = 'ok') {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.textContent = text;
+  el.classList.remove('ok', 'warn', 'err');
+  el.classList.add(tone);
 }

@@ -1,10 +1,7 @@
 /**
- * Probium Studio Hardware Workbench Controller — Zero-Build Native ES Module.
- * - Canonical native-style top menus (`File | View | Simulate | Instruments`) with hover-switch & checkmarks
- * - Grouped consistent-icon instrument toolbar + 16px live benchtop telemetry readouts
- * - Class-aware foldable Studio Inspector with integrated logarithmic live slider & 3-col V | I | P strip
- * - Ultra-clean inline Scope TraceChips (Click=Mute, DblClick/Alt=Solo, Hover=×) + live curve tracking dots
- * - 120Hz self-terminating on-demand animations (damped zoom/camera, Spotlight dim, gliding selection, chevrons) -> 0.0% idle CPU
+ * Probio workbench controller (native ES modules, no build step).
+ * Wires the schematic, scope, inspector, instruments and dialogs together.
+ * Interaction rules (camera, wheel, keys, saved layout) live in interaction.js; visual rules in tokens.css.
  */
 
 import { SchematicCanvas } from './schematic_canvas.js';
@@ -249,7 +246,7 @@ function attachNumericNudge(inputEl, { onCommit, useE24 = false } = {}) {
 
 function setActivity(text, busy) {
   elStatusActivity.textContent = text;
-  elStatusActivity.style.color = busy ? 'var(--amber)' : 'var(--accent-text)';
+  elStatusActivity.style.color = busy ? 'var(--amber)' : '';
   elStatusDot.className = `st-dot ${busy ? 'warn' : ''}`;
 }
 
@@ -428,18 +425,11 @@ function syncMenuCheckmarks() {
   });
 }
 
-let _themeSwitchTimer = null;
 function applyTheme(name) {
   const idx = THEMES.indexOf(name);
   state.themeIdx = idx >= 0 ? idx : 0;
-  if (_themeSwitchTimer) clearTimeout(_themeSwitchTimer);
-  document.documentElement.classList.add('theme-switching');
   document.documentElement.dataset.theme = THEMES[state.themeIdx];
   if (state.modalKind !== 'cmdk') remember({ theme: THEMES[state.themeIdx] }); // palette previews are not a choice
-  _themeSwitchTimer = setTimeout(() => {
-    _themeSwitchTimer = null;
-    document.documentElement.classList.remove('theme-switching');
-  }, 140);
   syncMenuCheckmarks();
   syncTraceColors();
   schCanvas.renderStatic();
@@ -960,18 +950,15 @@ function renderInstrumentLauncher() {
   const host = document.getElementById('inst-launcher-grid');
   if (!host) return;
   host.innerHTML = INSTRUMENT_CATALOG.map((it) => `
-    <button class="inst-tile ${state.activeInstrument === it.kind && state.dockTab === 'instrument' ? 'active' : ''}" data-launch-inst="${it.kind}" data-launch-name="${escapeHtml(it.name)}">
-      <div class="inst-tile-top">
-        <span class="inst-tile-ico"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">${it.icon}</svg></span>
-        <span class="inst-tile-tag">${escapeHtml(it.tag)}</span>
-      </div>
-      <div class="inst-tile-name">${escapeHtml(it.name)}</div>
-      <div class="inst-tile-desc">${escapeHtml(it.desc)}</div>
+    <button class="inst-tile ${state.activeInstrument === it.kind && state.dockTab === 'instrument' ? 'active' : ''}" data-inst="${it.kind}" data-launch-name="${escapeHtml(it.name)}" title="${escapeHtml(it.desc)}">
+      <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${it.icon}</svg>
+      <span class="inst-tile-name">${escapeHtml(it.name)}</span>
+      <span class="inst-tile-tag">${escapeHtml(it.tag)}</span>
     </button>
   `).join('');
-  host.querySelectorAll('[data-launch-inst]').forEach((b) => {
+  host.querySelectorAll('[data-inst]').forEach((b) => {
     b.addEventListener('click', () => {
-      openInstrument(b.dataset.launchInst, b.dataset.launchName);
+      openInstrument(b.dataset.inst, b.dataset.launchName);
       renderInstrumentLauncher();
     });
   });
@@ -1279,7 +1266,7 @@ async function loadLocalProject(path) {
     elDemoSelect.value = '__local__';
     applyLoadedProject(payload);
     if (!state.liveMode) await runSimulation();
-    else setStatus(`Loaded ${payload.title} · Click ⚡ Start Live (F5) when ready`);
+    else setStatus(`Loaded ${payload.title} · press F5 to start Live`);
   } catch (err) {
     setStatus(`Open failed: ${err}`);
   }
@@ -1758,7 +1745,7 @@ function renderPhysicsReview() {
           <span style="color:var(--ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1">${escapeHtml(iss.field)}</span>
         </div>`)
         .join('')
-    : `<div style="color:var(--accent-text);font-size:12px">✓ All components satisfy 16-class SPICE schema</div>`;
+    : `<div style="color:var(--accent-text);font-size:var(--fs-sm)">✓ All components satisfy 16-class SPICE schema</div>`;
 
   const physEl = document.getElementById('review-physics-list');
   const physRows = [];
@@ -1795,7 +1782,7 @@ function renderPhysicsReview() {
           <span style="color:var(--ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1">${escapeHtml(r.detail)}</span>
         </div>`)
         .join('')
-    : `<div style="color:var(--ink-3);font-size:12px">No SOA over-stress or DC anomalies.</div>`;
+    : `<div style="color:var(--ink-3);font-size:var(--fs-sm)">No SOA over-stress or DC anomalies.</div>`;
 
   const bypEl = document.getElementById('review-bypass-list');
   const bypEntries = [...state.faults.entries()];
@@ -1810,7 +1797,7 @@ function renderPhysicsReview() {
           </div>`;
         })
         .join('')
-    : `<div style="color:var(--ink-3);font-size:12px">None active (⌘⇧D to bypass selected).</div>`;
+    : `<div style="color:var(--ink-3);font-size:var(--fs-sm)">None active (⌘⇧D to bypass selected).</div>`;
 
   const hasErr = blocking > 0 || physRows.some((r) => r.color === 'var(--crimson)');
   const hasWarn = !hasErr && (state.issues.length > 0 || physRows.length > 0 || bypEntries.length > 0);
@@ -1848,10 +1835,10 @@ function renderProbePanel() {
           <span class="swatch-dot" style="background:${col}"></span>
           <span class="mono">V(${escapeHtml(n.name)})</span>
         </span>
-        <span class="mono" style="font-size:11px;color:${active ? 'var(--accent-text)' : 'var(--ink-4)'}">${active ? 'ON' : 'OFF'}</span>
+        <span class="mono" style="font-size:var(--fs-xs);color:${active ? 'var(--accent-text)' : 'var(--ink-4)'}">${active ? 'ON' : 'OFF'}</span>
       </div>`;
     })
-    .join('') || '<div style="color:var(--ink-3);font-size:12px">No non-ground nets found.</div>';
+    .join('') || '<div style="color:var(--ink-3);font-size:var(--fs-sm)">No non-ground nets found.</div>';
   el.querySelectorAll('[data-probe-net]').forEach((row) => {
     const netName = row.dataset.probeNet;
     row.addEventListener('click', () => toggleProbe(netName));
@@ -1877,11 +1864,11 @@ function renderPinnedCalloutsPanel() {
           const c = compById(cid);
           return `<div class="hrow" data-unpin="${cid}">
             <strong class="mono" style="color:var(--accent-text)">${escapeHtml(c ? c.reference : `#${cid}`)}</strong>
-            <span style="font-size:11px;color:var(--ink-3)">Remove ✕</span>
+            <span style="font-size:var(--fs-xs);color:var(--ink-3)">Remove ✕</span>
           </div>`;
         })
         .join('')
-    : `<div style="color:var(--ink-3);font-size:12px">Click any component → [Pin] to anchor live tags.</div>`;
+    : `<div style="color:var(--ink-3);font-size:var(--fs-sm)">Click any component → [Pin] to anchor live tags.</div>`;
   el.querySelectorAll('[data-unpin]').forEach((row) => {
     row.addEventListener('click', () => {
       const c = compById(Number(row.dataset.unpin));
@@ -1895,7 +1882,7 @@ function renderCandidateList() {
   const el = document.getElementById('step-history-list');
   document.getElementById('history-badge').textContent = String(state.history.length);
   if (!state.history.length) {
-    el.innerHTML = `<div style="color:var(--ink-3);font-size:12px">Run a simulation to collect candidates.</div>`;
+    el.innerHTML = `<div style="color:var(--ink-3);font-size:var(--fs-sm)">Run a simulation to collect candidates.</div>`;
     return;
   }
   el.innerHTML = state.history
@@ -1909,7 +1896,7 @@ function renderCandidateList() {
             <span class="st-dot ${h.pass ? '' : 'err'}"></span>
             <strong class="mono">${h.starred ? '★ ' : ''}${escapeHtml(h.title)}</strong>
           </span>
-          <span class="mono" style="color:var(--ink-3);font-size:11px">${escapeHtml(h.analysis)} · ${h.ms}ms</span>
+          <span class="mono" style="color:var(--ink-3);font-size:var(--fs-xs)">${escapeHtml(h.analysis)} · ${h.ms}ms</span>
         </div>
         <div class="cand-sub mono">
           <span>${escapeHtml(h.primarySummary)}</span>
@@ -2064,7 +2051,7 @@ async function evaluateCalculator() {
       btn.addEventListener('click', () => applyLocalEdit(state.selectedComp, applyVal, true));
     }
   } catch (err) {
-    outEl.innerHTML = `<span style="color:var(--amber);font-size:12px">${escapeHtml(String(err))}</span>`;
+    outEl.innerHTML = `<span style="color:var(--amber);font-size:var(--fs-sm)">${escapeHtml(String(err))}</span>`;
   }
 }
 
@@ -2127,7 +2114,7 @@ function renderEnergyLedger() {
   document.getElementById('el-parts').innerHTML = rows.slice(0, 8)
     .map((r) => `<div class="el-row" data-el-cid="${r.id}">
       <strong class="mono" style="width:36px">${escapeHtml(r.ref)}</strong>
-      <span style="color:var(--ink-3);font-size:10.5px;flex:1">${escapeHtml(r.role)}</span>
+      <span style="color:var(--ink-3);font-size:var(--fs-xs);flex:1">${escapeHtml(r.role)}</span>
       <span class="mono">${escapeHtml(formatEngUnit(r.p, 'W'))}</span>
       ${r.canLoad ? `<button class="el-load-btn ${r.isLoad ? 'on' : ''}" data-toggle-load="${escapeHtml(r.ref)}" title="Toggle whether this resistor counts as Output Load vs Heat Loss">Load</button>` : ''}
     </div>`)
@@ -2256,9 +2243,9 @@ function openSchematicContextMenu(comp, netName, x, y) {
       <button class="ctx-item" data-cx="probe"><span>${isProbed ? 'Remove Voltage Probe' : 'Probe Voltage V(' + escapeHtml(netName) + ')'}</span></button>
       <button class="ctx-item" data-cx="math"><span>Add V(${escapeHtml(netName)}) to Scope Math…</span></button>
       <hr class="ctx-hr" />
-      <button class="ctx-item" data-cx="vfg"><span>⚡ Attach Virtual Function Gen…</span></button>
-      <button class="ctx-item" data-cx="vload"><span>⚡ Attach Dynamic Step Load…</span></button>
-      <button class="ctx-item" data-cx="vshort"><span>⚡ Attach Fault Switch (Short to GND)</span></button>
+      <button class="ctx-item" data-cx="vfg"><span>Attach Virtual Function Gen…</span></button>
+      <button class="ctx-item" data-cx="vload"><span>Attach Dynamic Step Load…</span></button>
+      <button class="ctx-item" data-cx="vshort"><span>Attach Fault Switch (Short to GND)</span></button>
       <hr class="ctx-hr" />
       <button class="ctx-item" data-cx="fit"><span>Fit Whole Schematic</span><span class="kbd">F</span></button>`, (menu) => {
       menu.querySelector('[data-cx="probe"]').addEventListener('click', () => { hideContextMenu(); toggleProbe(netName); });
@@ -2391,10 +2378,10 @@ function openScopePlotContextMenu(x, y, paneId) {
 
 function openVirtualFuncGenModal(netName) {
   openModal('vfg', `Virtual Function Generator on ${netName} (Non-Destructive)`, `
-    <div style="font-size:12px;color:var(--ink-2)">Overlaid directly into SPICE memory — never mutates <span class="mono">.kicad_sch</span>.</div>
+    <div style="font-size:var(--fs-sm);color:var(--ink-2)">Overlaid directly into SPICE memory — never mutates <span class="mono">.kicad_sch</span>.</div>
     <div class="funcgen-grid">
       <div class="funcgen-field"><label>Waveform</label>
-        <select id="vfg-wave" class="select-flat" style="height:26px">
+        <select id="vfg-wave" class="select-flat" style="height:var(--ctl-h-sm)">
           <option value="sine">Sine</option>
           <option value="square">Square</option>
           <option value="triangle">Triangle</option>
@@ -2448,7 +2435,7 @@ function openVirtualFuncGenModal(netName) {
 
 function openVirtualStepLoadModal(netName) {
   openModal('vload', `Dynamic Step Load on ${netName} (Non-Destructive)`, `
-    <div style="font-size:12px;color:var(--ink-2)">Pulsed current sink for regulator load-step transient testing without editing KiCad.</div>
+    <div style="font-size:var(--fs-sm);color:var(--ink-2)">Pulsed current sink for regulator load-step transient testing without editing KiCad.</div>
     <div class="funcgen-grid">
       <div class="funcgen-field"><label>I_low (A)</label><input id="vl-ilo" value="10m" /></div>
       <div class="funcgen-field"><label>I_high (A)</label><input id="vl-ihi" value="500m" /></div>
@@ -2520,7 +2507,7 @@ function renderMathPresets() {
   if (names.length >= 1) presets.push(`deriv(V(${names[0]}))`);
   const rComp = state.schematic && state.schematic.components.find((c) => /^R\d/i.test(c.reference));
   if (names.length >= 1 && rComp) presets.push(`V(${names[0]}) * I(${rComp.reference})`);
-  el.innerHTML = presets.map((p) => `<button class="sc-btn mono" data-mp="${escapeHtml(p)}" style="font-size:10.5px">${escapeHtml(p)}</button>`).join('');
+  el.innerHTML = presets.map((p) => `<button class="sc-btn mono" data-mp="${escapeHtml(p)}" style="font-size:var(--fs-xs)">${escapeHtml(p)}</button>`).join('');
   el.querySelectorAll('[data-mp]').forEach((b) => {
     b.addEventListener('click', () => {
       document.getElementById('scope-math-input').value = b.dataset.mp;
@@ -3048,7 +3035,7 @@ function renderConsoleAndLinter() {
           <div class="linter-row-head">
             <span class="tag-flat ${sevCls}">${escapeHtml(x.severity)}</span>
             <strong class="mono">${escapeHtml(x.reference)}</strong>
-            <span style="color:var(--ink-1);font-weight:600">${escapeHtml(x.headline)}</span>
+            <span style="color:var(--ink-1);font-weight:500">${escapeHtml(x.headline)}</span>
           </div>
           <div class="linter-row-body">${escapeHtml(x.explanation)}</div>
         </div>`;
@@ -3311,7 +3298,7 @@ function renderInspector(comp) {
       <button class="insp-sec-head" type="button">${CHEV_SVG}<span>Potentiometer Wiper</span><span class="insp-aside mono" id="insp-pot-pct">${wiperPct}%</span></button>
       <div class="insp-sec-body">
         <input id="insp-pot-slider" class="studio-range" type="range" min="1" max="99" value="${wiperPct}" title="Drag to adjust real SPICE voltage divider wiper position" />
-        <div class="kv-row" style="font-size:10.5px;color:var(--ink-3)"><span>1% (GND)</span><span>Wiper Position</span><span>99% (VCC)</span></div>
+        <div class="kv-row" style="font-size:var(--fs-xs);color:var(--ink-3)"><span>1% (GND)</span><span>Wiper Position</span><span>99% (VCC)</span></div>
       </div>
     </section>`;
   })() : isSwitch ? (() => {
@@ -3324,7 +3311,7 @@ function renderInspector(comp) {
           <button class="${!closed ? 'on' : ''}" data-sw-state="0" style="flex:1">OPEN</button>
           <button class="${closed ? 'on' : ''}" data-sw-state="1" style="flex:1">CLOSED</button>
         </div>
-        <div style="font-size:11px;color:var(--ink-3)">Tip: Double-click ${escapeHtml(comp.reference)} on the schematic to toggle live.</div>
+        <div style="font-size:var(--fs-xs);color:var(--ink-3)">Tip: Double-click ${escapeHtml(comp.reference)} on the schematic to toggle live.</div>
       </div>
     </section>`;
   })() : '';
@@ -3343,14 +3330,14 @@ function renderInspector(comp) {
           const isHigh = /·H$/.test(mode);
           const isOut = /^(OUT|PWM|TX|SCK|MOSI)/.test(mode);
           const cls = isHigh ? 'ok' : isOut ? 'warn' : '';
-          return `<span class="tag-flat ${cls} mono" style="font-size:10.5px">${escapeHtml(pin)}: ${escapeHtml(mode)}</span>`;
+          return `<span class="tag-flat ${cls} mono" style="font-size:var(--fs-xs)">${escapeHtml(pin)}: ${escapeHtml(mode)}</span>`;
         }).join('')
-      : `<span style="color:var(--ink-3);font-size:11px">Run simulation to capture live GPIO states</span>`;
+      : `<span style="color:var(--ink-3);font-size:var(--fs-xs)">Run simulation to capture live GPIO states</span>`;
     const regEntries = mcuTel && mcuTel.registers ? Object.entries(mcuTel.registers).sort(([a], [b]) => a.localeCompare(b)) : [];
     const regHtml = regEntries.length
       ? `<div style="display:flex;flex-direction:column;gap:4px;margin-top:2px">
-          <span style="color:var(--ink-3);font-size:11px">Live CPU Registers</span>
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:3px 8px;padding:5px 7px;background:var(--ground);border:1px solid var(--rule);border-radius:2px;font-size:10.5px" class="mono">
+          <span style="color:var(--ink-3);font-size:var(--fs-xs)">Live CPU Registers</span>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:3px 8px;padding:5px 7px;background:var(--ground);border:1px solid var(--rule);border-radius:var(--r-xs);font-size:var(--fs-xs)" class="mono">
             ${regEntries.map(([k, v]) => `<div style="display:flex;justify-content:space-between;gap:4px"><span style="color:var(--ink-3)">${escapeHtml(k)}</span><span>0x${Number(v >>> 0).toString(16).toUpperCase()}</span></div>`).join('')}
           </div>
         </div>`
@@ -3363,7 +3350,7 @@ function renderInspector(comp) {
     <section class="insp-sec ${mcuOpen ? 'open' : ''}" data-sec="mcu">
       <button class="insp-sec-head" type="button">${CHEV_SVG}<span>${escapeHtml(archTitle)}</span><span class="insp-aside mono">${escapeHtml(mcuTel ? mcuTel.variant : 'MCU')} · ${clkMhz} MHz</span></button>
       <div class="insp-sec-body">
-        <div class="kv-row"><span style="color:var(--ink-3)">Firmware</span><span class="mono" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:170px" title="${escapeHtml(fwLabel)}">${escapeHtml(fwLabel)}</span></div>
+        <div class="kv-row"><span style="color:var(--ink-3)">Firmware</span><span class="mono" style="font-size:var(--fs-xs);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:170px" title="${escapeHtml(fwLabel)}">${escapeHtml(fwLabel)}</span></div>
         <div class="kv-row"><span style="color:var(--ink-3)">CPU Cycles</span><strong class="mono">${mcuTel ? mcuTel.cycles_executed.toLocaleString() : '—'}</strong></div>
         ${pcSymRow}
         <div class="kv-row"><span style="color:var(--ink-3)">Supply / BOR</span><strong class="mono" style="color:${mcuTel && mcuTel.in_reset ? 'var(--crimson)' : 'var(--accent-text)'}">${mcuTel ? `${mcuTel.vcc_v.toFixed(2)} V · ${mcuTel.in_reset ? 'RESET' : 'RUN'}` : '—'}</strong></div>
@@ -3372,16 +3359,16 @@ function renderInspector(comp) {
           <div class="cand-bar"><div class="cand-bar-fill" style="width:${adcPct.toFixed(1)}%"></div></div>
         </div>
         <div style="display:flex;flex-direction:column;gap:4px;margin-top:2px">
-          <span style="color:var(--ink-3);font-size:11px">Live GPIO Pins</span>
+          <span style="color:var(--ink-3);font-size:var(--fs-xs)">Live GPIO Pins</span>
           <div style="display:flex;flex-wrap:wrap;gap:5px">${pinPills}</div>
         </div>
         ${regHtml}
         <div style="display:flex;flex-direction:column;gap:4px;margin-top:2px">
-          <span style="color:var(--ink-3);font-size:11px">UART Serial Monitor (TX / RX)</span>
-          <pre class="mono" style="margin:0;padding:6px 8px;background:var(--ground);border:1px solid var(--rule);border-radius:2px;font-size:11px;color:var(--accent-text);max-height:76px;overflow:auto;white-space:pre-wrap">${escapeHtml(uartText)}</pre>
+          <span style="color:var(--ink-3);font-size:var(--fs-xs)">UART Serial Monitor (TX / RX)</span>
+          <pre class="mono" style="margin:0;padding:6px 8px;background:var(--ground);border:1px solid var(--rule);border-radius:var(--r-xs);font-size:var(--fs-xs);color:var(--accent-text);max-height:76px;overflow:auto;white-space:pre-wrap">${escapeHtml(uartText)}</pre>
           <div style="display:flex;gap:5px">
-            <input id="insp-uart-rx-inp" class="eng-input mono" style="flex:1;height:24px;font-size:11px" placeholder="Send UART RX text…" />
-            <button id="insp-uart-rx-send" class="btn-flat" style="height:24px;padding:0 8px">Send</button>
+            <input id="insp-uart-rx-inp" class="eng-input mono" style="flex:1;height:var(--ctl-h-sm);font-size:var(--fs-xs)" placeholder="Send UART RX text…" />
+            <button id="insp-uart-rx-send" class="btn-flat" style="height:var(--ctl-h-sm);padding:0 8px">Send</button>
           </div>
         </div>
         <button id="insp-load-hex" class="btn-flat accent" style="width:100%;margin-top:2px">Load .hex / .elf Firmware…</button>
@@ -3430,7 +3417,7 @@ function renderInspector(comp) {
           </div>
           <div class="insp-type">${escapeHtml(comp.lib_id)}</div>
         </div>
-        <button id="insp-pin-btn" class="btn-flat ${isPinned ? 'accent' : ''}" style="height:26px;padding:0 10px;font-size:11.5px;flex:none" title="Pin live V/I/P card on schematic">${isPinned ? 'Pinned' : 'Pin'}</button>
+        <button id="insp-pin-btn" class="btn-flat ${isPinned ? 'accent' : ''}" style="height:var(--ctl-h-sm);padding:0 10px;font-size:var(--fs-sm);flex:none" title="Pin live V/I/P card on schematic">${isPinned ? 'Pinned' : 'Pin'}</button>
       </div>
     </div>
 
@@ -3462,7 +3449,7 @@ function renderInspector(comp) {
         ${tunable ? `
         <div style="display:flex;flex-direction:column;gap:2px">
           <input id="insp-live-slider" class="studio-range" type="range" min="-100" max="100" value="0" title="Drag for warm live ngspice tuning (0.1× – 10×)" />
-          <div class="kv-row" style="font-size:10.5px;color:var(--ink-3)"><span>0.1×</span><span>Live Tune</span><span>10×</span></div>
+          <div class="kv-row" style="font-size:var(--fs-xs);color:var(--ink-3)"><span>0.1×</span><span>Live Tune</span><span>10×</span></div>
         </div>
         <div style="display:flex;gap:6px">
           <button id="insp-e24-dn" class="btn-flat mono" style="flex:1">− E24</button>
@@ -3491,7 +3478,7 @@ function renderInspector(comp) {
       <div class="insp-sec-body">
         <div class="kv-row"><span style="color:var(--ink-3)">Tolerance</span><strong class="mono">${escapeHtml(tol)}</strong></div>
         <div class="kv-row"><span style="color:var(--ink-3)">Power Rating</span><strong class="mono">${escapeHtml(pwr)}</strong></div>
-        <div class="kv-row"><span style="color:var(--ink-3)">Footprint</span><span class="mono" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:170px" title="${escapeHtml(fp)}">${escapeHtml(fp)}</span></div>
+        <div class="kv-row"><span style="color:var(--ink-3)">Footprint</span><span class="mono" style="font-size:var(--fs-xs);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:170px" title="${escapeHtml(fp)}">${escapeHtml(fp)}</span></div>
       </div>
     </section>
 
@@ -3674,7 +3661,7 @@ function renderInspector(comp) {
               <strong class="mono">${escapeHtml(m.name)}</strong>
               ${m.from_vendor_lib ? '<span class="tag-flat ok">Vendor</span>' : ''}
             </div>
-            <div style="font-size:11px;color:var(--ink-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(m.summary)}</div>
+            <div style="font-size:var(--fs-xs);color:var(--ink-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(m.summary)}</div>
           </div>
         </div>`)
         .join('');
@@ -3767,7 +3754,7 @@ async function openDiffGate() {
     .join('');
 
   openModal('diff', 'KiCad Lossless CST Diff & Sync Gate', `
-    <div style="font-size:12px;color:var(--ink-2)">Target: <span class="mono">${escapeHtml(preview.target_file)}</span> · Backup stored strictly in <span class="mono">.probio/backups/</span></div>
+    <div style="font-size:var(--fs-sm);color:var(--ink-2)">Target: <span class="mono">${escapeHtml(preview.target_file)}</span> · Backup stored strictly in <span class="mono">.probio/backups/</span></div>
     <div style="background:var(--ground);border:1px solid var(--rule);padding:8px;max-height:280px;overflow:auto">${diffHtml}</div>
     <div style="display:flex;justify-content:flex-end;gap:8px">
       <button id="diff-cancel" class="btn-flat">Cancel</button>
@@ -3892,9 +3879,9 @@ async function openSettingsModal() {
     </div>
     <div style="border-top:1px solid var(--rule);padding-top:10px;display:flex;flex-direction:column;gap:6px" class="mono">
       <div class="kv-row"><span style="color:var(--ink-3)">Engine Version</span><strong style="color:var(--accent-text)">${escapeHtml((env.engine_version || 'unavailable').replace(/^\*+\s*/, ''))}</strong></div>
-      <div class="kv-row"><span style="color:var(--ink-3)">libngspice</span><span style="font-size:11px">${escapeHtml(env.libngspice_path || 'Not found')}</span></div>
-      <div class="kv-row"><span style="color:var(--ink-3)">kicad-cli</span><span style="font-size:11px">${escapeHtml(env.kicad_cli_path || 'Native parser')}</span></div>
-      <div class="kv-row"><span style="color:var(--ink-3)">sim-worker</span><span style="font-size:11px">${escapeHtml(env.worker_bin_path || 'Auto')}</span></div>
+      <div class="kv-row"><span style="color:var(--ink-3)">libngspice</span><span style="font-size:var(--fs-xs)">${escapeHtml(env.libngspice_path || 'Not found')}</span></div>
+      <div class="kv-row"><span style="color:var(--ink-3)">kicad-cli</span><span style="font-size:var(--fs-xs)">${escapeHtml(env.kicad_cli_path || 'Native parser')}</span></div>
+      <div class="kv-row"><span style="color:var(--ink-3)">sim-worker</span><span style="font-size:var(--fs-xs)">${escapeHtml(env.worker_bin_path || 'Auto')}</span></div>
     </div>
     <label class="hrow"><span>Scroll pans the schematic (pinch or ⌘+scroll zooms)</span><input id="set-tp-pan" type="checkbox" ${schCanvas.trackpadPanMode ? 'checked' : ''} /></label>
     <label class="hrow"><span>Reduced Motion (0 ms transitions)</span><input id="set-rm" type="checkbox" ${document.body.classList.contains('reduced-motion') ? 'checked' : ''} /></label>
@@ -3925,8 +3912,8 @@ async function openSettingsModal() {
 }
 
 function openShortcutsModal() {
-  openModal('shortcuts', 'Probium Keyboard & Scope Shortcuts (?)', `
-    <table class="data-table mono">
+  openModal('shortcuts', 'Keyboard & Mouse', `
+    <table class="data-table shortcut-table">
       <tbody>
         <tr><td>F5 or ⌘↵</td><td>Run, or start Live</td></tr>
         <tr><td>⌘.</td><td>Stop</td></tr>
@@ -4090,10 +4077,10 @@ function openLibPinMapperModal(models) {
     .join('');
 
   openModal('pinmap', 'Visual SPICE .lib Pin-Mapper (KiCad Symbol ↔ .SUBCKT)', `
-    <div style="font-size:12px;color:var(--ink-2)">Auto-matched by electrical role. Use <strong>↑ / ↓</strong> or <strong>Swap</strong> so MOSFET <span class="mono">D/G/S</span> or op-amp pinouts never wire backward.</div>
+    <div style="font-size:var(--fs-sm);color:var(--ink-2)">Auto-matched by electrical role. Use <strong>↑ / ↓</strong> or <strong>Swap</strong> so MOSFET <span class="mono">D/G/S</span> or op-amp pinouts never wire backward.</div>
     <div class="funcgen-grid">
-      <div class="funcgen-field"><label>KiCad Component</label><select id="pm-comp-sel" class="select-flat" style="height:26px">${compOpts}</select></div>
-      <div class="funcgen-field"><label>Imported .lib Model</label><select id="pm-mod-sel" class="select-flat" style="height:26px">${modelOpts}</select></div>
+      <div class="funcgen-field"><label>KiCad Component</label><select id="pm-comp-sel" class="select-flat" style="height:var(--ctl-h-sm)">${compOpts}</select></div>
+      <div class="funcgen-field"><label>Imported .lib Model</label><select id="pm-mod-sel" class="select-flat" style="height:var(--ctl-h-sm)">${modelOpts}</select></div>
     </div>
     <div id="pm-table-host" style="margin-top:6px"></div>
     <div class="kv-row mono" style="margin-top:8px;padding:6px 8px;background:var(--ground);border:1px solid var(--rule)">
@@ -4156,7 +4143,7 @@ function openLibPinMapperModal(models) {
       const kp = currentOrder[i];
       const kpLabel = kp ? `Pin ${escapeHtml(kp.number)} (${escapeHtml(kp.name || '~')})` : '(unmapped)';
       return `<tr>
-        <td class="mono" style="color:var(--accent-text);font-weight:700">#${i + 1} ${escapeHtml(sn)}</td>
+        <td class="mono" style="color:var(--accent-text);font-weight:600">#${i + 1} ${escapeHtml(sn)}</td>
         <td style="text-align:center;color:var(--ink-3)">↔</td>
         <td class="mono">${kpLabel}</td>
         <td style="text-align:right">
@@ -4328,7 +4315,7 @@ function showContextualDropOverlay(paths = []) {
       });
       if (card) {
         card.innerHTML = `<strong>Drop Firmware onto ${escapeHtml(mcus[0].reference)} (${escapeHtml(mcus[0].value || 'MCU')})</strong>
-          <span style="color:var(--ink-3);font-size:12.5px">Live lockstep co-simulation auto-reloads .hex / .elf</span>`;
+          <span style="color:var(--ink-3);font-size:var(--fs-sm)">Live lockstep co-simulation auto-reloads .hex / .elf</span>`;
       }
       elDropScrim.classList.remove('hidden');
       return;
@@ -4343,16 +4330,16 @@ function showContextualDropOverlay(paths = []) {
     }
     if (card) {
       card.innerHTML = `<strong>Import SPICE Subcircuit Library (.lib / .mod)</strong>
-        <span style="color:var(--ink-3);font-size:12.5px">Opens visual KiCad Pin ↔ .SUBCKT Node Mapper</span>`;
+        <span style="color:var(--ink-3);font-size:var(--fs-sm)">Opens visual KiCad Pin ↔ .SUBCKT Node Mapper</span>`;
     }
     elDropScrim.classList.remove('hidden');
     return;
   } else if (isKicad && card) {
     card.innerHTML = `<strong>Open KiCad Schematic / Project</strong>
-      <span style="color:var(--ink-3);font-size:12.5px">Lossless CST parser with live ⌘S file watcher</span>`;
+      <span style="color:var(--ink-3);font-size:var(--fs-sm)">Lossless CST parser with live ⌘S file watcher</span>`;
   } else if (card) {
     card.innerHTML = `<strong>Drop KiCad Schematic, SPICE Library, or MCU Firmware</strong>
-      <span style="color:var(--ink-3);font-size:12.5px">Accepts .kicad_sch · .kicad_pro · .lib · .mod · .hex · .elf</span>`;
+      <span style="color:var(--ink-3);font-size:var(--fs-sm)">Accepts .kicad_sch · .kicad_pro · .lib · .mod · .hex · .elf</span>`;
   }
   elDropScrim.classList.remove('hidden');
 }
@@ -4839,10 +4826,10 @@ document.addEventListener('keydown', (e) => {
   if (idx < 0 || items.length < 2) return;
 
   e.preventDefault();
-  const isGrid = navContainer.id === 'inst-launcher-grid';
+  
   let delta = 0;
-  if (e.key === 'ArrowDown') delta = isGrid ? 2 : 1;
-  else if (e.key === 'ArrowUp') delta = isGrid ? -2 : -1;
+  if (e.key === 'ArrowDown') delta = 1;
+  else if (e.key === 'ArrowUp') delta = -1;
   else if (e.key === 'ArrowRight') delta = 1;
   else if (e.key === 'ArrowLeft') delta = -1;
   const next = items[(idx + delta + items.length) % items.length];

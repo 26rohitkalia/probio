@@ -2,13 +2,14 @@
  * Two-Layer Viewport-Sized GPU Canvas2D KiCad Schematic Renderer — Studio Hardware Style.
  * - Pure matte neutral ground (`--sch-bg`), subtle 20px dot grid (`--sch-grid`), crisp 2px symbol ink (`--sch-body`)
  * - Perceptually clean voltage-mapped wire coloring (zero blurry neon glow halos!)
- * - 180 ms ease-out Camera Spotlight Glide + 20% Ambient Dim
+ * - Eased camera with cursor-locked zoom; Spotlight dims everything else to 20%
  * - Opt-in directional current-flow chevrons driven strictly by real `libngspice` signed branch currents
  * - Magnetic wire-centerline Probe reticle + click confirmation ring
  * - Animated `⌘⇧D` Component Bypass overlays (`OPEN` dashed cutout / `SHORT` jumper arc)
  * - Explicitly user-pinned compact telemetry callouts (`<= 6` parts)
  */
 
+import { FONT_MONO, FONT_MONO_LG, FONT_MONO_STRONG, FONT_UI, FONT_UI_LG } from './canvas_type.js';
 import {
   CLICK_SLOP_PX, cameraAtAnchor, clampScale, createStepAccumulator, pinCamera, wheelPixels, wheelZoomFactor, zoomAnchor,
 } from './interaction.js';
@@ -486,6 +487,7 @@ export class SchematicCanvas {
     if (this._viewRect && !recenter) {
       this.cam = pinCamera(this.cam, this._viewRect, rect);
       this.targetCam = pinCamera(this.targetCam, this._viewRect, rect);
+      if (wasFitted) this._fitCam = this.targetCam; // still showing everything as far as the user is concerned
     }
     this._viewRect = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
     this._zoomAnchor = null;
@@ -770,7 +772,7 @@ export class SchematicCanvas {
 
         if (!isPower && this.cam.scale >= 4.4 && pin.name && pin.name !== '~') {
           ctx.fillStyle = t.ink3;
-          ctx.font = '600 9px "SF Mono", monospace';
+          ctx.font = FONT_MONO_STRONG;
           ctx.textAlign = 'center';
           ctx.fillText(pin.name, (px + bx) * 0.5, (py + by) * 0.5 - 3);
         }
@@ -788,11 +790,11 @@ export class SchematicCanvas {
 
         if (isWide) {
           ctx.textAlign = 'center';
-          ctx.font = '600 11.5px -apple-system, BlinkMacSystemFont, sans-serif';
+          ctx.font = FONT_UI_LG;
           ctx.fillStyle = t.ink2;
           ctx.fillText(comp.reference, cx, by0 - 9);
           if (this.cam.scale >= 2.3) {
-            ctx.font = '600 11.5px "SF Mono", Menlo, monospace';
+            ctx.font = FONT_MONO_LG;
             ctx.fillStyle = isUnsynced ? t.amber : t.ref;
             const txt = shortVal + (isUnsynced ? ' •' : '');
             ctx.fillText(txt, cx, by1 + 19);
@@ -804,11 +806,11 @@ export class SchematicCanvas {
         } else {
           const rx = bx1 + 7;
           ctx.textAlign = 'left';
-          ctx.font = '600 11.5px -apple-system, BlinkMacSystemFont, sans-serif';
+          ctx.font = FONT_UI_LG;
           ctx.fillStyle = t.ink2;
           ctx.fillText(comp.reference, rx, cy - 3);
           if (this.cam.scale >= 2.3) {
-            ctx.font = '600 11.5px "SF Mono", Menlo, monospace';
+            ctx.font = FONT_MONO_LG;
             ctx.fillStyle = isUnsynced ? t.amber : t.ref;
             const txt = shortVal + (isUnsynced ? ' •' : '');
             ctx.fillText(txt, rx, cy + 11);
@@ -829,7 +831,7 @@ export class SchematicCanvas {
       const isSpot = !hasSpotlight || (spotNets && spotNets.has(lbl.name));
       ctx.save();
       ctx.globalAlpha = isSpot ? 1.0 : this.dimAlpha;
-      ctx.font = '600 11px "SF Mono", Menlo, monospace';
+      ctx.font = FONT_MONO_LG;
       const tw = ctx.measureText(lbl.name).width;
       const rx = Math.round(sx - 4) + 0.5;
       const ry = Math.round(sy - 25) + 0.5;
@@ -998,7 +1000,7 @@ export class SchematicCanvas {
       ctx.arc(sx, sy, 6, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = '#0D0D0D';
-      ctx.font = '800 8px -apple-system, sans-serif';
+      ctx.font = FONT_UI;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText('V', sx, sy + 0.5);
@@ -1023,7 +1025,7 @@ export class SchematicCanvas {
           ctx.arc(pt[0], pt[1], 7, 0, Math.PI * 2);
           ctx.fill();
           ctx.fillStyle = '#0D0D0D';
-          ctx.font = '800 10px "SF Mono", monospace';
+          ctx.font = FONT_MONO_STRONG;
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           ctx.fillText(sym, pt[0], pt[1] + 0.5);
@@ -1049,13 +1051,13 @@ export class SchematicCanvas {
       ctx.arc(d.startSx, d.startSy, 7, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = '#0D0D0D';
-      ctx.font = '800 10px "SF Mono", monospace';
+      ctx.font = FONT_MONO_STRONG;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText('+', d.startSx, d.startSy + 0.5);
 
-      ctx.fillStyle = d.targetNet ? '#38BDF8' : t.surface;
-      ctx.strokeStyle = d.targetNet ? '#38BDF8' : t.accent;
+      ctx.fillStyle = d.targetNet ? t.info : t.surface;
+      ctx.strokeStyle = d.targetNet ? t.info : t.accent;
       ctx.lineWidth = 1.4;
       ctx.beginPath();
       ctx.arc(d.curSx, d.curSy, 7, 0, Math.PI * 2);
@@ -1065,12 +1067,12 @@ export class SchematicCanvas {
       ctx.fillText('−', d.curSx, d.curSy + 0.5);
 
       const tag = d.targetNet ? `V(${d.netA}) − V(${d.targetNet})` : `V(${d.netA}) − V(?) · Drag to wire or Scope`;
-      ctx.font = '600 10px "SF Mono", Menlo, monospace';
+      ctx.font = FONT_MONO_STRONG;
       const tw = Math.ceil(ctx.measureText(tag).width + 12);
       const bx = Math.min(this.width - tw - 8, Math.max(8, d.curSx + 12));
       const by = Math.max(8, d.curSy - 24);
       ctx.fillStyle = t.surface;
-      ctx.strokeStyle = d.targetNet ? '#38BDF8' : t.accent;
+      ctx.strokeStyle = d.targetNet ? t.info : t.accent;
       ctx.lineWidth = 1;
       ctx.fillRect(Math.round(bx) + 0.5, Math.round(by) + 0.5, tw, 18);
       ctx.strokeRect(Math.round(bx) + 0.5, Math.round(by) + 0.5, tw, 18);
@@ -1094,7 +1096,7 @@ export class SchematicCanvas {
         ctx.fill();
         ctx.stroke();
         ctx.fillStyle = t.accentText;
-        ctx.font = '700 10px "SF Mono", Menlo, monospace';
+        ctx.font = FONT_MONO_STRONG;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText('‹', vr.x - 5, vr.y + vr.h * 0.5);
@@ -1104,7 +1106,7 @@ export class SchematicCanvas {
           ctx.strokeStyle = t.accent;
           ctx.lineWidth = 1;
           const hint = '◄ E24 / ⇧E96 ►';
-          ctx.font = '600 9px "SF Mono", Menlo, monospace';
+          ctx.font = FONT_MONO_STRONG;
           const hw = Math.ceil(ctx.measureText(hint).width + 10);
           drawRoundRect(ctx, Math.round(vr.x - 10) + 0.5, Math.round(vr.y + vr.h + 4) + 0.5, hw, 16, 4);
           ctx.fill();
@@ -1183,7 +1185,7 @@ export class SchematicCanvas {
           const isPwr = this.modKeys.shift;
           const lbl = isPwr ? `P(${hComp.reference}) = V·I  [⇧⌥+Click]` : `I(${hComp.reference})  [⌥+Click]`;
           ctx.save();
-          ctx.font = '700 10.5px "SF Mono", Menlo, monospace';
+          ctx.font = FONT_MONO_LG;
           const tw = Math.ceil(ctx.measureText(lbl).width + 14);
           const bx = Math.round(b.x + b.w * 0.5 - tw * 0.5);
           const by = Math.round(b.y - 26);
@@ -1208,7 +1210,7 @@ export class SchematicCanvas {
             const closed = !!(st && st.switch_closed);
             const lbl = closed ? 'CLOSED · Click to Open' : 'OPEN · Click to Close';
             ctx.save();
-            ctx.font = '700 10px "SF Mono", Menlo, monospace';
+            ctx.font = FONT_MONO_STRONG;
             const tw = Math.ceil(ctx.measureText(lbl).width + 14);
             const bx = Math.round(b.x + b.w * 0.5 - tw * 0.5);
             const by = Math.round(b.y - 25);
@@ -1229,7 +1231,7 @@ export class SchematicCanvas {
             const pct = Math.round(wVal * 100);
             const lbl = `◄ ${hComp.reference} ${pct}% ►`;
             ctx.save();
-            ctx.font = '700 10px "SF Mono", Menlo, monospace';
+            ctx.font = FONT_MONO_STRONG;
             const tw = Math.ceil(ctx.measureText(lbl).width + 14);
             const bx = Math.round(b.x + b.w * 0.5 - tw * 0.5);
             const by = Math.round(b.y - 25);
@@ -1266,7 +1268,7 @@ export class SchematicCanvas {
           ? `V(${this.hoveredNetName})  Vpp ${st.vpp_formatted} · RMS ${st.rms_formatted} · Avg ${st.avg_formatted}${isProbed ? '' : '  [Click: Pin]'}`
           : `V(${this.hoveredNetName})  ${formatEngShort(dcV, 'V')}${isProbed ? '' : '  [Click: Pin]'}`;
         ctx.save();
-        ctx.font = '600 10px "SF Mono", Menlo, monospace';
+        ctx.font = FONT_MONO_STRONG;
         const pw = Math.ceil(ctx.measureText(body).width + 14);
         const px = Math.max(8, Math.min(this.width - pw - 8, Math.round(this._pointerScreen.sx + 14))) + 0.5;
         const py = Math.max(8, Math.min(this.height - 28, Math.round(this._pointerScreen.sy - 28))) + 0.5;
@@ -1294,7 +1296,7 @@ export class SchematicCanvas {
       const accent = isErr ? t.crimson : t.amber;
       const text = `${isErr ? '!' : '▲'} ${badge.label}`;
       ctx.save();
-      ctx.font = '700 10px "SF Mono", Menlo, monospace';
+      ctx.font = FONT_MONO_STRONG;
       const bw = Math.ceil(ctx.measureText(text).width + 14);
       const bh = 18;
       const rx = Math.round(bx1 - 4) + 0.5;
@@ -1320,10 +1322,10 @@ export class SchematicCanvas {
       if (!anchor) continue;
       const [sx, sy] = anchor;
       const isFault = stim.element?.kind === 'node_fault_switch';
-      const accent = isFault ? t.crimson : stim.element?.kind === 'dynamic_step_load' ? t.amber : '#38BDF8';
+      const accent = isFault ? t.crimson : stim.element?.kind === 'dynamic_step_load' ? t.amber : t.info;
       const txt = `⚡ ${stim.label}`;
       ctx.save();
-      ctx.font = '700 9.5px "SF Mono", Menlo, monospace';
+      ctx.font = FONT_MONO_STRONG;
       const bw = Math.ceil(ctx.measureText(txt).width + 12);
       const bh = 16;
       const rx = Math.round(sx + 10) + 0.5;
@@ -1386,7 +1388,7 @@ export class SchematicCanvas {
         ctx.stroke();
         ctx.setLineDash([]);
         const lbl = this._fileDropTarget.label || `Drop onto ${comp.reference}`;
-        ctx.font = '700 11px "Inter", system-ui, sans-serif';
+        ctx.font = FONT_UI_LG;
         const tw = ctx.measureText(lbl).width + 16;
         const tx = Math.round(b.x + b.w * 0.5 - tw * 0.5);
         const ty = Math.round(b.y - 30);
@@ -1418,7 +1420,7 @@ export class SchematicCanvas {
         const text = formatEngShort(v, 'V');
         ctx.save();
         ctx.globalAlpha = alpha;
-        ctx.font = '600 10.5px "SF Mono", Menlo, monospace';
+        ctx.font = FONT_MONO_LG;
         const tw = ctx.measureText(text).width;
         const rx = Math.round(sx - 4) + 0.5;
         const ry = Math.round(sy + 9) + 0.5;
@@ -1480,7 +1482,7 @@ export class SchematicCanvas {
       const brief = `${formatEngShort(st.v_across, 'V')} · ${formatEngShort(st.i_amps, 'A')}`;
 
       ctx.save();
-      ctx.font = '600 10px "SF Mono", Menlo, monospace';
+      ctx.font = FONT_MONO_STRONG;
       const minW = folded
         ? Math.ceil(ctx.measureText(`${title}  ${brief}`).width + 44)
         : Math.ceil(Math.max(ctx.measureText(title).width + 40, ctx.measureText(rowV).width + 20, ctx.measureText(rowI).width + 20, ctx.measureText(rowP).width + 20, 128));
@@ -1575,7 +1577,7 @@ export class SchematicCanvas {
         const [sx, sy] = this.worldToScreen(comp.x, comp.y);
         const closed = !!st.switch_closed;
         ctx.save();
-        ctx.font = '700 8.5px "SF Mono", monospace';
+        ctx.font = FONT_MONO_STRONG;
         ctx.textAlign = 'center';
         const tag = closed ? 'CLOSED' : 'OPEN';
         const bw = closed ? 40 : 32;
@@ -1625,7 +1627,7 @@ export class SchematicCanvas {
       ctx.fillStyle = fault === 'OPEN' ? t.amber : t.crimson;
       ctx.fillRect(Math.round(sx - 22), Math.round(sy - 9), 44, 16);
       ctx.fillStyle = '#0D0D0D';
-      ctx.font = '700 9px "SF Mono", monospace';
+      ctx.font = FONT_MONO_STRONG;
       ctx.textAlign = 'center';
       ctx.fillText(fault, sx, sy + 2.5);
       ctx.restore();
@@ -1864,6 +1866,7 @@ export class SchematicCanvas {
   }
 
   _renderVoltageLegend(ctx, t) {
+    if (this.rightInset && this.width - this.rightInset < 700) return; // no room beside the inspector
     ctx.save();
     ctx.translate(-this.rightInset, 0);
     this._paintVoltageLegend(ctx, t);
@@ -1885,10 +1888,14 @@ export class SchematicCanvas {
 
     const barW = 8;
     const barH = Math.min(132, Math.max(82, Math.floor(this.height * 0.32)));
-    const boxW = 64;
+    ctx.font = FONT_MONO;
+    const topLabel = `+${formatEngShort(scaleTop, 'V')}`;
+    const midLabel = isBipolar ? '0 V' : `+${formatEngShort(scaleTop * 0.5, 'V')}`;
+    const boxW = Math.ceil(Math.max(ctx.measureText(topLabel).width, ctx.measureText(midLabel).width)) + barW + 21;
     const boxH = barH + 18;
     const bx = Math.round(this.width - boxW - 10) + 0.5;
-    const bottomClear = this.width < 580 ? 64 : 14;
+    // Lift clear of the centred toolbar (about 380 px wide) whenever the two would meet.
+    const bottomClear = bx - this.rightInset < this.width / 2 + 200 ? 64 : 14;
     const by = Math.round(this.height - boxH - bottomClear) + 0.5;
     const barX = bx + boxW - barW - 8;
     const barY = by + 9;
@@ -1918,15 +1925,15 @@ export class SchematicCanvas {
     ctx.fillStyle = grad;
     ctx.fillRect(barX, barY, barW, barH);
 
-    ctx.font = '500 9px "SF Mono", Menlo, monospace';
+    ctx.font = FONT_MONO;
     ctx.fillStyle = t.ink3;
     ctx.textAlign = 'right';
-    ctx.fillText(`+${formatEngShort(scaleTop, 'V')}`, barX - 5, barY + 7);
+    ctx.fillText(topLabel, barX - 5, barY + 7);
     if (isBipolar) {
-      ctx.fillText('0 V', barX - 5, barY + barH * 0.5 + 3);
+      ctx.fillText(midLabel, barX - 5, barY + barH * 0.5 + 3);
       ctx.fillText(`-${formatEngShort(maxAbsV, 'V')}`, barX - 5, barY + barH);
     } else {
-      ctx.fillText(`+${formatEngShort(scaleTop * 0.5, 'V')}`, barX - 5, barY + barH * 0.5 + 3);
+      ctx.fillText(midLabel, barX - 5, barY + barH * 0.5 + 3);
       ctx.fillText('0 V', barX - 5, barY + barH);
     }
 
@@ -2490,7 +2497,7 @@ export class SchematicCanvas {
         if (d.external) {
           this.cb.onExternalDragDrop?.({ kind: 'net', netName: d.netA, clientX: e.clientX, clientY: e.clientY });
         } else if (d.targetNet && d.targetNet !== d.netA) {
-          this._triggerProbePulse(d.curSx, d.curSy, '#38BDF8');
+          this._triggerProbePulse(d.curSx, d.curSy, this._tokens().info);
           this.cb.onCreateDiffProbe?.(d.netA, d.targetNet);
         }
         this.renderOverlay();
