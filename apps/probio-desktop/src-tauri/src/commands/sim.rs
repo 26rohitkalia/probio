@@ -321,18 +321,16 @@ pub fn check_component_value(
         .map_err(|_| "state lock poisoned".to_string())?;
     let doc = rt.doc.as_ref().ok_or("no schematic loaded")?;
     let id = ComponentId(component_id);
-    let edited = doc
-        .components
-        .iter()
-        .find(|c| c.id == id)
-        .ok_or("part not found")?;
+    if !doc.components.iter().any(|c| c.id == id) {
+        return Err("part not found".to_string());
+    }
     let mut opts = DeckOptions::default();
     opts.value_overrides.insert(id, new_value);
-    match build_spice_deck(doc, &AnalysisConfig::OperatingPoint, &opts) {
-        // Problems elsewhere on the sheet are not this value's fault.
-        Err(DeckError::InvalidComponentValue {
-            reference, reason, ..
-        }) if reference == edited.reference => Err(reason),
+    // Without the other parts: a problem with one of them is not this value's fault, and must not hide it.
+    let mut alone = doc.clone();
+    alone.components.retain(|c| c.id == id);
+    match build_spice_deck(&alone, &AnalysisConfig::OperatingPoint, &opts) {
+        Err(DeckError::InvalidComponentValue { reason, .. }) => Err(reason),
         Err(DeckError::Sanitize(e)) => Err(e.to_string()),
         _ => Ok(()),
     }
