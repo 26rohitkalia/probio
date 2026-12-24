@@ -38,6 +38,7 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 node --test apps/probio-desktop/ui-tests/*.test.mjs  # UI rules, no npm install needed
+apps/probio-desktop/ui-tests/webkit/run.sh                # real UI in WebKit, macOS only
 ```
 
 All pull requests must include unit tests for new domain logic and keep CI green across macOS, Linux, and Windows.
