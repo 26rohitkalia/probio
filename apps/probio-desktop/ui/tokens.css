@@ -1448,12 +1448,6 @@ button:disabled {
   container-type: inline-size;
 }
 
-@container (max-width: 460px) {
-  .scope-float-hud { right: 8px; padding: 3px 8px; gap: 6px; max-width: calc(100% - 16px); }
-  .hud-readout { display: none; }
-  input[type="range"].studio-range.hud-slider { width: 54px; }
-}
-
 .ch-expand-tab {
   position: absolute;
   left: 0;
@@ -1536,6 +1530,15 @@ input[type="range"].studio-range.hud-slider { width: 96px; flex: none; }
   white-space: nowrap;
 }
 .scope-delta-badge.hidden { display: none; }
+
+@container (max-width: 460px) {
+  .scope-float-hud { right: 8px; padding: 3px 8px; gap: 6px; max-width: calc(100% - 16px); }
+  .hud-readout { display: none; }
+  input[type="range"].studio-range.hud-slider { width: 52px; }
+}
+@container (max-width: 320px) {
+  input[type="range"].studio-range.hud-slider { display: none; }
+}
 
 /* ============================================================================
  * 4. Auto-Hiding Right Contextual Properties Inspector (`284px`)
