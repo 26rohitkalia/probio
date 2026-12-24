@@ -4,6 +4,7 @@
 //! and hexagonal IPC sync ports.
 
 pub mod pcb_and_config;
+pub mod project_patch;
 pub mod schema;
 pub mod schematic;
 pub mod sexpr;
@@ -11,15 +12,16 @@ pub mod sexpr;
 use probio_core::{ComponentId, NetId};
 
 pub use pcb_and_config::{extract_pcb_parasitics, NetPcbParasitics, ProbioConfig, SpecAssertion};
+pub use project_patch::{plan_project_patches, write_project_patches, PlannedFile};
 pub use schema::{
     audit_component_parameters, find_curated_model, harvest_ratings, parse_vendor_lib,
     search_curated_models, ComponentClass, ComponentRatings, CuratedModel, ImportedSpiceModel,
     ParameterIssue, ParameterSeverity,
 };
 pub use schematic::{
-    load_hierarchical_schematic, parse_kicad_sch_str, ElectricalNet, LabelKind, LibPin, LibSymbol,
-    NetLabel, PlacedPin, SchematicComponent, SchematicDocument, SchematicError, SchematicWire,
-    SheetInstance, SpatialIndex, SymbolGraphic,
+    load_hierarchical_schematic, parent_dir, parse_kicad_sch_str, ElectricalNet, LabelKind, LibPin,
+    LibSymbol, NetLabel, PlacedPin, SchematicComponent, SchematicDocument, SchematicError,
+    SchematicWire, SheetInstance, SpatialIndex, SymbolGraphic,
 };
 pub use sexpr::{
     apply_symbol_patches_in_memory, compute_contextual_diff, content_hash_fnv64, parse_sexpr,

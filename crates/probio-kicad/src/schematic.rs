@@ -318,6 +318,10 @@ fn point_to_segment_dist(px: f64, py: f64, x1: f64, y1: f64, x2: f64, y2: f64) -
 pub struct SchematicDocument {
     pub version: u64,
     pub source_hash: u64,
+    /// Content hash of every file this document was read from, keyed like
+    /// `SchematicComponent::source_file`. Detects outside edits to any sheet, not just the root.
+    #[serde(skip)]
+    pub file_hashes: HashMap<PathBuf, u64>,
     pub warnings: Vec<String>,
     pub lib_symbols: HashMap<String, LibSymbol>,
     pub components: Vec<SchematicComponent>,
@@ -629,6 +633,10 @@ pub fn parse_kicad_sch_str(
     Ok(SchematicDocument {
         version,
         source_hash: content_hash_fnv64(src.as_bytes()),
+        file_hashes: HashMap::from([(
+            source_path.to_path_buf(),
+            content_hash_fnv64(src.as_bytes()),
+        )]),
         warnings,
         lib_symbols,
         components,
@@ -653,15 +661,33 @@ struct CollectedSheet {
     sheet_pins: Vec<(String, f64, f64)>,
 }
 
+impl SchematicDocument {
+    /// True if both documents were read from byte-identical files.
+    #[must_use]
+    pub fn same_files_as(&self, other: &Self) -> bool {
+        let mut mine: Vec<u64> = self.file_hashes.values().copied().collect();
+        let mut theirs: Vec<u64> = other.file_hashes.values().copied().collect();
+        mine.sort_unstable();
+        theirs.sort_unstable();
+        mine == theirs
+    }
+}
+
+/// Folder containing `path`. `Path::parent` returns an empty path for a bare file name, which
+/// cannot be opened or canonicalized.
+#[must_use]
+pub fn parent_dir(path: &Path) -> &Path {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
 /// Recursively load a KiCad schematic including multi-instance `(sheet ...)` sub-sheets,
 /// preserving sub-sheet electrical nets, resolving `(sheet (pin ...))` ↔ `hierarchical_label`,
 /// merging `global_label` & power nets across sheets, applying `(instances ...)` references,
 /// and enforcing cycle detection and canonical path-traversal guards (`FR-KICAD-03`).
 pub fn load_hierarchical_schematic(root_sch: &Path) -> Result<SchematicDocument, SchematicError> {
-    let canonical_root_dir = root_sch
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .canonicalize()?;
+    let canonical_root_dir = parent_dir(root_sch).canonicalize()?;
     let src = fs::read_to_string(root_sch)?;
     let mut doc = parse_kicad_sch_str(&src, root_sch)?;
 
@@ -675,7 +701,7 @@ pub fn load_hierarchical_schematic(root_sch: &Path) -> Result<SchematicDocument,
     let mut extra_sheets = Vec::new();
     collect_subsheets(
         &root_sexp,
-        root_sch.parent().unwrap_or_else(|| Path::new(".")),
+        parent_dir(root_sch),
         &canonical_root_dir,
         "",
         &mut stack,
@@ -729,6 +755,7 @@ pub fn load_hierarchical_schematic(root_sch: &Path) -> Result<SchematicDocument,
         });
         let sub_src = fs::read_to_string(&sh.file_path)?;
         let sub_doc = parse_kicad_sch_str(&sub_src, &sh.file_path)?;
+        doc.file_hashes.extend(sub_doc.file_hashes);
         for (k, v) in sub_doc.lib_symbols {
             doc.lib_symbols.entry(k).or_insert(v);
         }

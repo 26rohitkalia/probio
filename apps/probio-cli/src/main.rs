@@ -2,6 +2,7 @@
 //! 100% project-agnostic: zero hardcoded stop times, frequencies, or silent trace fallbacks.
 
 mod mcp;
+mod spec;
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -9,9 +10,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use crate::spec::check_spec;
 use clap::{Parser, Subcommand, ValueEnum};
 use probio_core::dsp::{analyze_bode_stability, measure_waveform};
-use probio_core::expr::{evaluate_expression, SignalEnv};
 use probio_core::signal::{PlotData, TraceValues};
 use probio_core::value::{format_engineering, parse_engineering_value};
 use probio_core::Unit;
@@ -21,10 +22,9 @@ use probio_kicad::{
 };
 use probio_sim::{
     audit_soa_stress, build_spice_deck, discover_environment, extract_real_component_vi,
-    lint_circuit_operating_point, sanitize_node_name, suggest_tran_step, AcSweepKind,
-    AnalysisConfig, DeckOptions, SanitizePolicy, WarmWorkerClient,
+    lint_circuit_operating_point, suggest_tran_step, AcSweepKind, AnalysisConfig, DeckOptions,
+    SanitizePolicy, WarmWorkerClient,
 };
-use serde::Serialize;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -147,18 +147,6 @@ enum SubCmd {
         #[arg(long)]
         workspace: Option<PathBuf>,
     },
-}
-
-#[derive(Debug, Serialize)]
-struct SpecEvalRow {
-    name: String,
-    expression: String,
-    measured: Option<f64>,
-    unit: Unit,
-    min: Option<f64>,
-    max: Option<f64>,
-    pass: bool,
-    diagnostic: Option<String>,
 }
 
 struct AnalysisFlags<'a> {
@@ -305,178 +293,6 @@ fn run_sim_for_doc(
         .next()
         .ok_or_else(|| "simulation returned no plots".to_string())?;
     Ok((plot, gen.ammeter_branches, elapsed_ms))
-}
-
-fn find_exact_trace<'a>(
-    plot: &'a PlotData,
-    raw_name: &str,
-    ammeter_branches: &HashMap<String, String>,
-) -> Option<&'a probio_core::signal::Trace> {
-    let clean = raw_name.trim();
-    if let Some(t) = plot.find_trace(clean) {
-        return Some(t);
-    }
-    let sp = sanitize_node_name(clean);
-    if let Some(t) = plot
-        .find_trace(&sp)
-        .or_else(|| plot.find_trace(&format!("v({sp})")))
-        .or_else(|| plot.find_trace(&format!("v({clean})")))
-    {
-        return Some(t);
-    }
-    // Check Kirchhoff ammeter current map for component references (e.g. `i(R1)` or `R1`)
-    for (refdes, branch) in ammeter_branches {
-        if refdes.eq_ignore_ascii_case(clean) {
-            if let Some(t) = plot.find_trace(branch) {
-                return Some(t);
-            }
-        }
-    }
-    plot.find_trace(&format!("v_am_{}#branch", sp.to_ascii_lowercase()))
-        .or_else(|| plot.find_trace(&format!("{}#branch", sp.to_ascii_lowercase())))
-}
-
-/// Strictly evaluate a `probio.toml` verification expression.
-/// NEVER silently falls back to an unrelated trace on typo — returns `Err(reason)` so Hardware CI
-/// catches misspelled or missing nets immediately!
-pub(crate) fn evaluate_spec_expression(
-    plot: &PlotData,
-    ammeter_branches: &HashMap<String, String>,
-    expr: &str,
-) -> Result<(f64, Unit), String> {
-    let trimmed = expr.trim();
-    let lower = trimmed.to_ascii_lowercase();
-
-    let (metric, inner) =
-        if let Some(rest) = lower.strip_prefix("vpp(").and_then(|s| s.strip_suffix(')')) {
-            ("vpp", rest.trim())
-        } else if let Some(rest) = lower
-            .strip_prefix("vrms(")
-            .and_then(|s| s.strip_suffix(')'))
-        {
-            ("vrms", rest.trim())
-        } else if let Some(rest) = lower
-            .strip_prefix("vmax(")
-            .and_then(|s| s.strip_suffix(')'))
-        {
-            ("vmax", rest.trim())
-        } else if let Some(rest) = lower
-            .strip_prefix("vmin(")
-            .and_then(|s| s.strip_suffix(')'))
-        {
-            ("vmin", rest.trim())
-        } else if let Some(rest) = lower
-            .strip_prefix("vavg(")
-            .and_then(|s| s.strip_suffix(')'))
-        {
-            ("vavg", rest.trim())
-        } else if let Some(rest) = lower.strip_prefix("dc(").and_then(|s| s.strip_suffix(')')) {
-            ("dc", rest.trim())
-        } else if let Some(rest) = lower.strip_prefix("bw(").and_then(|s| s.strip_suffix(')')) {
-            ("bw", rest.trim())
-        } else if let Some(rest) = lower.strip_prefix("pm(").and_then(|s| s.strip_suffix(')')) {
-            ("pm", rest.trim())
-        } else if let Some(rest) = lower
-            .strip_prefix("imax(")
-            .and_then(|s| s.strip_suffix(')'))
-        {
-            ("imax", rest.trim())
-        } else if let Some(rest) = lower
-            .strip_prefix("irms(")
-            .and_then(|s| s.strip_suffix(')'))
-        {
-            ("irms", rest.trim())
-        } else if let Some(rest) = lower.strip_prefix("i(").and_then(|s| s.strip_suffix(')')) {
-            ("irms", rest.trim())
-        } else {
-            // Try general unit-aware waveform expression (`V(a) - V(b)`, `V(out) * I(R1)`, etc.)
-            let mut env = SignalEnv {
-                x: plot.x.clone(),
-                ..SignalEnv::default()
-            };
-            for tr in &plot.traces {
-                let vals = match &tr.values {
-                    TraceValues::Real(v) => v.clone(),
-                    TraceValues::Complex(_) => tr.values.magnitude(),
-                };
-                env.insert(tr.name.clone(), tr.unit, vals.clone());
-                if tr.unit == Unit::Volt {
-                    env.insert(format!("v({})", tr.name), tr.unit, vals);
-                }
-            }
-            for (refdes, branch) in ammeter_branches {
-                if let Some(tr) = plot.find_trace(branch) {
-                    let vals = match &tr.values {
-                        TraceValues::Real(v) => v.clone(),
-                        TraceValues::Complex(_) => tr.values.magnitude(),
-                    };
-                    env.insert(format!("i({refdes})"), Unit::Ampere, vals);
-                }
-            }
-            let eval = evaluate_expression(trimmed, &env)
-                .map_err(|e| format!("spec expression `{trimmed}` failed: {e}"))?;
-            let val = if eval.values.len() >= 2 {
-                measure_waveform(&plot.x, &eval.values)
-                    .map(|m| m.max)
-                    .map_err(|e| e.to_string())?
-            } else {
-                eval.values
-                    .first()
-                    .copied()
-                    .ok_or_else(|| format!("empty result for `{trimmed}`"))?
-            };
-            return Ok((val, eval.unit));
-        };
-
-    let target = find_exact_trace(plot, inner, ammeter_branches)
-        .ok_or_else(|| format!("trace `{inner}` not found in simulation output"))?;
-
-    if metric == "bw" || metric == "pm" {
-        if !plot.is_complex {
-            return Err(format!(
-                "metric `{metric}(...)` requires `--analysis ac` complex sweep"
-            ));
-        }
-        let mag_db = target.values.magnitude_db();
-        let phase_deg = target.values.phase_deg_unwrapped();
-        let stab = analyze_bode_stability(&plot.x, &mag_db, &phase_deg);
-        return if metric == "bw" {
-            stab.cutoff_minus_3db_hz
-                .map(|hz| (hz, Unit::Hertz))
-                .ok_or_else(|| format!("no -3 dB cutoff found on `{inner}`"))
-        } else {
-            stab.phase_margin_deg
-                .map(|deg| (deg, Unit::Degree))
-                .ok_or_else(|| format!("no 0 dB gain crossover found on `{inner}`"))
-        };
-    }
-
-    let ys = match &target.values {
-        TraceValues::Real(v) => v.clone(),
-        TraceValues::Complex(_) => target.values.magnitude(),
-    };
-    let unit = if matches!(metric, "imax" | "irms") {
-        Unit::Ampere
-    } else {
-        target.unit
-    };
-    if ys.len() == 1 || metric == "dc" {
-        let v = ys
-            .first()
-            .copied()
-            .ok_or_else(|| format!("trace `{inner}` has zero samples"))?;
-        return Ok((v, unit));
-    }
-    let m = measure_waveform(&plot.x, &ys).map_err(|e| e.to_string())?;
-    let val = match metric {
-        "vpp" => m.vpp,
-        "vrms" | "irms" => m.rms,
-        "vmin" => m.min,
-        "vavg" => m.mean,
-        "imax" => m.max.abs().max(m.min.abs()),
-        _ => m.max,
-    };
-    Ok((val, unit))
 }
 
 fn escape_html(raw: &str) -> String {
@@ -920,31 +736,12 @@ fn main() -> ExitCode {
                 }
             };
 
-            let mut rows = Vec::new();
-            let mut all_pass = !config.specs.is_empty();
-            for s in &config.specs {
-                let (measured, unit, diag) =
-                    match evaluate_spec_expression(&plot, &ammeters, &s.expression) {
-                        Ok((v, u)) => (Some(v), u, None),
-                        Err(e) => (None, Unit::Dimensionless, Some(e)),
-                    };
-                let pass = measured.is_some_and(|val| {
-                    s.min.map_or(true, |lo| val >= lo) && s.max.map_or(true, |hi| val <= hi)
-                });
-                if !pass {
-                    all_pass = false;
-                }
-                rows.push(SpecEvalRow {
-                    name: s.name.clone(),
-                    expression: s.expression.clone(),
-                    measured,
-                    unit,
-                    min: s.min,
-                    max: s.max,
-                    pass,
-                    diagnostic: diag,
-                });
-            }
+            let rows: Vec<_> = config
+                .specs
+                .iter()
+                .map(|s| check_spec(s, &plot, &ammeters))
+                .collect();
+            let all_pass = !rows.is_empty() && rows.iter().all(|r| r.pass);
 
             let mut md = format!(
                 "# Probio Hardware Verification Report\n\n- **Schematic:** `{}`\n- **Spec File:** `{}`\n- **Runtime:** `{elapsed_ms:.1} ms` ({} traces)\n\n| Spec | Expression | Measured | Bounds | Status |\n|---|---|---|---|---|\n",
@@ -953,14 +750,7 @@ fn main() -> ExitCode {
                 plot.traces.len()
             );
             for r in &rows {
-                let meas_s = r.measured.map_or_else(
-                    || {
-                        r.diagnostic
-                            .as_deref()
-                            .map_or_else(|| "N/A".to_string(), |d| format!("ERR: {d}"))
-                    },
-                    |v| format_engineering(v, r.unit),
-                );
+                let meas_s = r.measured_text();
                 let bounds_s = format!(
                     "[{} .. {}]",
                     r.min

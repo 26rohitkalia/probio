@@ -31,6 +31,12 @@ pub enum CstError {
         "external modification detected on `{0}` (file hash changed; refresh diff before writing)"
     )]
     StaleFileHash(String),
+    #[error("the same part is used on several sheets and was given different values for `{property}`: `{first}` and `{second}`")]
+    ConflictingInstances {
+        property: String,
+        first: String,
+        second: String,
+    },
     #[error("round-trip validation failed after patch: {0}")]
     ValidationFailed(String),
 }
@@ -541,7 +547,17 @@ pub fn write_symbol_patches_atomic(
     let old_text =
         String::from_utf8(raw_bytes).map_err(|e| CstError::ValidationFailed(e.to_string()))?;
     let new_text = apply_symbol_patches_in_memory(&old_text, patches)?;
-    let diff = compute_contextual_diff(&old_text, &new_text, 3);
+    replace_with_backup(sch_path, project_root, &old_text, &new_text)
+}
+
+/// Back up `old_text`, then atomically replace the file with `new_text`.
+pub(crate) fn replace_with_backup(
+    sch_path: &Path,
+    project_root: &Path,
+    old_text: &str,
+    new_text: &str,
+) -> Result<WriteBackOutcome, CstError> {
+    let diff = compute_contextual_diff(old_text, new_text, 3);
 
     // Save backup strictly inside `.probio/backups/` so we never dirty user Git working trees
     let backup_dir = project_root.join(".probio").join("backups");

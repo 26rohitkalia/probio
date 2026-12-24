@@ -16,8 +16,8 @@ use probio_core::signal::TraceValues;
 use probio_core::value::{format_engineering, parse_engineering_value, ESeries};
 use probio_core::ComponentId;
 use probio_kicad::{
-    apply_symbol_patches_in_memory, audit_component_parameters, compute_contextual_diff,
-    load_hierarchical_schematic, ComponentClass, ParameterSeverity, ProbioConfig, SymbolPatch,
+    audit_component_parameters, load_hierarchical_schematic, plan_project_patches, ComponentClass,
+    ParameterSeverity, ProbioConfig, SymbolPatch,
 };
 use probio_sim::{
     audit_soa_stress, build_spice_deck, discover_environment, extract_real_component_vi,
@@ -26,7 +26,8 @@ use probio_sim::{
 };
 use serde_json::{json, Value};
 
-use crate::{evaluate_spec_expression, resolve_sch_path};
+use crate::resolve_sch_path;
+use crate::spec::check_spec;
 
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 
@@ -475,7 +476,15 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
                 if let Some(&last) = ys.last() {
                     dc_map.insert(tr.name.clone(), last);
                 }
-                if let Ok(m) = measure_waveform(&plot.x, &ys) {
+                if let [value] = ys[..] {
+                    // Operating point: a single value, so there is no waveform to measure.
+                    trace_rows.push(json!({
+                        "name": tr.name,
+                        "unit": tr.unit.symbol(),
+                        "value": value,
+                        "value_formatted": format_engineering(value, tr.unit),
+                    }));
+                } else if let Ok(m) = measure_waveform(&plot.x, &ys) {
                     trace_rows.push(json!({
                         "name": tr.name,
                         "unit": tr.unit.symbol(),
@@ -581,38 +590,29 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
                 .next()
                 .ok_or_else(|| "empty plot".to_string())?;
 
-            let mut all_pass = true;
-            let mut rows = Vec::new();
-            for s in &cfg.specs {
-                match evaluate_spec_expression(&plot, &gen.ammeter_branches, &s.expression) {
-                    Ok((val, unit)) => {
-                        let lo_ok = s.min.map_or(true, |mn| val >= mn);
-                        let hi_ok = s.max.map_or(true, |mx| val <= mx);
-                        let pass = lo_ok && hi_ok;
-                        if !pass {
-                            all_pass = false;
-                        }
-                        rows.push(json!({
-                            "name": s.name,
-                            "expression": s.expression,
-                            "measured": val,
-                            "formatted": format_engineering(val, unit),
-                            "min": s.min,
-                            "max": s.max,
-                            "pass": pass,
-                        }));
-                    }
-                    Err(diag) => {
-                        all_pass = false;
-                        rows.push(json!({
-                            "name": s.name,
-                            "expression": s.expression,
-                            "pass": false,
-                            "diagnostic": diag,
-                        }));
-                    }
-                }
-            }
+            let checked: Vec<_> = cfg
+                .specs
+                .iter()
+                .map(|s| check_spec(s, &plot, &gen.ammeter_branches))
+                .collect();
+            // An empty spec file verifies nothing, so it must not read as a pass.
+            let all_pass = !checked.is_empty() && checked.iter().all(|r| r.pass);
+            let rows: Vec<Value> = checked
+                .iter()
+                .map(|r| {
+                    json!({
+                        "name": r.name,
+                        "expression": r.expression,
+                        "measured_min": r.measured.map(|m| m.min),
+                        "measured_max": r.measured.map(|m| m.max),
+                        "formatted": r.measured_text(),
+                        "min": r.min,
+                        "max": r.max,
+                        "pass": r.pass,
+                        "diagnostic": r.diagnostic,
+                    })
+                })
+                .collect();
             Ok(json!({
                 "all_pass": all_pass,
                 "elapsed_ms": elapsed_ms,
@@ -626,7 +626,6 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
                 .ok_or_else(|| "missing required `project` argument".to_string())?;
             let scoped = resolve_scoped_path(workspace_root, proj)?;
             let sch = resolve_sch_path(&scoped)?;
-            let src = fs::read_to_string(&sch).map_err(|e| e.to_string())?;
             let doc = load_hierarchical_schematic(&sch).map_err(|e| e.to_string())?;
             let patch_arr = args
                 .get("patches")
@@ -658,14 +657,12 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
                     new_value: new_val.to_string(),
                 });
             }
-            let patched =
-                apply_symbol_patches_in_memory(&src, &sym_patches).map_err(|e| e.to_string())?;
-            let diff = compute_contextual_diff(&src, &patched, 3);
-            Ok(json!({
-                "target_file": sch.display().to_string(),
-                "written_to_disk": false,
-                "diff": diff,
-            }))
+            let files: Vec<Value> = plan_project_patches(&doc, &sym_patches)
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .map(|f| json!({ "target_file": f.path.display().to_string(), "diff": f.diff }))
+                .collect();
+            Ok(json!({ "written_to_disk": false, "files": files }))
         }
         "design_calculator" => {
             let kind = args

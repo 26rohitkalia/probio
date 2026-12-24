@@ -400,3 +400,83 @@ custom_key = "keep_me"
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// The mixer project uses one sheet file several times; the hierarchy project nests sheets.
+fn copy_wild_project(folder: &str, tag: &str) -> std::path::PathBuf {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../probio-sim/tests/wild_kicad_corpus")
+        .join(folder);
+    let dst = std::env::temp_dir().join(format!("probio_{tag}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dst);
+    std::fs::create_dir_all(&dst).unwrap();
+    for entry in std::fs::read_dir(src).unwrap().flatten() {
+        std::fs::copy(entry.path(), dst.join(entry.file_name())).unwrap();
+    }
+    dst
+}
+
+fn set_value(uuid: &str, value: &str) -> probio_kicad::SymbolPatch {
+    probio_kicad::SymbolPatch::SetProperty {
+        symbol_uuid: uuid.to_string(),
+        property_name: "Value".to_string(),
+        new_value: value.to_string(),
+    }
+}
+
+#[test]
+fn edits_on_sub_sheets_are_written_to_the_sheet_that_holds_the_part() {
+    use probio_kicad::{load_hierarchical_schematic, plan_project_patches, write_project_patches};
+    let dir = copy_wild_project("03_kicad_complex_hierarchy", "subsheet_sync");
+    let root = dir.join("complex_hierarchy.kicad_sch");
+    let doc = load_hierarchical_schematic(&root).unwrap();
+    let on_root = doc.components.iter().find(|c| c.sheet_path == "/").unwrap();
+    let on_sub = doc
+        .components
+        .iter()
+        .find(|c| c.sheet_path != "/" && c.reference.starts_with('R'))
+        .unwrap();
+
+    let patches = [
+        set_value(&on_sub.uuid, "123k"),
+        set_value(&on_root.uuid, "77"),
+    ];
+    let plan = plan_project_patches(&doc, &patches).unwrap();
+    assert_eq!(plan.len(), 2);
+    let root_before = std::fs::read_to_string(&root).unwrap();
+    assert_eq!(plan.iter().filter(|f| f.old_text == root_before).count(), 1);
+    write_project_patches(&dir, &plan).unwrap();
+
+    let again = load_hierarchical_schematic(&root).unwrap();
+    let value = |uuid: &str| {
+        let c = again.components.iter().find(|c| c.uuid == uuid).unwrap();
+        c.value.clone()
+    };
+    assert_eq!(value(&on_sub.uuid), "123k");
+    assert_eq!(value(&on_root.uuid), "77");
+
+    // `doc` is now out of date, so planning from it again must refuse rather than overwrite.
+    assert!(matches!(
+        plan_project_patches(&doc, &patches),
+        Err(probio_kicad::CstError::StaleFileHash(_))
+    ));
+    // Copies of a part share one symbol: two different values cannot both be written.
+    let clash = [set_value(&on_sub.uuid, "1k"), set_value(&on_sub.uuid, "2k")];
+    assert!(matches!(
+        plan_project_patches(&again, &clash),
+        Err(probio_kicad::CstError::ConflictingInstances { .. })
+    ));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_bare_file_name_has_the_current_folder_as_parent() {
+    use std::path::Path;
+    assert_eq!(
+        probio_kicad::parent_dir(Path::new("board.kicad_sch")),
+        Path::new(".")
+    );
+    assert_eq!(
+        probio_kicad::parent_dir(Path::new("a/b.kicad_sch")),
+        Path::new("a")
+    );
+}
