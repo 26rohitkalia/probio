@@ -95,6 +95,7 @@ export class SchematicCanvas {
     this.nodeVoltages = new Map();
     this.componentStates = new Map();
     this.biasMap = false;             // voltage colours on wires, plus a voltage on every net tag
+    this.modelNotes = new Map();      // reference -> { left_out, reason } for parts not simulated as themselves
     this._labels = null;              // { key, scale, placed }: chosen label positions
     this.signalFlow = false;
     this.flowActive = false;
@@ -697,7 +698,7 @@ export class SchematicCanvas {
   /** Everything besides the camera that changes what is written or coloured on the sheet. */
   _contentKey() {
     const pairs = (m) => [...m].map(([k, v]) => `${k}=${v}`).join();
-    return `${pairs(this.valueOverrides)}|${pairs(this.faults)}|${[...this.probedNets].map((n) => `${n}=${this.traceColors.get(n)}`).join()}`;
+    return `${[...this.modelNotes.keys()]}|${pairs(this.valueOverrides)}|${pairs(this.faults)}|${[...this.probedNets].map((n) => `${n}=${this.traceColors.get(n)}`).join()}`;
   }
 
   /** Line weight that thins out with the drawing instead of clogging it when zoomed out. */
@@ -713,7 +714,8 @@ export class SchematicCanvas {
     if (s < 1.8 && !isIc) return null;
     const value = this.valueOverrides.get(comp.id) ?? comp.value;
     const valueText = formatCompactComponentValue(value) + (this.valueOverrides.has(comp.id) ? ' •' : '');
-    const refW = textWidth(ctx, FONT_UI_BODY, comp.reference);
+    const refText = this.modelNotes.has(comp.reference) ? `${comp.reference} ≈` : comp.reference;
+    const refW = textWidth(ctx, FONT_UI_BODY, refText);
     const valW = s >= 2.3 && valueText && valueText !== '~' ? textWidth(ctx, FONT_MONO_BODY, valueText) : 0;
     const H = 13;
     const body = this._bodyRect(comp);
@@ -735,7 +737,7 @@ export class SchematicCanvas {
     // No room for both: the reference alone still identifies the part.
     for (const p of spots) candidates.push({ ref: p.ref, val: null, rects: [p.ref] });
     const tunable = /^[RCL]\d/.test(refUp) && !/^LED|^LD/.test(refUp);
-    return { id: `part:${comp.id}`, owner: comp.id, comp, valueText, tunable, candidates };
+    return { id: `part:${comp.id}`, owner: comp.id, comp, refText, valueText, tunable, candidates };
   }
 
   /** Part outline without its pins, in sheet pixels. */
@@ -898,6 +900,9 @@ export class SchematicCanvas {
       ctx.save();
       if (!isSpotComp) {
         ctx.globalAlpha = this.dimAlpha;
+      } else if (this.modelNotes.get(comp.reference)?.left_out) {
+        ctx.globalAlpha = 0.5; // on the sheet, but not in the simulation
+        ctx.setLineDash([3, 3]);
       } else if (fault === 'OPEN') {
         ctx.globalAlpha = 0.35;
         ctx.setLineDash([4, 3]);
@@ -997,13 +1002,13 @@ export class SchematicCanvas {
     ctx.save();
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    for (const { comp, spot, valueText, tunable } of labels) {
+    for (const { comp, spot, refText, valueText, tunable } of labels) {
       if (!comp) continue;
       ctx.globalAlpha = !hasSpotlight || comp.id === this.spotlightCompId ? 1 : this.dimAlpha;
       const { ref, val } = spot;
       ctx.font = FONT_UI_BODY;
-      ctx.fillStyle = t.ink3;
-      ctx.fillText(comp.reference, ref.x + ox, ref.y + oy + ref.h / 2);
+      ctx.fillStyle = this.modelNotes.has(comp.reference) ? t.amber : t.ink3;
+      ctx.fillText(refText, ref.x + ox, ref.y + oy + ref.h / 2);
       if (!val) continue;
       ctx.font = FONT_MONO_BODY;
       ctx.fillStyle = this.valueOverrides.has(comp.id) ? t.amber : t.ref;

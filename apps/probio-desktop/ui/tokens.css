@@ -2019,6 +2019,32 @@ input[type="range"].studio-range:active::-webkit-slider-thumb {
 .statusbar b { color: var(--ink-1); font-weight: 500; }
 .statusbar .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
+.status-models {
+  border: 0;
+  background: transparent;
+  color: var(--amber);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+}
+.status-models:hover { text-decoration: underline; }
+
+.model-note { align-items: baseline; justify-content: flex-start; }
+.model-note strong { flex: none; min-width: 40px; }
+.model-note span { color: var(--ink-3); font-size: var(--fs-sm); }
+.model-note b, .insp-note b { color: var(--amber); font-weight: 500; }
+
+.insp-note {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--rule);
+  background: var(--amber-bg);
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+}
+
 .status-q-btn {
   width: 18px;
   height: 18px;

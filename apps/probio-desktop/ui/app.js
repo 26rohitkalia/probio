@@ -1342,6 +1342,7 @@ function applyLoadedProject(payload, saved = null) {
   state.selectedComp = null;
   state.focusLockedComp = null;
   state.simSummary = null;
+  syncModelNotes();
   state.gshunt = null; // a convergence rescue belongs to the circuit it was chosen for
   state.liveNodeVoltages = {};
   scopeCanvas.baselineTraces = null;
@@ -1445,6 +1446,7 @@ async function runSimulation(opts = {}) {
 async function applySimulationSummary(summary, isWarm) {
   const { schematic } = state;
   state.simSummary = summary;
+  syncModelNotes();
   schCanvas.nodeVoltages = new Map(Object.entries(summary.node_dc_voltages || {}));
   // Populate per-net Vpp/RMS/Avg stats for hover ghost HUD pills!
   schCanvas.traceStats.clear();
@@ -1829,7 +1831,40 @@ document.getElementById('fc-btn-inspect').addEventListener('click', () => {
 // ============================================================================
 // Left Panels: Physics Review, Probes, Candidates, Offline Calculators
 // ============================================================================
+/** Mark parts whose simulated behaviour is not the real part's, and say how many next to the results. */
+function syncModelNotes() {
+  const notes = state.simSummary?.model_notes || [];
+  schCanvas.modelNotes = new Map();
+  for (const n of notes) {
+    const seen = schCanvas.modelNotes.get(n.reference);
+    schCanvas.modelNotes.set(n.reference, seen
+      ? { left_out: seen.left_out || n.left_out, reason: `${seen.reason}; ${n.reason}` }
+      : { left_out: n.left_out, reason: n.reason });
+  }
+  const all = [...schCanvas.modelNotes.values()];
+  const out = all.filter((n) => n.left_out).length;
+  const near = all.length - out;
+  const el = document.getElementById('status-models');
+  el.classList.toggle('hidden', !all.length);
+  el.textContent = [near && `≈ ${near} approximated`, out && `${out} left out`].filter(Boolean).join(' · ');
+}
+
+function renderModelNotes() {
+  const rows = [...schCanvas.modelNotes].sort((a, b) => b[1].left_out - a[1].left_out);
+  document.getElementById('model-notes-count').textContent = String(rows.length);
+  document.getElementById('model-notes-list').innerHTML = rows.length
+    ? rows.map(([ref, n]) => {
+      const comp = state.schematic?.components.find((c) => c.reference === ref);
+      return `<div class="hrow model-note" ${comp ? `data-spot-comp="${comp.id}"` : ''}>
+        <strong class="mono">${escapeHtml(ref)}</strong>
+        <span><b>${n.left_out ? 'Left out' : 'Approximated'}</b> ${escapeHtml(n.reason)}</span>
+      </div>`;
+    }).join('')
+    : `<div style="color:var(--ink-3)">${state.simSummary ? 'Every part uses its own model.' : 'Run a simulation to check.'}</div>`;
+}
+
 function renderPhysicsReview() {
+  renderModelNotes();
   const rText = document.getElementById('readiness-text');
   const rDot = document.getElementById('readiness-dot');
   const badge = document.getElementById('audit-badge');
@@ -3408,6 +3443,7 @@ function renderInspector(comp) {
   }
   const curVal = state.valueOverrides.get(comp.id) ?? comp.value;
   const isUnsynced = state.valueOverrides.has(comp.id);
+  const modelNote = schCanvas.modelNotes.get(comp.reference);
   const fault = state.faults.get(comp.id) || 'NORMAL';
   const isPinned = state.pinnedCallouts.includes(comp.id);
   const props = comp.properties || {};
@@ -3561,6 +3597,10 @@ function renderInspector(comp) {
       </div>
     </div>
 
+    ${modelNote ? `<div class="insp-note">
+      <div><b>${modelNote.left_out ? 'Not simulated' : 'Approximated'}</b> ${escapeHtml(modelNote.reason)}.</div>
+      <button class="link-btn" id="insp-import-model">Import a SPICE model…</button>
+    </div>` : ''}
     <div class="insp-stats">
       <div class="insp-stat">
         <span class="eyebrow">Voltage</span>
@@ -3693,6 +3733,7 @@ function renderInspector(comp) {
     b.addEventListener('click', () => toggleInteractiveSwitch(comp, b.dataset.swState === '1'));
   });
 
+  document.getElementById('insp-import-model')?.addEventListener('click', pickAndImportVendorLib);
   const inp = document.getElementById('insp-val-input');
   const commitVal = async (openSync = false) => {
     const trimmed = inp.value.trim();
@@ -4620,6 +4661,7 @@ document.getElementById('btn-theme-quick')?.addEventListener('click', () => {
   setStatus(`Theme: ${next[0].toUpperCase()}${next.slice(1)}`);
 });
 document.getElementById('btn-settings-quick')?.addEventListener('click', openSettingsModal);
+document.getElementById('status-models').addEventListener('click', () => selectRailPanel('review'));
 document.getElementById('btn-add-instrument')?.addEventListener('click', () => selectRailPanel('instruments'));
 
 document.getElementById('scope-more-btn')?.addEventListener('click', (e) => {

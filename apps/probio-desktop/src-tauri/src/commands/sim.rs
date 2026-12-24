@@ -243,7 +243,7 @@ pub async fn run_simulation(
             .into_iter()
             .next()
             .ok_or_else(|| "worker returned empty plot database".to_string())?;
-        let summary = summarize_plot(
+        let mut summary = summarize_plot(
             &doc,
             &plot,
             &gen.ammeter_branches,
@@ -253,6 +253,7 @@ pub async fn run_simulation(
             mcu_telemetry.clone(),
             &gen.mcu_specs,
         );
+        summary.model_notes.clone_from(&gen.model_notes);
 
         {
             let mut rt = rt_arc
@@ -266,6 +267,7 @@ pub async fn run_simulation(
             rt.last_plot = Some(plot);
             rt.last_log = log;
             rt.last_mcu_telemetry = mcu_telemetry;
+            rt.last_model_notes = gen.model_notes;
         }
 
         emit_progress(
@@ -502,7 +504,7 @@ pub async fn warm_tune_component(
                     .into_iter()
                     .next()
                     .ok_or_else(|| "empty plot on warm re-sim".to_string())?;
-                let summary = summarize_plot(
+                let mut summary = summarize_plot(
                     &doc,
                     &plot,
                     &ammeters,
@@ -517,6 +519,7 @@ pub async fn warm_tune_component(
                         .lock()
                         .map_err(|_| "state lock poisoned".to_string())?;
                     ensure_same_project(&rt, &doc)?;
+                    summary.model_notes.clone_from(&rt.last_model_notes);
                     rt.last_plot = Some(plot);
                     rt.last_log = log;
                     rt.last_value_overrides = value_overrides;
@@ -612,7 +615,7 @@ pub async fn warm_tune_component(
             .into_iter()
             .next()
             .ok_or_else(|| "empty plot on coalesced tune re-sim".to_string())?;
-        let summary = summarize_plot(
+        let mut summary = summarize_plot(
             &doc,
             &plot,
             &gen.ammeter_branches,
@@ -622,6 +625,7 @@ pub async fn warm_tune_component(
             mcu_telemetry.clone(),
             &gen.mcu_specs,
         );
+        summary.model_notes.clone_from(&gen.model_notes);
         {
             let mut rt = rt_arc
                 .lock()
@@ -633,6 +637,7 @@ pub async fn warm_tune_component(
             rt.last_plot = Some(plot);
             rt.last_log = log;
             rt.last_mcu_telemetry = mcu_telemetry;
+            rt.last_model_notes = gen.model_notes;
             rt.last_value_overrides = value_overrides;
         }
         Ok(Some(summary))
@@ -886,7 +891,7 @@ pub async fn step_live_chunk(
             &switch_states,
             1.0,
         )?;
-        let summary = summarize_plot(
+        let mut summary = summarize_plot(
             &doc,
             &merged_plot,
             &gen.ammeter_branches,
@@ -896,6 +901,7 @@ pub async fn step_live_chunk(
             mcu_telemetry.clone(),
             &gen.mcu_specs,
         );
+        summary.model_notes.clone_from(&gen.model_notes);
 
         {
             let mut rt = rt_arc
@@ -908,6 +914,7 @@ pub async fn step_live_chunk(
             rt.last_plot = Some(merged_plot);
             rt.last_log = log;
             rt.last_mcu_telemetry = mcu_telemetry;
+            rt.last_model_notes = gen.model_notes;
         }
 
         Ok(LiveChunkPayload {

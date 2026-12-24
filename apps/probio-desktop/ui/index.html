@@ -149,6 +149,14 @@
 
             <div class="panel-sec">
               <h3>
+                <span>Model Accuracy</span>
+                <span id="model-notes-count" class="mono">0</span>
+              </h3>
+              <div id="model-notes-list" class="hlist"></div>
+            </div>
+
+            <div class="panel-sec">
+              <h3>
                 <span>Readiness &amp; Schema</span>
                 <span id="audit-badge" class="tag-flat ok">Ready</span>
               </h3>
@@ -450,6 +458,7 @@
         <b id="status-engine">libngspice</b>
       </span>
       <span class="grow" id="status-msg">Ready</span>
+      <button class="status-models hidden" id="status-models" title="Parts that are not simulated as themselves"></button>
       <span class="mono" id="status-coords" style="color:var(--ink-3)"></span>
       <span class="mono" id="status-stats">0 pts · 0.0 ms</span>
       <span class="mono hidden" id="read-solve-val">—</span>

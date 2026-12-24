@@ -22,7 +22,7 @@ use probio_mcu::{ElfSymbol, McuRunSpec, McuTelemetry};
 use probio_sim::{
     audit_mcu_pin_stress, audit_soa_stress, extract_real_component_vi,
     lint_circuit_operating_point, pin_voltage_at_idx, resolve_ordered_pin_ids, sanitize_node_name,
-    CircuitLintFinding, EnvironmentReport, SoaComponentReport, VirtualBenchElement,
+    CircuitLintFinding, EnvironmentReport, ModelNote, SoaComponentReport, VirtualBenchElement,
     WarmWorkerClient,
 };
 use serde::{Deserialize, Serialize};
@@ -65,6 +65,7 @@ pub struct DesktopRuntime {
     pub pot_wipers: HashMap<u32, f64>,
     pub switch_states: HashMap<u32, bool>,
     pub last_mcu_telemetry: Vec<McuTelemetry>,
+    pub last_model_notes: Vec<ModelNote>,
     /// Last full simulation arguments snapshot so live-tuning MCU circuits can perform a fast
     /// coalesced full re-simulation without failing.
     pub last_value_overrides: HashMap<u32, String>,
@@ -207,6 +208,8 @@ pub struct SimulationSummaryPayload {
     pub console_log: String,
     pub node_dc_voltages: HashMap<String, f64>,
     pub mcu_telemetry: Vec<McuTelemetry>,
+    /// Filled in by the caller, which knows the deck that was run.
+    pub model_notes: Vec<ModelNote>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -509,6 +512,7 @@ pub fn summarize_plot(
         console_log: log,
         node_dc_voltages,
         mcu_telemetry,
+        model_notes: Vec::new(),
     }
 }
 
