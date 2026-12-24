@@ -1,18 +1,34 @@
-// Stress findings say the same thing in every place they are shown.
+// What the checks find says the same thing in every place it is shown.
 window.__soa = [
   { reference: 'R1', peak_v: 5, peak_i: 0.005, peak_p_w: 0.025, max_stress_pct: 85, status: 'DERATING WARN' },
   { reference: 'M1', peak_v: 12, peak_i: 0.4, peak_p_w: 0.9, max_stress_pct: 130, status: 'OVER-STRESS' },
 ];
+window.__findings = [
+  { rule: 'stress', severity: 'ERROR', reference: 'M1', headline: '130% of its power limit', explanation: 'It reaches 900 mW. Its limit is 690 mW.', basis: 'simulated', fix: 'Lower the current.' },
+  { rule: 'stress', severity: 'WARN', reference: 'R1', headline: '85% of its power limit', explanation: 'It takes 25 mW.', basis: 'assumed', fix: '' },
+  { rule: 'rating-conflict', severity: 'INFO', reference: 'C9', headline: 'Rated twice', explanation: 'They disagree.', basis: 'calculated', fix: '' },
+];
+window.__verdict = { level: 'problem', headline: '1 problem and 1 risk', detail: 'U4 is not simulated, so what it drives is not checked.' };
+window.__coverage = [{ title: 'Capacitor polarity', checked: 3, skipped: ['C1: no voltage rating on the schematic'] }];
 $('#btn-run').click();
 await wait(600);
 $('[data-dock="linter"]').click();
 await wait(300);
-const found = $('#dock-body-linter').innerText;
-check('the most stressed part is listed first', found.indexOf('M1') >= 0 && found.indexOf('M1') < found.indexOf('R1'), found);
-check('the tab counts them', $('#lint-count').textContent === '2');
+const tab = $('#dock-body-linter');
+check('the verdict comes first', tab.innerText.trim().startsWith('1 problem and 1 risk') && tab.innerText.includes('U4 is not simulated'), tab.innerText);
+check('the status bar gives the verdict too', $('#status-verdict').textContent === '1 problem and 1 risk' && getComputedStyle($('#status-verdict')).display !== 'none');
+check('the tab counts what needs doing, not notes', $('#lint-count').textContent === '2', $('#lint-count').textContent);
 check('complete parts are not blamed for stress', $('#audit-badge').textContent === 'Ready', $('#audit-badge').textContent);
-$('[data-dock="linter"]').click();
-check('the tab explains each one', $('#dock-body-linter').innerText.includes('130% of its limit') && $('#dock-body-linter').innerText.includes('900 mW'), $('#dock-body-linter').innerText);
+check('each finding gives its evidence, how it is known, and a fix', ['900 mW', 'Simulated', 'Assumed', 'Lower the current'].every((t) => tab.innerText.includes(t)), tab.innerText);
+check('what was not checked can be opened', !tab.querySelector('details').open && tab.querySelector('details').textContent.includes('no voltage rating'));
+tab.querySelector('details').open = true;
+$('#btn-run').click();
+await wait(600);
+check('it stays open after another run', tab.querySelector('details').open);
+check('findings can be reached with the keyboard', tab.querySelector('.linter-row').tabIndex === 0);
+$('[data-dock="scope"]').click();
+$('#status-verdict').click();
+check('the verdict in the status bar opens the tab', !tab.classList.contains('hidden'));
 check('a run with an overstressed part is marked', !!document.querySelector('.cand-row .st-dot.err'));
 await nextFrame();
 const labels = [...canvas._labels.placed.keys()].length;

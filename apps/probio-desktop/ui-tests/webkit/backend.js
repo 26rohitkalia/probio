@@ -144,7 +144,9 @@ window.__TAURI__ = {
             fft: null,
             bode: null,
             soa: window.__soa || [],
-            lint_findings: [],
+            lint_findings: window.__findings || [],
+            verdict: window.__verdict || { level: 'clear', headline: 'No problems found', detail: '' },
+            coverage: window.__coverage || [],
             spice_deck: '* deck',
             console_log: 'ok',
             node_dc_voltages: { vin: 0, vgate: 0, vout: 12, vdd: 12 },
@@ -156,7 +158,7 @@ window.__TAURI__ = {
           const first = Math.round(t_start_s / step);
           const at = Array.from({ length: Math.round(dt_s / step) + 1 }, (_, i) => first + i);
           const summary = await window.__TAURI__.core.invoke('run_simulation', {});
-          if (!report) for (const k of ['fft', 'bode', 'soa', 'lint_findings', 'spice_deck', 'console_log', 'node_dc_voltages']) delete summary[k];
+          if (!report) for (const k of ['fft', 'bode', 'soa', 'lint_findings', 'verdict', 'coverage', 'spice_deck', 'console_log', 'node_dc_voltages']) delete summary[k];
           const ys = Object.fromEntries(Object.keys(T).map((n) => [n, at.map((i) => T[n][i % N])]));
           return bin(at.map((i) => i * step), ys, { summary, latest_frame: frame((at.at(-1) % N) / N), t_end_s: at.at(-1) * step });
         }

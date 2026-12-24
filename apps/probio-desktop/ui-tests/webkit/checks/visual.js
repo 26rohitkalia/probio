@@ -3,7 +3,7 @@ click(x, y);
 $('[data-rail=instruments]').click();
 await wait(300);
 const vis = [...document.querySelectorAll('button,select,input:not([type=checkbox]):not([type=range])')].filter(
-  (e) => e.offsetParent && !e.matches('.ch-dot,.ch-x,.status-q-btn,.proj-select,.insp-sec-head,.link-btn,.el-load-btn'),
+  (e) => e.offsetParent && !e.matches('.ch-dot,.ch-x,.status-q-btn,.proj-select,.insp-sec-head,.link-btn,.el-load-btn,.status-verdict'),
 );
 const hs = {};
 vis.forEach((e) => {

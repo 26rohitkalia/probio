@@ -1403,6 +1403,17 @@ button:disabled {
 }
 .linter-row:hover { background: var(--hover); border-color: var(--rule-strong); }
 .linter-row-head { display: flex; align-items: center; gap: 8px; font-size: var(--fs-sm); }
+.linter-fix { color: var(--ink-2); }
+.check-verdict { display: flex; flex-direction: column; gap: 2px; padding: 2px 2px 8px; font-size: var(--fs-sm); color: var(--ink-3); line-height: 1.4; }
+.check-verdict strong { font-size: var(--fs-lg); font-weight: 600; color: var(--ink-1); }
+.check-verdict.err strong { color: var(--crimson); }
+.check-verdict.warn strong { color: var(--amber); }
+.check-verdict.ok strong { color: var(--accent-text); }
+.check-coverage { font-size: var(--fs-sm); color: var(--ink-3); padding: 6px 2px; line-height: 1.5; }
+.check-coverage summary { cursor: pointer; }
+.check-coverage summary:hover { color: var(--ink-1); }
+.check-kind { display: flex; gap: 10px; padding-top: 4px; }
+.check-kind > .mono { min-width: 28px; text-align: right; color: var(--ink-2); }
 .linter-row-body { font-size: var(--fs-sm); color: var(--ink-3); line-height: 1.4; }
 .ch-card.muted { opacity: 0.42; }
 .ch-card.muted .ch-name { text-decoration: line-through; }
@@ -2059,16 +2070,17 @@ textarea.inst-text { flex: 1; min-height: 190px; resize: vertical; }
 .statusbar b { color: var(--ink-1); font-weight: 500; }
 .statusbar .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
-.status-models, .status-limits {
+.status-models, .status-limits, .status-verdict {
   border: 0;
   background: transparent;
   color: var(--amber);
   font-size: var(--fs-xs);
   font-weight: 500;
 }
-.status-limits { color: var(--ink-3); }
-.status-limits.err { color: var(--crimson); }
-.status-models:hover, .status-limits:hover { text-decoration: underline; }
+.status-limits, .status-verdict { color: var(--ink-3); }
+.status-limits.err, .status-verdict.err { color: var(--crimson); }
+.status-verdict.warn { color: var(--amber); }
+.status-models:hover, .status-limits:hover, .status-verdict:hover { text-decoration: underline; }
 
 .model-note { align-items: baseline; justify-content: flex-start; }
 .model-note strong { flex: none; min-width: 40px; }

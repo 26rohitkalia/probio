@@ -14,6 +14,7 @@ import { compareRuns, keepRun, stretches, thumbnail } from './run_compare.js';
 import { INSTRUMENT_CATALOG, instrumentName } from './instrument_catalog.js';
 import { renderInstrumentView } from './instruments.js';
 import { escapeHtml, parseEngNumber, repaintPlots, table } from './instrument_kit.js';
+import { boardVerdict, countToAct, renderChecks } from './checks.js';
 import { createLimitsPanel, scopeLimitLines, tally } from './limits.js';
 import { workOut } from './value_math.js';
 
@@ -1460,6 +1461,7 @@ function applyLoadedProject(payload, saved = null) {
   state.latestRun = null;
   state.focusLockedComp = null;
   state.simSummary = null;
+  clearBoardChecks();
   renderChanges();
   syncModelNotes();
   state.gshunt = null; // a convergence rescue belongs to the circuit it was chosen for
@@ -1712,36 +1714,22 @@ async function applySimulationSummary(summary, isWarm, setup = null) {
       avg_formatted: avgFmt,
     });
   }
-  // Build inline schematic "Smoke & Stress" badges from real SOA + MCU pin-stress lint!
+  // Mark the parts that the checks found something on.
   const badges = [];
-  for (const s of summary.soa || []) {
-    if (s.status !== 'SAFE') {
-      const comp = state.schematic && state.schematic.components.find((c) => c.reference === s.reference);
-      if (comp) {
-        badges.push({
-          compId: comp.id,
-          reference: s.reference,
-          severity: s.status === 'OVER-STRESS' ? 'err' : 'warn',
-          label: `${s.max_stress_pct.toFixed(0)}%`,
-          reason: s.stress_reason || s.status,
-          violationTimeS: s.violation_time_s ?? null,
-        });
-      }
-    }
-  }
+  const stress = new Map((summary.soa || []).map((s) => [s.reference, s]));
   for (const f of summary.lint_findings || []) {
     if (f.severity === 'INFO') continue;
-    const comp = state.schematic && state.schematic.components.find((c) => c.reference === f.reference);
-    if (comp && !badges.some((b) => b.compId === comp.id)) {
-      badges.push({
-        compId: comp.id,
-        reference: f.reference,
-        severity: f.severity === 'ERROR' ? 'err' : 'warn',
-        label: f.severity === 'ERROR' ? 'STRESS' : 'WARN',
-        reason: f.headline,
-        violationTimeS: summary.x_max > summary.x_min ? (summary.x_min + summary.x_max) * 0.5 : null,
-      });
-    }
+    const comp = partNamed(f.reference);
+    if (!comp || badges.some((b) => b.compId === comp.id)) continue;
+    const over = f.rule === 'stress' ? stress.get(f.reference) : null;
+    badges.push({
+      compId: comp.id,
+      reference: f.reference,
+      severity: f.severity === 'ERROR' ? 'err' : 'warn',
+      label: over ? `${over.max_stress_pct.toFixed(0)}%` : f.severity === 'ERROR' ? 'PROBLEM' : 'RISK',
+      reason: f.headline,
+      violationTimeS: over?.violation_time_s ?? null,
+    });
   }
   schCanvas.stressBadges = badges;
   syncTraceColors();
@@ -1766,14 +1754,12 @@ async function applySimulationSummary(summary, isWarm, setup = null) {
     renderInspector(state.selectedComp);
   } else if (!state.selectedComp && state.selectedNet) renderNetInspector();
 
-  document.getElementById('lint-count').textContent = String(checkFindings().length);
   elReadSolveVal.textContent = `${summary.elapsed_ms.toFixed(1)} ms`;
   elStatusStats.textContent = `${summary.point_count} pts · ${summary.elapsed_ms.toFixed(1)} ms`;
   setStatus(isWarm ? `Updated in ${summary.elapsed_ms.toFixed(1)} ms` : `Solved ${summary.plot_name} in ${summary.elapsed_ms.toFixed(1)} ms`);
 
   if (!isWarm) {
     const maxSoa = (summary.soa || []).reduce((m, r) => Math.max(m, r.max_stress_pct || 0), 0);
-    const hasSoaFail = (summary.soa || []).some((r) => r.status === 'OVER-STRESS');
     const primary = scopeCanvas.visibleTraces[0];
     const cand = {
       id: Date.now(),
@@ -1783,7 +1769,7 @@ async function applySimulationSummary(summary, isWarm, setup = null) {
       analysis: state.analysis.toUpperCase(),
       ms: summary.elapsed_ms.toFixed(1),
       maxSoaPct: maxSoa,
-      pass: !hasSoaFail && (summary.lint_findings || []).every((f) => f.severity !== 'ERROR'),
+      pass: (summary.lint_findings || []).every((f) => f.severity !== 'ERROR'),
       primarySummary: primary ? `${primary.name}: ${primary.summary.max_formatted}` : `${summary.traces.length} traces`,
       tracesSnapshot: scopeCanvas.snapshotTraces(),
     };
@@ -2294,6 +2280,8 @@ function syncModelNotes() {
   el.textContent = [near && `≈ ${near} approximated`, out && `${out} left out`].filter(Boolean).join(' · ');
 }
 
+/** How the user's own limits stand, for the verdict. */
+let limitTally = null;
 const limitsPanel = createLimitsPanel({
   host: document.getElementById('dock-body-limits'),
   invoke,
@@ -2307,6 +2295,8 @@ const limitsPanel = createLimitsPanel({
   onChange: (limits, results) => {
     scopeCanvas.setLimitLines(scopeLimitLines(limits, results));
     const { checked, passed } = tally(results);
+    limitTally = { checked, passed };
+    renderBoardChecks();
     const failing = passed < checked;
     const count = document.getElementById('limits-count');
     count.classList.toggle('hidden', !limits.length);
@@ -2326,15 +2316,33 @@ function openLimits(signal = null) {
 // Limits can be edited in another window or in an editor meanwhile.
 window.addEventListener('focus', () => { if (state.schematic) limitsPanel.load({ quiet: true }); });
 
-/** Overstressed parts, then what the circuit check found. */
-function checkFindings() {
-  const stressed = (state.simSummary?.soa || []).filter((s) => s.status !== 'SAFE').sort((a, b) => b.max_stress_pct - a.max_stress_pct).map((s) => ({
-    severity: s.status === 'OVER-STRESS' ? 'ERROR' : 'WARN',
-    reference: s.reference,
-    headline: `${s.max_stress_pct.toFixed(0)}% of its limit`,
-    explanation: `It reaches ${formatEngUnit(s.peak_v, 'V')}, ${formatEngUnit(s.peak_i, 'A')} and ${formatEngUnit(s.peak_p_w, 'W')} during the run.`,
-  }));
-  return [...stressed, ...(state.simSummary?.lint_findings || [])];
+const partNamed = (reference) => state.schematic?.components.find((c) => c.reference === reference);
+
+/** The verdict on the board, in the Checks tab, on its button and in the status bar. */
+function renderBoardChecks() {
+  const sum = state.simSummary;
+  if (!sum?.verdict) return;
+  renderChecks(document.getElementById('dock-body-linter'), sum, limitTally, {
+    find: partNamed,
+    point: (id) => schCanvas.setExternalHighlight(id === null ? null : { compId: id }),
+    go: (id) => { const comp = compById(id); if (comp) spotlightComponent(comp); },
+  });
+  const verdict = boardVerdict(sum.verdict);
+  const count = document.getElementById('lint-count');
+  count.textContent = String(countToAct(sum.lint_findings));
+  count.classList.toggle('err', sum.verdict.level === 'problem');
+  const status = document.getElementById('status-verdict');
+  status.className = `status-verdict ${verdict.tone}`;
+  status.textContent = verdict.headline;
+  status.title = verdict.detail || 'Show what was checked';
+}
+
+function clearBoardChecks() {
+  document.getElementById('dock-body-linter').innerHTML = '<pre class="console-pre" id="linter-pre">Run the simulation to check the circuit.</pre>';
+  const count = document.getElementById('lint-count');
+  count.textContent = '0';
+  count.classList.remove('err');
+  document.getElementById('status-verdict').classList.add('hidden');
 }
 
 /** Something is missing from the circuit that makes its results meaningless, and the user can add it. */
@@ -3699,35 +3707,7 @@ function renderConsoleAndLinter() {
   if (!state.simSummary) return;
   document.getElementById('console-pre').textContent =
     state.simSummary.console_log || 'The simulation finished without warnings.';
-  const f = checkFindings();
-  const linterHost = document.getElementById('dock-body-linter');
-  if (linterHost) {
-    if (!f.length) {
-      linterHost.innerHTML = `<pre class="console-pre" id="linter-pre">Nothing to report.</pre>`;
-    } else {
-      linterHost.innerHTML = `<div class="linter-list" id="linter-pre">${f.map((x) => {
-        const comp = state.schematic && state.schematic.components.find((c) => c.reference === x.reference);
-        const sevCls = x.severity === 'ERROR' ? 'err' : x.severity === 'WARN' ? 'warn' : 'ok';
-        return `<div class="linter-row" ${comp ? `data-linter-cid="${comp.id}"` : ''}>
-          <div class="linter-row-head">
-            <span class="tag-flat ${sevCls}">${{ ERROR: 'Problem', WARN: 'Warning' }[x.severity] || 'Note'}</span>
-            <strong class="mono">${escapeHtml(x.reference)}</strong>
-            <span class="t-strong t-medium">${escapeHtml(x.headline)}</span>
-          </div>
-          <div class="linter-row-body">${escapeHtml(x.explanation)}</div>
-        </div>`;
-      }).join('')}</div>`;
-      linterHost.querySelectorAll('[data-linter-cid]').forEach((row) => {
-        const cid = Number(row.dataset.linterCid);
-        row.addEventListener('mouseenter', () => schCanvas.setExternalHighlight({ compId: cid }));
-        row.addEventListener('mouseleave', () => schCanvas.setExternalHighlight(null));
-        row.addEventListener('click', () => {
-          const comp = compById(cid);
-          if (comp) spotlightComponent(comp);
-        });
-      });
-    }
-  }
+  renderBoardChecks();
 }
 
 const CHEV_SVG = `<svg class="insp-chev" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square"><path d="M3.5 2L6.5 5L3.5 8"/></svg>`;
@@ -5221,6 +5201,7 @@ document.getElementById('btn-theme-quick')?.addEventListener('click', () => {
 });
 document.getElementById('btn-settings-quick')?.addEventListener('click', openSettingsModal);
 document.getElementById('status-limits').addEventListener('click', () => openLimits());
+document.getElementById('status-verdict').addEventListener('click', () => setDockTab('linter'));
 document.getElementById('status-models').addEventListener('click', () => selectRailPanel('review'));
 document.getElementById('btn-add-instrument')?.addEventListener('click', () => selectRailPanel('instruments'));
 
