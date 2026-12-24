@@ -17,7 +17,7 @@ use probio_kicad::{
 };
 use probio_mcu::{
     builtin_firmware_hex_for_variant, canonical_mcu_pin, is_mcu_gpio_pin, ElfSymbol, McuRunSpec,
-    McuVariant,
+    McuVariant, McuWatch,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -419,6 +419,8 @@ pub struct DeckOptions {
     pub mcu_uart_rx: HashMap<ComponentId, String>,
     /// Optional per-MCU `.elf` symbols for live PC function resolution.
     pub mcu_symbols: HashMap<ComponentId, Vec<ElfSymbol>>,
+    /// What to note the state of a chip at, with the name of a net.
+    pub mcu_watch: HashMap<ComponentId, McuWatch>,
     /// Optional interactive 3-pin potentiometer wiper positions (`0.01..=0.99`, `1.0` = toward pin 1).
     pub pot_wipers: HashMap<ComponentId, f64>,
     /// Optional interactive tactile pushbutton / switch states (`true` = CLOSED `10 mΩ`, `false` = OPEN `1 GΩ`).
@@ -1356,6 +1358,10 @@ pub fn build_spice_deck(
                     pin_nodes,
                     uart_rx_input: opts.mcu_uart_rx.get(&comp.id).cloned().unwrap_or_default(),
                     symbols: opts.mcu_symbols.get(&comp.id).cloned().unwrap_or_default(),
+                    watch: opts.mcu_watch.get(&comp.id).and_then(|w| {
+                        let net = net_map.get(&w.net)?.clone();
+                        Some(McuWatch { net, ..w.clone() })
+                    }),
                 });
             }
             ComponentClass::DnpMechanical => {}

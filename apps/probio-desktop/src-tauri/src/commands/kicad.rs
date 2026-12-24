@@ -226,6 +226,7 @@ pub fn load_demo(
     rt.loads.clear();
     rt.mcu_firmware_overrides.clear();
     rt.mcu_uart_rx.clear();
+    rt.mcu_watch.clear();
     rt.mcu_symbols.clear();
     rt.mcu_firmware_watch.clear();
     rt.pot_wipers.clear();
@@ -431,6 +432,7 @@ pub fn load_project(
         rt.loads.clear();
         rt.mcu_firmware_overrides.clear();
         rt.mcu_uart_rx.clear();
+        rt.mcu_watch.clear();
         rt.mcu_symbols.clear();
         rt.mcu_firmware_watch.clear();
         rt.pot_wipers.clear();

@@ -6,10 +6,12 @@
 //! 5. Multi-Device `.dc` Curve Tracer (MOSFET `2N7002`, NPN `2N2222`, PNP `2N3906`, Zener `BZX84C5V1`, LED)
 //! 6. Pulse-driven `.ac` Bode active-region bias & exact `-3 dB` cutoff frequency in `libngspice`
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use probio_core::dsp::analyze_bode_stability;
 use probio_kicad::load_hierarchical_schematic;
+use probio_mcu::McuWatch;
 use probio_sim::{
     build_spice_deck, discover_environment, extract_real_component_vi, run_bh_core_spice,
     run_electro_thermal_spice, run_multi_device_curve_tracer_spice, run_pdn_impedance_spice,
@@ -681,12 +683,26 @@ fn tier3_real_avr_atmega328p_adc_pwm_uart_cosim_verified_in_live_libngspice() {
         },
         &DeckOptions {
             inject_ammeters: true,
+            mcu_watch: HashMap::from([(
+                doc.components
+                    .iter()
+                    .find(|c| c.reference == "U1")
+                    .unwrap()
+                    .id,
+                McuWatch {
+                    net: "vled".into(),
+                    level_v: 2.5,
+                    rising: true,
+                },
+            )]),
             ..DeckOptions::default()
         },
     )
     .expect("build AVR SPICE deck");
 
     assert_eq!(gen.mcu_specs.len(), 1, "must emit 1 ATmega328P McuRunSpec");
+    let watch = gen.mcu_specs[0].watch.as_ref().expect("the watched net");
+    assert_eq!(Some(&watch.net), gen.net_map.get("vled"));
     let (db, log, _, telemetry) = worker
         .run_deck_with_mcus(&gen.spice_deck, &gen.mcu_specs, "tier3_avr")
         .expect("AVR + libngspice sync co-sim must solve");
@@ -722,6 +738,21 @@ fn tier3_real_avr_atmega328p_adc_pwm_uart_cosim_verified_in_live_libngspice() {
         vled_last > 4.2,
         "AVR PB5 must drive real SPICE node vled HIGH (~4.85V) since V(PC0)=3.75V > 2.5V, got {vled_last:.2} V"
     );
+    // The LED turning on is caught where it happens, with the pin that did it.
+    let times = &pl.x;
+    let k = (1..vled.len())
+        .find(|&k| vled[k - 1] < 2.5 && vled[k] >= 2.5)
+        .unwrap();
+    assert!(t.moment_count >= 1 && t.moments.len() == t.moment_count.min(50));
+    let caught = &t.moments[0];
+    assert!(
+        caught.t_s > times[k - 1] && caught.t_s <= times[k],
+        "{caught:?} is not between {} and {}",
+        times[k - 1],
+        times[k]
+    );
+    assert_eq!(caught.pin_states["PB5"], "OUT·H");
+    assert!(caught.pc > 0 && !caught.in_reset);
     let pwm_min = vpwm.iter().copied().fold(f64::INFINITY, f64::min);
     let pwm_max = vpwm.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     assert!(

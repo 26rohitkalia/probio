@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 #[cfg(target_os = "macos")]
 use std::process::Command as StdCommand;
 
-use probio_mcu::{encode_bytes_to_ihex, parse_ihex_to_bytes, parse_mcu_elf};
+use probio_mcu::{encode_bytes_to_ihex, parse_ihex_to_bytes, parse_mcu_elf, McuWatch};
 use serde::Serialize;
 use tauri::State;
 
@@ -150,6 +150,24 @@ pub fn send_mcu_uart_rx(
     } else {
         rt.mcu_uart_rx.insert(component_id, text);
     }
+    Ok(())
+}
+
+/// Note what the chip is doing each time a net passes a level, from the next run on. None: never.
+#[tauri::command]
+pub fn set_mcu_watch(
+    component_id: u32,
+    watch: Option<McuWatch>,
+    state: State<'_, AppRuntimeState>,
+) -> Result<(), String> {
+    let mut rt = state
+        .rt
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?;
+    match watch {
+        Some(w) => rt.mcu_watch.insert(component_id, w),
+        None => rt.mcu_watch.remove(&component_id),
+    };
     Ok(())
 }
 

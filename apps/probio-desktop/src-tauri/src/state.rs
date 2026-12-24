@@ -19,7 +19,7 @@ use probio_kicad::{
     find_curated_model, harvest_ratings, source_wave, wave_period, ChipLoad, ComponentClass,
     ImportedSpiceModel, ParameterIssue, SchematicDocument, SheetAnalysis, SpecAssertion,
 };
-use probio_mcu::{ElfSymbol, McuRunSpec, McuTelemetry};
+use probio_mcu::{ElfSymbol, McuRunSpec, McuTelemetry, McuWatch};
 use probio_sim::{
     applies_to, audit_soa_stress, check_board, check_spec, extract_real_component_vi,
     pin_voltage_at_idx, resolve_ordered_pin_ids, sanitize_node_name, BoardCopper, BoardFlows,
@@ -64,6 +64,7 @@ pub struct DesktopRuntime {
     pub extra_models: Vec<String>,
     pub mcu_firmware_overrides: HashMap<u32, String>,
     pub mcu_uart_rx: HashMap<u32, String>,
+    pub mcu_watch: HashMap<u32, McuWatch>,
     pub mcu_symbols: HashMap<u32, Vec<ElfSymbol>>,
     pub mcu_firmware_watch: HashMap<u32, (PathBuf, Option<std::time::SystemTime>)>,
     pub pot_wipers: HashMap<u32, f64>,

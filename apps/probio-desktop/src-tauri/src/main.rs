@@ -257,6 +257,7 @@ fn main() {
             mcu::load_mcu_firmware,
             mcu::check_mcu_firmware_reload,
             mcu::send_mcu_uart_rx,
+            mcu::set_mcu_watch,
             mcu::set_pot_wiper,
             mcu::set_switch_state,
             sim::decode_scope_protocol,

@@ -16,7 +16,7 @@ import { isOtherUnit, marksInside, netPlaces, partAfter, partToward } from './de
 import { compareRuns, keepRun, stretches, thumbnail } from './run_compare.js';
 import { INSTRUMENT_CATALOG, instrumentName } from './instrument_catalog.js';
 import { renderInstrumentView, withReadings } from './instruments.js';
-import { escapeHtml, parseEngNumber, repaintPlots, table } from './instrument_kit.js';
+import { escapeHtml, getSchematicNets, parseEngNumber, repaintPlots, table } from './instrument_kit.js';
 import { boardVerdict, countToAct, describeChanges, renderChecks } from './checks.js';
 import { dropHtml, dropsByPin, loadsHtml, parseAmps, suppliesOf } from './chip_loads.js';
 import { createLimitsPanel, scopeLimitLines, tally } from './limits.js';
@@ -1457,6 +1457,7 @@ function applyLoadedProject(payload, saved = null) {
   state.faults.clear();
   marks.clear();
   state.mcuFirmwareNames.clear();
+  mcuWatches.clear();
   state.potWipers.clear();
   state.switchStates.clear();
   state.diffProbes = [];
@@ -4151,6 +4152,87 @@ function buildFuncGenSvg(fg) {
   </svg>`;
 }
 
+/** Breakpoints on the circuit: a net passing a level, and what the chip was doing then. */
+const mcuWatches = new Map(); // component id -> { net, level_v, rising }
+let mcuMoment = 0; // which of the times it happened is shown
+
+function mcuWatchHtml(comp, tel) {
+  const w = mcuWatches.get(comp.id);
+  const nets = getSchematicNets(state).map((n) => n.name);
+  const net = w?.net ?? nets.find((n) => state.probedNets.has(n)) ?? nets[0];
+  const level = w ? formatEngUnit(w.level_v, '', 4).trim() : ((tel?.vcc_v > 1 ? tel.vcc_v : 3.3) / 2).toFixed(2);
+  const form = `
+    <span class="t-dim t-xs">Look at it when</span>
+    <div class="mcu-watch">
+      <select id="mcu-watch-net" class="pill-select" aria-label="Net">${nets.map((n) => `<option value="${escapeHtml(n)}" ${n === net ? 'selected' : ''}>${escapeHtml(n)}</option>`).join('')}</select>
+      <select id="mcu-watch-way" class="pill-select" aria-label="Direction"><option value="up">rises past</option><option value="down" ${w && !w.rising ? 'selected' : ''}>falls past</option></select>
+      <input id="mcu-watch-level" class="eng-input" value="${escapeHtml(level)}" aria-label="Volts" title="Volts" />
+      <button id="mcu-watch-set" class="btn-flat">${w ? 'Change' : 'Watch'}</button>
+      ${w ? '<button id="mcu-watch-off" class="icon-btn-sm" title="Stop watching" aria-label="Stop watching">×</button>' : ''}
+    </div>`;
+  return `<div class="stack gap-4 mt-2" id="mcu-watch">${form}${w ? mcuMomentHtml(w, tel) : ''}</div>`;
+}
+
+function mcuMomentHtml(w, tel) {
+  if (state.liveMode) return '<div class="t-xs t-dim">Stop Live and run once to see it.</div>';
+  if (!tel) return '<div class="t-xs t-dim">Run over time to see it.</div>';
+  const list = tel.moments || [];
+  if (!list.length) return `<div class="t-xs t-dim">${escapeHtml(w.net)} never ${w.rising ? 'rose' : 'fell'} past ${escapeHtml(formatEngUnit(w.level_v, 'V', 4))} in the last run.</div>`;
+  mcuMoment = Math.min(mcuMoment, list.length - 1);
+  const m = list[mcuMoment];
+  const before = list[mcuMoment - 1];
+  // Registers that differ from the time before are the ones to look at.
+  const regs = Object.entries(m.registers).filter(([k]) => k !== 'PC').sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }))
+    .map(([k, v]) => `<div class="row-apart gap-4"><span class="t-dim">${escapeHtml(k)}</span><span class="${before && before.registers[k] !== v ? 't-ok' : ''}">0x${Number(v >>> 0).toString(16).toUpperCase()}</span></div>`).join('');
+  const pins = Object.entries(m.pin_states).sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true })).map(([pin, mode]) => `${pin} ${mode}`).join(', ');
+  const where = m.pc_symbol ?? `0x${m.pc.toString(16).toUpperCase()}`;
+  return `
+    <div class="row gap-4">
+      <button class="icon-btn-sm" id="mcu-moment-prev" title="The time before" aria-label="The time before" ${mcuMoment ? '' : 'disabled'}>‹</button>
+      <button class="link-btn grow mono" id="mcu-moment-go" title="Show this moment in the scope">${escapeHtml(formatEngUnit(m.t_s, 's', 5))}, ${mcuMoment + 1} of ${tel.moment_count}</button>
+      <button class="icon-btn-sm" id="mcu-moment-next" title="The next time" aria-label="The next time" ${mcuMoment < list.length - 1 ? '' : 'disabled'}>›</button>
+    </div>
+    <div class="kv-row"><span class="t-dim">${m.in_reset ? 'Held in reset' : m.pc_symbol ? 'Running' : 'Program counter'}</span><strong class="mono" ${m.pc_symbol ? '' : 'title="Load an .elf to see the name of the function"'}>${m.in_reset ? '—' : escapeHtml(where)}</strong></div>
+    <div class="kv-row"><span class="t-dim">Last ADC reading</span><strong class="mono">${m.adc_last}</strong></div>
+    <div class="mcu-regs mono">${regs}</div>
+    <div class="t-xs t-soft">${escapeHtml(pins)}</div>
+    ${m.uart_tail ? `<div class="t-xs t-soft">Sent so far: <span class="mono">${escapeHtml(m.uart_tail)}</span></div>` : ''}
+    ${mcuMoment === list.length - 1 && tel.moment_count > list.length ? `<div class="t-xs t-dim">Only the first ${list.length} times are kept.</div>` : ''}`;
+}
+
+function wireMcuWatch(comp, tel) {
+  const at = (id) => document.getElementById(`mcu-${id}`);
+  if (!at('watch')) return;
+  const set = async (watch) => {
+    try {
+      await invoke('set_mcu_watch', { componentId: comp.id, watch });
+    } catch (err) { setStatus(String(err)); return; }
+    if (watch) mcuWatches.set(comp.id, watch); else mcuWatches.delete(comp.id);
+    mcuMoment = 0;
+    if (watch && !state.liveMode) await runSimulation();
+    else if (state.selectedComp?.id === comp.id) renderInspector(comp);
+  };
+  at('watch-set').addEventListener('click', () => {
+    const level = parseEngNumber(at('watch-level').value, NaN);
+    if (!Number.isFinite(level)) { showToast(`“${at('watch-level').value}” is not a voltage. Try 1.65 or 500m.`, { tone: 'warn' }); return; }
+    set({ net: at('watch-net').value, level_v: level, rising: at('watch-way').value === 'up' });
+  });
+  at('watch-level').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); at('watch-set').click(); } });
+  at('watch-off')?.addEventListener('click', () => set(null));
+  const go = () => {
+    const m = tel.moments[mcuMoment];
+    const width = scopeCanvas.xMax - scopeCanvas.xMin;
+    if (m.t_s < scopeCanvas.xMin || m.t_s > scopeCanvas.xMax) scopeCanvas.focusTimeWindow(m.t_s - width / 2, m.t_s + width / 2);
+    if (state.playing) stopPlayback();
+    const { x_min: from, x_max: to } = scopeCanvas.summary;
+    applyTimeFrame((m.t_s - from) / (to - from), true);
+  };
+  const step = (by) => { mcuMoment += by; renderInspector(comp); go(); };
+  at('moment-prev')?.addEventListener('click', () => step(-1));
+  at('moment-next')?.addEventListener('click', () => step(1));
+  at('moment-go')?.addEventListener('click', go);
+}
+
 function isMcuComponent(comp) {
   if (!comp) return false;
   const props = comp.properties || {};
@@ -4410,6 +4492,7 @@ function renderInspector(comp) {
           <div style="display:flex;flex-wrap:wrap;gap:5px">${pinPills}</div>
         </div>
         ${regHtml}
+        ${mcuWatchHtml(comp, mcuTel)}
         <div class="stack gap-4 mt-2">
           <span class="t-dim t-xs">Serial monitor</span>
           <pre class="mono" style="margin:0;padding:6px 8px;background:var(--ground);border:1px solid var(--rule);border-radius:var(--r-xs);font-size:var(--fs-xs);color:var(--accent-text);max-height:76px;overflow:auto;white-space:pre-wrap">${escapeHtml(uartText)}</pre>
@@ -4577,6 +4660,7 @@ function renderInspector(comp) {
       if (path) await loadHexFirmwarePath(comp, path);
     });
   }
+  wireMcuWatch(comp, mcuTel);
   const rxSendBtn = document.getElementById('insp-uart-rx-send');
   const rxInp = document.getElementById('insp-uart-rx-inp');
   if (rxSendBtn && rxInp) {

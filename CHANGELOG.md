@@ -58,6 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Power-Up** shows when each supply is ready, in which order chips get theirs, overshoot and the current it takes.
 - **Abuse Tests** try the supply reversed, plugged in live and shorted, and static on every connector. They are estimates and say what they can't judge.
 - Generic fixed regulators no longer all draw 5 mA for themselves. Known low-power ones draw what their datasheet says, and Battery Life names those it doesn't know.
+- **Look at it when** in the inspector of a microcontroller is a breakpoint on the circuit: each time a net passes a level, it shows the function that was running, the registers that changed and the pins, and moves the scope there.
 - **Substitute Part** runs the board with another part in the place of one: whether it takes the voltage, current and power it would get, and which limits, checks and voltages change.
 - **Scope Capture** opens the CSV a real oscilloscope saved and lays it over the simulated signal: how far apart they are, where most, and every measurement side by side. It lines the two up itself and notices a probe set to the wrong factor.
 - **Save as KiCad Block** puts a sheet in a KiCad design block library with the limits that are about it. Place the block in another project and Probio offers those limits there, with the names of the nets it now has.

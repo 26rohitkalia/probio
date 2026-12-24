@@ -20,6 +20,7 @@
     clippy::manual_checked_ops
 )]
 
+use crate::McuMoment;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 
@@ -319,6 +320,12 @@ pub struct McuTelemetry {
     pub pin_states: HashMap<String, String>,
     #[serde(default)]
     pub registers: HashMap<String, u32>,
+    /// The first times that what is watched for happened.
+    #[serde(default)]
+    pub moments: Vec<McuMoment>,
+    /// How often it happened in all.
+    #[serde(default)]
+    pub moment_count: usize,
 }
 
 /// Complete pure-Rust AVR microcontroller runtime state (clonable for SPICE step rollback!).
@@ -762,6 +769,8 @@ impl AvrMcu {
             pc_symbol: None,
             pin_states,
             registers,
+            moments: Vec::new(),
+            moment_count: 0,
         }
     }
 

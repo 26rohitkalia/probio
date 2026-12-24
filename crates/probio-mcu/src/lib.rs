@@ -48,6 +48,63 @@ pub struct McuRunSpec {
     /// Optional `.elf` function/label symbols for live PC symbol resolution.
     #[serde(default)]
     pub symbols: Vec<ElfSymbol>,
+    /// Note what it is doing each time this happens in the circuit.
+    #[serde(default)]
+    pub watch: Option<McuWatch>,
+}
+
+/// A net passing a level: a breakpoint set on the circuit instead of on a line of code.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct McuWatch {
+    /// The net, and in a run specification its SPICE node.
+    pub net: String,
+    pub level_v: f64,
+    pub rising: bool,
+}
+
+impl McuWatch {
+    /// Where between two samples the net passes the level this way, from 0 to 1.
+    #[must_use]
+    pub fn passed(&self, before: f64, now: f64) -> Option<f64> {
+        let happened = if self.rising {
+            before < self.level_v && now >= self.level_v
+        } else {
+            before > self.level_v && now <= self.level_v
+        };
+        happened.then_some((self.level_v - before) / (now - before))
+    }
+}
+
+/// What a chip was doing at one moment.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McuMoment {
+    pub t_s: f64,
+    /// Byte address of the next instruction.
+    pub pc: u32,
+    pub pc_symbol: Option<String>,
+    pub in_reset: bool,
+    pub adc_last: u16,
+    /// The end of what it has sent so far.
+    pub uart_tail: String,
+    pub pin_states: HashMap<String, String>,
+    pub registers: HashMap<String, u32>,
+}
+
+impl McuMoment {
+    #[must_use]
+    pub fn new(t_s: f64, now: McuTelemetry, symbols: &[ElfSymbol]) -> Self {
+        let skip = now.uart_tx.chars().count().saturating_sub(80);
+        Self {
+            t_s,
+            pc: now.pc_word * 2,
+            pc_symbol: resolve_symbol_for_pc(symbols, now.pc_word),
+            in_reset: now.in_reset,
+            adc_last: now.adc_last,
+            uart_tail: now.uart_tx.chars().skip(skip).collect(),
+            pin_states: now.pin_states,
+            registers: now.registers,
+        }
+    }
 }
 
 /// Unified lockstep microcontroller core wrapping AVR8, ARM Cortex-M0/M0+, and RV32IMAC.

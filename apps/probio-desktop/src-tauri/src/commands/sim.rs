@@ -179,6 +179,9 @@ pub async fn run_simulation(
         for (&id, rx) in &rt.mcu_uart_rx {
             opts.mcu_uart_rx.insert(ComponentId(id), rx.clone());
         }
+        for (&id, watch) in &rt.mcu_watch {
+            opts.mcu_watch.insert(ComponentId(id), watch.clone());
+        }
         for (&id, syms) in &rt.mcu_symbols {
             opts.mcu_symbols.insert(ComponentId(id), syms.clone());
         }
@@ -459,6 +462,7 @@ pub async fn warm_tune_component(
             extra_models,
             mcu_fw,
             mcu_rx,
+            mcu_watch,
             mcu_syms,
             pot_wipers,
             switch_states,
@@ -514,6 +518,7 @@ pub async fn warm_tune_component(
                 rt.extra_models.clone(),
                 rt.mcu_firmware_overrides.clone(),
                 rt.mcu_uart_rx.clone(),
+                rt.mcu_watch.clone(),
                 rt.mcu_symbols.clone(),
                 rt.pot_wipers.clone(),
                 rt.switch_states.clone(),
@@ -647,6 +652,9 @@ pub async fn warm_tune_component(
         }
         for (&id, rx) in &mcu_rx {
             opts.mcu_uart_rx.insert(ComponentId(id), rx.clone());
+        }
+        for (&id, watch) in &mcu_watch {
+            opts.mcu_watch.insert(ComponentId(id), watch.clone());
         }
         for (&id, syms) in &mcu_syms {
             opts.mcu_symbols.insert(ComponentId(id), syms.clone());
@@ -842,6 +850,9 @@ pub async fn step_live_chunk(
         }
         for (&id, rx) in &rt.mcu_uart_rx {
             opts.mcu_uart_rx.insert(ComponentId(id), rx.clone());
+        }
+        for (&id, watch) in &rt.mcu_watch {
+            opts.mcu_watch.insert(ComponentId(id), watch.clone());
         }
         for (&id, syms) in &rt.mcu_symbols {
             opts.mcu_symbols.insert(ComponentId(id), syms.clone());

@@ -32,7 +32,8 @@ mod ngspice_ffi {
     use probio_core::signal::{PlotData, SignalDatabase, Trace, TraceValues};
     use probio_core::{TraceId, Unit};
     use probio_mcu::{
-        is_mcu_gpio_pin, resolve_symbol_for_pc, ElfSymbol, McuCore, McuRunSpec, McuTelemetry,
+        is_mcu_gpio_pin, resolve_symbol_for_pc, ElfSymbol, McuCore, McuMoment, McuRunSpec,
+        McuTelemetry, McuWatch,
     };
 
     #[repr(C)]
@@ -114,6 +115,40 @@ mod ngspice_ffi {
         node_to_pins: HashMap<String, Vec<String>>,
         watched_pins: Vec<String>,
         symbols: Vec<ElfSymbol>,
+        watch: Option<McuWatch>,
+        /// When the watched net was last sampled, and at how many volts.
+        watched: Option<(f64, f64)>,
+        moments: Vec<McuMoment>,
+        moment_count: usize,
+    }
+
+    /// So many moments are kept. A net that passes its level all the time would fill the memory.
+    const MOST_MOMENTS: usize = 50;
+
+    impl ActiveMcuInstance {
+        /// Run the chip up to `t`, stopping on the way to look at it if the watched net passed its level.
+        fn advance_watching(&mut self, t: f64, nodes: &[(String, f64)]) {
+            let sample = self.watch.as_ref().and_then(|w| {
+                let (_, volts) = nodes.iter().find(|(n, _)| n.eq_ignore_ascii_case(&w.net))?;
+                Some((w, *volts))
+            });
+            if let Some((watch, now)) = sample {
+                let at = self
+                    .watched
+                    .filter(|(before, _)| *before < t)
+                    .and_then(|(t0, v0)| Some(t0 + watch.passed(v0, now)? * (t - t0)));
+                self.watched = Some((t, now));
+                if let Some(at) = at {
+                    self.moment_count += 1;
+                    if self.moments.len() < MOST_MOMENTS {
+                        self.mcu.advance_to_time(at);
+                        let state = self.mcu.telemetry(&self.reference, &self.watched_pins);
+                        self.moments.push(McuMoment::new(at, state, &self.symbols));
+                    }
+                }
+            }
+            self.mcu.advance_to_time(t);
+        }
     }
 
     struct CallbackState {
@@ -264,7 +299,7 @@ mod ngspice_ffi {
                     }
                 }
                 if let Some(t) = t_now {
-                    inst.mcu.advance_to_time(t);
+                    inst.advance_watching(t, &sampled_nodes);
                 }
             }
         });
@@ -672,6 +707,10 @@ mod ngspice_ffi {
                     node_to_pins,
                     watched_pins,
                     symbols: spec.symbols.clone(),
+                    watch: spec.watch.clone(),
+                    watched: None,
+                    moments: Vec::new(),
+                    moment_count: 0,
                 });
             }
             if let Ok(mut g) = self.cb_state.lock() {
@@ -685,6 +724,9 @@ mod ngspice_ffi {
             if let Ok(mut g) = self.cb_state.lock() {
                 for inst in &mut g.mcus {
                     inst.mcu.reset_epoch();
+                    inst.watched = None;
+                    inst.moments.clear();
+                    inst.moment_count = 0;
                 }
             }
         }
@@ -698,6 +740,8 @@ mod ngspice_ffi {
                         if !i.symbols.is_empty() {
                             t.pc_symbol = resolve_symbol_for_pc(&i.symbols, t.pc_word);
                         }
+                        t.moments.clone_from(&i.moments);
+                        t.moment_count = i.moment_count;
                         t
                     })
                     .collect()

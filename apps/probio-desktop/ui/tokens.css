@@ -2837,6 +2837,10 @@ body.reduced-motion .refused { animation-name: probioValFlash; }
 .block-form { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
 .block-form label { display: grid; grid-template-columns: 110px minmax(0, 1fr); align-items: center; font-size: var(--fs-sm); color: var(--ink-3); }
 .block-path { display: block; margin-top: 8px; user-select: text; overflow-wrap: anywhere; }
+#mcu-watch .mcu-watch { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+#mcu-watch .pill-select { max-width: 120px; }
+#mcu-watch .eng-input { width: 64px; }
+.mcu-regs { display: grid; grid-template-columns: 1fr 1fr; gap: 3px 10px; font-size: var(--fs-xs); }
 .inst-field .sw-value { width: 170px; }
 .sw-list h4 { margin: 0 0 4px; font-size: var(--fs-sm); font-weight: 500; color: var(--ink-1); }
 .sw-list ul { margin: 0; padding: 0; list-style: none; font-size: var(--fs-sm); color: var(--ink-2); }

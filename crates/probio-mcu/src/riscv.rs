@@ -567,6 +567,8 @@ impl Rv32Mcu {
             pc_symbol: None,
             pin_states,
             registers,
+            moments: Vec::new(),
+            moment_count: 0,
         }
     }
 
