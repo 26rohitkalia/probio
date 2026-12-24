@@ -189,7 +189,7 @@ window.__TAURI__ = {
           return String(+(E24[k] * d).toPrecision(3)) + m[2];
         }
         case 'check_component_value':
-          if (/^(banana|x+)$/.test(a.newValue)) throw 'invalid engineering value';
+          if (/^(banana|x+|abc)$/.test(a.newValue)) throw 'invalid engineering value';
           return null;
         case 'preview_kicad_diff':
           if (window.__stale) throw 'external modification detected';
@@ -320,6 +320,12 @@ window.__TAURI__ = {
         case 'set_virtual_stimulus':
           window.__stimuli = [...(window.__stimuli || []).filter((s) => s.id !== a.entry.id), a.entry];
           return window.__stimuli;
+        case 'remove_virtual_stimulus':
+          window.__stimuli = (window.__stimuli || []).filter((s) => s.id !== a.id);
+          return window.__stimuli;
+        case 'notify_if_away':
+          (window.__notified ||= []).push(a);
+          return null;
         case 'search_models':
         case 'list_virtual_stimuli':
           return [];

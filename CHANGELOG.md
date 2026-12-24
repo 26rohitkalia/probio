@@ -31,8 +31,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `probio-desktop`: the Circuit panel says what is being simulated: where each supply gets its voltage, whether anything drives the circuit, and which parts are left out or replaced, each with a way to fix it. It opens by itself the first time a project lacks something. Signals and supplies you add are kept with the project.
 - `probio-kicad`: the `.tran`, `.ac` and `.op` commands written on a schematic set the analysis, and `K` lines couple inductors.
 - `probio-sim`: KiCad's voltage-controlled switch, transmission line, formula sources, built-in op-amp, and transistors and diodes described by `Sim.Params`.
+- `probio-desktop`: type a number on a selected part to change its value, and use sums in value boxes: `10k/3`, `*2`, `+10%`. Arrow keys and `Tab` go from part to part, `⌘C` copies a value, and clicking a reading copies it.
+- `probio-desktop`: hold `\` to see the circuit and plot as they were before the last change. Pointing at a line in Changes marks the place and shows its old and new waveforms.
+- `probio-desktop`: a notification when a run of over five seconds ends while another app is in front.
 
 ### Changed
+- `probio-desktop`: undo also covers probes, plotted expressions, and signals and supplies you added. A value that can't be used is refused where it was typed. Clicking away from a changed span runs it.
 - `probio-desktop`: stress findings are only in the Checks tab. The left panel that repeated them is now Circuit.
 - `probio-desktop`: two-finger scroll pans the schematic; pinch or `⌘`+scroll zooms at the cursor. The previous behaviour is a setting.
 - `probio-desktop`: Select mode highlights a clicked net instead of probing it. Double-click the wire, or press `V` for Probe mode.
@@ -50,6 +54,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sweeps run one simulation per physical core and leave room for the app. Release builds are optimised across crates.
 
 ### Fixed
+- `probio-desktop`: kept and fading waveforms were drawn on the wrong scale when the new run changed the axes.
+- `probio-desktop`: removing the soloed channel left the plot empty, and removing a difference trace left its mark on the schematic.
+- `probio-desktop`: an unusable value was accepted if another part on the sheet had a problem too.
 - `probio-sim`: sources set up in KiCad's own simulation fields were simulated at 0 V or with the wrong shape. A test now compares every kind of KiCad source and part with KiCad's own netlist.
 - `probio-kicad`: a new value for a part that keeps it in `Sim.Params` is written there, where KiCad reads it.
 - `probio-kicad`: a `D_TVS_Filled` surge protector was taken for an LED, and `NJFET` parts were not recognised.

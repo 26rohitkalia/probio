@@ -43,3 +43,22 @@ export function compareRuns(before, now) {
   }
   return rows.sort((x, y) => y.alarm - x.alarm || y.share - x.share);
 }
+
+const COLUMNS = 200;
+
+/** Lowest and highest value in each of 200 stretches of a waveform: enough to draw it small. Null without one. */
+export function thumbnail(x, y) {
+  const n = Math.min(x?.length ?? 0, y?.length ?? 0);
+  if (n < 2 || !(x[n - 1] > x[0])) return null;
+  const lo = new Float32Array(COLUMNS).fill(NaN);
+  const hi = new Float32Array(COLUMNS).fill(NaN);
+  const perColumn = COLUMNS / (x[n - 1] - x[0]);
+  for (let i = 0; i < n; i++) {
+    const v = y[i];
+    if (v - v !== 0) continue; // NaN or infinite
+    const c = Math.min(COLUMNS - 1, Math.floor((x[i] - x[0]) * perColumn));
+    if (!(lo[c] <= v)) lo[c] = v;
+    if (!(hi[c] >= v)) hi[c] = v;
+  }
+  return { lo, hi };
+}

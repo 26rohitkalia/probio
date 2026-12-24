@@ -9,12 +9,13 @@ import { ScopeCanvas, activeTracePalette, decodeBinaryPlotBuffer, formatEngUnit 
 import { signalInputs, supplyRows } from './circuit_summary.js';
 import { isUnnamedNet, loadPrefs, savePrefs, shortcutFor } from './interaction.js';
 import { forgetProject, loadSession, markOpened, restoreView, saveView } from './session.js';
-import { isOtherUnit, marksInside, netPlaces } from './design_map.js';
-import { compareRuns, keepRun } from './run_compare.js';
+import { isOtherUnit, marksInside, netPlaces, partAfter, partToward } from './design_map.js';
+import { compareRuns, keepRun, thumbnail } from './run_compare.js';
 import { INSTRUMENT_CATALOG, instrumentName } from './instrument_catalog.js';
 import { renderInstrumentView } from './instruments.js';
 import { escapeHtml, parseEngNumber, repaintPlots, table } from './instrument_kit.js';
 import { createLimitsPanel, scopeLimitLines, tally } from './limits.js';
+import { workOut } from './value_math.js';
 
 const invoke = (cmd, args = {}) => {
   if (window.__TAURI__ && window.__TAURI__.core) {
@@ -81,8 +82,9 @@ const state = {
   splitFraction: null, // schematic share of Split view, null = 50/50
   channelsCollapsed: false,
   modalKind: null,
-  undoStack: [],
+  undoStack: [], // { name, undo(), redo(), ... }, newest last
   redoStack: [],
+  before: null, // the circuit and plot as they were before the last change
   simRunning: false,
   runToken: 0, // bumped by every run, stop and project load; a result with an older token is dropped
   liveMode: false,
@@ -401,15 +403,68 @@ function syncSegmentedThumbs(root = document) {
   });
 }
 
-function flashMetricEl(el, nextText) {
-  if (!el) return;
-  const prev = el.textContent;
-  el.textContent = nextText;
-  if (prev && prev !== '—' && prev !== nextText) {
-    el.classList.remove('val-flash');
-    void el.offsetWidth;
-    el.classList.add('val-flash');
+/**
+ * Show a reading. After a run (`from` is what it was) it counts to the new number and is tinted for a moment;
+ * while a waveform plays it just changes.
+ */
+function showReading(el, to, unit, from = NaN) {
+  const text = (v) => formatEngUnit(v, unit, 3);
+  const next = text(to);
+  const start = el._reading ?? from; // carry on from a count still under way
+  cancelAnimationFrame(el._readingRaf);
+  el._reading = null;
+  if (!Number.isFinite(from) || !Number.isFinite(to) || text(start) === next) {
+    if (el.textContent !== next) el.textContent = next;
+    return;
   }
+  el.classList.remove('val-flash');
+  void el.offsetWidth;
+  el.classList.add('val-flash');
+  if (document.hidden || document.body.classList.contains('reduced-motion')) { el.textContent = next; return; }
+  const t0 = performance.now();
+  const step = (now) => {
+    const p = Math.min(1, Math.max(0, now - t0) / 220);
+    if (p === 1) { el._reading = null; el.textContent = next; return; }
+    el._reading = start + (to - start) * (1 - (1 - p) ** 3);
+    el.textContent = text(el._reading);
+    el._readingRaf = requestAnimationFrame(step);
+  };
+  step(t0);
+}
+
+/** Refuse what is in a text box: shake it and leave the text selected, ready to be typed over. */
+function shakeInput(el) {
+  el.classList.remove('refused');
+  void el.offsetWidth;
+  el.classList.add('refused');
+  el.addEventListener('animationend', () => el.classList.remove('refused'), { once: true });
+}
+
+/** Copy text and say so next to where it came from (`at` is a rectangle in the window). */
+async function copyText(text, at) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch (_) {
+    // Without clipboard permission the older way still works from a key press or click.
+    const box = Object.assign(document.createElement('textarea'), { value: text, className: 'off-screen' });
+    document.body.append(box);
+    box.select();
+    const done = document.execCommand('copy');
+    box.remove();
+    if (!done) { setStatus('Couldn’t copy'); return; }
+  }
+  sayCopied(text, at);
+}
+
+function sayCopied(text, at) {
+  setStatus(`Copied ${text}`);
+  document.getElementById('copied-note')?.remove();
+  if (!at) return;
+  const note = Object.assign(document.createElement('div'), { id: 'copied-note', textContent: 'Copied' });
+  document.body.append(note);
+  note.style.left = `${Math.max(4, Math.min(innerWidth - note.offsetWidth - 4, at.left + at.width / 2 - note.offsetWidth / 2))}px`;
+  note.style.top = `${Math.max(4, at.top - note.offsetHeight - 4)}px`;
+  setTimeout(() => note.remove(), 900);
 }
 
 function syncMenuCheckmarks() {
@@ -525,8 +580,21 @@ listenEvent('kicad-schematic-reloaded', async (ev) => {
   if (Number.isFinite(savedPlayFrac)) applyTimeFrame(savedPlayFrac, true);
 });
 
+/** After a long job, a system notification if the user has gone to another app meanwhile. */
+const LONG_JOB_MS = 5000;
+const _jobStarted = new Map(); // task -> when it began
+function trackJob(task, done, outcome = 'Finished') {
+  if (!done) { if (!_jobStarted.has(task)) _jobStarted.set(task, performance.now()); return; }
+  const took = performance.now() - (_jobStarted.get(task) ?? Infinity);
+  _jobStarted.delete(task);
+  if (outcome && took >= LONG_JOB_MS) {
+    invoke('notify_if_away', { title: `${task}: ${outcome.toLowerCase()}`, body: `${state.projectTitle} · ${formatEngUnit(took / 1000, 's', 3)}` }).catch(() => {});
+  }
+}
+
 listenEvent('sim-progress', (ev) => {
   const p = ev.payload || {};
+  if (p.task) trackJob(p.task, p.done, p.detail === 'Stopped' ? null : 'Finished');
   const frac = p.total > 0 ? Math.min(1, p.current / p.total) : 0.5;
   const pct = Math.round(frac * 100);
   if (state.simRunning) elRunProgFill.style.transform = `scaleX(${Math.max(0.15, frac)})`;
@@ -618,6 +686,7 @@ const schCanvas = new SchematicCanvas(
       elStatusCoords.textContent = `${wx.toFixed(1)}, ${wy.toFixed(1)} mm${vTxt}`;
     },
     onContextMenu: (comp, netName, clientX, clientY) => {
+      if (comp && comp.id !== state.selectedComp?.id) selectComponent(comp);
       openSchematicContextMenu(comp, netName, clientX, clientY);
     },
     onHoverNet: (netName) => {
@@ -625,13 +694,8 @@ const schCanvas = new SchematicCanvas(
     },
     onCreateDiffProbe: (netA, netB) => {
       const expr = `V(${netA}) - V(${netB})`;
-      const res = scopeCanvas.addMathExpression(expr, 0);
-      if (res.ok && res.def) {
-        state.diffProbes.push({ id: res.def.id, netA, netB, color: res.def.color, label: res.def.label });
-        schCanvas.diffProbes = state.diffProbes;
-        schCanvas.renderOverlay();
-        renderMathChipList();
-        renderScopeLegend();
+      const res = addMath(expr, 0, { netA, netB });
+      if (res.ok) {
         setStatus(`Attached differential probe ${expr}`);
         showToast(`Attached differential probe ${expr}`);
       } else {
@@ -659,10 +723,8 @@ const schCanvas = new SchematicCanvas(
     },
     onAttachCurrentClamp: (comp) => {
       const expr = `I(${comp.reference})`;
-      const res = scopeCanvas.addMathExpression(expr, 0);
+      const res = addMath(expr);
       if (res.ok) {
-        renderMathChipList();
-        renderScopeLegend();
         setStatus(`Attached live current clamp ${expr}`);
       } else {
         setStatus(`Current clamp ${expr}: ${res.error}`);
@@ -675,10 +737,8 @@ const schCanvas = new SchematicCanvas(
         : st && st.net_pos
           ? `V(${st.net_pos}) * I(${comp.reference})`
           : `I(${comp.reference})`;
-      const res = scopeCanvas.addMathExpression(expr, 0);
+      const res = addMath(expr);
       if (res.ok) {
-        renderMathChipList();
-        renderScopeLegend();
         setStatus(`Attached instantaneous power trace P(${comp.reference}) = ${expr}`);
       } else {
         setStatus(`Power clamp P(${comp.reference}): ${res.error}`);
@@ -708,12 +768,10 @@ const schCanvas = new SchematicCanvas(
       showContextMenu(clientX, clientY, `
         <div class="ctx-head">Added to ${escapeHtml(stim.net_name)}</div>
         <button class="t-bad ctx-item" data-cx="rem"><span>Remove ${escapeHtml(stim.label)}</span></button>`, (menu) => {
-        menu.querySelector('[data-cx="rem"]').addEventListener('click', async () => {
+        menu.querySelector('[data-cx="rem"]').addEventListener('click', () => {
           hideContextMenu();
-          state.virtualStimuli = await invoke('remove_virtual_stimulus', { id: stim.id }).catch(() => []);
-          schCanvas.virtualStimuli = state.virtualStimuli;
-          schCanvas.renderOverlay();
-          await runSimulation();
+          changeStimulus(stim.id, null);
+          setStatus(`Removed ${stim.label} from ${stim.net_name}. ⌘Z brings it back`);
         });
       });
     },
@@ -852,21 +910,34 @@ function syncRangeInputFromState() {
   elSimRange.disabled = false;
 }
 
+/** Take the span typed in the toolbar. Returns false, changing nothing, if it can't be read. */
 function applyRangeInputToState() {
   const raw = elSimRange.value.trim();
   if (state.analysis === 'ac') {
-    const parts = raw.split(/\.\.|,|to/i).map((s) => s.trim()).filter(Boolean);
-    if (parts.length >= 2) {
-      const f0 = parseEngNumber(parts[0], state.acStartHz);
-      const f1 = parseEngNumber(parts[1], state.acStopHz);
-      if (f0 > 0 && f1 > f0) {
-        state.acStartHz = f0;
-        state.acStopHz = f1;
-      }
-    }
+    const [f0, f1] = raw.split(/\.\.|,|to/i).map((part) => parseEngNumber(part, NaN));
+    if (!(f0 > 0 && f1 > f0)) return false;
+    state.acStartHz = f0;
+    state.acStopHz = f1;
   } else if (state.analysis === 'tran') {
-    const t = parseEngNumber(raw, state.stopS);
-    if (t > 0 && Number.isFinite(t)) state.stopS = t;
+    const t = parseEngNumber(workOut(raw, formatSpiceSafeVal(state.stopS)) ?? raw, NaN);
+    if (!(t > 0 && Number.isFinite(t))) return false;
+    state.stopS = t;
+  }
+  return true;
+}
+
+/** Enter in the span box, or clicking away from it: run over the new span. */
+function commitRange({ always = false } = {}) {
+  const span = () => (state.analysis === 'ac' ? `${state.acStartHz}..${state.acStopHz}` : state.stopS);
+  const before = span();
+  const understood = applyRangeInputToState();
+  const typed = elSimRange.value.trim();
+  syncRangeInputFromState();
+  if (!understood) {
+    shakeInput(elSimRange);
+    showToast(`“${typed}” isn’t a ${state.analysis === 'ac' ? 'frequency range, such as 10..100k' : 'time, such as 2m or 500u'}. Kept ${elSimRange.value}.`, { tone: 'err', durationMs: 4500 });
+  } else if (always || span() !== before) {
+    runSimulation();
   }
 }
 
@@ -1008,8 +1079,14 @@ function _updatePlayPillsZeroThrash(items) {
   }
 }
 
+let _countNextFrame = false; // the next frame shows a new run, not another moment of the same one
 function applyFramePayload(frame) {
   if (!frame) return;
+  endPeek();
+  const afterRun = _countNextFrame;
+  _countNextFrame = false;
+  const partBefore = afterRun && state.selectedComp ? schCanvas.componentStates.get(state.selectedComp.reference) : null;
+  const netBefore = afterRun && state.selectedNet ? _netReading : null;
   elReadTimeVal.textContent = frame.x_formatted;
   schCanvas.nodeVoltages.clear();
   const netObj = frame.net_voltages || {};
@@ -1034,8 +1111,8 @@ function applyFramePayload(frame) {
   _updatePlayPillsZeroThrash(pills);
   schCanvas.renderStatic();
   schCanvas.renderOverlay();
-  if (state.selectedComp) updateInspectorLiveStats(state.selectedComp);
-  else if (state.selectedNet) updateNetLiveStat();
+  if (state.selectedComp) updateInspectorLiveStats(state.selectedComp, partBefore);
+  else if (state.selectedNet) updateNetLiveStat(netBefore);
   if (state.energyLedgerOpen) renderEnergyLedger();
 }
 
@@ -1064,25 +1141,23 @@ async function applyTimeFrame(frac, syncSlider = true) {
   return _frameInFlight;
 }
 
-function updateNetLiveStat() {
-  const elNet = state.selectedNet && document.getElementById('net-now');
-  const netV = elNet && schCanvas.nodeVoltages.get(state.selectedNet);
-  if (Number.isFinite(netV)) elNet.textContent = formatEngUnit(netV, 'V', 3);
+let _netReading = null; // { net, volts } last shown in the inspector
+function updateNetLiveStat(before = null) {
+  const el = state.selectedNet && document.getElementById('net-now');
+  const volts = el && schCanvas.nodeVoltages.get(state.selectedNet);
+  if (!Number.isFinite(volts)) return;
+  showReading(el, volts, 'V', before?.net === state.selectedNet ? before.volts : NaN);
+  _netReading = { net: state.selectedNet, volts };
 }
 
-function updateInspectorLiveStats(comp) {
+function updateInspectorLiveStats(comp, before = null) {
   const st = schCanvas.componentStates.get(comp.reference);
-  const elV = document.getElementById('insp-stat-v');
-  const elI = document.getElementById('insp-stat-i');
-  const elP = document.getElementById('insp-stat-p');
-  if (!elV || !elI || !elP) return;
-  if (!st) {
-    elV.textContent = '—'; elI.textContent = '—'; elP.textContent = '—';
-    return;
+  for (const [id, key, unit] of [['v', 'v_across', 'V'], ['i', 'i_amps', 'A'], ['p', 'power_w', 'W']]) {
+    const el = document.getElementById(`insp-stat-${id}`);
+    if (!el) return;
+    if (st) showReading(el, st[key], unit, before?.[key]);
+    else el.textContent = '—';
   }
-  flashMetricEl(elV, formatEngUnit(st.v_across, 'V', 3));
-  flashMetricEl(elI, formatEngUnit(st.i_amps, 'A', 3));
-  flashMetricEl(elP, formatEngUnit(st.power_w, 'W', 3));
 }
 
 function stopPlayback() {
@@ -1199,6 +1274,9 @@ async function startLiveBench(resumeFromFrozen = false) {
   stopPlayback();
   applyRangeInputToState();
   hideSpiceErrorBanner();
+  endPeek();
+  state.before = null;
+  keepReferenceWaves();
   if (state.analysis === 'op' || state.analysis === 'ac') {
     state.analysis = 'tran';
     document.querySelectorAll('#analysis-seg button').forEach((b) => b.classList.toggle('on', b.dataset.analysis === 'tran'));
@@ -1384,6 +1462,8 @@ function applyLoadedProject(payload, saved = null) {
   if (decSum) decSum.textContent = '';
   state.undoStack = [];
   state.redoStack = [];
+  endPeek();
+  state.before = null;
   state.selectedComp = null;
   state.selectedNet = null;
   state.referenceRun = null;
@@ -1480,6 +1560,7 @@ async function runSimulation(opts = {}) {
     if (state.runToken !== token) return;
     await applySimulationSummary(summary, !!opts.silentHistory, setup);
   } catch (err) {
+    trackJob('Simulation', true, state.runToken === token ? 'Failed' : null);
     if (state.runToken !== token) return; // stopped or replaced by the user, not a failure
     setStatus(`Simulation error: ${err}`);
     document.getElementById('console-pre').textContent = `SIMULATION ERROR:\n${err}`;
@@ -1509,6 +1590,71 @@ function trackChanges(summary, setup) {
   renderChanges();
 }
 
+/** Small copies of the reference run's waveforms, made only once a later run is about to replace them. */
+function keepReferenceWaves() {
+  const { referenceRun } = state;
+  const { rawPlot } = scopeCanvas;
+  if (!referenceRun || referenceRun.waves || !rawPlot || scopeCanvas.liveActive) return;
+  referenceRun.waves = new Map([...referenceRun.nets.keys()].map((net) => [net, thumbnail(rawPlot.x, rawPlot.traces.get(net))]));
+}
+
+/** Pointing at a change lights the place up on the schematic, and draws its old waveform behind the new one. */
+function previewChange(row, button) {
+  const comp = row.kind === 'part' && state.schematic.components.find((c) => c.reference === row.name);
+  schCanvas.setExternalHighlight(comp ? { compId: comp.id } : { netName: row.name });
+  const now = row.kind === 'net' && thumbnail(scopeCanvas.rawPlot?.x, scopeCanvas.rawPlot?.traces.get(row.name));
+  const before = now && state.referenceRun.waves?.get(row.name);
+  if (!before) return;
+  const card = document.getElementById('change-preview');
+  card.classList.remove('hidden');
+  const at = button.getBoundingClientRect();
+  const panel = document.getElementById('changes-panel').getBoundingClientRect();
+  const figures = button.closest('tr').children[2].getBoundingClientRect(); // sit in the gap before them
+  card.style.left = `${Math.max(panel.left + 16, figures.left - card.offsetWidth - 16)}px`;
+  card.style.top = `${Math.max(48, Math.min(innerHeight - card.offsetHeight - 32, at.top + at.height / 2 - card.offsetHeight / 2))}px`;
+  drawWaves(card.querySelector('canvas'), before, now);
+}
+
+function endChangePreview() {
+  schCanvas.setExternalHighlight(null);
+  document.getElementById('change-preview').classList.add('hidden');
+}
+
+/** Two waveforms on one scale: the old one dashed and faint. */
+function drawWaves(canvas, before, now) {
+  const css = getComputedStyle(document.documentElement);
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  canvas.width = w * devicePixelRatio;
+  canvas.height = h * devicePixelRatio;
+  const ctx = canvas.getContext('2d');
+  ctx.scale(devicePixelRatio, devicePixelRatio);
+  let bottom = Infinity;
+  let top = -Infinity;
+  for (const { lo, hi } of [before, now]) {
+    for (const v of lo) if (v < bottom) bottom = v;
+    for (const v of hi) if (v > top) top = v;
+  }
+  const y = (v) => 4 + ((top - v) / Math.max(1e-12, top - bottom)) * (h - 8);
+  const draw = ({ lo, hi }, color, dash) => {
+    ctx.beginPath();
+    let started = false;
+    for (let i = 0; i < lo.length; i++) {
+      if (lo[i] !== lo[i]) continue; // no sample here
+      const x = (i / (lo.length - 1)) * w;
+      if (started) ctx.lineTo(x, y(hi[i]));
+      else ctx.moveTo(x, y(hi[i]));
+      started = true;
+      if (lo[i] !== hi[i]) ctx.lineTo(x, y(lo[i]));
+    }
+    ctx.setLineDash(dash);
+    ctx.strokeStyle = color;
+    ctx.stroke();
+  };
+  draw(before, css.getPropertyValue('--ink-3'), [4, 3]);
+  draw(now, css.getPropertyValue('--accent-text'), []);
+}
+
 /** The Changes tab, its count, and the marks on the schematic while it is open. */
 function renderChanges() {
   const root = document.getElementById('changes-panel');
@@ -1522,6 +1668,7 @@ function renderChanges() {
     ? { nets: new Set(rows.filter((r) => r.kind === 'net').map((r) => r.name)), parts: new Set(rows.filter((r) => r.kind === 'part').map((r) => r.name)) }
     : null;
   schCanvas.renderOverlay();
+  endChangePreview();
   if (state.dockTab !== 'changes') return;
   const SHOWN = 60;
   const value = (r, v) => (r.unit === '%' ? `${v.toFixed(0)} %` : formatEngUnit(v, r.unit, 3));
@@ -1546,6 +1693,11 @@ function renderChanges() {
     state.referenceRun = { ...state.latestRun, from: 'the run you chose' };
     renderChanges();
   });
+  root.querySelectorAll('[data-changed]').forEach((b, i) => {
+    const line = b.closest('tr');
+    line.addEventListener('pointerenter', () => previewChange(rows[i], b));
+    line.addEventListener('pointerleave', endChangePreview);
+  });
   root.querySelectorAll('[data-changed]').forEach((b) => b.addEventListener('click', () => (b.dataset.kind === 'net'
     ? revealNet(b.dataset.changed)
     : spotlightComponent(state.schematic.components.find((c) => c.reference === b.dataset.changed)))));
@@ -1553,6 +1705,8 @@ function renderChanges() {
 
 async function applySimulationSummary(summary, isWarm, setup = null) {
   const { schematic } = state;
+  endPeek();
+  keepReferenceWaves();
   state.simSummary = summary;
   trackChanges(summary, setup);
   syncModelNotes();
@@ -1616,6 +1770,7 @@ async function applySimulationSummary(summary, isWarm, setup = null) {
   refreshDecodeNetSelectors();
   if (state.decodeActive) runScopeProtocolDecode();
   syncRunBeacon(0);
+  _countNextFrame = true;
   await applyTimeFrame(state.playFrac, true);
   if (state.selectedComp && (isMcuComponent(state.selectedComp) || isSwitchComponent(state.selectedComp))) {
     renderInspector(state.selectedComp);
@@ -1640,11 +1795,7 @@ async function applySimulationSummary(summary, isWarm, setup = null) {
       maxSoaPct: maxSoa,
       pass: !hasSoaFail && (summary.lint_findings || []).every((f) => f.severity !== 'ERROR'),
       primarySummary: primary ? `${primary.name}: ${primary.summary.max_formatted}` : `${summary.traces.length} traces`,
-      tracesSnapshot: scopeCanvas.visibleTraces.map((t) => ({
-        name: t.name,
-        color: t.color,
-        verts: new Float32Array(t.verts),
-      })),
+      tracesSnapshot: scopeCanvas.snapshotTraces(),
     };
     state.history.unshift(cand);
     if (state.history.length > 14) state.history.pop();
@@ -1662,20 +1813,82 @@ function unitsOf(comp) {
   return [comp, ...others];
 }
 
+/** Remember a change so ⌘Z can take it back. */
+function record(entry) {
+  state.undoStack.push(entry);
+  if (state.undoStack.length > 200) state.undoStack.shift();
+  state.redoStack = [];
+  return entry;
+}
+
+/** The Undo button of a message: only takes back what the message was about. */
+function undoIfLast(entry) {
+  if (state.undoStack.at(-1) === entry) stepHistory(false);
+  else setStatus('Something else has changed since. ⌘Z steps back through it');
+}
+
+/** Keep the circuit and plot as they are, just before a change, for a look back with \\. */
+function keepBefore(what) {
+  endPeek();
+  if (state.liveState !== 'stopped' || !state.simSummary) { state.before = null; return; }
+  state.before = { what, traces: scopeCanvas.snapshotTraces(), circuit: circuitView() };
+}
+
+const circuitView = () => ({
+  valueOverrides: new Map(schCanvas.valueOverrides), faults: new Map(schCanvas.faults), nodeVoltages: new Map(schCanvas.nodeVoltages),
+  componentStates: new Map(schCanvas.componentStates), traceStats: new Map(schCanvas.traceStats), stressBadges: schCanvas.stressBadges,
+});
+
+function showCircuitView(view) {
+  Object.assign(schCanvas, view);
+  schCanvas.invalidateStaticCache();
+  schCanvas.renderStatic();
+  schCanvas.renderOverlay();
+  if (state.selectedComp) updateInspectorLiveStats(state.selectedComp);
+}
+
+let _peekReturn = null;
+/** While \\ is held: the circuit and plot as they were before the last change. */
+function startPeek() {
+  if (_peekReturn) return;
+  if (!state.before || state.liveState !== 'stopped') { setStatus('Nothing has changed yet to look back from'); return; }
+  if (state.playing) stopPlayback();
+  _peekReturn = circuitView();
+  showCircuitView(state.before.circuit);
+  scopeCanvas.setPeek(state.before.traces);
+  const note = document.getElementById('peek-note');
+  note.textContent = `Before: ${state.before.what}`;
+  note.classList.remove('hidden');
+}
+
+function endPeek() {
+  if (!_peekReturn) return;
+  const view = _peekReturn;
+  _peekReturn = null;
+  showCircuitView(view);
+  scopeCanvas.setPeek(null);
+  document.getElementById('peek-note').classList.add('hidden');
+}
+
 async function applyLocalEdit(comp, newVal, tryWarm, opts = {}) {
   const prev = state.valueOverrides.get(comp.id) ?? comp.value;
   if (prev === newVal) return;
-  if (!opts.skipHistory) {
-    const now = Date.now();
-    const top = state.undoStack[state.undoStack.length - 1];
-    const sameEdit = opts.gesture ? top?.gesture === opts.gesture : (!top?.gesture && now - top?.ts < 500);
-    if (opts.coalesce && top && top.kind === 'value' && top.comp.id === comp.id && sameEdit) {
-      top.next = newVal;
-      top.ts = now;
-    } else {
-      state.undoStack.push({ kind: 'value', comp, prev, next: newVal, ts: now, gesture: opts.gesture });
-    }
+  const now = Date.now();
+  const top = state.undoStack.at(-1);
+  const sameEdit = !opts.skipHistory && opts.coalesce && top?.kind === 'value' && top.comp.id === comp.id
+    && (opts.gesture ? top.gesture === opts.gesture : !top.gesture && now - top.ts < 500);
+  if (sameEdit) {
+    endPeek();
+    top.next = newVal;
+    top.ts = now;
     state.redoStack = [];
+  } else {
+    keepBefore(`${comp.reference} was ${prev}`);
+    if (!opts.skipHistory) {
+      const entry = { kind: 'value', name: comp.reference, comp, prev, next: newVal, ts: now, gesture: opts.gesture };
+      const set = (value) => applyLocalEdit(compById(comp.id) || comp, value, true, { skipHistory: true }); // the schematic may have been reloaded since
+      record(Object.assign(entry, { undo: () => set(entry.prev), redo: () => set(entry.next) }));
+    }
   }
 
   for (const unit of unitsOf(comp)) {
@@ -1717,9 +1930,11 @@ async function cycleComponentBypass(comp, explicitMode = null, opts = {}) {
   const next = explicitMode || (prev === 'NORMAL' ? 'OPEN' : prev === 'OPEN' ? 'SHORT' : 'NORMAL');
   if (prev === next) return;
 
+  keepBefore(`${comp.reference} was ${FAULT_NAMES[prev]}`);
+  let entry = null;
   if (!opts.skipHistory) {
-    state.undoStack.push({ kind: 'bypass', comp, prev, next, ts: Date.now() });
-    state.redoStack = [];
+    const set = (mode) => cycleComponentBypass(compById(comp.id) || comp, mode, { skipHistory: true });
+    entry = record({ name: comp.reference, prev: FAULT_NAMES[prev], next: FAULT_NAMES[next], undo: () => set(prev), redo: () => set(next) });
   }
 
   if (next === 'NORMAL') state.faults.delete(comp.id);
@@ -1735,7 +1950,7 @@ async function cycleComponentBypass(comp, explicitMode = null, opts = {}) {
     showToast(`${comp.reference} ${FAULT_NAMES[next]}`, {
       tone: next === 'NORMAL' ? 'ok' : 'warn',
       actionLabel: 'Undo',
-      onAction: () => cycleComponentBypass(comp, prev, { skipHistory: true }),
+      onAction: () => undoIfLast(entry),
     });
   }
   scopeCanvas.captureGhostTrail(1100);
@@ -1779,19 +1994,77 @@ function updateUnsyncedBadge() {
   elBtnDiff.classList.toggle('hidden', state.isDemo && n === 0);
 }
 
-async function toggleProbe(netName) {
-  if (state.probedNets.has(netName)) state.probedNets.delete(netName);
-  else state.probedNets.add(netName);
+function toggleProbe(netName) {
+  const before = [...state.probedNets];
+  const on = !state.probedNets.has(netName);
+  const after = on ? [...before, netName] : before.filter((n) => n !== netName);
+  record({ name: on ? `probe on ${netName}` : `removing the probe on ${netName}`, undo: () => setProbes(before), redo: () => setProbes(after) });
+  return setProbes(after);
+}
+
+async function setProbes(nets) {
+  state.probedNets = new Set(nets);
+  const { solo } = scopeCanvas;
+  if (solo && !state.probedNets.has(solo) && !scopeCanvas.mathDefs.some((m) => m.label === solo)) scopeCanvas.toggleSolo(solo); // or nothing would be left in the plot
   rememberProjectView();
   syncTraceColors();
   schCanvas.renderStatic();
   schCanvas.renderOverlay();
   renderProbePanel();
+  if (state.selectedNet) renderNetInspector();
   if (state.simSummary) {
     await scopeCanvas.setSummary(state.simSummary, state.probedNets);
     renderScopeLegend();
     renderSuggestedProbes();
   }
+}
+
+const mathView = () => ({ defs: [...scopeCanvas.mathDefs], diffProbes: [...state.diffProbes] });
+
+function setMath({ defs, diffProbes }) {
+  scopeCanvas.setMathDefs(defs);
+  state.diffProbes = diffProbes;
+  schCanvas.diffProbes = diffProbes;
+  schCanvas.renderOverlay();
+  renderMathChipList();
+  renderScopeLegend();
+}
+
+/** Plot an expression. `between` marks it on the schematic as the difference of two nets. */
+function addMath(expr, pane = 0, between = null) {
+  const before = mathView();
+  const res = scopeCanvas.addMathExpression(expr, pane);
+  if (!res.ok) return res;
+  const { id, color, label } = res.def;
+  const after = { defs: [...scopeCanvas.mathDefs], diffProbes: between ? [...before.diffProbes, { id, ...between, color, label }] : before.diffProbes };
+  setMath(after);
+  return { ...res, entry: record({ name: expr, undo: () => setMath(before), redo: () => setMath(after) }) };
+}
+
+function removeMath(idOrLabel) {
+  const before = mathView();
+  const def = before.defs.find((m) => m.id === idOrLabel || m.label === idOrLabel);
+  if (!def) return;
+  if (scopeCanvas.solo === def.label) scopeCanvas.toggleSolo(def.label);
+  const after = { defs: before.defs.filter((m) => m !== def), diffProbes: before.diffProbes.filter((d) => d.id !== def.id) };
+  setMath(after);
+  record({ name: `removing ${def.expr}`, undo: () => setMath(before), redo: () => setMath(after) });
+}
+
+/** Add, replace or (with a null `entry`) remove something added to the simulation, then run. `probe` also plots a net. */
+async function changeStimulus(id, entry, { probe = null } = {}) {
+  const prev = state.virtualStimuli.find((s) => s.id === id) ?? null;
+  const nets = [...state.probedNets];
+  const withProbe = probe && !state.probedNets.has(probe) ? [...nets, probe] : nets;
+  const set = async (stimulus, probes) => {
+    state.virtualStimuli = await (stimulus ? invoke('set_virtual_stimulus', { entry: stimulus }) : invoke('remove_virtual_stimulus', { id })).catch(() => state.virtualStimuli);
+    schCanvas.virtualStimuli = state.virtualStimuli;
+    if (probes.length !== state.probedNets.size) await setProbes(probes);
+    schCanvas.renderOverlay();
+    await runSimulation();
+  };
+  record({ name: `${entry ? '' : 'removing '}${(entry ?? prev)?.label} on ${(entry ?? prev)?.net_name}`, undo: () => set(prev, nets), redo: () => set(entry, withProbe) });
+  await set(entry, withProbe);
 }
 
 /**
@@ -2530,52 +2803,76 @@ function renderEnergyLedger() {
   });
 }
 
-/** Apply a value the user typed. Refuses text the simulator can't read, and returns whether it was applied. */
-async function applyTypedValue(comp, text) {
+/** The value typed for a part, with any sum worked out, or null (after saying why) if the part can't use it. */
+async function readTypedValue(comp, typed) {
+  const current = state.valueOverrides.get(comp.id) ?? comp.value;
+  const worked = workOut(typed, current);
+  const value = worked ?? typed;
   try {
-    await invoke('check_component_value', { componentId: comp.id, newValue: text });
+    await invoke('check_component_value', { componentId: comp.id, newValue: value });
   } catch (err) {
-    const current = state.valueOverrides.get(comp.id) ?? comp.value;
     setStatus(`${comp.reference}: ${err}`);
-    showToast(`“${text}” isn’t a value ${comp.reference} can use. Kept ${current}.`, { tone: 'err', durationMs: 4500 });
-    return false;
+    const example = isPassiveTunable(comp) ? ` Try ${{ R: '4.7k', C: '100n', L: '10u' }[comp.reference[0].toUpperCase()]}.` : '';
+    showToast(`“${typed}” isn’t a value ${comp.reference} can use. Kept ${current}.${example}`, { tone: 'err', durationMs: 4500 });
+    return null;
   }
+  return { value, sum: worked && `${typed} = ${worked}` };
+}
+
+async function applyReadValue(comp, { value, sum }) {
   scopeCanvas.captureGhostTrail(1100);
-  await applyLocalEdit(comp, text, true);
-  return true;
+  await applyLocalEdit(comp, value, true);
+  if (sum) setStatus(`${comp.reference}: ${sum}`);
 }
 
 let _inlineEditComp = null;
-function openInlineValueEditor(comp, screenX, screenY) {
+/** Edit a part's value on the schematic. `typed` replaces the value with a first key press, as in a spreadsheet. */
+function openInlineValueEditor(comp, screenX, screenY, typed = null) {
   if (!comp) return;
   _inlineEditComp = comp;
-  const curVal = state.valueOverrides.get(comp.id) ?? comp.value;
   document.getElementById('ive-ref').textContent = comp.reference;
-  elInlineInput.value = curVal;
+  elInlineInput.value = typed ?? state.valueOverrides.get(comp.id) ?? comp.value;
   elInlineEditor.style.left = `${Math.max(12, Math.min(window.innerWidth - 200, screenX - 60))}px`;
   elInlineEditor.style.top = `${Math.max(48, Math.min(window.innerHeight - 60, screenY - 16))}px`;
   elInlineEditor.classList.remove('hidden');
   elInlineInput.focus();
-  elInlineInput.select();
+  if (typed == null) elInlineInput.select();
 }
 
-function closeInlineValueEditor(commit = false) {
+function closeInlineValueEditor() {
   if (elInlineEditor.classList.contains('hidden')) return;
-  const comp = _inlineEditComp;
-  const next = elInlineInput.value.trim();
   _inlineEditComp = null;
   elInlineEditor.classList.add('hidden');
   restoreCanvasFocus();
-  if (commit && comp && next && next !== (state.valueOverrides.get(comp.id) ?? comp.value)) applyTypedValue(comp, next);
+}
+
+/** Save the edit. With `stay`, a value the part can't use keeps the editor open to be corrected. */
+async function commitInlineValue({ stay }) {
+  const comp = _inlineEditComp;
+  if (!comp) return;
+  const typed = elInlineInput.value.trim();
+  const same = !typed || typed === (state.valueOverrides.get(comp.id) ?? comp.value);
+  if (same || !stay) closeInlineValueEditor();
+  if (same) return;
+  const read = await readTypedValue(comp, typed);
+  if (stay && _inlineEditComp !== comp) return; // Esc, or clicked away, while it was being checked
+  if (read) {
+    if (stay) closeInlineValueEditor();
+    await applyReadValue(comp, read);
+  } else if (stay) {
+    shakeInput(elInlineEditor);
+    elInlineInput.select();
+  }
 }
 
 elInlineInput.addEventListener('keydown', (e) => {
   if (e.key !== 'Enter' && e.key !== 'Escape') return;
   e.preventDefault();
   e.stopPropagation(); // Esc closes only the editor, not the selection behind it
-  closeInlineValueEditor(e.key === 'Enter');
+  if (e.key === 'Enter') commitInlineValue({ stay: true });
+  else closeInlineValueEditor();
 });
-elInlineInput.addEventListener('blur', () => closeInlineValueEditor(true)); // clicking away keeps the edit
+elInlineInput.addEventListener('blur', () => commitInlineValue({ stay: false })); // clicking away keeps the edit
 
 function hideSpiceErrorBanner() {
   elSpiceErrBanner.classList.add('hidden');
@@ -2619,6 +2916,13 @@ function showSpiceErrorBanner(err) {
   elSpiceErrBanner.classList.remove('hidden');
 }
 
+/** Where a part is in the window, or null if it is not in view. */
+function partInWindow(comp) {
+  const box = schCanvas._compScreenBox(comp);
+  const pane = schCanvas.staticCanvas.getBoundingClientRect();
+  return box && { left: pane.left + box.x, top: pane.top + box.y, width: box.w, height: box.h };
+}
+
 function openSchematicContextMenu(comp, netName, x, y) {
   if (comp) {
     const isPinned = state.pinnedCallouts.includes(comp.id);
@@ -2636,7 +2940,7 @@ function openSchematicContextMenu(comp, netName, x, y) {
       menu.querySelector('[data-cx="pin"]').addEventListener('click', () => { hideContextMenu(); togglePinCallout(comp); });
       menu.querySelector('[data-cx="bypass"]').addEventListener('click', () => { hideContextMenu(); cycleComponentBypass(comp); });
       menu.querySelector('[data-cx="zoom"]').addEventListener('click', () => { hideContextMenu(); selectComponent(comp); schCanvas.zoomToSelected(); });
-      menu.querySelector('[data-cx="copy"]').addEventListener('click', () => { hideContextMenu(); navigator.clipboard?.writeText(val).catch(() => {}); setStatus(`Copied ${val}`); });
+      menu.querySelector('[data-cx="copy"]').addEventListener('click', () => { hideContextMenu(); copyText(val, partInWindow(comp)); });
     });
     return;
   }
@@ -2671,11 +2975,8 @@ function openSchematicContextMenu(comp, netName, x, y) {
           label: 'SHORT→GND',
           element: { kind: 'node_fault_switch', net_name: netName, mode: 'short_to_gnd' },
         };
-        state.virtualStimuli = await invoke('set_virtual_stimulus', { entry }).catch(() => state.virtualStimuli);
-        schCanvas.virtualStimuli = state.virtualStimuli;
-        schCanvas.renderOverlay();
         setStatus(`${netName} shorted to ground`);
-        await runSimulation();
+        await changeStimulus(entry.id, entry);
       });
       menu.querySelector('[data-cx="fit"]').addEventListener('click', () => { hideContextMenu(); schCanvas.fitToView(false); });
     });
@@ -2731,7 +3032,7 @@ function openTraceChipContextMenu(traceName, x, y, isMath = false) {
     if (fftBtn) fftBtn.addEventListener('click', () => { hideContextMenu(); openInstrument('fft', { net: traceName }); });
     menu.querySelector('[data-cx="rem"]').addEventListener('click', () => {
       hideContextMenu();
-      if (isMath) { scopeCanvas.removeMathExpression(traceName); renderScopeLegend(); renderMathChipList(); }
+      if (isMath) removeMath(traceName);
       else toggleProbe(traceName);
     });
   });
@@ -2785,13 +3086,10 @@ function openScopePlotContextMenu(x, y, paneId) {
 }
 
 /** Keep something added to the simulation, show it on the schematic and run. */
-async function addStimulus(entry, message) {
-  state.virtualStimuli = await invoke('set_virtual_stimulus', { entry }).catch(() => state.virtualStimuli);
-  schCanvas.virtualStimuli = state.virtualStimuli;
-  schCanvas.renderOverlay();
+async function addStimulus(entry, message, opts) {
   closeModal();
   setStatus(message);
-  await runSimulation();
+  await changeStimulus(entry.id, entry, opts);
 }
 
 /** Hold a supply net at a voltage. */
@@ -2854,8 +3152,6 @@ function openVirtualFuncGenModal(fixedNet) {
   document.getElementById('vfg-cancel').addEventListener('click', closeModal);
   document.getElementById('vfg-apply').addEventListener('click', async () => {
     const netName = fixedNet || document.getElementById('vfg-net').value;
-    state.probedNets.add(netName);
-    syncTraceColors();
     const wave = document.getElementById('vfg-wave').value;
     const freqHz = parseEngNumber(document.getElementById('vfg-freq').value, 1000);
     const vOffset = parseEngNumber(document.getElementById('vfg-off').value, 0);
@@ -2878,7 +3174,7 @@ function openVirtualFuncGenModal(fixedNet) {
         r_series_ohm: rSer,
       },
     };
-    await addStimulus(entry, `Added a function generator to ${netName}`);
+    await addStimulus(entry, `Added a function generator to ${netName}`, { probe: netName });
   });
 }
 
@@ -2967,14 +3263,7 @@ function renderMathChipList() {
     `<span class="tr-chip" style="border:1px solid var(--rule)"><i style="background:${m.color}"></i><strong class="mono">${escapeHtml(m.expr)}</strong><button class="tr-x" style="opacity:1" data-del-math="${escapeHtml(m.id)}">×</button></span>`
   ).join('');
   el.querySelectorAll('[data-del-math]').forEach((b) => {
-    b.addEventListener('click', () => {
-      scopeCanvas.removeMathExpression(b.dataset.delMath);
-      state.diffProbes = state.diffProbes.filter((dp) => dp.id !== b.dataset.delMath);
-      schCanvas.diffProbes = state.diffProbes;
-      schCanvas.renderOverlay();
-      renderMathChipList();
-      renderScopeLegend();
-    });
+    b.addEventListener('click', () => removeMath(b.dataset.delMath));
   });
 }
 
@@ -2983,14 +3272,12 @@ function addScopeMathFromInput() {
   const paneSel = document.getElementById('scope-math-pane');
   const expr = inp.value.trim();
   if (!expr) return;
-  const res = scopeCanvas.addMathExpression(expr, Number(paneSel.value) || 0);
+  const res = addMath(expr, Number(paneSel.value) || 0);
   if (!res.ok) {
     setStatus(`Math expression error: ${res.error}`);
     return;
   }
   inp.value = '';
-  renderMathChipList();
-  renderScopeLegend();
   setStatus(`Plotted math trace: ${expr}`);
 }
 
@@ -3101,10 +3388,8 @@ function handleSchematicExternalDragDrop(payload) {
       setStatus(`Probing V(${netName})`);
     } else if (kind === 'comp' && comp) {
       const expr = `I(${comp.reference})`;
-      const res = scopeCanvas.addMathExpression(expr, 0);
+      const res = addMath(expr);
       if (res.ok) {
-        renderMathChipList();
-        renderScopeLegend();
         setStatus(`Attached current clamp ${expr}`);
       }
     }
@@ -3223,6 +3508,7 @@ function renderScopeLegend() {
     return;
   }
 
+  const focused = document.activeElement?.closest?.('#scope-legend .ch-card')?.dataset.chipTrace;
   elScopeLegend.innerHTML = allItems.map((it) => {
     const isM = scopeCanvas.muted.has(it.name);
     const isS = scopeCanvas.solo === it.name;
@@ -3239,6 +3525,9 @@ function renderScopeLegend() {
       </div>
     </div>`;
   }).join('');
+
+  // A clicked channel stays selected through a redraw, so Delete can act on it.
+  if (focused) [...elScopeLegend.children].find((c) => c.dataset.chipTrace === focused)?.focus({ preventScroll: true });
 
   elScopeLegend.querySelectorAll('[data-mute-dot]').forEach((dot) => {
     dot.addEventListener('click', (e) => {
@@ -3363,25 +3652,10 @@ function renderScopeLegend() {
           const netB = stripNetName(targetName);
           if (netA && netB && netA !== netB) {
             const expr = `V(${netA}) - V(${netB})`;
-            const res = scopeCanvas.addMathExpression(expr, 0);
-            if (res.ok && res.def) {
-              state.diffProbes.push({ id: res.def.id, netA, netB, color: res.def.color, label: res.def.label });
-              schCanvas.diffProbes = state.diffProbes;
-              schCanvas.renderOverlay();
-              renderMathChipList();
-              renderScopeLegend();
+            const res = addMath(expr, 0, { netA, netB });
+            if (res.ok) {
               setStatus(`Created differential probe ${expr}`);
-              showToast(`Attached differential probe ${expr}`, {
-                actionLabel: 'Undo',
-                onAction: () => {
-                  scopeCanvas.removeMathExpression(res.def.id);
-                  state.diffProbes = state.diffProbes.filter((dp) => dp.id !== res.def.id);
-                  schCanvas.diffProbes = state.diffProbes;
-                  schCanvas.renderOverlay();
-                  renderMathChipList();
-                  renderScopeLegend();
-                },
-              });
+              showToast(`Attached differential probe ${expr}`, { actionLabel: 'Undo', onAction: () => undoIfLast(res.entry) });
             }
           }
           return;
@@ -3417,12 +3691,7 @@ function renderScopeLegend() {
   elScopeLegend.querySelectorAll('[data-unprobe-math]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
-      scopeCanvas.removeMathExpression(btn.dataset.unprobeMath);
-      state.diffProbes = state.diffProbes.filter((dp) => dp.id !== btn.dataset.unprobeMath);
-      schCanvas.diffProbes = state.diffProbes;
-      schCanvas.renderOverlay();
-      renderMathChipList();
-      renderScopeLegend();
+      removeMath(btn.dataset.unprobeMath);
     });
   });
 }
@@ -4014,9 +4283,14 @@ function renderInspector(comp) {
     const trimmed = inp.value.trim();
     if (!trimmed) return;
     const current = state.valueOverrides.get(comp.id) ?? comp.value;
-    if (trimmed !== current && !await applyTypedValue(comp, trimmed)) {
-      inp.value = current;
-      return;
+    if (trimmed !== current) {
+      const read = await readTypedValue(comp, trimmed);
+      if (!read) {
+        inp.value = current;
+        shakeInput(inp);
+        return;
+      }
+      await applyReadValue(comp, read);
     }
     if (openSync) openDiffGate();
   };
@@ -4111,6 +4385,7 @@ function renderInspector(comp) {
   if (mInp) {
     const runModelSearch = async () => {
       const models = await invoke('search_models', { query: mInp.value || '' });
+      if (!mInp.isConnected) return; // another part was selected meanwhile
       const badge = document.getElementById('model-count-badge');
       if (badge) badge.textContent = String(models.length);
       document.getElementById('model-search-results').innerHTML = models
@@ -4424,7 +4699,11 @@ function openShortcutsModal() {
         <tr><td>Double-click a sheet / ⌥↑</td><td>Open it / go back up</td></tr>
         <tr><td>Click</td><td>Select a part or net. Double-click edits a value or probes a wire</td></tr>
         <tr><td>V, then click</td><td>Probe wires. Drag from one wire to another for V(A) − V(B)</td></tr>
-        <tr><td>Delete</td><td>Remove the selected net’s probe or focused channel</td></tr>
+        <tr><td>Type a number</td><td>Change the selected part’s value. Sums work: 10k/3, *2, +10%</td></tr>
+        <tr><td>Arrows / Tab</td><td>Go to the nearest part that way / the next one by name</td></tr>
+        <tr><td>⌘C</td><td>Copy the selected part’s value. Click a reading to copy it</td></tr>
+        <tr><td>Hold \\</td><td>See the circuit and plot as they were before the last change</td></tr>
+        <tr><td>Delete</td><td>Remove the selected net’s probe or selected channel</td></tr>
         <tr><td>Drag a value, or ⌥+scroll</td><td>Step through E24 values (Shift for E96)</td></tr>
         <tr><td>Esc</td><td>Cancel a drag, close a menu, or clear the selection</td></tr>
         <tr><td>⌘Z / ⌘⇧Z</td><td>Undo / redo</td></tr>
@@ -4989,9 +5268,9 @@ elDemoSelect.addEventListener('change', () => {
   else loadDemoById(value);
 });
 elSimRange.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') { e.preventDefault(); applyRangeInputToState(); runSimulation(); }
+  if (e.key === 'Enter') { e.preventDefault(); commitRange({ always: true }); }
 });
-elSimRange.addEventListener('blur', () => { applyRangeInputToState(); syncRangeInputFromState(); }); // unreadable text falls back to the span in use
+elSimRange.addEventListener('blur', () => { if (!elSimRange.disabled) commitRange(); });
 elBtnUic?.addEventListener('click', () => {
   state.uic = !state.uic;
   syncMenuCheckmarks();
@@ -5198,11 +5477,9 @@ async function stepHistory(redo) {
   const entry = from.pop();
   if (!entry) { setStatus(redo ? 'Nothing to redo' : 'Nothing to undo'); return; }
   to.push(entry);
-  const comp = compById(entry.comp.id) || entry.comp; // the schematic may have been reloaded since
+  await (redo ? entry.redo() : entry.undo());
   const value = redo ? entry.next : entry.prev;
-  if (entry.kind === 'bypass') await cycleComponentBypass(comp, value, { skipHistory: true });
-  else await applyLocalEdit(comp, value, true, { skipHistory: true });
-  const msg = `${redo ? 'Redid' : 'Undid'} ${entry.comp.reference} → ${value}`;
+  const msg = `${redo ? 'Redid' : 'Undid'} ${entry.name}${value === undefined ? '' : ` → ${value}`}`;
   setStatus(msg);
   showToast(msg, { actionLabel: redo ? 'Undo' : 'Redo', onAction: () => stepHistory(!redo) });
 }
@@ -5213,7 +5490,7 @@ function handleEscape() {
   if (_cancelPanelDrag) { _cancelPanelDrag(); return; }
   const isOpen = (el) => el && !el.classList.contains('hidden') && !el.classList.contains('closing');
   if (isOpen(elCtxMenu)) { hideContextMenu(); return; }
-  if (!elInlineEditor.classList.contains('hidden')) { closeInlineValueEditor(false); return; }
+  if (!elInlineEditor.classList.contains('hidden')) { closeInlineValueEditor(); return; }
   if (isOpen(elScopeMoreMenu)) { closeTopMenus(); restoreCanvasFocus(); return; }
   if (state.modalKind) { closeModal(); return; }
   if (state.focusLockedComp && elFocusCard.classList.contains('visible')) {
@@ -5235,12 +5512,68 @@ function handleEscape() {
 /** Delete removes the focused scope channel, or the probe on the selected net. */
 function removeSelectedProbe() {
   const card = document.activeElement?.closest?.('.ch-card');
-  if (card) { card.querySelector('.ch-x')?.click(); return; }
   const net = schCanvas.selectedNetName;
-  if (!net || !state.probedNets.has(net)) return;
-  toggleProbe(net);
-  showToast(`Removed probe on ${net}`, { actionLabel: 'Undo', onAction: () => { if (!state.probedNets.has(net)) toggleProbe(net); } });
+  if (card?.dataset.isMath === '1') removeMath(card.dataset.chipTrace);
+  else if (card) toggleProbe(card.dataset.chipTrace);
+  else if (net && state.probedNets.has(net)) toggleProbe(net);
+  else return;
+  const entry = state.undoStack.at(-1);
+  showToast(`Removed ${card?.dataset.displayName || `the probe on ${net}`}`, { actionLabel: 'Undo', onAction: () => undoIfLast(entry) });
 }
+
+/** The part the keyboard acts on: none while something else in the window has the focus. */
+const keyboardPart = () => (document.activeElement === document.body && state.viewMode !== 'analysis' ? state.selectedComp : null);
+
+/** Select another part from the keyboard. Returns false (leaving the key alone) if no part is selected. */
+function moveSelection(pick) {
+  const from = keyboardPart();
+  if (!from) return false;
+  const parts = state.schematic.components.filter((c) => c.bbox_min && c.bbox_max && !c.reference.startsWith('#') && schCanvas._onSheet(c));
+  const to = pick(parts, from);
+  if (!to) return true;
+  schCanvas.clearSpotlight();
+  document.getElementById('btn-clear-spotlight').classList.add('hidden');
+  selectComponent(to);
+  schCanvas.bringIntoView(to);
+  setStatus(`${to.reference} · ${state.valueOverrides.get(to.id) ?? to.value}`);
+  return true;
+}
+
+/** Typing over a selected part starts editing its value. */
+function typeValue(e) {
+  const comp = keyboardPart();
+  if (!comp || isSwitchComponent(comp)) return false;
+  const at = partInWindow(comp);
+  if (!at) return false;
+  openInlineValueEditor(comp, at.left + at.width / 2, at.top + at.height / 2, e.key);
+  return true;
+}
+
+/** What ⌘C copies when no text is selected: the selected part's value or the net's name. */
+function copyable() {
+  if (document.getSelection()?.isCollapsed === false || isTextField(document.activeElement) || state.modalKind) return null;
+  const comp = state.selectedComp;
+  if (comp) return { text: state.valueOverrides.get(comp.id) ?? comp.value, at: partInWindow(comp) };
+  return state.selectedNet ? { text: state.selectedNet, at: null } : null;
+}
+// Edit › Copy in the menu bar arrives as an event instead of a key press.
+document.addEventListener('beforecopy', (e) => { if (copyable()) e.preventDefault(); });
+document.addEventListener('copy', (e) => {
+  const what = copyable();
+  if (!what) return;
+  e.preventDefault();
+  e.clipboardData.setData('text/plain', what.text);
+  sayCopied(what.text, what.at);
+});
+
+// Clicking a reading copies it.
+const READINGS = '.insp-stat .figure, .insp-sec-body .kv-row > strong.mono, .el-kv > b, .inst-facts strong';
+document.addEventListener('click', (e) => {
+  const el = e.target.closest?.(READINGS);
+  const text = el?.textContent.trim();
+  if (!text || text === '—' || document.getSelection()?.isCollapsed === false) return;
+  copyText(text, el.getBoundingClientRect());
+});
 
 const KEY_ACTIONS = {
   escape: handleEscape,
@@ -5274,6 +5607,19 @@ const KEY_ACTIONS = {
   'toggle-wipe': () => document.getElementById('scope-wipe-btn').click(),
   'pop-zoom': () => scopeCanvas.popZoom(),
   remove: removeSelectedProbe,
+  peek: startPeek,
+  copy: () => {
+    const what = copyable();
+    if (!what) return false;
+    copyText(what.text, what.at);
+  },
+  'type-value': typeValue,
+  'part-left': () => moveSelection((parts, from) => partToward(parts, from, [-1, 0])),
+  'part-right': () => moveSelection((parts, from) => partToward(parts, from, [1, 0])),
+  'part-up': () => moveSelection((parts, from) => partToward(parts, from, [0, -1])),
+  'part-down': () => moveSelection((parts, from) => partToward(parts, from, [0, 1])),
+  'next-part': () => moveSelection((parts, from) => partAfter(parts, from)),
+  'previous-part': () => moveSelection((parts, from) => partAfter(parts, from, -1)),
 };
 
 // What a text field held when it was focused, so Esc can put it back.
@@ -5293,18 +5639,19 @@ window.addEventListener('keydown', (e) => {
     modalOpen: !!state.modalKind,
     onControl: !!e.target.matches?.('button:focus-visible'),
   });
-  if (!action) return;
-  e.preventDefault();
+  if (!action || e.defaultPrevented) return;
   if (action === 'space') {
+    e.preventDefault();
     // Over the schematic, holding Space pans and a tap plays. Elsewhere it plays right away.
     if (e.repeat) return;
     if (schCanvas._pointerScreen) schCanvas.setSpaceHeld(true);
     else togglePlayback();
     return;
   }
-  KEY_ACTIONS[action]();
+  if (KEY_ACTIONS[action](e) !== false) e.preventDefault(); // false: not for this action after all
 });
 window.addEventListener('keyup', (e) => {
+  if (e.key === '\\' || e.code === 'Backslash') endPeek();
   if (e.code !== 'Space' || !schCanvas.spaceHeld) return;
   schCanvas.setSpaceHeld(false);
   if (!schCanvas._spaceUsed) togglePlayback();
@@ -5320,6 +5667,7 @@ window.addEventListener('keyup', (e) => {
 window.addEventListener('blur', () => {
   schCanvas.setModifierKeys({ alt: false, shift: false });
   schCanvas.setSpaceHeld(false);
+  endPeek();
 });
 
 // Arrow-Key Keyboard Navigation across Activity Rail, Channel Strip, Instrument Grid & Context Menus
@@ -5349,6 +5697,16 @@ document.addEventListener('keydown', (e) => {
   const next = items[(idx + delta + items.length) % items.length];
   if (next) next.focus();
 });
+
+// Sums work in every other number box too: they are replaced by the result before the box is read.
+const SUM_BOXES = '#dock-body-instrument input.eng-input, .funcgen-field input:not(#fg-pwl)';
+for (const type of ['change', 'keydown']) {
+  document.addEventListener(type, (e) => {
+    if ((type === 'keydown' && e.key !== 'Enter') || !e.target.matches?.(SUM_BOXES)) return;
+    const result = workOut(e.target.value, _valueOnFocus.get(e.target));
+    if (result != null) { e.target.value = result; _valueOnFocus.set(e.target, result); }
+  }, true);
+}
 
 // Mouse-wheel 1-2-5 nudging on any focused numeric instrument input (`f0`, `f1`, `stop`, `tol`, `Vmax`, etc.)
 document.getElementById('dock-body-instrument')?.addEventListener('wheel', (e) => {

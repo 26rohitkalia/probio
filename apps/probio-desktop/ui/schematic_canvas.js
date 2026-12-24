@@ -538,6 +538,22 @@ export class SchematicCanvas {
     this._ensureAnim();
   }
 
+  /** Move just enough to see a part, if it is outside the view or under the inspector. */
+  bringIntoView(comp) {
+    const b = this._compScreenBox(comp);
+    if (!b) return;
+    const margin = 32;
+    const left = b.x - margin;
+    const right = b.x + b.w + margin - (this.width - this.rightInset);
+    const above = b.y - margin;
+    const below = b.y + b.h + margin - this.height;
+    const dx = left < 0 ? left : Math.max(0, right);
+    const dy = above < 0 ? above : Math.max(0, below);
+    if (!dx && !dy) return;
+    this.targetCam = { x: this.cam.x + dx / this.cam.scale, y: this.cam.y + dy / this.cam.scale, scale: this.cam.scale };
+    this._ensureAnim();
+  }
+
   clearSpotlight() {
     if (this.spotlightCompId == null) return;
     this.spotlightCompId = null;

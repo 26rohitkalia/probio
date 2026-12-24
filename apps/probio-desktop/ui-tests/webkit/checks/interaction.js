@@ -1,3 +1,4 @@
+const valueSteps = () => state.undoStack.filter((u) => u.kind === 'value');
 canvas.fitToView(true);
 await wait(50);
 const insp = () => !$('#dock-right').classList.contains('collapsed');
@@ -118,7 +119,7 @@ await wait(250);
 const mid = state.valueOverrides.get(1);
 key('Escape');
 await wait(300);
-check('Esc reverts value drag, no undo entry', mid && mid !== '1k' && !state.valueOverrides.has(1) && state.undoStack.length === 0, mid);
+check('Esc reverts value drag, no undo entry', mid && mid !== '1k' && !state.valueOverrides.has(1) && !valueSteps().length, mid);
 pointer('pointerup', lx, ly);
 l = lab();
 lx = l.x + l.w / 2;
@@ -130,8 +131,8 @@ for (let i = 1; i <= 3; i++) {
 }
 pointer('pointerup', lx, ly);
 await wait(200);
-check('slow drag = one undo step', state.undoStack.length === 1 && state.undoStack[0].prev === '1k', [
-  state.undoStack.length,
+check('slow drag = one undo step', valueSteps().length === 1 && valueSteps()[0].prev === '1k', [
+  valueSteps().length,
   state.valueOverrides.get(1),
 ]);
 key('z', { metaKey: true });

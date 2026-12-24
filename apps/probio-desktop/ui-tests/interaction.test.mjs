@@ -70,6 +70,19 @@ test('Mac dead key, zoom, undo and delete are mapped', () => {
   assert.equal(ix.shortcutFor(press('Backspace', { altKey: true }), { inInput: true }), null);
 });
 
+test('a selected part is edited, left and copied from the keyboard', () => {
+  assert.equal(ix.shortcutFor(press('4')), 'type-value');
+  assert.equal(ix.shortcutFor(press('+', { shiftKey: true })), 'type-value');
+  assert.equal(ix.shortcutFor(press('ArrowLeft')), 'part-left');
+  assert.equal(ix.shortcutFor(press('ArrowLeft'), { inInput: true }), null);
+  assert.equal(ix.shortcutFor(press('Tab', { shiftKey: true })), 'previous-part');
+  assert.equal(ix.shortcutFor(press('Tab'), { onControl: true }), null);
+  assert.equal(ix.shortcutFor(press('c', { metaKey: true })), 'copy');
+  assert.equal(ix.shortcutFor(press('c', { metaKey: true }), { inInput: true }), null);
+  assert.equal(ix.shortcutFor(press('\\')), 'peek');
+  assert.equal(ix.shortcutFor(press('\\', { metaKey: true })), 'view-split');
+});
+
 test('preferences round-trip and bad values are dropped', () => {
   const m = new Map();
   const store = { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, v) };

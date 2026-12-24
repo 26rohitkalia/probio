@@ -17,7 +17,8 @@ mod state;
 mod worker_pool;
 
 use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
-use tauri::Emitter;
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
+use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_window_state::StateFlags;
 
 use crate::commands::{analyses, kicad, mcu, sim, sweeps};
@@ -190,9 +191,25 @@ fn build_native_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri:
         .build()
 }
 
+/// A system notification, unless one of the app's windows is in front.
+#[tauri::command]
+fn notify_if_away(app: AppHandle, title: &str, body: &str) -> Result<(), String> {
+    let watching = |w: &WebviewWindow| w.is_focused().unwrap_or(true);
+    if app.webview_windows().values().any(watching) {
+        return Ok(());
+    }
+    app.notification()
+        .builder()
+        .title(title)
+        .body(body)
+        .show()
+        .map_err(|e| e.to_string())
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(AppRuntimeState::default())
+        .plugin(tauri_plugin_notification::init())
         .plugin(
             tauri_plugin_window_state::Builder::new()
                 .with_state_flags(
@@ -232,6 +249,7 @@ fn main() {
             sim::sample_cursor_readout,
             sim::step_e24_value,
             sim::check_component_value,
+            notify_if_away,
             sim::set_virtual_stimulus,
             sim::remove_virtual_stimulus,
             sim::list_virtual_stimuli,

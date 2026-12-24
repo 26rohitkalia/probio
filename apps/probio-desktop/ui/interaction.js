@@ -78,8 +78,10 @@ const COMMAND_KEYS = {
 };
 const PLAIN_KEYS = {
   b: 'toggle-bias', l: 'toggle-flow', v: 'probe-mode', f: 'fit', z: 'zoom-selection', w: 'toggle-wipe',
-  '[': 'pop-zoom', '?': 'shortcuts', delete: 'remove', backspace: 'remove',
+  '[': 'pop-zoom', '\\': 'peek', '?': 'shortcuts', delete: 'remove', backspace: 'remove',
 };
+
+const ARROW_KEYS = { arrowleft: 'part-left', arrowright: 'part-right', arrowup: 'part-up', arrowdown: 'part-down' };
 
 /**
  * Action id for a key press, or null when the app should leave the key alone.
@@ -96,6 +98,7 @@ export function shortcutFor(e, { inInput = false, modalOpen = false, onControl =
   if (e.metaKey || e.ctrlKey) {
     if (e.altKey) return null;
     if (key === 'z') return inInput ? null : e.shiftKey ? 'redo' : 'undo';
+    if (key === 'c' && !e.shiftKey) return inInput ? null : 'copy';
     if (e.shiftKey && key === 'd') return 'bypass';
     if (e.shiftKey && key === 's') return 'snapshot';
     if (e.shiftKey && key !== '+' && key !== '_') return null;
@@ -109,6 +112,9 @@ export function shortcutFor(e, { inInput = false, modalOpen = false, onControl =
   }
   if (inInput) return null;
   if (e.code === 'Space') return onControl ? null : 'space'; // a focused button keeps its own Space
+  if (key === 'tab') return onControl ? null : e.shiftKey ? 'previous-part' : 'next-part';
+  if (ARROW_KEYS[key]) return e.shiftKey ? null : ARROW_KEYS[key];
+  if (/^[\d.+\-*/]$/.test(key)) return 'type-value';
   return PLAIN_KEYS[key] || null;
 }
 

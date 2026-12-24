@@ -39,3 +39,29 @@ export function marksInside(path, badges, sheetOf) {
   const inside = badges.filter((b) => isWithin(sheetOf(b.compId), path));
   return { count: inside.length, severity: inside.some((b) => b.severity === 'err') ? 'err' : 'warn', badges: inside };
 }
+
+const centre = (c) => [(c.bbox_min[0] + c.bbox_max[0]) / 2, (c.bbox_min[1] + c.bbox_max[1]) / 2];
+
+/** The part an arrow key goes to: near, and more ahead than to the side. `dir` is [1, 0] for right, [0, 1] for down. */
+export function partToward(parts, from, [dx, dy]) {
+  const [x, y] = centre(from);
+  let best = null;
+  let least = Infinity;
+  for (const c of parts) {
+    if (c.id === from.id) continue;
+    const [cx, cy] = centre(c);
+    const ahead = (cx - x) * dx + (cy - y) * dy;
+    const aside = Math.abs((cx - x) * dy) + Math.abs((cy - y) * dx);
+    if (ahead <= 0 || aside > ahead * 2) continue;
+    const cost = ahead + aside * 2;
+    if (cost < least) { least = cost; best = c; }
+  }
+  return best;
+}
+
+/** The next part by name (R2 after R1, R10 after R9), wrapping round. */
+export function partAfter(parts, from, step = 1) {
+  const sorted = [...parts].sort((a, b) => a.reference.localeCompare(b.reference, 'en', { numeric: true }));
+  const at = sorted.findIndex((c) => c.id === from.id);
+  return sorted[(at + step + sorted.length) % sorted.length] ?? null;
+}

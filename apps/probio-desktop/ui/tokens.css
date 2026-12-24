@@ -2130,8 +2130,63 @@ textarea.inst-text { flex: 1; min-height: 190px; resize: vertical; }
 }
 
 .val-flash {
-  animation: probioValFlash 220ms ease-out;
+  animation: probioValFlash 700ms ease-out;
 }
+
+/* A value that can't be used */
+@keyframes probioRefuse {
+  20%, 60% { transform: translateX(-4px); }
+  40%, 80% { transform: translateX(4px); }
+}
+.refused {
+  animation: probioRefuse 260ms linear;
+  border-color: var(--crimson) !important;
+}
+body.reduced-motion .refused { animation-name: probioValFlash; }
+
+/* Clicking a reading copies it */
+.insp-stat .figure, .insp-sec-body .kv-row > strong.mono, .el-kv > b, .inst-facts strong { cursor: copy; }
+#copied-note {
+  position: fixed;
+  z-index: 260;
+  padding: 2px 8px;
+  border-radius: var(--r-sm);
+  background: var(--raised);
+  border: 1px solid var(--rule-strong);
+  color: var(--ink-1);
+  font-size: var(--fs-xs);
+  pointer-events: none;
+}
+.off-screen { position: fixed; left: -9999px; }
+
+/* Holding \ shows the circuit before the last change */
+.peek-note {
+  position: absolute;
+  z-index: 60;
+  left: 50%;
+  top: 16px;
+  transform: translateX(-50%);
+  padding: 5px 12px;
+  border-radius: var(--r-md);
+  background: var(--hud-glass);
+  border: 1px solid var(--amber);
+  color: var(--ink-1);
+  font-size: var(--fs-sm);
+  pointer-events: none;
+}
+
+.change-preview {
+  position: fixed;
+  z-index: 120;
+  padding: 6px;
+  border-radius: var(--r-md);
+  background: var(--raised);
+  border: 1px solid var(--rule-strong);
+  box-shadow: var(--shadow-float);
+  pointer-events: none;
+}
+.change-preview canvas { display: block; width: 240px; height: 84px; }
+.peek-note.hidden, .change-preview.hidden { display: none; }
 
 .scope-more-menu.closing,
 .ctx-menu.closing {

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isOtherUnit, isWithin, marksInside, netPlaces } from '../ui/design_map.js';
-import { compareRuns, keepRun } from '../ui/run_compare.js';
+import { isOtherUnit, isWithin, marksInside, netPlaces, partAfter, partToward } from '../ui/design_map.js';
+import { compareRuns, keepRun, thumbnail } from '../ui/run_compare.js';
 
 const part = (id, reference, extra = {}) => ({ id, reference, part: reference, unit: 1, sheet_path: '/', ...extra });
 
@@ -55,4 +55,27 @@ test('a part pushed past its limit comes before everything else', () => {
 test('an operating point is compared by its levels', () => {
   const at = (v) => keepRun({ traces: [], node_dc_voltages: { x: v } }, {});
   assert.equal(compareRuns(at(1), at(2))[0].what, 'Average');
+});
+
+test('arrow keys go to the nearest part that way, Tab goes by name', () => {
+  const at = (id, reference, x, y) => ({ id, reference, bbox_min: [x - 1, y - 1], bbox_max: [x + 1, y + 1] });
+  const parts = [at(1, 'R10', 0, 0), at(2, 'R2', 10, 1), at(3, 'C1', 30, 0), at(4, 'R1', 9, 40), at(5, 'Q1', 0, -20)];
+  const [r10, r2, c1, , q1] = parts;
+  assert.equal(partToward(parts, r10, [1, 0]), r2);
+  assert.equal(partToward(parts, r2, [1, 0]), c1);
+  assert.equal(partToward(parts, r10, [0, 1]).reference, 'R1');
+  assert.equal(partToward(parts, r10, [0, -1]), q1);
+  assert.equal(partToward(parts, r10, [-1, 0]), null);
+  assert.equal(partAfter(parts, r2).reference, 'R10');
+  assert.equal(partAfter(parts, r10).reference, 'C1');
+  assert.equal(partAfter(parts, c1, -1).reference, 'R10');
+});
+
+test('a small copy of a waveform keeps its spikes', () => {
+  const x = Float64Array.from({ length: 5000 }, (_, i) => i * 1e-6);
+  const y = Float64Array.from(x, (_, i) => (i === 2510 ? 9 : 1));
+  const { lo, hi } = thumbnail(x, y);
+  assert.equal(Math.max(...hi), 9);
+  assert.equal(Math.min(...lo), 1);
+  assert.equal(thumbnail([0], [1]), null);
 });

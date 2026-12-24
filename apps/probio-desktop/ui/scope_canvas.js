@@ -30,6 +30,8 @@ export function activeTracePalette() {
   return document.documentElement.dataset.theme === 'light' ? JEWEL_PALETTE_LIGHT : JEWEL_PALETTE;
 }
 
+const AS_DRAWN = { ax: 1, bx: 0, ay: 1, by: 0 };
+
 export class ScopeCanvas {
   constructor(wrapEl, staticCanvas, overlayCanvas, callbacks) {
     this.wrap = wrapEl;
@@ -99,6 +101,7 @@ export class ScopeCanvas {
     this.visibleTraces = [];
     this.baselineTraces = null;
     this.ghostTrailTraces = null;
+    this.peekTraces = null;           // while \\ is held: the plot from before the last change
     this.ghostAlpha = 0.45;
     this._ghostFadeTimer = null;
     this._ghostRaf = null;
@@ -831,10 +834,12 @@ export class ScopeCanvas {
     return { ok: true, def };
   }
 
-  removeMathExpression(idOrLabel) {
-    this.mathDefs = this.mathDefs.filter((m) => m.id !== idOrLabel && m.label !== idOrLabel);
+  /** Replace the plotted expressions, such as when one is removed or brought back. */
+  setMathDefs(defs) {
+    this.mathDefs = [...defs];
     this._recomputeMathTraces();
     this._autoScaleUnlockedPanes({ expandOnly: false });
+    this._projectFromActiveData();
     this.renderStatic();
     this.renderOverlay();
   }
@@ -858,15 +863,45 @@ export class ScopeCanvas {
     }
   }
 
+  /** The plot as it is now, with the axes it was drawn against so it can be drawn over different ones later. */
+  snapshotTraces() {
+    const panes = new Map(this.paneLayout().map((p) => [p.paneId, p]));
+    return [...this.visibleTraces, ...this.mathTraces].map((t) => {
+      const pane = t.pane ?? 0;
+      const { w, h } = panes.get(pane) || this.plotRect();
+      const { yMin, yMax } = this._paneYRange(pane);
+      return { name: t.name, color: t.color, pane, verts: new Float32Array(t.verts), axes: { x: this._xAxis(), yMin, yMax, w, h } };
+    });
+  }
+
+  /** Ends of the time or frequency axis, in the units it is linear in. */
+  _xAxis() {
+    if (!this.summary?.is_complex) return { log: false, from: this.xMin, to: this.xMax };
+    return { log: true, from: Math.log10(Math.max(1e-12, this.xMin)), to: Math.log10(Math.max(1e-12, this.xMax)) };
+  }
+
+  /** Scale and shift that put a kept trace on the axes in use now, or null if it was kept against another kind of axis. */
+  _onCurrentAxes({ axes }, pr, yr) {
+    const x = this._xAxis();
+    if (axes.x.log !== x.log) return null;
+    const sx = pr.w / Math.max(1e-15, x.to - x.from);
+    const sy = pr.h / Math.max(1e-15, yr.yMax - yr.yMin);
+    return {
+      ax: ((axes.x.to - axes.x.from) / axes.w) * sx, bx: (axes.x.from - x.from) * sx,
+      ay: ((axes.yMax - axes.yMin) / axes.h) * sy, by: (yr.yMax - axes.yMax) * sy,
+    };
+  }
+
+  /** Show only the kept plot `snapshot` until called with null. */
+  setPeek(snapshot) {
+    if (!snapshot && !this.peekTraces) return;
+    this.peekTraces = snapshot;
+    this.renderStatic();
+  }
+
   pinBaseline() {
-    const all = [...this.visibleTraces, ...this.mathTraces];
-    if (!all.length) return false;
-    this.baselineTraces = all.map((t) => ({
-      name: t.name,
-      color: t.color,
-      pane: t.pane ?? 0,
-      verts: new Float32Array(t.verts),
-    }));
+    if (!this.visibleTraces.length && !this.mathTraces.length) return false;
+    this.baselineTraces = this.snapshotTraces();
     this.renderStatic();
     this.renderOverlay();
     return true;
@@ -876,12 +911,7 @@ export class ScopeCanvas {
     if (!this.visibleTraces.length) return;
     if (this._ghostRaf != null) { cancelAnimationFrame(this._ghostRaf); this._ghostRaf = null; }
     clearTimeout(this._ghostFadeTimer);
-    this.ghostTrailTraces = this.visibleTraces.map((t) => ({
-      name: t.name,
-      color: t.color,
-      pane: t.pane ?? 0,
-      verts: new Float32Array(t.verts),
-    }));
+    this.ghostTrailTraces = this.snapshotTraces();
     this.ghostAlpha = 0.45;
     if (holdMs > 0) {
       this._ghostFadeTimer = setTimeout(() => {
@@ -928,7 +958,6 @@ export class ScopeCanvas {
   resize() {
     const rect = this.wrap.getBoundingClientRect();
     if (rect.width < 4 || rect.height < 4) return;
-    const from = this.plotRect();
     this.width = Math.floor(rect.width);
     this.height = Math.floor(rect.height);
     this.dpr = window.devicePixelRatio || 1;
@@ -936,15 +965,7 @@ export class ScopeCanvas {
       cv.width = Math.round(this.width * this.dpr);
       cv.height = Math.round(this.height * this.dpr);
     }
-    // Stored comparison traces are in pane pixels: scale them with the plot instead of leaving them behind.
-    const to = this.plotRect();
     this.ghostTrailTraces = null;
-    for (const t of this.baselineTraces || []) {
-      for (let i = 0; i + 1 < t.verts.length; i += 2) {
-        t.verts[i] *= to.w / from.w;
-        t.verts[i + 1] *= to.h / from.h;
-      }
-    }
     if (!this.rawPlot) {
       // Traces are re-fetched asynchronously here: draw what we have so the plot never flashes blank.
       this.renderStatic();
@@ -955,12 +976,7 @@ export class ScopeCanvas {
 
   async setSummary(summary, probedSet, { rawPlot = null } = {}) {
     if (this.visibleTraces.length && !this.baselineTraces) {
-      this.baselineTraces = this.visibleTraces.map((t) => ({
-        name: t.name,
-        color: t.color,
-        pane: t.pane ?? 0,
-        verts: new Float32Array(t.verts),
-      }));
+      this.baselineTraces = this.snapshotTraces();
     }
     this.summary = summary;
     if (probedSet) this.probedSet = new Set(probedSet);
@@ -1581,6 +1597,8 @@ export class ScopeCanvas {
           if (!this.isTraceVisible(tr.name)) continue;
           const v = tr.verts;
           if (!v || v.length < 4) continue;
+          const on = tr.axes ? this._onCurrentAxes(tr, pr, yr) : AS_DRAWN;
+          if (!on) continue;
           const isHovTr = activeHover && tr.name === activeHover;
           const isDimmedTr = activeHover && !isHovTr && !dashed;
           const trAlpha = isDimmedTr ? alpha * 0.28 : alpha;
@@ -1635,13 +1653,15 @@ export class ScopeCanvas {
           ctx.lineJoin = v.length > pr.w * 2 ? 'bevel' : 'round'; // round joins are invisible, and slow, on dense traces
           ctx.lineCap = 'round';
           ctx.beginPath();
+          const left = pr.x + on.bx;
+          const top = pr.y + on.by;
           let started = false;
           for (let i = 0; i < v.length; i += 2) {
             const sx = v[i];
             const sy = v[i + 1];
             if (!Number.isFinite(sx) || !Number.isFinite(sy)) { started = false; continue; }
-            const px = pr.x + sx;
-            const py = pr.y + sy;
+            const px = left + sx * on.ax;
+            const py = top + sy * on.ay;
             if (!started) { ctx.moveTo(px, py); started = true; }
             else ctx.lineTo(px, py);
           }
@@ -1652,6 +1672,10 @@ export class ScopeCanvas {
         ctx.restore();
       };
 
+      if (this.peekTraces) {
+        drawList(this.peekTraces.filter((t) => t.pane === pr.paneId), pr, false, 1.0);
+        continue;
+      }
       if (this.wipeEnabled && this.baselineTraces && this.baselineTraces.length) {
         const splitX = pr.x + this.wipeFrac * pr.w;
         const basePane = this.baselineTraces.filter((t) => (t.pane ?? 0) === pr.paneId);
