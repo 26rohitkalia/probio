@@ -1038,16 +1038,29 @@ function applyFramePayload(frame) {
   if (state.energyLedgerOpen) renderEnergyLedger();
 }
 
+let _frameInFlight = null;
 async function applyTimeFrame(frac, syncSlider = true) {
+  if (!Number.isFinite(frac)) return;
   state.playFrac = Math.max(0, Math.min(1, frac));
   if (syncSlider) elPlaySlider.value = String(Math.round(state.playFrac * 1000));
   scopeCanvas.playheadFrac = state.playFrac;
   scopeCanvas.renderOverlay();
 
-  try {
-    const frame = await invoke('sample_time_frame', { frac: state.playFrac });
-    applyFramePayload(frame);
-  } catch (_) {}
+  // Dragging asks for frames faster than a slow machine answers: only ever wait for the newest one.
+  if (_frameInFlight) return _frameInFlight;
+  _frameInFlight = (async () => {
+    try {
+      let shown = null;
+      while (shown !== state.playFrac) {
+        const frac = state.playFrac;
+        applyFramePayload(await invoke('sample_time_frame', { frac }));
+        shown = frac;
+      }
+    } catch (_) {} finally {
+      _frameInFlight = null;
+    }
+  })();
+  return _frameInFlight;
 }
 
 function updateInspectorLiveStats(comp) {
@@ -5036,7 +5049,7 @@ const KEY_ACTIONS = {
   'zoom-selection': () => schCanvas.zoomToSelected(),
   'review-diff': () => openDiffGate(),
   energy: () => toggleEnergyLedger(),
-  'sheet-up': () => openSheet(sheetTrail(schCanvas.sheetPath).at(-2)?.path ?? '/'),
+  'sheet-up': () => openSheet(sheetTrail(schCanvas.sheetPath).slice(-2, -1)[0]?.path ?? '/'),
   'toggle-bias': () => toggleBias(),
   'toggle-flow': () => toggleFlow(),
   'probe-mode': () => document.getElementById('tool-probe').click(),

@@ -13,6 +13,8 @@
  *   100% local in-memory 120fps hover interpolation (ZERO IPC spam & ZERO schematic redraws on hover!)
  */
 import { FONT_MONO, FONT_MONO_LG, FONT_MONO_STRONG, FONT_UI } from './canvas_type.js';
+import { oncePerFrame, themeCached } from './frame.js';
+import { columnStarts, envelopeIndex, rangeExtremes } from './waveform_envelope.js';
 
 export const JEWEL_PALETTE = [
   '#38BDF8', '#FFE14D', '#F472B6', '#A78BFA',
@@ -46,6 +48,10 @@ export class ScopeCanvas {
     this.rawPlot = null; // { x: Float64Array, is_complex: bool, traces: Map<string, Float64Array> }
     this.probedSet = new Set();
     this._envScratch = new Float32Array(8192); // Pre-allocated min-max pixel-envelope scratch buffer
+    this._envFound = [-1, -1];
+    this._colStarts = null;           // { xArr, key, starts }: see _columnStarts
+    this._drawSoon = oncePerFrame(() => this._drawView());
+    this._overlaySoon = oncePerFrame(() => { this.renderOverlay(); this.emitReadout(); });
 
     // Viewport state (world units)
     this.xMin = 0;
@@ -137,8 +143,7 @@ export class ScopeCanvas {
     }).observe(this.wrap);
   }
 
-  _tokens() {
-    const cs = getComputedStyle(document.documentElement);
+  _tokens = themeCached((cs) => {
     const isLight = document.documentElement.dataset.theme === 'light';
     return {
       isLight,
@@ -158,7 +163,7 @@ export class ScopeCanvas {
       crimson: cs.getPropertyValue('--crimson').trim() || '#F43F5E',
       info: cs.getPropertyValue('--info').trim() || '#38BDF8',
     };
-  }
+  });
 
   plotRect() {
     return {
@@ -1130,61 +1135,49 @@ export class ScopeCanvas {
       return k === out.length ? out : out.subarray(0, k);
     }
 
-    // Strict Min-Max Vertical Pixel-Envelope Bucketing (2 points per horizontal pixel column):
-    // guarantees 1,000,000-sample waveforms pan/zoom at locked 60-120 fps with ZERO missed 1 ns spikes
-    // and ZERO intermediate JS Array allocations!
-    const needed = pixelCols * 4;
-    if (this._envScratch.length < needed) {
-      this._envScratch = new Float32Array(needed);
-    }
+    // One vertical min-to-max line per pixel column, so no spike is ever dropped.
+    const cols = Math.ceil(paneRect.w);
+    const starts = this._columnStarts(xArr, iStart, iEnd + 1, cols, isLogX, l0, scaleX);
+    const levels = envelopeIndex(yArr, visibleCount);
+    const outside = starts[0] - iStart + (iEnd + 1 - starts[cols]);
+    const needed = cols * 4 + outside * 2;
+    if (this._envScratch.length < needed) this._envScratch = new Float32Array(needed);
     const scratch = this._envScratch;
     let outLen = 0;
-    let curCol = -1;
-    let colMinY = Infinity;
-    let colMaxY = -Infinity;
-    let colMinIdx = -1;
-    let colMaxIdx = -1;
-    let colX = 0;
-
-    const flushCol = () => {
-      if (curCol < 0 || !Number.isFinite(colMinY)) return;
-      if (colMinIdx === colMaxIdx) {
-        scratch[outLen++] = colX;
-        scratch[outLen++] = (yMax - colMinY) * scaleY;
-      } else if (colMinIdx < colMaxIdx) {
-        scratch[outLen++] = colX;
-        scratch[outLen++] = (yMax - colMinY) * scaleY;
-        scratch[outLen++] = colX;
-        scratch[outLen++] = (yMax - colMaxY) * scaleY;
-      } else {
-        scratch[outLen++] = colX;
-        scratch[outLen++] = (yMax - colMaxY) * scaleY;
-        scratch[outLen++] = colX;
-        scratch[outLen++] = (yMax - colMinY) * scaleY;
-      }
+    const put = (x, i) => {
+      scratch[outLen++] = x;
+      scratch[outLen++] = (yMax - yArr[i]) * scaleY;
     };
-
-    for (let i = iStart; i <= iEnd; i++) {
-      const xv = xArr[i];
-      const yv = yArr[i];
-      if (!Number.isFinite(xv) || !Number.isFinite(yv)) continue;
-      const sx = ((isLogX ? Math.log10(Math.max(1e-12, xv)) : xv) - l0) * scaleX;
-      const col = Math.floor(sx);
-      if (col !== curCol) {
-        flushCol();
-        curCol = col;
-        colX = col + 0.5;
-        colMinY = yv;
-        colMaxY = yv;
-        colMinIdx = i;
-        colMaxIdx = i;
-      } else {
-        if (yv < colMinY) { colMinY = yv; colMinIdx = i; }
-        if (yv > colMaxY) { colMaxY = yv; colMaxIdx = i; }
-      }
+    // The neighbours just outside the view, so the line runs off both edges.
+    const putExact = (i) => {
+      if (!Number.isFinite(yArr[i])) return;
+      put(((isLogX ? Math.log10(Math.max(1e-12, xArr[i])) : xArr[i]) - l0) * scaleX, i);
+    };
+    for (let i = iStart; i < starts[0]; i++) putExact(i);
+    const found = this._envFound;
+    for (let c = 0; c < cols; c++) {
+      if (starts[c] === starts[c + 1]) continue;
+      rangeExtremes(yArr, levels, starts[c], starts[c + 1], found);
+      const [lo, hi] = found;
+      if (lo < 0) continue;
+      put(c + 0.5, Math.min(lo, hi));
+      if (lo !== hi) put(c + 0.5, Math.max(lo, hi));
     }
-    flushCol();
+    for (let i = starts[cols]; i <= iEnd; i++) putExact(i);
     return scratch.slice(0, outLen);
+  }
+
+  /** Column boundaries for this view, shared by every trace drawn against the same x axis. */
+  _columnStarts(xArr, from, to, cols, isLogX, l0, scaleX) {
+    const key = `${from}|${to}|${cols}|${isLogX}|${l0}|${scaleX}`;
+    const m = this._colStarts;
+    if (m && m.xArr === xArr && m.key === key) return m.starts;
+    const starts = columnStarts(xArr, from, to, cols, (c) => {
+      const v = l0 + c / scaleX;
+      return isLogX ? 10 ** v : v;
+    });
+    this._colStarts = { xArr, key, starts };
+    return starts;
   }
 
   _projectFromActiveData() {
@@ -1639,7 +1632,7 @@ export class ScopeCanvas {
           ctx.save();
           ctx.strokeStyle = tr.color;
           ctx.lineWidth = dashed ? 1.1 : (isHovTr ? 2 : 1.4);
-          ctx.lineJoin = 'round';
+          ctx.lineJoin = v.length > pr.w * 2 ? 'bevel' : 'round'; // round joins are invisible, and slow, on dense traces
           ctx.lineCap = 'round';
           ctx.beginPath();
           let started = false;
@@ -2328,6 +2321,12 @@ export class ScopeCanvas {
   }
 
   _refreshAfterZoomOrPan(forceFullFetch = false) {
+    if (forceFullFetch) this._drawView(true);
+    else this._drawSoon();
+  }
+
+  /** Redraw the traces for the current view, fetching more detail when zoomed in far enough to need it. */
+  _drawView(forceFullFetch = false) {
     if (this.rawPlot) {
       this._projectFromActiveData();
       this.renderStatic();
@@ -2522,8 +2521,7 @@ export class ScopeCanvas {
         this._applyTriggeredView();
         this._projectFromActiveData();
         this.renderStatic();
-        this.renderOverlay();
-        this.emitReadout();
+        this._overlaySoon();
         return;
       }
       if (this._dragTarget === 'playhead') {
@@ -2534,20 +2532,18 @@ export class ScopeCanvas {
         const snapped = this._snapCursorFrac(frac, 'A', e.shiftKey);
         this.cursorAFrac = snapped;
         this._emitLinkedScrubAtViewFrac(snapped);
-        this.renderOverlay();
-        this.emitReadout();
+        this._overlaySoon();
         return;
       }
       if (this._dragTarget === 'B') {
         const snapped = this._snapCursorFrac(frac, 'B', e.shiftKey);
         this.cursorBFrac = snapped;
         this._emitLinkedScrubAtViewFrac(snapped);
-        this.renderOverlay();
-        this.emitReadout();
+        this._overlaySoon();
         return;
       }
       if (this._dragTarget === 'wipe') { this.wipeFrac = frac; this.renderStatic(); this.renderOverlay(); return; }
-      if (this._dragTarget === 'box') { this._boxCur = { x: sx, y: sy }; this.renderOverlay(); return; }
+      if (this._dragTarget === 'box') { this._boxCur = { x: sx, y: sy }; this._overlaySoon(); return; }
 
       // Direct Axis Scaling: drag X-gutter horizontally to scale T/div, Y-gutter vertically to scale V/div!
       if (this._dragTarget === 'scale-x' && this._panStart) {
@@ -2661,8 +2657,7 @@ export class ScopeCanvas {
         this.renderStatic();
         this.cb.onHoverTrace?.(nextCurve);
       }
-      this.renderOverlay();
-      this.emitReadout();
+      this._overlaySoon();
     });
 
     cv.addEventListener('pointerup', () => {

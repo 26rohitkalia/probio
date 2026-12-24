@@ -12,6 +12,7 @@
 import {
   FONT_MONO, FONT_MONO_BODY, FONT_MONO_LG, FONT_MONO_STRONG, FONT_UI_BODY, FONT_UI_LG, textWidth,
 } from './canvas_type.js';
+import { oncePerFrame, themeCached } from './frame.js';
 import { placeLabels } from './label_layout.js';
 import {
   CLICK_SLOP_PX, cameraAtAnchor, clampScale, createStepAccumulator, pinCamera, wheelPixels, wheelZoomFactor, zoomAnchor,
@@ -23,6 +24,11 @@ const EMPTY_VIEW = { components: [], wires: [], labels: [], junctions: [], pins:
 const FRAME_PAD = 4;
 const LABEL_GAP = 6;
 
+/** Extra sheet (px) drawn around the view, so panning slides the finished picture instead of redrawing it. */
+const PAN_MARGIN = 240;
+/** Zooming a stretched picture is allowed up to this ratio before it is redrawn sharp. */
+const STRETCH_LIMIT = 1.35;
+
 export class SchematicCanvas {
   constructor(wrapEl, staticCanvas, overlayCanvas, callbacks) {
     this.wrap = wrapEl;
@@ -32,11 +38,19 @@ export class SchematicCanvas {
     this.oCtx = overlayCanvas.getContext('2d', { alpha: true });
     this.cb = callbacks;
 
-    // Offscreen static schematic layer cache (re-rendered ONLY on pan/zoom/theme/load/override!)
+    // The drawn sheet, a margin larger than the view. `_base` says which camera it was drawn for.
     this._baseCache = document.createElement('canvas');
     this._baseCtx = this._baseCache.getContext('2d', { alpha: false });
     this._baseCacheKey = '';
     this._baseRev = 0;
+    this._base = null;                // { x, y, scale, margin }
+    this._geom = new WeakMap();       // component -> its symbol in sheet coordinates
+    this._voltKeys = new Map();       // net name -> key it has in nodeVoltages
+    this._drawSoon = oncePerFrame(() => { this.renderStatic(); this.renderOverlay(); });
+    this._overlaySoon = oncePerFrame(() => this.renderOverlay());
+    this._settleTimer = null;
+    this._lateFrames = 0;             // slow redraws in a row while zooming
+    this._stretchZoom = false;        // this machine is too slow to redraw the sheet on every zoom frame
     this._kclCacheDoc = null;
     this._kclNetGraphs = new Map();
 
@@ -76,7 +90,7 @@ export class SchematicCanvas {
     this.pinnedCallouts = new Set();
     this.pinnedCardState = new Map(); // cid -> { dx, dy, folded }
     this._cardHitRects = [];          // [{ cid, x, y, w, h, foldBtn, closeBtn, headerH }]
-    this._valueLabelRects = [];       // [{ cid, x, y, w, h }]
+    this._valueLabels = [];           // [{ cid, x, y, w, h }] in sheet pixels (world * _base.scale)
     this._stressBadgeRects = [];      // [{ badge, x, y, w, h }]
     this._stimBadgeRects = [];        // [{ stim, x, y, w, h }]
     this._draggingCard = null;        // { cid, startX, startY, origDx, origDy }
@@ -137,8 +151,10 @@ export class SchematicCanvas {
     this._lastFrameTs = performance.now();
     const step = (now) => {
       this._rafId = null;
-      const dt = Math.min(0.05, Math.max(0.001, (now - this._lastFrameTs) / 1000));
+      const elapsed = now - this._lastFrameTs;
+      const dt = Math.min(0.05, Math.max(0.001, elapsed / 1000));
       this._lastFrameTs = now;
+      this._noteZoomFrame(elapsed);
       let staticDirty = false;
       let overlayDirty = false;
       let keepGoing = false;
@@ -171,7 +187,7 @@ export class SchematicCanvas {
 
       // 2. Smooth Spotlight ambient dim cross-fade (1.0 <-> 0.20)
       const dDim = this.targetDimAlpha - this.dimAlpha;
-      if (Math.abs(dDim) > 0.005) {
+      if (Math.abs(dDim) > 0.005 && !this._stretchZoom) {
         this.dimAlpha += dDim * (1 - Math.exp(-dt * 16));
         staticDirty = true;
         keepGoing = true;
@@ -182,7 +198,8 @@ export class SchematicCanvas {
 
       // 3. Selection frame is locked to its part (it must never lag behind the camera)
       const tBox = this._targetSelBox();
-      if (JSON.stringify(tBox) !== JSON.stringify(this._selBox)) {
+      const sBox = this._selBox;
+      if (tBox?.x !== sBox?.x || tBox?.y !== sBox?.y || tBox?.w !== sBox?.w || tBox?.h !== sBox?.h) {
         this._selBox = tBox;
         overlayDirty = true;
       }
@@ -212,6 +229,14 @@ export class SchematicCanvas {
       }
     };
     this._rafId = requestAnimationFrame(step);
+  }
+
+  /** After two late frames in a row caused by redrawing, zoom by stretching the picture and sharpen it at the end. */
+  _noteZoomFrame(elapsed) {
+    if (!this._redrewWhileZooming) return;
+    this._redrewWhileZooming = false;
+    this._lateFrames = elapsed > 22 ? this._lateFrames + 1 : 0;
+    if (this._lateFrames >= 2) this._stretchZoom = true;
   }
 
   stopAnimations() {
@@ -258,8 +283,7 @@ export class SchematicCanvas {
     return this._compScreenBox(this._compById(cid));
   }
 
-  _tokens() {
-    const cs = getComputedStyle(document.documentElement);
+  _tokens = themeCached((cs) => {
     const isLight = document.documentElement.dataset.theme === 'light';
     return {
       isLight,
@@ -287,7 +311,7 @@ export class SchematicCanvas {
       crimson: cs.getPropertyValue('--crimson').trim() || '#F43F5E',
       info: cs.getPropertyValue('--info').trim() || '#38BDF8',
     };
-  }
+  });
 
   setDocument(doc) {
     this.stopAnimations();
@@ -339,6 +363,7 @@ export class SchematicCanvas {
       labels: (sheet.labels || []).map((l) => ({ x: l.x, y: l.y, text: l.name, name: this._netById(l.net)?.name ?? l.name })),
     };
     this.hoveredSheet = null;
+    this._voltKeys.clear();
     this._baseRev++;
     this._baseCacheKey = '';
     this._kclCacheDoc = null;
@@ -601,10 +626,12 @@ export class SchematicCanvas {
     this.dpr = window.devicePixelRatio || 1;
     const pw = Math.round(this.width * this.dpr);
     const ph = Math.round(this.height * this.dpr);
-    for (const cv of [this.staticCanvas, this.overlayCanvas, this._baseCache]) {
+    for (const cv of [this.staticCanvas, this.overlayCanvas]) {
       cv.width = pw;
       cv.height = ph;
     }
+    this._baseCache.width = pw + Math.round(PAN_MARGIN * 2 * this.dpr);
+    this._baseCache.height = ph + Math.round(PAN_MARGIN * 2 * this.dpr);
     this._baseCacheKey = '';
     if (recenter && wasFitted) {
       this.fitToView(true);
@@ -649,6 +676,51 @@ export class SchematicCanvas {
       if (common.length || specific.length) return [...common, ...specific];
     }
     return lib.graphics || [];
+  }
+
+  /**
+   * A part's symbol in sheet coordinates, worked out once: `lines` (open or closed polylines),
+   * `circles`, `arcs`, and `body`, the outline of it all without pins.
+   */
+  _geometry(comp) {
+    let g = this._geom.get(comp);
+    if (g) return g;
+    g = { lines: [], circles: [], arcs: [], hasRect: false, body: null };
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    const at = (lx, ly) => {
+      const p = this._transformLibPt(lx, ly, comp);
+      x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]);
+      y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]);
+      return p;
+    };
+    for (const it of this._graphicsForComponent(this.doc.lib_symbols[comp.lib_id], comp)) {
+      if (it.Polyline) {
+        const pts = it.Polyline.points.map(([x, y]) => at(x, y));
+        if (pts.length >= 2) g.lines.push({ pts, closed: !!it.Polyline.fill, fill: !!it.Polyline.fill, opaque: false });
+      } else if (it.Rectangle) {
+        const r = it.Rectangle;
+        g.hasRect = true;
+        g.lines.push({ pts: [at(r.x1, r.y1), at(r.x2, r.y1), at(r.x2, r.y2), at(r.x1, r.y2)], closed: true, fill: true, opaque: true });
+      } else if (it.Circle) {
+        const c = it.Circle;
+        at(c.cx - c.radius, c.cy - c.radius);
+        at(c.cx + c.radius, c.cy + c.radius);
+        const [x, y] = this._transformLibPt(c.cx, c.cy, comp);
+        g.circles.push({ x, y, r: c.radius, fill: !!c.fill });
+      } else if (it.Arc) {
+        const [a, m, b] = [it.Arc.start, it.Arc.mid, it.Arc.end].map(([x, y]) => at(x, y));
+        const arc = circleThrough(a, m, b);
+        if (arc) g.arcs.push(arc);
+        else g.lines.push({ pts: [a, b], closed: false, fill: false, opaque: false });
+      }
+    }
+    if (x0 === Infinity) {
+      [x0, y0] = comp.bbox_min;
+      [x1, y1] = comp.bbox_max;
+    }
+    g.body = { x0, y0, x1, y1 };
+    this._geom.set(comp, g);
+    return g;
   }
 
   _compById(cid) {
@@ -743,18 +815,7 @@ export class SchematicCanvas {
   /** Part outline without its pins, in sheet pixels. */
   _bodyRect(comp) {
     const s = this.cam.scale;
-    let [x0, y0] = comp.bbox_min;
-    let [x1, y1] = comp.bbox_max;
-    const g = this._graphicsForComponent(this.doc.lib_symbols[comp.lib_id], comp);
-    const xs = [], ys = [];
-    const add = (lx, ly) => { const [x, y] = this._transformLibPt(lx, ly, comp); xs.push(x); ys.push(y); };
-    for (const it of g) {
-      if (it.Polyline) it.Polyline.points.forEach(([x, y]) => add(x, y));
-      else if (it.Rectangle) { add(it.Rectangle.x1, it.Rectangle.y1); add(it.Rectangle.x2, it.Rectangle.y2); }
-      else if (it.Circle) { const c = it.Circle; add(c.cx - c.radius, c.cy - c.radius); add(c.cx + c.radius, c.cy + c.radius); }
-      else if (it.Arc) [it.Arc.start, it.Arc.mid, it.Arc.end].forEach(([x, y]) => add(x, y));
-    }
-    if (xs.length) { x0 = Math.min(...xs); x1 = Math.max(...xs); y0 = Math.min(...ys); y1 = Math.max(...ys); }
+    const { x0, y0, x1, y1 } = this._geometry(comp).body;
     return { x: x0 * s, y: y0 * s, w: Math.max(2, (x1 - x0) * s), h: Math.max(2, (y1 - y0) * s) };
   }
 
@@ -773,7 +834,7 @@ export class SchematicCanvas {
       const w = nameW + 10 + (showVolts ? textWidth(ctx, FONT_MONO_BODY, '-000.0 mV') + 7 : 0);
       const h = 17, x = wx * s, y = wy * s;
       const spots = [[x - 4, y - 7 - h], [x - 4, y + 7], [x - w + 4, y - 7 - h], [x - w + 4, y + 7], [x + 9, y - h / 2], [x - w - 9, y - h / 2], [x - 4, y - 24 - h], [x - 4, y + 24]];
-      items.push({ id, name, text, nameW, isProbed, showVolts, required: first, candidates: spots.map(([rx, ry]) => ({ rects: [{ x: rx, y: ry, w, h }] })) });
+      items.push({ id, name, wx, wy, scale: s, text, nameW, isProbed, showVolts, required: first, candidates: spots.map(([rx, ry]) => ({ rects: [{ x: rx, y: ry, w, h }] })) });
     };
     const labelled = new Set();
     (this.view.labels || []).forEach((l, i) => { labelled.add(l.name); push(`tag:${i}`, l.name, l.x, l.y, l.text); });
@@ -818,204 +879,227 @@ export class SchematicCanvas {
     return items.filter((it) => placed.has(it.id)).map((it) => ({ ...it, spot: it.candidates[placed.get(it.id)] || it.candidates[0] }));
   }
 
+  /** Everything the drawn sheet depends on, apart from where the camera is. */
   _computeBaseCacheKey(t) {
-    const theme = document.documentElement.dataset.theme || 'obsidian';
     const hc = document.body.classList.contains('high-contrast') ? '1' : '0';
-    return `${this.width}x${this.height}@${this.dpr}|${theme}|${hc}|${this.cam.x.toFixed(3)},${this.cam.y.toFixed(3)},${this.cam.scale.toFixed(4)}|${this.dimAlpha.toFixed(3)}|${this.spotlightCompId ?? ''}|${this._baseRev}|${this.biasMap}|${this.nodeVoltages.size > 0}|${Math.abs(this.targetCam.scale - this.cam.scale) > 1e-6}|${this._contentKey()}|${t.bg}`;
+    return `${this.width}x${this.height}@${this.dpr}|${hc}|${this.dimAlpha.toFixed(3)}|${this.spotlightCompId ?? ''}|${this._baseRev}|${this.biasMap}|${this.nodeVoltages.size > 0}|${this._contentKey()}|${t.bg}`;
   }
 
-  _renderBaseCache(t) {
+  /** Can the picture drawn earlier still fill the view, slid (and, when `stretch`, scaled) into place? */
+  _baseCovers(stretch) {
+    const b = this._base;
+    if (!b) return false;
+    const k = this.cam.scale / b.scale;
+    if (stretch ? k > STRETCH_LIMIT || k < 1 / STRETCH_LIMIT : k !== 1) return false;
+    const halfW = (this.width / 2 + b.margin) * k - this.width / 2;
+    const halfH = (this.height / 2 + b.margin) * k - this.height / 2;
+    return Math.abs(this.cam.x - b.x) * this.cam.scale <= halfW && Math.abs(this.cam.y - b.y) * this.cam.scale <= halfH;
+  }
+
+  /** Draw the sheet for the current camera, with `margin` px of it beyond every edge of the view. */
+  _renderBaseCache(t, margin) {
     const ctx = this._baseCtx;
+    const { x: camX, y: camY, scale } = this.cam;
+    const width = this.width + margin * 2;
+    const height = this.height + margin * 2;
+    this._base = { x: camX, y: camY, scale, margin };
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.fillStyle = t.bg;
-    ctx.fillRect(0, 0, this.width, this.height);
+    ctx.fillRect(0, 0, width, height);
+    // From here on (0, 0) is the top left of the view.
+    ctx.translate(margin, margin);
+    const X = (wx) => (wx - camX) * scale + this.width * 0.5;
+    const Y = (wy) => (wy - camY) * scale + this.height * 0.5;
+    const wx0 = camX - (this.width * 0.5 + margin) / scale;
+    const wx1 = camX + (this.width * 0.5 + margin) / scale;
+    const wy0 = camY - (this.height * 0.5 + margin) / scale;
+    const wy1 = camY + (this.height * 0.5 + margin) / scale;
+    this._renderGrid(ctx, t, X, Y, wx0, wy0, wx1, wy1);
 
-    // Calm zoom-adaptive studio dot grid (2.54 mm KiCad pitch, soft visual rhythm)
-    const gridMm = this.cam.scale < 1.1 ? 25.4 : this.cam.scale < 2.2 ? 10.16 : this.cam.scale < 4.0 ? 5.08 : 2.54;
-    const [wx0, wy0] = this.screenToWorld(0, 0);
-    const [wx1, wy1] = this.screenToWorld(this.width, this.height);
-    const gx0 = Math.floor(wx0 / gridMm) * gridMm;
-    const gy0 = Math.floor(wy0 / gridMm) * gridMm;
-    const dotSize = this.cam.scale >= 5.5 ? 1.5 : 1.15;
-    ctx.fillStyle = t.grid;
-    for (let x = gx0; x <= wx1; x += gridMm) {
-      const sx = Math.round((x - this.cam.x) * this.cam.scale + this.width * 0.5);
-      for (let y = gy0; y <= wy1; y += gridMm) {
-        const sy = Math.round((y - this.cam.y) * this.cam.scale + this.height * 0.5);
-        ctx.fillRect(sx, sy, dotSize, dotSize);
-      }
-    }
-
+    this._valueLabels = [];
     if (!this.doc) return;
-    this._valueLabelRects = [];
     const spotNets = this._spotlightNetSet();
     const hasSpotlight = this.spotlightCompId != null;
+    const offSheet = (x0, y0, x1, y1) => Math.max(x0, x1) < wx0 || Math.min(x0, x1) > wx1 || Math.max(y0, y1) < wy0 || Math.min(y0, y1) > wy1;
 
-    // 1. Base wires (neutral stroke; dynamic voltage heat colors are painted quickly on top in renderStatic)
+    // Lines that look the same are stroked together: one call per style instead of one per line.
+    const batches = new Map();
+    const pen = (color, weight, alpha = 1, dash = '') => {
+      const key = `${color}|${weight}|${alpha}|${dash}`;
+      let b = batches.get(key);
+      if (!b) batches.set(key, (b = { path: new Path2D(), color, weight, alpha, dash }));
+      return b.path;
+    };
+    const strokeBatches = () => {
+      for (const b of batches.values()) {
+        ctx.globalAlpha = b.alpha;
+        ctx.strokeStyle = b.color;
+        ctx.lineWidth = this._stroke(b.weight);
+        ctx.setLineDash(b.dash ? b.dash.split(',').map(Number) : []);
+        ctx.stroke(b.path);
+      }
+      batches.clear();
+      ctx.globalAlpha = 1;
+      ctx.setLineDash([]);
+    };
+
+    // 1. Wires, in neutral colours. Voltage colours are painted on top in renderStatic.
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     for (const w of this.view.wires) {
-      const [x1, y1] = this.worldToScreen(w.x1, w.y1);
-      const [x2, y2] = this.worldToScreen(w.x2, w.y2);
+      if (offSheet(w.x1, w.y1, w.x2, w.y2)) continue;
       const net = this._netById(w.net);
-      const isSpotNet = !hasSpotlight || (net && spotNets && spotNets.has(net.name));
       const isProbed = !!(net && this.probedNets.has(net.name));
-      ctx.save();
-      ctx.globalAlpha = isSpotNet ? 1.0 : this.dimAlpha;
-      ctx.strokeStyle = !this.biasMap && isProbed
+      const color = !this.biasMap && isProbed
         ? (this.traceColors.get(net.name) || t.wireZero)
         : (net && net.is_ground ? t.pwrGnd : t.wireZero);
-      ctx.lineWidth = this._stroke(isProbed ? 1.35 : 1);
-      ctx.beginPath();
-      ctx.moveTo(x1, y1);
-      ctx.lineTo(x2, y2);
-      ctx.stroke();
-      ctx.restore();
+      const lit = !hasSpotlight || (net && spotNets && spotNets.has(net.name));
+      const path = pen(color, isProbed ? 1.35 : 1, lit ? 1 : this.dimAlpha);
+      path.moveTo(X(w.x1), Y(w.y1));
+      path.lineTo(X(w.x2), Y(w.y2));
     }
+    strokeBatches();
 
     for (const b of this.view.symbols) this._drawSheetSymbol(ctx, t, b, hasSpotlight);
 
-    // 2. Crisp Junction dots
-    ctx.save();
-    ctx.globalAlpha = hasSpotlight ? 0.25 : 1.0;
-    ctx.fillStyle = t.wireZero;
+    // 2. Junction dots
+    const dotR = Math.max(1, Math.min(3, scale * 0.42));
+    const dots = new Path2D();
     for (const [jx, jy] of this.view.junctions || []) {
-      const [sx, sy] = this.worldToScreen(jx, jy);
-      ctx.beginPath();
-      ctx.arc(sx, sy, Math.max(1, Math.min(3, this.cam.scale * 0.42)), 0, Math.PI * 2);
-      ctx.fill();
+      if (offSheet(jx, jy, jx, jy)) continue;
+      dots.moveTo(X(jx) + dotR, Y(jy));
+      dots.arc(X(jx), Y(jy), dotR, 0, Math.PI * 2);
     }
-    ctx.restore();
+    ctx.globalAlpha = hasSpotlight ? 0.25 : 1;
+    ctx.fillStyle = t.wireZero;
+    ctx.fill(dots);
+    ctx.globalAlpha = 1;
 
-    // 3. Embedded KiCad `(lib_symbols ...)` vector geometry with Purposeful EDA Color Grammar
+    // 3. Symbols, straight from the KiCad library drawings
+    const names = [];
     for (const comp of this.view.components) {
-      const lib = this.doc.lib_symbols[comp.lib_id];
+      if (offSheet(...comp.bbox_min, ...comp.bbox_max)) continue;
       const fault = this.faults.get(comp.id);
       const valUp = String(comp.value || '').toUpperCase();
       const isPower = isPowerPart(comp);
       const isGndSym = isPower && (valUp === '0' || valUp.includes('GND') || valUp.includes('VSS'));
-      const isIc = isIcPart(comp);
-      const isSpotComp = !hasSpotlight || comp.id === this.spotlightCompId;
+      let alpha = 1;
+      let dash = '';
+      if (hasSpotlight && comp.id !== this.spotlightCompId) alpha = this.dimAlpha;
+      else if (this.modelNotes.get(comp.reference)?.left_out) { alpha = 0.5; dash = '3,3'; } // on the sheet, but not in the simulation
+      else if (fault === 'OPEN') { alpha = 0.35; dash = '4,3'; }
+      const color = fault === 'OPEN' ? t.amber : fault === 'SHORT' ? t.crimson : isPower ? (isGndSym ? t.pwrGnd : t.pwrPos) : t.symbol;
 
-      ctx.save();
-      if (!isSpotComp) {
-        ctx.globalAlpha = this.dimAlpha;
-      } else if (this.modelNotes.get(comp.reference)?.left_out) {
-        ctx.globalAlpha = 0.5; // on the sheet, but not in the simulation
-        ctx.setLineDash([3, 3]);
-      } else if (fault === 'OPEN') {
-        ctx.globalAlpha = 0.35;
-        ctx.setLineDash([4, 3]);
+      const g = this._geometry(comp);
+      const path = pen(color, 1, alpha, dash);
+      for (const { pts, closed, fill, opaque } of g.lines) {
+        path.moveTo(X(pts[0][0]), Y(pts[0][1]));
+        for (let i = 1; i < pts.length; i++) path.lineTo(X(pts[i][0]), Y(pts[i][1]));
+        if (closed) path.closePath();
+        if (!fill) continue;
+        ctx.globalAlpha = alpha;
+        ctx.beginPath();
+        ctx.moveTo(X(pts[0][0]), Y(pts[0][1]));
+        for (let i = 1; i < pts.length; i++) ctx.lineTo(X(pts[i][0]), Y(pts[i][1]));
+        ctx.closePath();
+        if (opaque) { ctx.fillStyle = t.bg; ctx.fill(); } // hide wires that run behind the body
+        ctx.fillStyle = t.partFill;
+        ctx.fill();
+      }
+      for (const c of g.circles) {
+        const r = Math.max(0.8, c.r * scale);
+        path.moveTo(X(c.x) + r, Y(c.y));
+        path.arc(X(c.x), Y(c.y), r, 0, Math.PI * 2);
+        if (!c.fill) continue;
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = t.partFill;
+        ctx.beginPath();
+        ctx.arc(X(c.x), Y(c.y), r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      for (const a of g.arcs) {
+        path.moveTo(X(a.sx), Y(a.sy));
+        path.arc(X(a.x), Y(a.y), a.r * scale, a.a0, a.a1, a.ccw);
       }
 
-      ctx.strokeStyle = fault === 'OPEN'
-        ? t.amber
-        : fault === 'SHORT'
-          ? t.crimson
-          : isPower
-            ? (isGndSym ? t.pwrGnd : t.pwrPos)
-            : t.symbol;
-      ctx.lineWidth = this._stroke();
-
-      const graphics = this._graphicsForComponent(lib, comp);
-      for (const g of graphics) {
-        if (g.Polyline) {
-          const pts = g.Polyline.points;
-          if (pts.length >= 2) {
-            ctx.beginPath();
-            pts.forEach(([lx, ly], idx) => {
-              const [wx, wy] = this._transformLibPt(lx, ly, comp);
-              const [sx, sy] = this.worldToScreen(wx, wy);
-              if (idx === 0) ctx.moveTo(sx, sy);
-              else ctx.lineTo(sx, sy);
-            });
-            if (g.Polyline.fill) {
-              ctx.closePath();
-              ctx.fillStyle = t.partFill;
-              ctx.fill();
-            }
-            ctx.stroke();
-          }
-        } else if (g.Rectangle) {
-          const r = g.Rectangle;
-          const corners = [
-            [r.x1, r.y1], [r.x2, r.y1], [r.x2, r.y2], [r.x1, r.y2],
-          ].map(([lx, ly]) => this.worldToScreen(...this._transformLibPt(lx, ly, comp)));
-          ctx.beginPath();
-          ctx.moveTo(corners[0][0], corners[0][1]);
-          for (let i = 1; i < 4; i++) ctx.lineTo(corners[i][0], corners[i][1]);
-          ctx.closePath();
-          ctx.fillStyle = t.bg; // hide wires that run behind the body
-          ctx.fill();
-          ctx.fillStyle = t.partFill;
-          ctx.fill();
-          ctx.stroke();
-        } else if (g.Circle) {
-          const c = g.Circle;
-          const [wx, wy] = this._transformLibPt(c.cx, c.cy, comp);
-          const [sx, sy] = this.worldToScreen(wx, wy);
-          ctx.beginPath();
-          ctx.arc(sx, sy, Math.max(0.8, c.radius * this.cam.scale), 0, Math.PI * 2);
-          if (c.fill) {
-            ctx.fillStyle = t.partFill;
-            ctx.fill();
-          }
-          ctx.stroke();
-        } else if (g.Arc) {
-          const a = g.Arc;
-          const p0 = this.worldToScreen(...this._transformLibPt(a.start[0], a.start[1], comp));
-          const pm = this.worldToScreen(...this._transformLibPt(a.mid[0], a.mid[1], comp));
-          const p1 = this.worldToScreen(...this._transformLibPt(a.end[0], a.end[1], comp));
-          drawCircularArc3Pt(ctx, p0, pm, p1);
-        }
-      }
-
-      // Pins
-      ctx.setLineDash([]);
-      const boxed = isIc && graphics.some((g) => g.Rectangle);
-      const body = boxed ? this._bodyRect(comp) : null;
+      // Names go inside boxed parts, next to their pin. Other symbols are drawn to be read without them.
+      const { x0, y0, x1, y1 } = g.body;
+      const named = scale >= 4.4 && g.hasRect && Math.min(x1 - x0, y1 - y0) * scale > 44 && isIcPart(comp);
       for (const pid of comp.pins || []) {
         const pin = this._pinById(pid);
         if (!pin) continue;
         const pinNet = this._netById(pin.net);
         const probeColor = !this.biasMap && pinNet && this.probedNets.has(pinNet.name) ? this.traceColors.get(pinNet.name) : null;
-        ctx.strokeStyle = probeColor || t.pin;
-        ctx.lineWidth = this._stroke(probeColor ? 1.35 : 0.8);
-        const [px, py] = this.worldToScreen(pin.x, pin.y);
-        const [bx, by] = this.worldToScreen(pin.body_x, pin.body_y);
-        ctx.beginPath();
-        ctx.moveTo(px, py);
-        ctx.lineTo(bx, by);
-        ctx.stroke();
-
-        // Names go inside boxed parts, next to their pin. Other symbols are drawn to be read without them.
-        if (boxed && this.cam.scale >= 4.4 && Math.min(body.w, body.h) > 44 && pin.name && pin.name !== '~') this._drawPinName(ctx, t, pin.name, px, py, bx, by);
+        const lead = pen(probeColor || t.pin, probeColor ? 1.35 : 0.8, alpha);
+        lead.moveTo(X(pin.x), Y(pin.y));
+        lead.lineTo(X(pin.body_x), Y(pin.body_y));
+        if (named && pin.name && pin.name !== '~') names.push({ pin, alpha });
       }
-      ctx.restore();
     }
+    strokeBatches();
+    for (const { pin, alpha } of names) {
+      ctx.globalAlpha = alpha;
+      this._drawPinName(ctx, t, pin.name, X(pin.x), Y(pin.y), X(pin.body_x), Y(pin.body_y));
+    }
+    ctx.globalAlpha = 1;
 
     // 4. Part names (quiet) and values (readable), placed clear of everything else
     const labels = this._layoutLabels(ctx);
     this._netTags = labels.filter((l) => !l.comp);
-    const ox = this.width / 2 - this.cam.x * this.cam.scale;
-    const oy = this.height / 2 - this.cam.y * this.cam.scale;
+    const ox = this.width / 2 - camX * scale;
+    const oy = this.height / 2 - camY * scale;
     ctx.save();
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    for (const { comp, spot, refText, valueText, tunable } of labels) {
-      if (!comp) continue;
-      ctx.globalAlpha = !hasSpotlight || comp.id === this.spotlightCompId ? 1 : this.dimAlpha;
-      const { ref, val } = spot;
-      ctx.font = FONT_UI_BODY;
+    const seen = (r) => r.x + ox < this.width + margin && r.x + r.w + ox > -margin && r.y + oy < this.height + margin && r.y + r.h + oy > -margin;
+    const alphaOf = (comp) => (!hasSpotlight || comp.id === this.spotlightCompId ? 1 : this.dimAlpha);
+    // All of one font, then all of the other: changing font costs more than writing a word.
+    ctx.font = FONT_UI_BODY;
+    for (const { comp, spot, refText } of labels) {
+      if (!comp || !seen(spot.ref)) continue;
+      ctx.globalAlpha = alphaOf(comp);
       ctx.fillStyle = this.modelNotes.has(comp.reference) ? t.amber : t.ink3;
-      ctx.fillText(refText, ref.x + ox, ref.y + oy + ref.h / 2);
-      if (!val) continue;
-      ctx.font = FONT_MONO_BODY;
+      ctx.fillText(refText, spot.ref.x + ox, spot.ref.y + oy + spot.ref.h / 2);
+    }
+    ctx.font = FONT_MONO_BODY;
+    for (const { comp, spot, valueText, tunable } of labels) {
+      const val = spot.val;
+      if (!comp || !val || !seen(val)) continue;
+      ctx.globalAlpha = alphaOf(comp);
       ctx.fillStyle = this.valueOverrides.has(comp.id) ? t.amber : t.ref;
       ctx.fillText(valueText, val.x + ox, val.y + oy + val.h / 2);
-      if (tunable) this._valueLabelRects.push({ cid: comp.id, x: val.x + ox - 4, y: val.y + oy - 2, w: Math.max(24, val.w) + 8, h: 17 });
+      if (tunable) this._valueLabels.push({ cid: comp.id, x: val.x - 4, y: val.y - 2, w: Math.max(24, val.w) + 8, h: 17 });
     }
     ctx.restore();
+  }
+
+  /** Dot grid on the 2.54 mm KiCad pitch, thinned out when zoomed away. */
+  _renderGrid(ctx, t, X, Y, wx0, wy0, wx1, wy1) {
+    const s = this.cam.scale;
+    const pitch = s < 1.1 ? 25.4 : s < 2.2 ? 10.16 : s < 4.0 ? 5.08 : 2.54;
+    const dot = s >= 5.5 ? 1.5 : 1.15;
+    const left = Math.floor(wx0 / pitch) * pitch;
+    const top = Math.floor(wy0 / pitch) * pitch;
+    // Draw one row of dots, then stamp it down the sheet: thousands of dots, a hundred draw calls.
+    const originX = Math.round(X(left));
+    const row = (this._gridRow ??= document.createElement('canvas'));
+    row.width = Math.ceil((X(wx1) - originX + 2) * this.dpr);
+    row.height = Math.ceil(2 * this.dpr);
+    const rc = row.getContext('2d');
+    rc.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    rc.fillStyle = t.grid;
+    for (let x = left; x <= wx1; x += pitch) rc.fillRect(Math.round(X(x)) - originX, 0, dot, dot);
+    for (let y = top; y <= wy1; y += pitch) ctx.drawImage(row, originX, Math.round(Y(y)), row.width / this.dpr, row.height / this.dpr);
+  }
+
+  /** On-screen boxes of the values that can be dragged. */
+  get _valueLabelRects() {
+    const b = this._base;
+    if (!b) return [];
+    const k = this.cam.scale / b.scale;
+    const ox = this.width / 2 - this.cam.x * this.cam.scale;
+    const oy = this.height / 2 - this.cam.y * this.cam.scale;
+    return this._valueLabels.map((r) => ({ cid: r.cid, x: r.x * k + ox, y: r.y * k + oy, w: r.w * k, h: r.h * k }));
   }
 
   _drawSheetSymbol(ctx, t, b, dimmed) {
@@ -1063,60 +1147,90 @@ export class SchematicCanvas {
     ctx.restore();
   }
 
-  /** Blit the cached sheet, then paint voltage colours on the wires if Bias is on. */
+  /** Slide the drawn sheet into place (redrawing it only if needed), then colour the wires if Bias is on. */
   renderStatic() {
     const t = this._tokens();
     const key = this._computeBaseCacheKey(t);
-    if (key !== this._baseCacheKey) {
-      this._renderBaseCache(t);
+    const zooming = Math.abs(this.targetCam.scale - this.cam.scale) > 1e-6;
+    if (key !== this._baseCacheKey || !this._baseCovers(zooming && this._stretchZoom)) {
+      const every = (zooming && !this._stretchZoom) || this.dimAlpha !== this.targetDimAlpha; // redrawn next frame anyway: skip the margin
+      this._renderBaseCache(t, every ? 0 : PAN_MARGIN);
       this._baseCacheKey = key;
+      this._redrewWhileZooming = zooming && every;
     }
 
     const ctx = this.sCtx;
+    const b = this._base;
+    const k = this.cam.scale / b.scale;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.drawImage(this._baseCache, 0, 0);
+    const left = ((this.width / 2 - (this.width / 2 + b.margin) * k) + (b.x - this.cam.x) * this.cam.scale) * this.dpr;
+    const top = ((this.height / 2 - (this.height / 2 + b.margin) * k) + (b.y - this.cam.y) * this.cam.scale) * this.dpr;
+    if (k === 1) {
+      ctx.drawImage(this._baseCache, Math.round(left), Math.round(top)); // whole pixels, so it stays sharp
+    } else {
+      ctx.drawImage(this._baseCache, left, top, this._baseCache.width * k, this._baseCache.height * k);
+    }
+    this._settle();
 
     if (!this.doc || !this.biasMap || this.nodeVoltages.size === 0) return;
 
-    // Paint ONLY dynamic voltage-colored wire strokes on top of the cached offscreen base!
     const spotNets = this._spotlightNetSet();
     const hasSpotlight = this.spotlightCompId != null;
     const wireColor = voltageRamp(t, this._maxAbsVoltage());
+    // Nets at the same voltage share a colour, so they share a stroke.
+    const batches = new Map();
+    const netStyle = new Map();
+    const styleOf = (netId) => {
+      if (netStyle.has(netId)) return netStyle.get(netId);
+      const net = this._netById(netId);
+      const v = net && !net.is_ground ? this._lookupNetVoltage(net.name) : null;
+      const style = v == null ? null : {
+        color: wireColor(v),
+        alpha: !hasSpotlight || (spotNets && spotNets.has(net.name)) ? 1 : this.dimAlpha,
+        weight: this.probedNets.has(net.name) ? 1.35 : 1.1,
+      };
+      netStyle.set(netId, style);
+      return style;
+    };
+    const line = (color, alpha, weight, x1, y1, x2, y2) => {
+      const id = `${color}|${alpha}|${weight}`;
+      let batch = batches.get(id);
+      if (!batch) batches.set(id, (batch = { path: new Path2D(), color, alpha, weight }));
+      batch.path.moveTo(...this.worldToScreen(x1, y1));
+      batch.path.lineTo(...this.worldToScreen(x2, y2));
+    };
+    for (const w of this.view.wires) {
+      const s = styleOf(w.net);
+      if (s) line(s.color, s.alpha, s.weight, w.x1, w.y1, w.x2, w.y2);
+    }
+    // Carry the colour through the pins so a net reads as one unbroken line
+    for (const p of this.view.pins || []) {
+      const s = styleOf(p.net);
+      if (s) line(s.color, s.alpha, 1.1, p.x, p.y, p.body_x, p.body_y);
+    }
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    for (const w of this.view.wires) {
-      const net = this._netById(w.net);
-      if (!net || net.is_ground) continue;
-      const v = this._lookupNetVoltage(net.name);
-      if (v == null) continue;
-      const [x1, y1] = this.worldToScreen(w.x1, w.y1);
-      const [x2, y2] = this.worldToScreen(w.x2, w.y2);
-      const isSpotNet = !hasSpotlight || (spotNets && spotNets.has(net.name));
-      const isProbed = this.probedNets.has(net.name);
-      ctx.globalAlpha = isSpotNet ? 1.0 : this.dimAlpha;
-      ctx.strokeStyle = wireColor(v);
-      ctx.lineWidth = this._stroke(isProbed ? 1.35 : 1.1);
-      ctx.beginPath();
-      ctx.moveTo(x1, y1);
-      ctx.lineTo(x2, y2);
-      ctx.stroke();
-    }
-    // Carry the colour through the pins so a net reads as one unbroken line
-    ctx.lineWidth = this._stroke(1.1);
-    for (const p of this.view.pins || []) {
-      const net = this._netById(p.net);
-      const v = net && !net.is_ground ? this._lookupNetVoltage(net.name) : null;
-      const comp = v != null ? this._compById(p.component) : null;
-      if (!comp || !this._onSheet(comp)) continue;
-      ctx.globalAlpha = !hasSpotlight || (spotNets && spotNets.has(net.name)) ? 1.0 : this.dimAlpha;
-      ctx.strokeStyle = wireColor(v);
-      ctx.beginPath();
-      ctx.moveTo(...this.worldToScreen(p.x, p.y));
-      ctx.lineTo(...this.worldToScreen(p.body_x, p.body_y));
-      ctx.stroke();
+    for (const b2 of batches.values()) {
+      ctx.globalAlpha = b2.alpha;
+      ctx.strokeStyle = b2.color;
+      ctx.lineWidth = this._stroke(b2.weight);
+      ctx.stroke(b2.path);
     }
     ctx.globalAlpha = 1.0;
+  }
+
+  /** Once the view has been still for a moment, redraw the sheet around it so the next pan has a full margin. */
+  _settle() {
+    const b = this._base;
+    clearTimeout(this._settleTimer);
+    const drift = Math.max(Math.abs(this.cam.x - b.x), Math.abs(this.cam.y - b.y)) * this.cam.scale;
+    if (b.margin === PAN_MARGIN && b.scale === this.cam.scale && drift < PAN_MARGIN / 2) return;
+    this._settleTimer = setTimeout(() => {
+      if (this._draggingPan || this.cam.scale !== this.targetCam.scale || this.cam.x !== this.targetCam.x || this.cam.y !== this.targetCam.y) { this._settle(); return; }
+      this._base = null;
+      this.renderStatic();
+    }, 160);
   }
 
   _signalFlowTargetNets() {
@@ -1642,8 +1756,9 @@ export class SchematicCanvas {
     ctx.textBaseline = 'middle';
     for (const tag of this._netTags || []) {
       const r = tag.spot.rects[0];
-      const x = Math.round(r.x + ox) + 0.5;
-      const y = Math.round(r.y + oy) + 0.5;
+      const grown = this.cam.scale - tag.scale; // stays with its wire while the picture is being stretched
+      const x = Math.round(r.x + tag.wx * grown + ox) + 0.5;
+      const y = Math.round(r.y + tag.wy * grown + oy) + 0.5;
       if (x > this.width || y > this.height || x + r.w < 0 || y + r.h < 0) continue;
       const v = tag.showVolts ? this._lookupNetVoltage(tag.name) : null;
       const volts = v != null ? formatEngShort(v, 'V') : '';
@@ -2267,12 +2382,18 @@ export class SchematicCanvas {
   }
 
   _lookupNetVoltage(netName) {
-    if (this.nodeVoltages.has(netName)) return this.nodeVoltages.get(netName);
+    const volts = this.nodeVoltages;
+    if (volts.has(netName)) return volts.get(netName);
+    const known = this._voltKeys.get(netName);
+    if (known && (known.key != null ? volts.has(known.key) : known.size === volts.size)) return known.key != null ? volts.get(known.key) : null;
     const low = netName.toLowerCase();
-    for (const [k, v] of this.nodeVoltages.entries()) {
-      if (k.toLowerCase() === low || k.toLowerCase() === `v(${low})`) return v;
+    let key = null;
+    for (const k of volts.keys()) {
+      const kl = k.toLowerCase();
+      if (kl === low || kl === `v(${low})`) { key = k; break; }
     }
-    return null;
+    this._voltKeys.set(netName, { key, size: volts.size });
+    return key != null ? volts.get(key) : null;
   }
 
   _hitTestComponent(wx, wy) {
@@ -2400,8 +2521,7 @@ export class SchematicCanvas {
     this.cam = { x, y, scale: this.cam.scale };
     this.targetCam = { ...this.cam };
     this._selBox = this._targetSelBox();
-    this.renderStatic();
-    this.renderOverlay();
+    this._drawSoon();
   }
 
   /** Zoom by `factor`, keeping the point at (sx, sy) under the cursor. Defaults to the viewport centre. */
@@ -2586,7 +2706,7 @@ export class SchematicCanvas {
           this.cb.onScrubValueStep?.(this._scrubbingValue.comp, steps, e.shiftKey ? 'E96' : 'E24');
         }
         cv.style.cursor = 'ew-resize';
-        this.renderOverlay();
+        this._overlaySoon();
         return;
       }
 
@@ -2595,7 +2715,7 @@ export class SchematicCanvas {
         this._draggingPot.curWiper = nextW;
         this.cb.onDragPotWiper?.(this._draggingPot.comp, nextW);
         cv.style.cursor = 'ew-resize';
-        this.renderOverlay();
+        this._overlaySoon();
         return;
       }
 
@@ -2631,7 +2751,7 @@ export class SchematicCanvas {
         if (outOfCanvas) {
           this._dragDiff.external = true;
           this.cb.onExternalDragMove?.({ kind: 'net', netName: this._dragDiff.netA, clientX: e.clientX, clientY: e.clientY });
-          this.renderOverlay();
+          this._overlaySoon();
           return;
         }
         if (this._dragDiff.external) {
@@ -2644,7 +2764,7 @@ export class SchematicCanvas {
         this._dragDiff.curSx = snapB ? snapB.sx : sx;
         this._dragDiff.curSy = snapB ? snapB.sy : sy;
         this._dragDiff.targetNet = netB && netB !== this._dragDiff.netA ? netB : null;
-        this.renderOverlay();
+        this._overlaySoon();
         return;
       }
 
@@ -2653,7 +2773,7 @@ export class SchematicCanvas {
         if (cs) {
           cs.dx = this._draggingCard.origDx + (sx - this._draggingCard.startX);
           cs.dy = this._draggingCard.origDy + (sy - this._draggingCard.startY);
-          this.renderOverlay();
+          this._overlaySoon();
         }
         return;
       }
@@ -2697,12 +2817,12 @@ export class SchematicCanvas {
         this.hoveredNetName = netName;
         this.hoveredValueCompId = nextValCid;
         this._probeSnapPt = this.mode === 'probe' ? snap : null;
-        this.renderOverlay();
+        this._overlaySoon();
         this.cb.onHoverComponent(comp, sx, sy);
         if (netChanged) this.cb.onHoverNet?.(netName);
       } else if (netName && !this.probedNets.has(netName)) {
         // Keep floating Vpp/Vrms/Avg HUD pill smoothly tracking pointer along unprobed wire!
-        this.renderOverlay();
+        this._overlaySoon();
       }
     });
 
@@ -2905,27 +3025,14 @@ function formatEngShort(v, unit) {
   return `${(v * 1e9).toFixed(0)} n${unit}`;
 }
 
-function drawCircularArc3Pt(ctx, p0, pm, p1) {
-  const [x1, y1] = p0;
-  const [x2, y2] = pm;
-  const [x3, y3] = p1;
+/** The arc from `a` to `b` through `m`, or null when the three points are in a line. */
+function circleThrough([x1, y1], [x2, y2], [x3, y3]) {
   const d = 2 * (x1 * (y2 - y3) + x2 * (y3 - y1) + x3 * (y1 - y2));
-  if (Math.abs(d) < 1e-4) {
-    ctx.beginPath();
-    ctx.moveTo(x1, y1);
-    ctx.lineTo(x3, y3);
-    ctx.stroke();
-    return;
-  }
-  const ux = ((x1 * x1 + y1 * y1) * (y2 - y3) + (x2 * x2 + y2 * y2) * (y3 - y1) + (x3 * x3 + y3 * y3) * (y1 - y2)) / d;
-  const uy = ((x1 * x1 + y1 * y1) * (x3 - x2) + (x2 * x2 + y2 * y2) * (x1 - x3) + (x3 * x3 + y3 * y3) * (x2 - x1)) / d;
-  const r = Math.hypot(x1 - ux, y1 - uy);
-  const a0 = Math.atan2(y1 - uy, x1 - ux);
-  const a1 = Math.atan2(y3 - uy, x3 - ux);
-  const cross = (x2 - x1) * (y3 - y2) - (y2 - y1) * (x3 - x2);
-  ctx.beginPath();
-  ctx.arc(ux, uy, r, a0, a1, cross < 0);
-  ctx.stroke();
+  if (Math.abs(d) < 1e-6) return null;
+  const x = ((x1 * x1 + y1 * y1) * (y2 - y3) + (x2 * x2 + y2 * y2) * (y3 - y1) + (x3 * x3 + y3 * y3) * (y1 - y2)) / d;
+  const y = ((x1 * x1 + y1 * y1) * (x3 - x2) + (x2 * x2 + y2 * y2) * (x1 - x3) + (x3 * x3 + y3 * y3) * (x2 - x1)) / d;
+  const ccw = (x2 - x1) * (y3 - y2) - (y2 - y1) * (x3 - x2) < 0;
+  return { x, y, r: Math.hypot(x1 - x, y1 - y), a0: Math.atan2(y1 - y, x1 - x), a1: Math.atan2(y3 - y, x3 - x), ccw, sx: x1, sy: y1 };
 }
 
 function drawRoundRect(ctx, x, y, w, h, r) {
