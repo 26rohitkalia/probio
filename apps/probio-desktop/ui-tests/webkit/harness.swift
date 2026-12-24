@@ -35,6 +35,9 @@ config.websiteDataStore = .nonPersistent()
 config.userContentController.addScriptMessageHandler(screenshots, contentWorld: .page, name: "screenshot")
 let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 1440, height: 900), configuration: config)
 screenshots.view = view
+// Every window counts as covered while the screen is locked, and WebKit all but stops drawing covered ones.
+let detection = NSSelectorFromString("_setWindowOcclusionDetectionEnabled:")
+if view.responds(to: detection) { view.perform(detection, with: nil) }
 // Animations and layout only run for a view that is in a window.
 let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
 window.contentView = view
