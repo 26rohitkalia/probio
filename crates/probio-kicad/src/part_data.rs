@@ -271,6 +271,42 @@ pub fn regulator_reference_volts(comp: &SchematicComponent) -> Option<f64> {
     })
 }
 
+/// What a regulator takes for itself with nothing connected, typically, in amps.
+const REGULATOR_OWN: &[(&str, f64)] = &[
+    ("AMS1117", 5e-3),
+    ("AP2112", 55e-6),
+    ("LD1117", 5e-3),
+    ("LM1117", 5e-3),
+    ("LP5907", 12e-6),
+    ("MCP1700", 1.6e-6),
+    ("ME6211", 40e-6),
+    ("NCP1117", 5e-3),
+    ("SPX1117", 5e-3),
+    ("TLV1117", 5e-3),
+    ("XC6206", 1e-6),
+];
+
+/// What a regulator takes for itself, from its part number in capitals. None if not known here.
+#[must_use]
+pub fn regulator_own_amps(part: &str) -> Option<f64> {
+    if crate::model_match::is_78xx(part) {
+        return Some(5e-3);
+    }
+    REGULATOR_OWN
+        .iter()
+        .find(|(start, _)| {
+            part.split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|word| word.starts_with(start))
+        })
+        .map(|&(_, a)| a)
+}
+
+/// The same, from everything a symbol says about its part.
+#[must_use]
+pub fn own_amps_of(comp: &SchematicComponent) -> Option<f64> {
+    part_names(comp).find_map(|name| regulator_own_amps(&name))
+}
+
 /// The most current a regulator is made to give. An `Imax` field on the symbol comes first.
 #[must_use]
 pub fn regulator_limit_amps(comp: &SchematicComponent) -> Option<f64> {

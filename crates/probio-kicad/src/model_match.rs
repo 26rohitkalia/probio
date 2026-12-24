@@ -4,6 +4,7 @@
 //! So: use the real model when the part is recognised, a labelled stand-in only when the part's
 //! type is certain, and otherwise leave the part out. Polarity and voltage are never guessed.
 
+use crate::part_data::regulator_own_amps;
 use crate::schema::{curated_model_named, ComponentClass, CuratedModel};
 
 /// Model chosen for a part that has no user-supplied one.
@@ -129,9 +130,15 @@ pub fn match_model(
         ComponentClass::Regulator => regulator_volts(&up).map_or_else(
             || left_out("its output voltage isn't in the part name"),
             |(v, dropout)| {
-                let name = format!("REG_{}", volts_code(v));
+                // Bipolar ones waste milliamps, which nothing else can be assumed to do.
+                let own = regulator_own_amps(&up).unwrap_or(0.0);
+                let name = if own > 1e-3 {
+                    format!("REG_{}", volts_code(v))
+                } else {
+                    format!("REG_{}_{:.0}NA", volts_code(v), own * 1e9)
+                };
                 ModelMatch::StandIn {
-                    card: format!(".subckt {name} in gnd out\nBin in gnd I=5m*min(1,max(0,v(in,gnd)))+max(0,i(Vs))\nBout n_reg gnd V=min({v}, max(0, v(in,gnd)-{dropout}))\nVs n_reg n_out dc 0\nRout n_out out 0.02\n.ends {name}"),
+                    card: format!(".subckt {name} in gnd out\nBin in gnd I={own:e}*min(1,max(0,v(in,gnd)))+max(0,i(Vs))\nBout n_reg gnd V=min({v}, max(0, v(in,gnd)-{dropout}))\nVs n_reg n_out dc 0\nRout n_out out 0.02\n.ends {name}"),
                     name,
                     pins: 3,
                     reason: format!("generic {v} V linear regulator"),
@@ -391,6 +398,9 @@ mod tests {
             ("LM7812CT", "~REG_12V0"),
             ("78L05", "~REG_5V0"),
             ("AMS1117-3.3", "~REG_3V3"),
+            ("MCP1700-3302E", "-"),
+            ("AP2112K-3.3", "~REG_3V3_55000NA"),
+            ("XYZ-3.3", "~REG_3V3_0NA"),
             ("AMS1117-ADJ", "-"),
             ("LM7905", "-"),
             ("TPS62A02ADRLR(SOT-563-6)", "-"),
