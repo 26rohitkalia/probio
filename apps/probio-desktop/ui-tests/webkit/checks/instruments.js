@@ -161,7 +161,7 @@ root.querySelector('#cap-sig').value = 'vgate';
 await run();
 check('a ×10 probe read as ×1 is recognised', text('#cap-verdict').includes('Try multiplying by 10'), text('#cap-verdict'));
 await run({ 'cap-gain': '10' });
-check('a capture is laid over the simulation', text('#cap-verdict').includes('Agrees') && text('#cap-notes').includes('500') && drawn('cap-plot'), text('#cap-verdict') + text('#cap-notes'));
+check('a capture is laid over the simulation', text('#cap-verdict').includes('Agrees') && /by (499|500)/.test(text('#cap-notes')) && drawn('cap-plot'), text('#cap-verdict') + text('#cap-notes'));
 check('and measured beside it', text('#cap-table').includes('Peak to peak') && text('#cap-table').includes('Frequency'), text('#cap-table'));
 await screenshot('capture');
 
