@@ -1139,6 +1139,7 @@ button:disabled {
   border-top: 1px solid var(--rule);
   min-width: 0;
   overflow: hidden;
+  container-type: inline-size;
 }
 
 /* Clean 36px Progressive-Disclosure Scope Header */
@@ -1159,9 +1160,13 @@ button:disabled {
   display: flex;
   align-items: center;
   gap: 6px;
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
   height: 100%;
 }
+.stabs::-webkit-scrollbar { display: none; }
 
 .stabs button {
   height: 26px;
@@ -1217,6 +1222,14 @@ button:disabled {
 .sc-btn.on { background: var(--accent-tint); color: var(--accent-text); border-color: rgba(16, 232, 138, 0.35); }
 
 .more-wrap { position: relative; }
+
+@container (max-width: 560px) {
+  .scope-head { padding: 0 8px; gap: 6px; }
+  .stabs { gap: 2px; }
+  .stabs button { padding: 0 6px; font-size: 11.5px; }
+  .scope-controls { gap: 2px; }
+  .sc-btn { padding: 0 6px; font-size: 11px; }
+}
 
 .popover-menu {
   position: absolute;
@@ -1432,6 +1445,13 @@ button:disabled {
   min-height: 0;
   position: relative;
   background: var(--scope-bg);
+  container-type: inline-size;
+}
+
+@container (max-width: 460px) {
+  .scope-float-hud { right: 8px; padding: 3px 8px; gap: 6px; max-width: calc(100% - 16px); }
+  .hud-readout { display: none; }
+  input[type="range"].studio-range.hud-slider { width: 54px; }
 }
 
 .ch-expand-tab {

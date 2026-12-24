@@ -670,7 +670,10 @@ function setDockTab(tab) {
   document.getElementById('dock-body-console').classList.toggle('hidden', tab !== 'console');
   elScopeLegend.classList.toggle('hidden', tab !== 'scope');
   elScopeControls.classList.toggle('hidden', tab !== 'scope');
-  document.getElementById('decode-bar')?.classList.toggle('hidden', tab !== 'scope' || !state.decodeActive);
+  const decodeOn = document.getElementById('scope-decode-btn')?.classList.contains('on');
+  const mathOn = document.getElementById('scope-math-btn')?.classList.contains('on');
+  document.getElementById('scope-decode-bar')?.classList.toggle('hidden', tab !== 'scope' || !decodeOn);
+  document.getElementById('scope-math-bar')?.classList.toggle('hidden', tab !== 'scope' || !mathOn);
   queueMicrotask(() => {
     schCanvas.resize();
     scopeCanvas.resize();
