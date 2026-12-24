@@ -5,6 +5,7 @@
  * Zero hardcoded demo nets, zero hardcoded packages, zero `Math.min(...arr)` stack overflows!
  */
 
+import { isUnnamedNet } from './interaction.js';
 import { FONT_MONO, FONT_MONO_STRONG } from './canvas_type.js';
 import { JEWEL_PALETTE, formatEngUnit } from './scope_canvas.js';
 
@@ -27,8 +28,8 @@ export function escapeHtml(str) {
 
 function getSchematicNets(state) {
   const raw = (state.schematic && state.schematic.nets) || [];
-  const named = raw.filter((n) => !n.is_ground && !n.name.startsWith('Net_'));
-  const unnamed = raw.filter((n) => !n.is_ground && n.name.startsWith('Net_'));
+  const named = raw.filter((n) => !n.is_ground && !isUnnamedNet(n.name));
+  const unnamed = raw.filter((n) => !n.is_ground && isUnnamedNet(n.name));
   return named.length ? [...named, ...unnamed] : raw.filter((n) => !n.is_ground);
 }
 

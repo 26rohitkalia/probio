@@ -373,7 +373,7 @@ pub fn load_project(
     let mut default_probes: Vec<String> = doc
         .nets
         .iter()
-        .filter(|n| !n.is_ground && !n.name.starts_with("Net_"))
+        .filter(|n| !n.is_ground && !n.is_unnamed())
         .take(4)
         .map(|n| n.name.clone())
         .collect();

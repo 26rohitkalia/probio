@@ -6,7 +6,8 @@
 
 import { SchematicCanvas } from './schematic_canvas.js';
 import { ScopeCanvas, activeTracePalette, formatEngUnit } from './scope_canvas.js';
-import { loadPrefs, savePrefs, shortcutFor } from './interaction.js';
+import { isUnnamedNet, loadPrefs, savePrefs, shortcutFor } from './interaction.js';
+import { forgetProject, loadSession, markOpened, restoreView, saveView } from './session.js';
 import { renderInstrumentView, escapeHtml, parseEngNumber } from './instruments.js';
 
 const invoke = (cmd, args = {}) => {
@@ -36,6 +37,7 @@ const state = {
   themeIdx: 0,
   projectTitle: '',
   projectPath: null,
+  demoId: null,
   isDemo: true,
   schematic: null,
   issues: [],
@@ -483,7 +485,8 @@ function adoptSchematic({ schematic, issues, readiness }) {
   state.schematic = schematic;
   state.issues = issues || [];
   state.readiness = readiness || null;
-  schCanvas.doc = schematic;
+  schCanvas.updateDocument(schematic);
+  renderSheetCrumbs();
   syncTraceColors();
   schCanvas.invalidateStaticCache();
   if (state.selectedComp) selectComponent(schematic.components.find((c) => c.uuid === state.selectedComp.uuid && c.reference === state.selectedComp.reference) || null);
@@ -558,6 +561,8 @@ const schCanvas = new SchematicCanvas(
       updateFocusCard(comp, sx, sy, false);
     },
     onToggleProbe: (netName) => toggleProbe(netName),
+    onOpenSheet: (path) => openSheet(path),
+    onSelectSheet: (box) => setStatus(`Sheet ${box.name} · double-click to open`),
     onSelectNet: (netName) => {
       selectComponent(null);
       const v = schCanvas.nodeVoltages.get(netName);
@@ -1228,22 +1233,16 @@ elPlaySlider.addEventListener('input', (e) => {
 // ============================================================================
 // Project Loading & Real Simulation
 // ============================================================================
-function syncProjLabel(fallback = null) {
-  const lbl = document.getElementById('proj-label');
-  if (!lbl) return;
-  const opt = elDemoSelect && elDemoSelect.selectedOptions && elDemoSelect.selectedOptions[0];
-  lbl.textContent = (opt && opt.textContent) || fallback || state.projectTitle || 'Probio';
-}
+const folderOf = (path) => path.split(/[\\/]/).slice(-2, -1)[0] || '';
 
-function populateProjectSelector(localLabel = null) {
-  let html = state.demos
-    .map((d) => `<option value="${escapeHtml(d.id)}">${escapeHtml(d.name)}</option>`)
-    .join('');
-  if (localLabel) {
-    html = `<option value="__local__" selected>📁 ${escapeHtml(localLabel)}</option>` + html;
-  }
-  elDemoSelect.innerHTML = html;
-  syncProjLabel(localLabel);
+/** Project menu: recent projects first, then the built-in circuits, with the open one selected. */
+function populateProjectSelector() {
+  const { recents } = loadSession(localStorage);
+  const option = (value, label, on) => `<option value="${escapeHtml(value)}" ${on ? 'selected' : ''}>${escapeHtml(label)}</option>`;
+  const recentHtml = recents.map((r) => option(`path:${r.path}`, `${r.title} — ${folderOf(r.path)}`, r.path === state.projectPath)).join('');
+  const demoHtml = state.demos.map((d) => option(d.id, d.name, !state.projectPath && d.id === state.demoId)).join('');
+  elDemoSelect.innerHTML = `${recentHtml ? `<optgroup label="Recent projects">${recentHtml}</optgroup>` : ''}<optgroup label="Built-in circuits">${demoHtml}</optgroup>`;
+  document.getElementById('proj-label').textContent = state.projectTitle || 'Probio';
 }
 
 async function loadDemoById(demoId) {
@@ -1252,42 +1251,77 @@ async function loadDemoById(demoId) {
   setStatus(`Loading ${demoId}…`);
   const payload = await invoke('load_demo', { demoId });
   if (state.runToken !== token) return;
-  populateProjectSelector(null);
-  elDemoSelect.value = demoId;
+  state.demoId = demoId;
+  if (!isPopout) markOpened(localStorage, { demo: demoId });
   applyLoadedProject(payload);
   if (!state.liveMode) await runSimulation();
 }
 
+/** Open a KiCad project with the probes, sheet and edits it was left with. Returns false if it can't be read. */
 async function loadLocalProject(path) {
   await stopActiveSimOrLive();
   setStatus(`Opening ${path}…`);
+  const token = state.runToken;
+  let payload;
   try {
-    const token = state.runToken;
-    const payload = await invoke('load_project', { path });
-    if (state.runToken !== token) return;
-    populateProjectSelector(payload.title);
-    elDemoSelect.value = '__local__';
-    applyLoadedProject(payload);
-    if (!state.liveMode) await runSimulation();
-    else setStatus(`Loaded ${payload.title} · press F5 to start Live`);
+    payload = await invoke('load_project', { path });
   } catch (err) {
+    if (state.runToken !== token) return true; // something else was opened meanwhile
+    populateProjectSelector(); // the menu already shows the project that failed
     setStatus(`Open failed: ${err}`);
+    const known = loadSession(localStorage).recents.some((r) => r.path === path);
+    showToast(`Can’t open ${path.split(/[\\/]/).pop()}: ${err}`, {
+      tone: 'err',
+      durationMs: 8000,
+      ...(known && { actionLabel: 'Remove from recents', onAction: () => { forgetProject(localStorage, path); populateProjectSelector(); } }),
+    });
+    return false;
   }
+  if (state.runToken !== token) return true;
+  const key = payload.path || path;
+  const saved = loadSession(localStorage).recents.find((r) => r.path === key)?.view;
+  if (!isPopout) markOpened(localStorage, { path: key, title: payload.title });
+  applyLoadedProject(payload, saved && Object.keys(saved).length ? restoreView(saved, payload.schematic) : null);
+  if (!state.liveMode) await runSimulation();
+  else setStatus(`Loaded ${payload.title} · press F5 to start Live`);
+  return true;
 }
 
-function applyLoadedProject(payload) {
+/** Remember how the open project looks right now, so it can be reopened the same way. */
+function rememberProjectView() {
+  if (isPopout || !state.projectPath || !state.schematic) return;
+  const edits = [];
+  for (const [id, to] of state.valueOverrides) {
+    const c = compById(id);
+    if (c) edits.push({ uuid: c.uuid, reference: c.reference, from: c.value, to });
+  }
+  saveView(localStorage, state.projectPath, {
+    probes: [...state.probedNets],
+    analysis: state.analysis,
+    stopS: state.stopS,
+    acStartHz: state.acStartHz,
+    acStopHz: state.acStopHz,
+    sheet: schCanvas.sheetPath,
+    edits,
+  });
+}
+
+function applyLoadedProject(payload, saved = null) {
   state.projectTitle = payload.title;
   state.projectPath = payload.path;
   state.isDemo = payload.is_demo;
-  syncProjLabel(payload.title);
+  populateProjectSelector();
   state.schematic = payload.schematic;
   state.issues = payload.issues || [];
   state.readiness = payload.readiness || null;
-  state.analysis = payload.default_analysis || 'tran';
-  state.stopS = payload.default_stop_s || 2e-3;
-  state.probedNets = new Set(payload.default_probes || []);
+  state.analysis = saved?.analysis || payload.default_analysis || 'tran';
+  state.stopS = saved?.stopS || payload.default_stop_s || 2e-3;
+  state.acStartHz = saved?.acStartHz || state.acStartHz;
+  state.acStopHz = saved?.acStopHz || state.acStopHz;
+  state.probedNets = new Set(saved?.probes || payload.default_probes || []);
   state.pinnedCallouts = [];
   state.valueOverrides.clear();
+  for (const e of saved?.edits || []) state.valueOverrides.set(e.id, e.value);
   state.propertyPatches.clear();
   state.faults.clear();
   state.mcuFirmwareNames.clear();
@@ -1323,6 +1357,8 @@ function applyLoadedProject(payload) {
 
   syncTraceColors();
   schCanvas.setDocument(state.schematic);
+  if (saved) schCanvas.setSheet(saved.sheet);
+  renderSheetCrumbs();
   document.getElementById('tool-bias').classList.toggle('on', schCanvas.biasMap);
   renderPhysicsReview();
   renderProbePanel();
@@ -1336,6 +1372,8 @@ function applyLoadedProject(payload) {
     syncMenuCheckmarks();
   }
   selectComponent(null);
+  if (saved?.edits.length) showToast(`Restored ${saved.edits.length} unsynced edit${saved.edits.length === 1 ? '' : 's'}`);
+  if (saved?.droppedEdits) showToast(`${saved.droppedEdits} unsynced edit${saved.droppedEdits === 1 ? '' : 's'} left out: the schematic changed since`, { tone: 'warn', durationMs: 6000 });
 }
 
 function parseKnobValue(s) {
@@ -1356,6 +1394,7 @@ async function runSimulation(opts = {}) {
   if (!opts.keepLive) stopPlayback();
   hideSpiceErrorBanner();
   applyRangeInputToState();
+  rememberProjectView();
   state.simRunning = true;
   syncRunBeacon(0.25);
   setActivity('Solving…', true);
@@ -1612,6 +1651,7 @@ function updateUnsyncedBadge() {
   const n = state.valueOverrides.size + propCount;
   elUnsyncedCount.textContent = String(n);
   elBtnDiff.classList.toggle('warn-btn', n > 0);
+  rememberProjectView();
   if (elProjDirtyDot) elProjDirtyDot.classList.toggle('hidden', n === 0);
   // Don't clutter the top bar with `Sync 0` on built-in demos that have no disk file yet
   elBtnDiff.classList.toggle('hidden', state.isDemo && n === 0);
@@ -1620,6 +1660,7 @@ function updateUnsyncedBadge() {
 async function toggleProbe(netName) {
   if (state.probedNets.has(netName)) state.probedNets.delete(netName);
   else state.probedNets.add(netName);
+  rememberProjectView();
   syncTraceColors();
   schCanvas.renderStatic();
   schCanvas.renderOverlay();
@@ -1678,8 +1719,61 @@ function selectComponent(comp) {
   renderInspector(comp);
 }
 
+/** Sheets from the top down to `path`, as `{ path, name }`. */
+function sheetTrail(path) {
+  const views = state.schematic?.sub_sheets || [];
+  const trail = [];
+  for (let v = views.find((x) => x.path === path); v; v = views.find((x) => x.path === v.parent)) trail.unshift(v);
+  return [{ path: '/', name: state.projectTitle }, ...trail];
+}
+
+/** Path shown above the schematic. Hidden for single-sheet projects. */
+function renderSheetCrumbs() {
+  const el = document.getElementById('sheet-crumbs');
+  const views = state.schematic?.sub_sheets || [];
+  el.classList.toggle('hidden', !views.length);
+  elPaneSch.classList.toggle('has-crumbs', views.length > 0);
+  if (!views.length) return;
+  const trail = sheetTrail(schCanvas.sheetPath);
+  el.innerHTML = trail.map((s, i) => (i < trail.length - 1
+    ? `<button class="crumb" data-sheet="${escapeHtml(s.path)}">${escapeHtml(s.name)}</button><span class="crumb-sep">›</span>`
+    : `<button class="crumb here" id="crumb-menu" title="All sheets" aria-haspopup="menu">${escapeHtml(s.name)}<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 4.5L6 7.5L9 4.5"/></svg></button>`)).join('');
+  el.querySelectorAll('[data-sheet]').forEach((b) => b.addEventListener('click', () => openSheet(b.dataset.sheet)));
+  document.getElementById('crumb-menu').addEventListener('click', (e) => {
+    e.stopPropagation();
+    const r = e.currentTarget.getBoundingClientRect();
+    const rows = [{ path: '/', name: state.projectTitle, depth: 0 }];
+    const add = (parent, depth) => views.filter((v) => v.parent === parent).forEach((v) => { rows.push({ ...v, depth }); add(v.path, depth + 1); });
+    add('/', 1);
+    showContextMenu(r.left, r.bottom + 4, rows.map((s) => `
+      <button class="ctx-item" data-go="${escapeHtml(s.path)}" style="padding-left:${10 + s.depth * 14}px"><span>${escapeHtml(s.name)}</span><span>${s.path === schCanvas.sheetPath ? '✓' : ''}</span></button>`).join(''), (menu) => {
+      menu.querySelectorAll('[data-go]').forEach((b) => b.addEventListener('click', () => { hideContextMenu(); openSheet(b.dataset.go); }));
+    });
+  });
+}
+
+function openSheet(path) {
+  if (!schCanvas.setSheet(path)) return;
+  if (state.selectedComp && !schCanvas._onSheet(state.selectedComp)) selectComponent(null);
+  state.focusLockedComp = null;
+  elFocusCard.classList.remove('visible', 'locked');
+  renderSheetCrumbs();
+  rememberProjectView();
+  setStatus(sheetTrail(path).map((s) => s.name).join(' › '));
+}
+
+/** Show where a net is, opening its sheet if needed. */
+function revealNet(netName) {
+  const path = schCanvas.sheetForNet(netName);
+  if (path == null) { setStatus(`${netName} has no wire to show`); return; }
+  if (state.viewMode === 'analysis') setViewMode('bench');
+  openSheet(path);
+  schCanvas.showNet(netName);
+}
+
 function spotlightComponent(comp) {
   if (!comp) return;
+  openSheet(comp.sheet_path || '/');
   if (state.viewMode === 'analysis') setViewMode('bench');
   selectComponent(comp);
   schCanvas.focusComponent(comp);
@@ -1833,20 +1927,31 @@ function renderPhysicsReview() {
   });
 }
 
+/** Split a sub-sheet net (`CH1_Filter_mid`) into its own name and the sheet it belongs to. */
+function netNameParts(name) {
+  const owner = (state.schematic?.sub_sheets || [])
+    .map((v) => sheetTrail(v.path).slice(1).map((s) => s.name.replace(/\//g, '_')).join('_'))
+    .filter((prefix) => name.startsWith(`${prefix}_`))
+    .sort((a, b) => b.length - a.length)[0];
+  return owner ? { own: name.slice(owner.length + 1), sheet: owner } : { own: name, sheet: '' };
+}
+
 function renderProbePanel() {
   const el = document.getElementById('step-probe-list');
   const allNonGnd = (state.schematic ? state.schematic.nets : []).filter((n) => !n.is_ground);
-  const named = allNonGnd.filter((n) => !n.name.startsWith('Net_'));
+  const named = allNonGnd.filter((n) => !isUnnamedNet(n.name));
   const nets = (state.showUnnamedNets || named.length === 0) ? allNonGnd : named;
   document.getElementById('probe-count-badge').textContent = `${state.probedNets.size} active`;
   el.innerHTML = nets
     .map((n) => {
       const active = state.probedNets.has(n.name);
       const col = schCanvas.traceColors.get(n.name) || 'var(--ink-4)';
+      const { own, sheet } = netNameParts(n.name);
       return `<div class="hrow ${active ? 'on' : ''}" data-probe-net="${escapeHtml(n.name)}">
-        <span style="display:flex;align-items:center;gap:8px">
+        <span class="net-row-name" title="${escapeHtml(n.name)}">
           <span class="swatch-dot" style="background:${col}"></span>
-          <span class="mono">V(${escapeHtml(n.name)})</span>
+          <span class="mono">${escapeHtml(own)}</span>
+          ${sheet ? `<span class="net-row-sheet">${escapeHtml(sheet)}</span>` : ''}
         </span>
         <span class="mono" style="font-size:var(--fs-xs);color:${active ? 'var(--accent-text)' : 'var(--ink-4)'}">${active ? 'ON' : 'OFF'}</span>
       </div>`;
@@ -1855,6 +1960,14 @@ function renderProbePanel() {
   el.querySelectorAll('[data-probe-net]').forEach((row) => {
     const netName = row.dataset.probeNet;
     row.addEventListener('click', () => toggleProbe(netName));
+    row.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      showContextMenu(e.clientX, e.clientY, `
+        <div class="ctx-head">${escapeHtml(netName)}</div>
+        <button class="ctx-item" data-cx="show"><span>Show on Schematic</span></button>`, (menu) => {
+        menu.querySelector('[data-cx="show"]').addEventListener('click', () => { hideContextMenu(); revealNet(netName); });
+      });
+    });
     row.addEventListener('mouseenter', () => {
       schCanvas.setExternalHighlight({ netName });
       if (state.probedNets.has(netName)) scopeCanvas.setHoveredTrace(netName);
@@ -2327,6 +2440,7 @@ function openTraceChipContextMenu(traceName, x, y, isMath = false) {
     <button class="ctx-item" data-cx="p1"><span>${curPane === 1 ? '✓ ' : ''}Pane 2 (Middle)</span></button>
     <button class="ctx-item" data-cx="p2"><span>${curPane === 2 ? '✓ ' : ''}Pane 3 (Bottom)</span></button>
     <hr class="ctx-hr" />
+    ${!isMath ? '<button class="ctx-item" data-cx="show"><span>Show on Schematic</span></button>' : ''}
     ${!isMath ? '<button class="ctx-item" data-cx="trig"><span>Set as Trigger Channel</span></button>' : ''}
     ${!isMath ? '<button class="ctx-item" data-cx="fft"><span>Inspect in FFT Spectrum…</span></button>' : ''}
     <button class="ctx-item" data-cx="rem" style="color:var(--crimson)"><span>Remove Trace</span></button>`, (menu) => {
@@ -2338,6 +2452,7 @@ function openTraceChipContextMenu(traceName, x, y, isMath = false) {
     for (const p of [0, 1, 2]) {
       menu.querySelector(`[data-cx="p${p}"]`).addEventListener('click', () => { hideContextMenu(); scopeCanvas.setTracePane(traceName, p); renderScopeLegend(); });
     }
+    menu.querySelector('[data-cx="show"]')?.addEventListener('click', () => { hideContextMenu(); revealNet(traceName); });
     const trigBtn = menu.querySelector('[data-cx="trig"]');
     if (trigBtn) trigBtn.addEventListener('click', () => {
       hideContextMenu();
@@ -2512,7 +2627,7 @@ function renderSuggestedProbes() {
     bar.classList.add('hidden');
     return;
   }
-  const nets = (state.schematic.nets || []).filter((n) => !n.is_ground && !n.name.startsWith('Net_')).slice(0, 5);
+  const nets = (state.schematic.nets || []).filter((n) => !n.is_ground && !isUnnamedNet(n.name)).slice(0, 5);
   if (!nets.length) { bar.classList.add('hidden'); return; }
   bar.classList.remove('hidden');
   bar.innerHTML = `<span class="eyebrow">Suggested Probes</span>` + nets
@@ -3829,16 +3944,25 @@ async function openDiffGate() {
 function openCommandPalette({ partsOnly = false } = {}) {
   const prevTheme = THEMES[state.themeIdx];
   const prevCam = { ...schCanvas.targetCam };
+  const prevSheet = schCanvas.sheetPath;
+  const prevSelected = schCanvas.selectedCompId;
   let committed = false;
 
   const partItems = (state.schematic ? state.schematic.components : []).filter((c) => !c.reference.startsWith('#')).map((c) => ({
     label: partsOnly ? `${c.reference} · ${c.value}` : `Go to Part: ${c.reference} (${c.value})`,
     hint: 'Part',
-    preview: () => { schCanvas.setExternalHighlight({ compId: c.id }); schCanvas.spotlightComponent(c.id); },
+    preview: () => { schCanvas.setSheet(c.sheet_path || '/'); schCanvas.setExternalHighlight({ compId: c.id }); schCanvas.focusComponent(c); },
     run: () => { schCanvas.setExternalHighlight(null); spotlightComponent(c); },
   }));
 
+  const recentItems = loadSession(localStorage).recents
+    .filter((r) => r.path !== state.projectPath)
+    .map((r) => ({ label: `Open Recent: ${r.title} — ${folderOf(r.path)}`, hint: 'Recent', run: () => loadLocalProject(r.path) }));
+  const sheetItems = (state.schematic?.sub_sheets || [])
+    .map((v) => ({ label: `Go to Sheet: ${sheetTrail(v.path).slice(1).map((s) => s.name).join(' › ')}`, hint: 'Sheet', run: () => openSheet(v.path) }));
+
   const items = partsOnly ? partItems : [
+    ...recentItems,
     { label: 'Run Simulation / Start Live', hint: 'F5 / ⌘↵', run: () => handleRunBeaconClick() },
     { label: 'Stop Active Simulation or Live Bench', hint: '⌘.', run: () => stopActiveSimOrLive() },
     { label: 'Toggle Manual-Armed Live Bench Mode', hint: 'Live', run: () => elBtnLiveMode.click() },
@@ -3864,6 +3988,7 @@ function openCommandPalette({ partsOnly = false } = {}) {
     { label: 'Instrument: SOA Stress & Thermal Tj(t)', hint: 'SOA', run: () => openInstrument('soa', 'SOA & Thermal') },
     { label: 'Instrument: Nonlinear Magnetic B–H Core', hint: 'B–H', run: () => openInstrument('bh', 'Magnetic B–H') },
     ...state.demos.map((d) => ({ label: `Load Demo: ${d.name}`, hint: 'Demo', run: () => loadDemoById(d.id) })),
+    ...sheetItems,
     ...partItems,
   ];
 
@@ -3880,6 +4005,8 @@ function openCommandPalette({ partsOnly = false } = {}) {
     if (THEMES[state.themeIdx] !== prevTheme) applyTheme(prevTheme);
     schCanvas.setExternalHighlight(null);
     if (schCanvas.spotlightCompId != null) schCanvas.clearSpotlight();
+    schCanvas.setSheet(prevSheet);
+    schCanvas.setSelectedComponentId(prevSelected);
     schCanvas.targetCam = { ...prevCam };
     schCanvas._ensureAnim();
   };
@@ -3973,7 +4100,8 @@ function openShortcutsModal() {
         <tr><td>Scroll</td><td>Pan the schematic. Pinch or ⌘+scroll zooms at the cursor</td></tr>
         <tr><td>⌘+ / ⌘− / ⌘0</td><td>Zoom in, zoom out, fit</td></tr>
         <tr><td>F / Z</td><td>Fit all / zoom to selection</td></tr>
-        <tr><td>⌘F</td><td>Find a part</td></tr>
+        <tr><td>⌘F</td><td>Find a part on any sheet</td></tr>
+        <tr><td>Double-click a sheet / ⌥↑</td><td>Open it / go back up</td></tr>
         <tr><td>Click</td><td>Select a part or net. Double-click edits a value or probes a wire</td></tr>
         <tr><td>V, then click</td><td>Probe wires. Drag from one wire to another for V(A) − V(B)</td></tr>
         <tr><td>Delete</td><td>Remove the selected net’s probe or focused channel</td></tr>
@@ -4529,7 +4657,9 @@ document.getElementById('calc-kind-select').addEventListener('change', (e) => {
 });
 
 elDemoSelect.addEventListener('change', () => {
-  if (elDemoSelect.value !== '__local__') loadDemoById(elDemoSelect.value);
+  const { value } = elDemoSelect;
+  if (value.startsWith('path:')) loadLocalProject(value.slice(5));
+  else loadDemoById(value);
 });
 elSimRange.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') { e.preventDefault(); applyRangeInputToState(); runSimulation(); }
@@ -4754,9 +4884,10 @@ async function stepHistory(redo) {
 function handleEscape() {
   if (schCanvas.cancelDrag() || scopeCanvas.cancelDrag()) return;
   if (_cancelPanelDrag) { _cancelPanelDrag(); return; }
-  if (!elCtxMenu.classList.contains('hidden')) { hideContextMenu(); return; }
+  const isOpen = (el) => el && !el.classList.contains('hidden') && !el.classList.contains('closing');
+  if (isOpen(elCtxMenu)) { hideContextMenu(); return; }
   if (!elInlineEditor.classList.contains('hidden')) { closeInlineValueEditor(false); return; }
-  if (elScopeMoreMenu && !elScopeMoreMenu.classList.contains('hidden')) { closeTopMenus(); restoreCanvasFocus(); return; }
+  if (isOpen(elScopeMoreMenu)) { closeTopMenus(); restoreCanvasFocus(); return; }
   if (state.modalKind) { closeModal(); return; }
   if (state.focusLockedComp && elFocusCard.classList.contains('visible')) {
     state.focusLockedComp = null;
@@ -4809,6 +4940,7 @@ const KEY_ACTIONS = {
   'zoom-selection': () => schCanvas.zoomToSelected(),
   'review-diff': () => openDiffGate(),
   energy: () => toggleEnergyLedger(),
+  'sheet-up': () => openSheet(sheetTrail(schCanvas.sheetPath).at(-2)?.path ?? '/'),
   'toggle-bias': () => toggleBias(),
   'toggle-flow': () => toggleFlow(),
   'probe-mode': () => document.getElementById('tool-probe').click(),
@@ -4919,7 +5051,6 @@ window.addEventListener('resize', () => {
       invoke('list_demos').catch(() => []),
     ]);
     state.demos = demos;
-    populateProjectSelector(null);
     const rawVer = env.engine_version || (env.libngspice_path ? 'libngspice' : 'degraded');
     document.getElementById('status-engine').textContent = rawVer.replace(/^\*+\s*/, '').trim();
   } catch (_) {}
@@ -4928,7 +5059,7 @@ window.addEventListener('resize', () => {
   if (popout) {
     const existing = await invoke('get_current_project').catch(() => null);
     if (existing) {
-      populateProjectSelector(existing.is_demo ? null : existing.title);
+      state.demoId = state.demos.find((d) => d.name === existing.title)?.id ?? null;
       applyLoadedProject(existing);
       if (popout.startsWith('inst:')) {
         const k = popout.slice(5);
@@ -4946,6 +5077,8 @@ window.addEventListener('resize', () => {
   renderInstrumentLauncher();
   syncMenuCheckmarks();
   scheduleSyncSegmentedThumbs();
-  const firstDemo = (state.demos[0] && state.demos[0].id) || 'rc-mosfet';
+  const { last } = loadSession(localStorage);
+  if (last?.path && await loadLocalProject(last.path)) return;
+  const firstDemo = state.demos.find((d) => d.id === last?.demo)?.id || state.demos[0]?.id || 'rc-mosfet';
   await loadDemoById(firstDemo);
 })();

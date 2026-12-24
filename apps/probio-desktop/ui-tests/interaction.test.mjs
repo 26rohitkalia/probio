@@ -66,6 +66,8 @@ test('Mac dead key, zoom, undo and delete are mapped', () => {
   assert.equal(ix.shortcutFor(press('0', { metaKey: true })), 'zoom-fit');
   assert.equal(ix.shortcutFor(press('Z', { metaKey: true, shiftKey: true })), 'redo');
   assert.equal(ix.shortcutFor(press('Delete')), 'remove');
+  assert.equal(ix.shortcutFor(press('ArrowUp', { altKey: true })), 'sheet-up');
+  assert.equal(ix.shortcutFor(press('Backspace', { altKey: true }), { inInput: true }), null);
 });
 
 test('preferences round-trip and bad values are dropped', () => {
@@ -77,4 +79,9 @@ test('preferences round-trip and bad values are dropped', () => {
   assert.deepEqual(ix.loadPrefs(store), { theme: 'light', viewMode: 'split' });
   m.set(ix.PREFS_KEY, '{broken');
   assert.deepEqual(ix.loadPrefs(store), {});
+});
+
+test('unnamed nets are recognised on any sheet', () => {
+  for (const n of ['Net_4', 'CH1_Net_12', 'CH1_Filter_Net_3_2']) assert.ok(ix.isUnnamedNet(n), n);
+  for (const n of ['vout', 'CH1_OUT', 'Network_1', 'Net_']) assert.ok(!ix.isUnnamedNet(n), n);
 });

@@ -870,6 +870,10 @@ button:disabled {
 .swatch { width: 12px; height: 2.5px; border-radius: 2px; flex: none; }
 .swatch-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
 
+.net-row-name { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.net-row-name .mono { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.net-row-sheet { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs); color: var(--ink-3); }
+
 .tag-flat {
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
@@ -1055,6 +1059,41 @@ button:disabled {
 .cp-btn:hover { background: var(--hover); color: var(--ink-1); }
 .cp-btn.on { background: var(--accent-tint); color: var(--accent-text); }
 #tool-select.on, #tool-probe.on { background: var(--hover); color: var(--ink-1); } /* current tool, not a toggle */
+
+/* Sheet path, top-left of the schematic */
+.sheet-crumbs {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 13;
+  display: flex;
+  align-items: center;
+  max-width: calc(100% - 24px);
+  padding: 1px;
+  background: var(--hud-glass);
+  border: 1px solid var(--hud-border);
+  border-radius: var(--r-sm);
+}
+.crumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: var(--ctl-h-sm);
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--r-xs);
+  background: transparent;
+  color: var(--ink-3);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.crumb:hover { background: var(--hover); color: var(--ink-1); }
+.crumb.here { color: var(--ink-1); }
+.crumb svg { width: 12px; height: 12px; color: var(--ink-3); }
+.crumb-sep { color: var(--ink-4); }
+.insp-left .sheet-crumbs { left: calc(var(--dock-right-w) + 24px); }
+.has-crumbs .spice-err-banner { top: 52px; }
 
 .cp-sep {
   width: 1px;

@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `probio-desktop`: pure-Cargo Tauri v2 **Probium UI** desktop workbench (zero Node/Bun/`node_modules`) with canvas-first dark-studio architecture: native OS menu bar (`tauri::menu`), single `44px` calm top studio bar with unified `▶ Run | ⚡ Live` split transport, `44px` vertical Activity Rail with collapsible drawer and 2-column 12-instrument visual launcher, auto-hiding contextual Right Inspector, floating frosted-glass schematic pill toolbar, zoom-adaptive dot-grid & purposeful EDA color grammar (Obsidian / Graphite / Paper Studio Light), collapsible left Scope Channel Strip with phosphor-grade 120 fps min-max pixel-envelope traces and direct X/Y axis scaling, theme-native instrument charts, Command Palette (`⌘K`), and lossless KiCad CST Diff & Sync Gate (`⌥↵`).
 - Software Requirements Specification ([docs/SRS.md](docs/SRS.md)), ADRs 0001–0004 ([docs/adr/](docs/adr/)), GPL-3.0-or-later licensing, GitHub CI workflow, and Manta Glider SVG/PNG brand asset kit (`assets/brand/`).
 - `probio-desktop`: Find Part (`⌘F`), keyboard zoom (`⌘+` / `⌘−` / `⌘0`), hold-`Space` panning, `Delete` to remove a probe, and layout, preferences and window position restored on launch.
+- `probio-desktop`: sub-sheets can be opened (double-click, the sheet path menu, or `⌘K`) and left with `⌥↑`. Find Part, diagnostics and "Show on Schematic" open the right sheet.
+- `probio-desktop`: the last project reopens with its sheet, probes, analysis and unsynced edits, and recent projects are listed in the project menu.
 
 ### Changed
 - `probio-desktop`: two-finger scroll pans the schematic; pinch or `⌘`+scroll zooms at the cursor. The previous behaviour is a setting.
@@ -27,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `probio-desktop`: one visual system with four text sizes, two control heights, one corner style, and green kept for Run, active and passing states.
 
 ### Fixed
+- `probio-kicad`: nets on nested copies of a reused sheet no longer share a name, which shorted the copies together in the simulation.
+- `probio-kicad`: parts on sub-sheets use the reference KiCad assigns to each copy (`R19`) instead of an invented one (`R8_1`).
 - `probio-cli`: `verify` checked only the peak of a plain signal such as `V(vout)`, so a rail that sagged below `min` could pass. Both limits now apply to the whole waveform, and specs with no limits or a mismatched `unit` fail with a reason. `max()`, `min()`, `rms()`, `avg()` and `pp()` are accepted.
 - `probio-kicad`, `probio-desktop`: edits to parts on sub-sheets can be synced, each sheet is backed up, and either every file is written or none. The canvas shows the synced values, and saving a sub-sheet in KiCad now triggers a reload.
 - `probio-sim`: nodes reached only through capacitors no longer hang ngspice for 30 s (default `gshunt=1e-12`), and a circuit ngspice cannot solve reports its reason instead of an empty success.

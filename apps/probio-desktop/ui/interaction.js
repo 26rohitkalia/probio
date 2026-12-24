@@ -104,6 +104,7 @@ export function shortcutFor(e, { inInput = false, modalOpen = false, onControl =
   if (e.altKey) {
     // `code`, not `key`: macOS turns ⌥E into a dead accent key.
     if (key === 'enter') return 'review-diff';
+    if (!inInput && (key === 'arrowup' || key === 'backspace')) return 'sheet-up';
     return e.code === 'KeyE' && !inInput ? 'energy' : null;
   }
   if (inInput) return null;
@@ -135,6 +136,9 @@ const PREF_RULES = {
   reducedMotion: bool,
   highContrast: bool,
 };
+
+/** Nets KiCad gave no name, on the top sheet (`Net_4`) or a sub-sheet (`CH1_Net_4`). */
+export const isUnnamedNet = (name) => /(^|_)Net_\d+(_\d+)?$/.test(name);
 
 /** Saved preferences with unknown or out-of-range values dropped, so a bad entry can't break the layout. */
 export function loadPrefs(storage) {

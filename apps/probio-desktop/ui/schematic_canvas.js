@@ -17,6 +17,8 @@ import {
   CLICK_SLOP_PX, cameraAtAnchor, clampScale, createStepAccumulator, pinCamera, wheelPixels, wheelZoomFactor, zoomAnchor,
 } from './interaction.js';
 
+const EMPTY_VIEW = { components: [], wires: [], labels: [], junctions: [], pins: [], symbols: [] };
+
 /** Space (px) between a symbol and its selection frame, and between a symbol and its labels. */
 const FRAME_PAD = 4;
 const LABEL_GAP = 6;
@@ -38,7 +40,11 @@ export class SchematicCanvas {
     this._kclCacheDoc = null;
     this._kclNetGraphs = new Map();
 
-    this.doc = null;
+    this.doc = null;                  // whole project
+    this.sheetPath = '/';
+    this.view = EMPTY_VIEW;           // what is drawn: the parts of `doc` on the open sheet
+    this._sheetCams = new Map();      // sheet path -> camera it was left with
+    this.hoveredSheet = null;
     this.cam = { x: 0, y: 0, scale: 6.0 };
     this.targetCam = { x: 0, y: 0, scale: 6.0 };
     this._zoomAnchor = null;   // { sx, sy, wx, wy, target }: point a wheel zoom keeps under the cursor
@@ -233,7 +239,7 @@ export class SchematicCanvas {
 
   /** Selection and hover frame: hugs the symbol body, inside the gap left before its labels. */
   _compScreenBox(comp) {
-    if (!comp || !comp.bbox_min || !comp.bbox_max || (comp.sheet_path && comp.sheet_path !== '/')) return null;
+    if (!comp || !comp.bbox_min || !comp.bbox_max || !this._onSheet(comp)) return null;
     const b = this._bodyRect(comp);
     const x = b.x + this.width / 2 - this.cam.x * this.cam.scale;
     const y = b.y + this.height / 2 - this.cam.y * this.cam.scale;
@@ -285,10 +291,9 @@ export class SchematicCanvas {
   setDocument(doc) {
     this.stopAnimations();
     this.doc = doc;
-    this._baseRev++;
-    this._baseCacheKey = '';
-    this._kclCacheDoc = null;
-    this._kclNetGraphs.clear();
+    this.sheetPath = '/';
+    this._sheetCams.clear();
+    this._buildView();
     this.hoveredCompId = null;
     this.hoveredNetName = null;
     this.selectedNetName = null;
@@ -301,6 +306,91 @@ export class SchematicCanvas {
     this._probeSnapPt = null;
     this.resize({ recenter: true });
     this.fitToView(true);
+  }
+
+  /** Show a newer version of the same project without moving the view. */
+  updateDocument(doc) {
+    this.doc = doc;
+    if (!this._sheetExists(this.sheetPath)) this.sheetPath = '/';
+    this._buildView();
+  }
+
+  _sheetExists(path) {
+    return path === '/' || (this.doc?.sub_sheets || []).some((v) => v.path === path);
+  }
+
+  _onSheet(comp) {
+    return (comp.sheet_path || '/') === this.sheetPath;
+  }
+
+  _buildView() {
+    const { doc, sheetPath } = this;
+    const sheet = sheetPath === '/' ? doc : doc.sub_sheets.find((v) => v.path === sheetPath);
+    const components = doc.components.filter((c) => this._onSheet(c));
+    const ids = new Set(components.map((c) => c.id));
+    this.view = {
+      components,
+      pins: doc.pins.filter((p) => ids.has(p.component)),
+      wires: sheet.wires,
+      junctions: sheet.junctions || [],
+      symbols: sheet.sheet_symbols || [],
+      // `name` is the project-wide net, `text` is what the sheet says (every channel has its own `IN`).
+      labels: (sheet.labels || []).map((l) => ({ x: l.x, y: l.y, text: l.name, name: this._netById(l.net)?.name ?? l.name })),
+    };
+    this.hoveredSheet = null;
+    this._baseRev++;
+    this._baseCacheKey = '';
+    this._kclCacheDoc = null;
+    this._kclNetGraphs.clear();
+  }
+
+  /** Open another sheet, returning to the camera it was left with. Returns false if there is nothing to do. */
+  setSheet(path) {
+    if (!this.doc || path === this.sheetPath || !this._sheetExists(path)) return false;
+    this.stopAnimations();
+    this._sheetCams.set(this.sheetPath, { cam: { ...this.targetCam }, fitted: this._fitCam === this.targetCam });
+    this.sheetPath = path;
+    this.hoveredCompId = null;
+    this.hoveredNetName = null;
+    this.hoveredValueCompId = null;
+    this._probeSnapPt = null;
+    this._buildView();
+    const saved = this._sheetCams.get(path);
+    if (!saved || saved.fitted) {
+      this.fitToView(true);
+    } else {
+      this.cam = { ...saved.cam };
+      this.targetCam = { ...saved.cam };
+      this._zoomAnchor = null;
+    }
+    this._selBox = this._targetSelBox();
+    this.renderStatic();
+    this.renderOverlay();
+    return true;
+  }
+
+  /** Sheet to show a net on: the open one if the net is there, otherwise the first that has it. */
+  sheetForNet(netName) {
+    const net = (this.doc?.nets || []).find((n) => n.name === netName);
+    if (!net) return null;
+    const has = (wires) => wires.some((w) => w.net === net.id);
+    if (has(this.view.wires)) return this.sheetPath;
+    if (has(this.doc.wires)) return '/';
+    return (this.doc.sub_sheets || []).find((v) => has(v.wires))?.path ?? null;
+  }
+
+  /** Select a net on the open sheet and bring it into view if it is off screen. */
+  showNet(netName) {
+    this.selectNet(netName);
+    const at = this._netAnchorScreen(netName);
+    if (!at || (at[0] > 40 && at[1] > 40 && at[0] < this.width - 40 && at[1] < this.height - 40)) return;
+    const [x, y] = this.screenToWorld(at[0], at[1]);
+    this.targetCam = { x, y, scale: this.targetCam.scale };
+    this._ensureAnim();
+  }
+
+  _hitTestSheet(wx, wy) {
+    return this.view.symbols.find((b) => wx > b.x && wx < b.x + b.w && wy > b.y && wy < b.y + b.h) || null;
   }
 
   zoomToSelected() {
@@ -330,14 +420,19 @@ export class SchematicCanvas {
   _sheetBoundsWorld() {
     if (!this.doc) return { minX: -50, maxX: 50, minY: -50, maxY: 50 };
     let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-    for (const c of this.doc.components) {
-      if (c.sheet_path && c.sheet_path !== '/') continue;
+    for (const c of this.view.components) {
       minX = Math.min(minX, c.bbox_min[0] - 8);
       maxX = Math.max(maxX, c.bbox_max[0] + 10);
       minY = Math.min(minY, c.bbox_min[1] - 8);
       maxY = Math.max(maxY, c.bbox_max[1] + 8);
     }
-    for (const w of this.doc.wires) {
+    for (const b of this.view.symbols) {
+      minX = Math.min(minX, b.x - 4);
+      maxX = Math.max(maxX, b.x + b.w + 4);
+      minY = Math.min(minY, b.y - 6);
+      maxY = Math.max(maxY, b.y + b.h + 4);
+    }
+    for (const w of this.view.wires) {
       minX = Math.min(minX, w.x1, w.x2);
       maxX = Math.max(maxX, w.x1, w.x2);
       minY = Math.min(minY, w.y1, w.y2);
@@ -362,7 +457,7 @@ export class SchematicCanvas {
     const out = [
       `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${vx.toFixed(2)} ${vy.toFixed(2)} ${vw.toFixed(2)} ${vh.toFixed(2)}" width="${Math.round(vw * 6)}" height="${Math.round(vh * 6)}" style="background:${t.bg}">`,
     ];
-    for (const w of this.doc.wires) {
+    for (const w of this.view.wires) {
       const net = this._netById(w.net);
       let col = t.wireZero;
       if (this.biasMap && net && !net.is_ground) {
@@ -371,11 +466,10 @@ export class SchematicCanvas {
       }
       out.push(`<line x1="${w.x1.toFixed(2)}" y1="${w.y1.toFixed(2)}" x2="${w.x2.toFixed(2)}" y2="${w.y2.toFixed(2)}" stroke="${col}" stroke-width="0.45" stroke-linecap="round"/>`);
     }
-    for (const [jx, jy] of this.doc.junctions || []) {
+    for (const [jx, jy] of this.view.junctions || []) {
       out.push(`<circle cx="${jx.toFixed(2)}" cy="${jy.toFixed(2)}" r="0.65" fill="${t.symbol}"/>`);
     }
-    for (const c of this.doc.components) {
-      if (c.sheet_path && c.sheet_path !== '/') continue;
+    for (const c of this.view.components) {
       const lib = this.doc.lib_symbols?.[c.lib_id];
       const gfx = this._graphicsForComponent(lib, c);
       for (const g of gfx) {
@@ -397,8 +491,8 @@ export class SchematicCanvas {
         out.push(`<text x="${(c.bbox_max[0] + 1.4).toFixed(2)}" y="${(c.y + 1.8).toFixed(2)}" fill="${t.ink2}" font-family="SF Mono,monospace" font-size="1.9">${esc(formatCompactComponentValue(val))}</text>`);
       }
     }
-    for (const l of this.doc.labels || []) {
-      out.push(`<text x="${l.x.toFixed(2)}" y="${(l.y - 1.4).toFixed(2)}" fill="${t.accentText}" font-family="SF Mono,monospace" font-size="2.0" font-weight="600">${esc(l.name)}</text>`);
+    for (const l of this.view.labels || []) {
+      out.push(`<text x="${l.x.toFixed(2)}" y="${(l.y - 1.4).toFixed(2)}" fill="${t.accentText}" font-family="SF Mono,monospace" font-size="2.0" font-weight="600">${esc(l.text)}</text>`);
     }
     out.push('</svg>');
     return out.join('\n');
@@ -434,20 +528,25 @@ export class SchematicCanvas {
   }
 
   fitToView(instant = false) {
-    if (!this.doc || (!this.doc.components.length && !this.doc.wires.length)) {
+    if (!this.doc || (!this.view.components.length && !this.view.wires.length && !this.view.symbols.length)) {
       this.renderStatic();
       this.renderOverlay();
       return;
     }
     let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-    for (const c of this.doc.components) {
-      if (c.sheet_path && c.sheet_path !== '/') continue;
+    for (const c of this.view.components) {
       minX = Math.min(minX, c.bbox_min[0] - 8);
       maxX = Math.max(maxX, c.bbox_max[0] + 10);
       minY = Math.min(minY, c.bbox_min[1] - 8);
       maxY = Math.max(maxY, c.bbox_max[1] + 8);
     }
-    for (const w of this.doc.wires) {
+    for (const b of this.view.symbols) {
+      minX = Math.min(minX, b.x - 4);
+      maxX = Math.max(maxX, b.x + b.w + 4);
+      minY = Math.min(minY, b.y - 6);
+      maxY = Math.max(maxY, b.y + b.h + 4);
+    }
+    for (const w of this.view.wires) {
       minX = Math.min(minX, w.x1, w.x2);
       maxX = Math.max(maxX, w.x1, w.x2);
       minY = Math.min(minY, w.y1, w.y2);
@@ -661,25 +760,25 @@ export class SchematicCanvas {
     const s = this.cam.scale;
     const probedFirst = new Set();
     const items = [];
-    const push = (id, name, wx, wy) => {
+    const push = (id, name, wx, wy, text = name) => {
       const isProbed = this.probedNets.has(name);
       if (!isProbed && s < 2.2) return;
       const first = isProbed && !probedFirst.has(name);
       if (first) probedFirst.add(name);
       const showVolts = (this.biasMap || isProbed) && this._lookupNetVoltage(name) != null;
-      const nameW = textWidth(ctx, FONT_MONO_BODY, name);
+      const nameW = textWidth(ctx, FONT_MONO_BODY, text);
       // Width is reserved for the widest reading, so tags hold still while voltages change.
       const w = nameW + 10 + (showVolts ? textWidth(ctx, FONT_MONO_BODY, '-000.0 mV') + 7 : 0);
       const h = 17, x = wx * s, y = wy * s;
       const spots = [[x - 4, y - 7 - h], [x - 4, y + 7], [x - w + 4, y - 7 - h], [x - w + 4, y + 7], [x + 9, y - h / 2], [x - w - 9, y - h / 2], [x - 4, y - 24 - h], [x - 4, y + 24]];
-      items.push({ id, name, nameW, isProbed, showVolts, required: first, candidates: spots.map(([rx, ry]) => ({ rects: [{ x: rx, y: ry, w, h }] })) });
+      items.push({ id, name, text, nameW, isProbed, showVolts, required: first, candidates: spots.map(([rx, ry]) => ({ rects: [{ x: rx, y: ry, w, h }] })) });
     };
     const labelled = new Set();
-    (this.doc.labels || []).forEach((l, i) => { labelled.add(l.name); push(`tag:${i}`, l.name, l.x, l.y); });
+    (this.view.labels || []).forEach((l, i) => { labelled.add(l.name); push(`tag:${i}`, l.name, l.x, l.y, l.text); });
     for (const name of this.probedNets) {
       if (labelled.has(name)) continue;
       const net = (this.doc.nets || []).find((n) => n.name === name);
-      const w = net?.wires?.length ? this.doc.wires[net.wires[0]] : null;
+      const w = net ? this.view.wires.find((x) => x.net === net.id) : null;
       if (w) push(`net:${name}`, name, (w.x1 + w.x2) / 2, (w.y1 + w.y2) / 2);
     }
     return items.sort((a, b) => b.isProbed - a.isProbed);
@@ -690,7 +789,7 @@ export class SchematicCanvas {
    * (or has gone far), so labels don't hop around while the view is moving.
    */
   _layoutLabels(ctx) {
-    const parts = this.doc.components.filter((c) => !isPowerPart(c) && (!c.sheet_path || c.sheet_path === '/'));
+    const parts = this.view.components.filter((c) => !isPowerPart(c));
     const items = [...this._netTagItems(ctx), ...parts.filter(isIcPart), ...parts.filter((c) => !isIcPart(c))]
       .map((it) => (it.candidates ? it : this._partLabelItem(it, ctx)))
       .filter(Boolean);
@@ -699,15 +798,17 @@ export class SchematicCanvas {
     const L = this._labels;
     const moving = Math.abs(this.targetCam.scale - s) > 1e-6;
     if (!L || L.key !== key || (L.scale !== s && (!moving || s / L.scale > 1.3 || s / L.scale < 0.77))) {
-      const obstacles = this.doc.components
-        .filter((c) => !c.sheet_path || c.sheet_path === '/')
+      const obstacles = this.view.components
         .map((c) => ({ id: c.id, rect: this._bodyRect(c) }));
+      for (const b of this.view.symbols) {
+        obstacles.push({ id: b.path, rect: { x: b.x * s, y: b.y * s - 18, w: b.w * s, h: b.h * s + 18 } }); // name sits on top
+      }
       const line = (x1, y1, x2, y2) => ({
         x: Math.min(x1, x2) * s - 1, y: Math.min(y1, y2) * s - 1, w: Math.abs(x2 - x1) * s + 2, h: Math.abs(y2 - y1) * s + 2,
       });
       const wires = [
-        ...this.doc.wires.map((w) => line(w.x1, w.y1, w.x2, w.y2)),
-        ...(this.doc.pins || []).map((p) => line(p.x, p.y, p.body_x, p.body_y)),
+        ...this.view.wires.map((w) => line(w.x1, w.y1, w.x2, w.y2)),
+        ...(this.view.pins || []).map((p) => line(p.x, p.y, p.body_x, p.body_y)),
       ];
       this._labels = { key, scale: s, placed: placeLabels(items, obstacles, wires) };
     }
@@ -751,7 +852,7 @@ export class SchematicCanvas {
     // 1. Base wires (neutral stroke; dynamic voltage heat colors are painted quickly on top in renderStatic)
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    for (const w of this.doc.wires) {
+    for (const w of this.view.wires) {
       const [x1, y1] = this.worldToScreen(w.x1, w.y1);
       const [x2, y2] = this.worldToScreen(w.x2, w.y2);
       const net = this._netById(w.net);
@@ -770,11 +871,13 @@ export class SchematicCanvas {
       ctx.restore();
     }
 
+    for (const b of this.view.symbols) this._drawSheetSymbol(ctx, t, b, hasSpotlight);
+
     // 2. Crisp Junction dots
     ctx.save();
     ctx.globalAlpha = hasSpotlight ? 0.25 : 1.0;
     ctx.fillStyle = t.wireZero;
-    for (const [jx, jy] of this.doc.junctions || []) {
+    for (const [jx, jy] of this.view.junctions || []) {
       const [sx, sy] = this.worldToScreen(jx, jy);
       ctx.beginPath();
       ctx.arc(sx, sy, Math.max(1, Math.min(3, this.cam.scale * 0.42)), 0, Math.PI * 2);
@@ -783,8 +886,7 @@ export class SchematicCanvas {
     ctx.restore();
 
     // 3. Embedded KiCad `(lib_symbols ...)` vector geometry with Purposeful EDA Color Grammar
-    for (const comp of this.doc.components) {
-      if (comp.sheet_path && comp.sheet_path !== '/') continue;
+    for (const comp of this.view.components) {
       const lib = this.doc.lib_symbols[comp.lib_id];
       const fault = this.faults.get(comp.id);
       const valUp = String(comp.value || '').toUpperCase();
@@ -911,6 +1013,37 @@ export class SchematicCanvas {
     ctx.restore();
   }
 
+  _drawSheetSymbol(ctx, t, b, dimmed) {
+    const [x, y] = this.worldToScreen(b.x, b.y);
+    const w = b.w * this.cam.scale;
+    const h = b.h * this.cam.scale;
+    ctx.save();
+    ctx.globalAlpha = dimmed ? this.dimAlpha : 1;
+    ctx.fillStyle = t.surface;
+    ctx.strokeStyle = t.symbol;
+    ctx.lineWidth = this._stroke();
+    drawRoundRect(ctx, x, y, w, h, 3);
+    ctx.fill();
+    ctx.stroke();
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    ctx.font = FONT_UI_LG;
+    ctx.fillStyle = t.ref;
+    ctx.fillText(b.name, x, y - 6);
+    if (this.cam.scale >= 3.2) {
+      ctx.font = FONT_MONO;
+      ctx.fillStyle = t.ink3;
+      ctx.textBaseline = 'middle';
+      for (const p of b.pins) {
+        const [px, py] = this.worldToScreen(p.x, p.y);
+        const onLeft = p.x - b.x < b.x + b.w - p.x;
+        ctx.textAlign = onLeft ? 'left' : 'right';
+        ctx.fillText(p.name, px + (onLeft ? 6 : -6), py);
+      }
+    }
+    ctx.restore();
+  }
+
   _drawPinName(ctx, t, name, px, py, bx, by) {
     ctx.save();
     ctx.fillStyle = t.ink3;
@@ -947,7 +1080,7 @@ export class SchematicCanvas {
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    for (const w of this.doc.wires) {
+    for (const w of this.view.wires) {
       const net = this._netById(w.net);
       if (!net || net.is_ground) continue;
       const v = this._lookupNetVoltage(net.name);
@@ -966,11 +1099,11 @@ export class SchematicCanvas {
     }
     // Carry the colour through the pins so a net reads as one unbroken line
     ctx.lineWidth = this._stroke(1.1);
-    for (const p of this.doc.pins || []) {
+    for (const p of this.view.pins || []) {
       const net = this._netById(p.net);
       const v = net && !net.is_ground ? this._lookupNetVoltage(net.name) : null;
       const comp = v != null ? this._compById(p.component) : null;
-      if (!comp || (comp.sheet_path && comp.sheet_path !== '/')) continue;
+      if (!comp || !this._onSheet(comp)) continue;
       ctx.globalAlpha = !hasSpotlight || (spotNets && spotNets.has(net.name)) ? 1.0 : this.dimAlpha;
       ctx.strokeStyle = wireColor(v);
       ctx.beginPath();
@@ -1002,13 +1135,11 @@ export class SchematicCanvas {
   }
 
   _netAnchorScreen(netName) {
-    const lbl = (this.doc.labels || []).find((l) => l.name === netName);
+    const lbl = (this.view.labels || []).find((l) => l.name === netName);
     if (lbl) return this.worldToScreen(lbl.x, lbl.y);
     const net = (this.doc.nets || []).find((n) => n.name === netName);
-    if (net && net.wires && net.wires.length > 0) {
-      const w = this.doc.wires[net.wires[0]];
-      if (w) return this.worldToScreen((w.x1 + w.x2) * 0.5, (w.y1 + w.y2) * 0.5);
-    }
+    const w = net ? this.view.wires.find((x) => x.net === net.id) : null;
+    if (w) return this.worldToScreen((w.x1 + w.x2) * 0.5, (w.y1 + w.y2) * 0.5);
     return null;
   }
 
@@ -1022,7 +1153,7 @@ export class SchematicCanvas {
     // 1. Crisp Signal-Flow / Hovered Net Highlight (sharp 3.2px stroke, zero blurry aura)
     const flowNets = this._signalFlowTargetNets();
     if (flowNets) {
-      for (const w of this.doc.wires) {
+      for (const w of this.view.wires) {
         const net = this._netById(w.net);
         if (net && flowNets.has(net.name)) {
           const [x1, y1] = this.worldToScreen(w.x1, w.y1);
@@ -1072,6 +1203,19 @@ export class SchematicCanvas {
         ctx.fill();
         ctx.restore();
       }
+    }
+
+    if (this.hoveredSheet) {
+      const b = this.hoveredSheet;
+      const [x, y] = this.worldToScreen(b.x, b.y);
+      ctx.save();
+      ctx.fillStyle = t.selectFill;
+      ctx.strokeStyle = t.select;
+      ctx.lineWidth = 1.25;
+      drawRoundRect(ctx, x, y, b.w * this.cam.scale, b.h * this.cam.scale, 3);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
     }
 
     // 4. Clean Circular Voltage Probe Markers + Paired Differential Probe Tips (+)/(−)
@@ -1219,10 +1363,10 @@ export class SchematicCanvas {
         }
       }
     }
-    if (hlNets.size > 0 && this.doc && Array.isArray(this.doc.wires)) {
+    if (hlNets.size > 0 && this.doc && Array.isArray(this.view.wires)) {
       ctx.save();
       ctx.lineCap = 'round';
-      for (const w of this.doc.wires) {
+      for (const w of this.view.wires) {
         const wn = this._wireNetName(w);
         if (!wn || !hlNets.has(wn)) continue;
         const isExt = this.externalHighlight?.netName === wn || this.selectedNetName === wn;
@@ -1370,7 +1514,7 @@ export class SchematicCanvas {
     this._stressBadgeRects = [];
     for (const badge of this.stressBadges || []) {
       const comp = this._compById(badge.compId);
-      if (!comp || (comp.sheet_path && comp.sheet_path !== '/')) continue;
+      if (!comp || !this._onSheet(comp)) continue;
       const [bx1, by0] = this.worldToScreen(comp.bbox_max[0], comp.bbox_min[1]);
       const isErr = badge.severity === 'err';
       const accent = isErr ? t.crimson : t.amber;
@@ -1511,7 +1655,7 @@ export class SchematicCanvas {
         ctx.stroke();
       }
       ctx.fillStyle = color || t.ink2;
-      ctx.fillText(tag.name, x + 5, y + r.h / 2);
+      ctx.fillText(tag.text, x + 5, y + r.h / 2);
       if (volts) {
         ctx.fillStyle = t.ref;
         ctx.fillText(volts, x + 12 + tag.nameW, y + r.h / 2);
@@ -1524,7 +1668,7 @@ export class SchematicCanvas {
     const occupiedCards = [];
     for (const cid of this.pinnedCallouts) {
       const comp = this._compById(cid);
-      if (!comp || (comp.sheet_path && comp.sheet_path !== '/')) continue;
+      if (!comp || !this._onSheet(comp)) continue;
       const st = this.componentStates.get(comp.reference);
       if (!st) continue;
       const [cx, cy] = this.worldToScreen(comp.x, comp.y);
@@ -1626,8 +1770,8 @@ export class SchematicCanvas {
     }
 
     // 7.5. Real Live LED Glow (proportional to libngspice forward current!) & Interactive Switch State Badges
-    for (const comp of this.doc.components || []) {
-      if (comp.reference.startsWith('#') || (comp.sheet_path && comp.sheet_path !== '/')) continue;
+    for (const comp of this.view.components || []) {
+      if (comp.reference.startsWith('#')) continue;
       const st = this.componentStates.get(comp.reference);
       if (!st) continue;
       if (st.led_brightness != null && st.led_brightness > 0.02) {
@@ -1675,7 +1819,7 @@ export class SchematicCanvas {
     // 8. Non-Destructive Bypass Overlays (`⌘⇧D`: `OPEN` cutout & `SHORT` jumper arc)
     for (const [cid, fault] of this.faults.entries()) {
       const c = this._compById(cid);
-      if (!c || (c.sheet_path && c.sheet_path !== '/')) continue;
+      if (!c || !this._onSheet(c)) continue;
       const [sx, sy] = this.worldToScreen(c.x, c.y);
       const st = this.componentStates.get(c.reference);
       ctx.save();
@@ -1719,7 +1863,7 @@ export class SchematicCanvas {
     }
 
     // 10. Interactive Sheet Minimap (auto on big sheets >= 16 parts, or toggled in View menu)
-    const visibleComps = (this.doc.components || []).filter((c) => !c.reference.startsWith('#') && (!c.sheet_path || c.sheet_path === '/'));
+    const visibleComps = (this.view.components || []).filter((c) => !c.reference.startsWith('#'));
     const showMap = this.minimapMode === 'on' || (this.minimapMode === 'auto' && visibleComps.length >= 16 && !this._showsWholeSheet());
     if (showMap && this.width >= 360 && this.height >= 200) {
       this._renderMinimap(ctx, t);
@@ -1730,13 +1874,13 @@ export class SchematicCanvas {
 
   /** Build & cache the KCL net-tree wire graph once per schematic (ZERO per-frame graph rebuild!). */
   _ensureKclGraphCache() {
-    if (this._kclCacheDoc === this.doc) return;
-    this._kclCacheDoc = this.doc;
+    if (this._kclCacheDoc === this.view) return;
+    this._kclCacheDoc = this.view;
     this._kclNetGraphs.clear();
     if (!this.doc) return;
 
     const netWires = new Map();
-    for (const w of this.doc.wires || []) {
+    for (const w of this.view.wires || []) {
       const net = this._netById(w.net);
       if (!net) continue;
       let list = netWires.get(net.name);
@@ -1745,7 +1889,7 @@ export class SchematicCanvas {
     }
 
     const netPinCoords = new Map();
-    for (const pin of this.doc.pins || []) {
+    for (const pin of this.view.pins || []) {
       const net = this._netById(pin.net);
       if (!net) continue;
       let list = netPinCoords.get(net.name);
@@ -2069,15 +2213,15 @@ export class SchematicCanvas {
     ctx.strokeStyle = t.ink3;
     ctx.lineWidth = 0.8;
     ctx.beginPath();
-    for (const w of this.doc.wires || []) {
+    for (const w of this.view.wires || []) {
       ctx.moveTo(w.x1 * sc + ox, w.y1 * sc + oy);
       ctx.lineTo(w.x2 * sc + ox, w.y2 * sc + oy);
     }
     ctx.stroke();
 
     ctx.fillStyle = t.symbol;
-    for (const c of this.doc.components || []) {
-      if (c.sheet_path && c.sheet_path !== '/' || c.reference.startsWith('#')) continue;
+    for (const c of this.view.components || []) {
+      if (c.reference.startsWith('#')) continue;
       const x0 = c.bbox_min[0] * sc + ox;
       const y0 = c.bbox_min[1] * sc + oy;
       const cw = Math.max(2, (c.bbox_max[0] - c.bbox_min[0]) * sc);
@@ -2128,8 +2272,7 @@ export class SchematicCanvas {
 
   _hitTestComponent(wx, wy) {
     if (!this.doc) return null;
-    for (const c of this.doc.components) {
-      if (c.sheet_path && c.sheet_path !== '/') continue;
+    for (const c of this.view.components) {
       if (c.reference.startsWith('#')) continue;
       if (
         wx >= c.bbox_min[0] - 2.2 &&
@@ -2147,7 +2290,7 @@ export class SchematicCanvas {
     if (!this.doc) return null;
     let best = null;
     let bestDistPx = 14;
-    for (const w of this.doc.wires) {
+    for (const w of this.view.wires) {
       if (w.net == null) continue;
       const net = this._netById(w.net);
       if (!net || net.is_ground) continue;
@@ -2172,7 +2315,7 @@ export class SchematicCanvas {
     if (!this.doc) return null;
     let best = null;
     let bestDist = 2.6;
-    for (const w of this.doc.wires) {
+    for (const w of this.view.wires) {
       const d = pointSegDist(wx, wy, w.x1, w.y1, w.x2, w.y2);
       if (d < bestDist && w.net != null) {
         const net = this._netById(w.net);
@@ -2385,8 +2528,9 @@ export class SchematicCanvas {
       }
 
       const comp = this._hitTestComponent(wx, wy);
-      const snap = this._closestWirePoint(sx, sy);
-      const netName = snap ? snap.netName : this._hitTestNet(wx, wy);
+      const onSheetBox = !comp && this._hitTestSheet(wx, wy);
+      const snap = onSheetBox ? null : this._closestWirePoint(sx, sy);
+      const netName = onSheetBox ? null : (snap ? snap.netName : this._hitTestNet(wx, wy));
 
       // Alt+Click component -> live Current Clamp I(R1); Shift+Alt+Click -> Power Clamp P(Q1)=V·I!
       if (comp && e.altKey) {
@@ -2527,7 +2671,10 @@ export class SchematicCanvas {
       const nextValCid = valLabelComp ? valLabelComp.id : null;
       const comp = this._hitTestComponent(wx, wy);
       const snap = this._closestWirePoint(sx, sy);
-      const netName = comp ? null : (snap ? snap.netName : this._hitTestNet(wx, wy));
+      const sheet = comp ? null : this._hitTestSheet(wx, wy);
+      const sheetChanged = sheet !== this.hoveredSheet;
+      this.hoveredSheet = sheet;
+      const netName = comp || sheet ? null : (snap ? snap.netName : this._hitTestNet(wx, wy));
       const nextCid = comp ? comp.id : null;
       const snapChanged =
         (snap == null) !== (this._probeSnapPt == null) ||
@@ -2535,12 +2682,12 @@ export class SchematicCanvas {
 
       const onBadge = this._stressBadgeRects.some((h) => sx >= h.x && sx <= h.x + h.w && sy >= h.y && sy <= h.y + h.h)
         || this._stimBadgeRects.some((h) => sx >= h.x && sx <= h.x + h.w && sy >= h.y && sy <= h.y + h.h);
-      cv.style.cursor = this.spaceHeld ? 'grab' : valLabelComp ? 'ew-resize' : this.mode === 'probe' ? 'crosshair' : (onBadge || comp || netName) ? 'pointer' : 'default';
+      cv.style.cursor = this.spaceHeld ? 'grab' : valLabelComp ? 'ew-resize' : this.mode === 'probe' ? 'crosshair' : (onBadge || comp || sheet || netName) ? 'pointer' : 'default';
 
       this.cb.onCursorMove?.(wx, wy, netName, netName ? this._lookupNetVoltage(netName) : null);
 
       const netChanged = netName !== this.hoveredNetName;
-      if (nextCid !== this.hoveredCompId || netChanged || snapChanged || nextValCid !== this.hoveredValueCompId) {
+      if (nextCid !== this.hoveredCompId || sheetChanged || netChanged || snapChanged || nextValCid !== this.hoveredValueCompId) {
         this.hoveredCompId = nextCid;
         this.hoveredNetName = netName;
         this.hoveredValueCompId = nextValCid;
@@ -2606,6 +2753,8 @@ export class SchematicCanvas {
         if (this.spotlightCompId != null) this.clearSpotlight();
         this.selectNet(null);
         this.cb.onSelectComponent(null, this._panStart.sx, this._panStart.sy);
+        const box = this._hitTestSheet(...this.screenToWorld(this._panStart.sx, this._panStart.sy));
+        if (box) this.cb.onSelectSheet?.(box);
       }
       if (this._draggingPan) cv.style.cursor = this.spaceHeld ? 'grab' : 'default';
       this._draggingPan = false;
@@ -2631,6 +2780,10 @@ export class SchematicCanvas {
 
     cv.addEventListener('pointerleave', () => {
       this._pointerScreen = null;
+      if (this.hoveredSheet) {
+        this.hoveredSheet = null;
+        this.renderOverlay();
+      }
       if (this.hoveredCompId != null || this.hoveredNetName != null || this._probeSnapPt != null || this.hoveredValueCompId != null) {
         const hadNet = this.hoveredNetName != null;
         this.hoveredCompId = null;
@@ -2653,6 +2806,11 @@ export class SchematicCanvas {
       if (comp) {
         const [cx, cy] = this.worldToScreen(comp.x, comp.y);
         this.cb.onDoubleClickComponent(comp, rect.left + cx, rect.top + cy);
+        return;
+      }
+      const box = this._hitTestSheet(wx, wy);
+      if (box) {
+        this.cb.onOpenSheet?.(box.path);
         return;
       }
       const net = this.mode === 'select' ? this._closestWirePoint(sx, sy) : null;
