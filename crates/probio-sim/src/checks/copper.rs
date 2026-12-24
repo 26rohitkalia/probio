@@ -47,7 +47,7 @@ fn ripple_of(time: &[f64], ys: &[f64], mean: f64) -> Vec<f64> {
 }
 
 /// Average over time, however uneven the steps are.
-fn average(time: &[f64], ys: &[f64]) -> f64 {
+pub(super) fn average(time: &[f64], ys: &[f64]) -> f64 {
     let n = time.len().min(ys.len());
     if n < 2 || time[n - 1] <= time[0] {
         return ys.first().copied().unwrap_or(0.0);
@@ -98,7 +98,7 @@ pub(super) fn chip_supplies(board: &Board) -> Vec<ChipSupply> {
 }
 
 /// Currents pushed into the nets by each pin, in amps. What a pin takes is negative.
-struct Pushes<'b, 'a> {
+pub(super) struct Pushes<'b, 'a> {
     board: &'b Board<'a>,
     by_pin: HashMap<u32, f64>,
     /// See [`ripple_of`], for each part that has any.
@@ -106,7 +106,7 @@ struct Pushes<'b, 'a> {
     /// Which of them a pin has, and whether it pushes or takes it.
     ripple_at: HashMap<u32, (usize, f64)>,
     /// Average watts each part turns into heat.
-    heat: BTreeMap<&'a str, f64>,
+    pub heat: BTreeMap<&'a str, f64>,
 }
 
 impl<'a> Pushes<'_, 'a> {
@@ -129,11 +129,11 @@ impl<'a> Pushes<'_, 'a> {
         }
     }
 
-    fn part(&self, pin: &PlacedPin) -> &'a str {
+    pub fn part(&self, pin: &PlacedPin) -> &'a str {
         &self.board.doc.components[pin.component.0 as usize].part
     }
 
-    fn at(&self, pin: &PlacedPin) -> f64 {
+    pub fn at(&self, pin: &PlacedPin) -> f64 {
         self.by_pin.get(&pin.id.0).copied().unwrap_or(0.0)
     }
 
@@ -280,7 +280,10 @@ fn is_entry(comp: &SchematicComponent) -> bool {
         )
 }
 
-fn currents<'b, 'a>(board: &'b Board<'a>, regulators: &[Regulator<'a>]) -> Pushes<'b, 'a> {
+pub(super) fn currents<'b, 'a>(
+    board: &'b Board<'a>,
+    regulators: &[Regulator<'a>],
+) -> Pushes<'b, 'a> {
     let doc = board.doc;
     let mut pushes = Pushes {
         board,

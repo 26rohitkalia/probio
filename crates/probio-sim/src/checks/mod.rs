@@ -8,6 +8,8 @@ mod layout;
 mod parts;
 mod power;
 mod signals;
+mod tree;
+mod why;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -29,6 +31,9 @@ use crate::copper::heat::{heat_map, HeatMap, Source};
 use crate::copper::{track_ohms, BoardCopper, NetDrop};
 use crate::deck::{sanitize_node_name, ModelNote, Rail, RailSource};
 use crate::instruments::extract_real_component_vi;
+pub use tree::{LimitedBy, Supply, SupplyFrom, Taker};
+pub use why::{explain_net, Why, WhyStep};
+
 use crate::regulators::{is_ground, pin_name, pins_of, regulator_output, stated_volts};
 
 /// How a finding is known, from strongest to weakest.
@@ -187,6 +192,8 @@ pub struct BoardReport {
     pub coverage: Vec<CheckCoverage>,
     pub supplies: Vec<ChipSupply>,
     pub copper: Vec<PinDrop>,
+    /// Every supply, from the inputs down.
+    pub power: Vec<Supply>,
     /// For drawing the board. Too much to send along with every run.
     #[serde(skip)]
     pub flows: BoardFlows,
@@ -434,8 +441,8 @@ impl<'a> Board<'a> {
         self.input.rails.iter().find(|r| r.net == name)
     }
 
-    /// The simulated voltage as it is, trustworthy or not.
-    fn raw_level(&self, net: NetId) -> Option<Level> {
+    /// What the simulation gives for a net over time.
+    fn waveform(&self, net: NetId) -> Option<Cow<'a, [f64]>> {
         let plot = self.input.plot.filter(|p| !p.is_complex)?;
         let name = self.net_name(net);
         let node = sanitize_node_name(name);
@@ -443,7 +450,12 @@ impl<'a> Board<'a> {
             .find_trace(name)
             .or_else(|| plot.find_trace(&node))
             .or_else(|| plot.find_trace(&format!("v({node})")))?;
-        let ys = trace.values.as_real();
+        Some(trace.values.as_real())
+    }
+
+    /// The simulated voltage as it is, trustworthy or not.
+    fn raw_level(&self, net: NetId) -> Option<Level> {
+        let ys = self.waveform(net)?;
         let (min, max) = ys
             .iter()
             .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| {
@@ -687,6 +699,7 @@ pub fn check_board(input: &CheckInput) -> BoardReport {
     let (copper, flows) = copper::check(&mut board);
     layout::check(&mut board);
     let supplies = copper::chip_supplies(&board);
+    let power = tree::check(&mut board);
     if let Some(plot) = input.plot.filter(|p| !p.is_complex) {
         board
             .findings
@@ -705,6 +718,7 @@ pub fn check_board(input: &CheckInput) -> BoardReport {
         coverage: board.coverage,
         supplies,
         copper,
+        power,
         flows,
     }
 }

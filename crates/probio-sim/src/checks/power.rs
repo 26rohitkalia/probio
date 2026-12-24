@@ -14,7 +14,7 @@ use crate::regulators::{
 };
 
 /// Air inside a closed case, which is what a part really sits in.
-const AMBIENT_C: f64 = 40.0;
+pub(super) const AMBIENT_C: f64 = 40.0;
 
 pub(super) fn check(board: &mut Board) {
     stress(board);
@@ -131,14 +131,14 @@ fn stress(board: &mut Board) {
     board.cover("Voltage, current and power limits", checked, skipped);
 }
 
-struct Target {
-    volts: f64,
-    dropout: f64,
-    design: Option<FeedbackDesign>,
+pub(super) struct Target {
+    pub volts: f64,
+    pub dropout: f64,
+    pub design: Option<FeedbackDesign>,
 }
 
 /// What a regulator should make, from its resistors or its part number.
-fn target(board: &Board, comp: &SchematicComponent) -> Option<Target> {
+pub(super) fn target(board: &Board, comp: &SchematicComponent) -> Option<Target> {
     if let Some(d) = feedback_design(board.doc, comp, board.input.edits) {
         return Some(Target {
             volts: d.volts(),

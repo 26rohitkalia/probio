@@ -10,9 +10,10 @@ use probio_kicad::{
     SchematicDocument,
 };
 use probio_sim::{
-    build_spice_deck, check_board, discover_environment, sanitize_node_name, stress_reports,
-    AcSweepKind, AnalysisConfig, Basis, BoardCopper, BoardReport, CheckInput, CircuitLintFinding,
-    DeckOptions, VerdictLevel, VirtualBenchElement, WarmWorkerClient,
+    build_spice_deck, check_board, discover_environment, explain_net, sanitize_node_name,
+    stress_reports, AcSweepKind, AnalysisConfig, Basis, BoardCopper, BoardReport, CheckInput,
+    CircuitLintFinding, DeckOptions, LimitedBy, VerdictLevel, VirtualBenchElement,
+    WarmWorkerClient, Why,
 };
 
 fn worker() -> Option<WarmWorkerClient> {
@@ -742,4 +743,149 @@ fn a_fast_signal_is_followed_over_its_ground() {
     assert!(gap[0].place.is_some());
     assert_eq!(found(&slit, "lonely-via").len(), 1, "{:?}", slit.findings);
     assert_eq!(slit.verdict.level, VerdictLevel::Clear);
+}
+
+/// The answer to "why is this net at this voltage?", as one text per step.
+fn why(doc: &SchematicDocument, net: &str) -> Option<Why> {
+    let gen = build_spice_deck(
+        doc,
+        &over(1e-5, 2e-3),
+        &DeckOptions {
+            inject_ammeters: true,
+            ..DeckOptions::default()
+        },
+    )
+    .unwrap();
+    let (db, _, _) = worker()?.run_deck(&gen.spice_deck, "why").unwrap();
+    let plot = db.plots.into_iter().next().unwrap();
+    let input = CheckInput {
+        doc,
+        edits: &HashMap::new(),
+        plot: Some(&plot),
+        ammeter_branches: &gen.ammeter_branches,
+        model_notes: &gen.model_notes,
+        rails: &gen.rails,
+        stress: &[],
+        mcu_specs: &gen.mcu_specs,
+        loads: &[],
+        copper: None,
+    };
+    let why = explain_net(&input, net).unwrap();
+    for s in &why.steps {
+        println!("{net}: {} {:.3} V | {}", s.net, s.volts, s.text);
+    }
+    println!("{net}: complete {} moves {:?}", why.complete, why.moves);
+    Some(why)
+}
+
+#[test]
+fn a_voltage_is_explained_back_to_its_source() {
+    let doc = sheet(
+        "V1 Simulation_SPICE:VDC 12 1=VIN 2=GND
+         U1 Regulator_Linear:AMS1117-3.3 AMS1117-3.3 VI:power_in=VIN GND:power_in=GND VO:power_out=+3V3
+         R1 Device:R 10k 1=+3V3 2=DIV
+         R2 Device:R 20k 1=DIV 2=GND
+         R3 Device:R 4k7 1=+3V3 2=PULLED
+         Q1 Device:Q_NMOS_GDS 2N7002 G=GND D=PULLED S=GND
+         R4 Device:R 1k 1=+3V3 2=LOW
+         Q2 Device:Q_NMOS_GDS 2N7002 G=+3V3 D=LOW S=GND
+         R5 Device:R 330 1=+3V3 2=ANODE
+         D1 Device:D 1N4148 K=GND A=ANODE
+         R6 Device:R 1k 1=VIN 2=CLAMP
+         D2 Device:D_Zener BZX84C5V1 K=CLAMP A=GND
+         C1 Device:C 100n 1=DIV 2=GND
+         U2 Device:MYSTERY XYZ123 A:input=DIV B:output=OUT",
+    );
+    let Some(div) = why(&doc, "DIV") else { return };
+    assert!(div.complete && div.moves.is_none());
+    let nets: Vec<&str> = div.steps.iter().map(|s| s.net.as_str()).collect();
+    assert_eq!(nets, ["DIV", "+3V3", "VIN"]);
+    assert!(div.steps[0].text.starts_with("R1 and R2 divide +3V3"));
+    assert_eq!(div.steps[0].parts, ["R1", "R2"]);
+    assert!((div.steps[0].volts - 2.2).abs() < 0.03);
+
+    let first = |net: &str| why(&doc, net).unwrap().steps[0].text.clone();
+    assert!(
+        first("PULLED").contains("No current flows here") && first("PULLED").contains("Q1 is off")
+    );
+    assert!(first("LOW").starts_with("Q2 is on"), "{}", first("LOW"));
+    assert!(
+        first("ANODE").starts_with("D1 conducts"),
+        "{}",
+        first("ANODE")
+    );
+    assert!(first("CLAMP").contains("backwards"), "{}", first("CLAMP"));
+    let out = why(&doc, "OUT").unwrap();
+    assert!(!out.complete && out.steps[0].text.contains("U2"), "{out:?}");
+}
+
+#[test]
+fn a_signal_is_not_explained_as_if_it_stood_still() {
+    let doc = sheet(
+        "V1 Simulation_SPICE:VDC 5 1=+5V 2=GND
+         V2 Simulation_SPICE:VPULSE PULSE(0_5_0_1u_1u_250u_500u) 1=GATE 2=GND
+         R1 Device:R 1k 1=+5V 2=OUT
+         Q1 Device:Q_NMOS_GDS 2N7002 G=GATE D=OUT S=GND
+         R2 Device:R 10k 1=GATE 2=HALF
+         R3 Device:R 10k 1=HALF 2=GND",
+    );
+    let Some(out) = why(&doc, "OUT") else { return };
+    assert!(!out.complete && out.moves.is_some());
+    assert!(out.steps[0].text.starts_with("Q1 switches"));
+    // Resistors divide a moving voltage as well as a steady one.
+    let half = why(&doc, "HALF").unwrap();
+    assert!(half.complete && half.steps[1].text.starts_with("V2 drives it between"));
+}
+
+#[test]
+fn an_amplifier_is_explained_by_its_inputs() {
+    let doc = sheet(
+        "V1 Simulation_SPICE:VDC 9 1=VCC 2=GND
+         V2 Simulation_SPICE:VDC 1 1=SIG 2=GND
+         U1 Amplifier_Operational:LM358 LM358 +=SIG -=FB V+:power_in=VCC V-:power_in=GND OUT:output=OUT
+         R1 Device:R 20k 1=OUT 2=FB
+         R2 Device:R 10k 1=FB 2=GND",
+    );
+    let Some(out) = why(&doc, "OUT") else { return };
+    assert!((out.steps[0].volts - 3.0).abs() < 0.1, "{out:?}");
+    assert!(out.steps[0].text.contains("inputs equal"), "{out:?}");
+    assert_eq!(out.steps[1].net, "SIG");
+    assert!(out.complete);
+}
+
+#[test]
+fn supplies_are_listed_from_the_input_down() {
+    let doc = sheet(
+        "V1 Simulation_SPICE:VDC 12 1=VIN 2=GND
+         D1 Device:D_Schottky 1N5819 K=VPROT A=VIN
+         U1 Regulator_Linear:AMS1117-5.0 AMS1117-5.0 VI:power_in=VPROT GND:power_in=GND VO:power_out=+5V field:Footprint=Package_TO_SOT_SMD:SOT-223-3_TabPin2
+         U2 Regulator_Linear:AMS1117-3.3 AMS1117-3.3 VI:power_in=+5V GND:power_in=GND VO:power_out=+3V3 field:Footprint=Package_TO_SOT_SMD:SOT-223-3_TabPin2
+         R1 Device:R 100 1=+5V 2=GND
+         R2 Device:R 33 1=+3V3 2=GND
+         U3 MCU:CHIP CHIP VDD:power_in=+3V3 VSS:power_in=GND",
+    );
+    let Some(report) = review(&doc) else { return };
+    let p = &report.power;
+    for s in p {
+        println!("{s:?}");
+    }
+    let at = |net: &str| p.iter().position(|s| s.net == net).unwrap();
+    let (vin, prot, five, three) = (at("VIN"), at("VPROT"), at("+5V"), at("+3V3"));
+    assert_eq!(p[vin].parent, None);
+    assert_eq!(
+        (p[prot].parent, p[prot].part.as_deref()),
+        (Some(vin), Some("D1"))
+    );
+    assert_eq!((p[five].parent, p[three].parent), (Some(prot), Some(five)));
+    assert!((p[three].amps - 0.1).abs() < 0.005 && (p[five].amps - 0.15).abs() < 0.008);
+    assert!((p[vin].amps - 0.15).abs() < 0.01, "{}", p[vin].amps);
+    // 6.6 V times 0.15 A, and 85 °C of room at 90 °C per watt.
+    let (most, by) = p[five].limit.unwrap();
+    assert!(
+        by == LimitedBy::Heat && (most - 0.142).abs() < 0.01,
+        "{most}"
+    );
+    assert!((p[five].heat.unwrap() - 1.0).abs() < 0.1);
+    assert_eq!(p[three].takes[0].part, "R2");
+    assert_eq!(p[three].unknown, ["U3"]);
 }

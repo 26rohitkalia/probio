@@ -173,6 +173,63 @@ const REGULATOR_REFERENCES: &[(&str, f64)] = &[
     ("XL70", 1.25),
 ];
 
+/// Start of the part number, and the most output current its datasheet allows, in amps.
+const REGULATOR_LIMITS: &[(&str, f64)] = &[
+    ("AMS1085", 3.0),
+    ("AMS1117", 1.0),
+    ("AP2112", 0.6),
+    ("AP2127", 0.3),
+    ("AP6320", 2.0),
+    ("AP6330", 3.0),
+    ("HT73", 0.25),
+    ("HT75", 0.1),
+    ("L78L", 0.1),
+    ("L78M", 0.5),
+    ("LD1117", 0.8),
+    ("LM1117", 0.8),
+    ("LM2594", 0.5),
+    ("LM2595", 1.0),
+    ("LM2596", 3.0),
+    ("LM317", 1.5),
+    ("LM317L", 0.1),
+    ("LM317M", 0.5),
+    ("LM338", 5.0),
+    ("LM350", 3.0),
+    ("LM78L", 0.1),
+    ("LM78M", 0.5),
+    ("LP2985", 0.15),
+    ("LP5907", 0.25),
+    ("MCP1700", 0.25),
+    ("MCP1702", 0.25),
+    ("MCP1703", 0.25),
+    ("ME6211", 0.5),
+    ("MIC5205", 0.15),
+    ("MIC5219", 0.5),
+    ("MP1584", 3.0),
+    ("MP2307", 3.0),
+    ("NCP1117", 1.0),
+    ("RT9013", 0.5),
+    ("SPX1117", 0.8),
+    ("SY8088", 1.0),
+    ("SY8089", 2.0),
+    ("SY8113", 3.0),
+    ("TLV1117", 0.8),
+    ("TLV755", 0.5),
+    ("TLV759", 1.0),
+    ("TPS5430", 3.0),
+    ("TPS5450", 5.0),
+    ("TPS54302", 3.0),
+    ("TPS54331", 3.0),
+    ("TPS54360", 3.5),
+    ("TPS54560", 5.0),
+    ("TPS562200", 2.0),
+    ("TPS562201", 2.0),
+    ("TPS563200", 3.0),
+    ("TPS563201", 3.0),
+    ("TPS7A47", 1.0),
+    ("XC6206", 0.2),
+];
+
 /// Three-pin adjustable regulators. They hold their reference between output and adjust pin, not
 /// between feedback pin and ground.
 const THREE_PIN_ADJUSTABLE: &[&str] = &[
@@ -211,6 +268,26 @@ pub fn regulator_reference_volts(comp: &SchematicComponent) -> Option<f64> {
             .filter(|(part, _)| name.starts_with(part))
             .max_by_key(|(part, _)| part.len())
             .map(|&(_, v)| v)
+    })
+}
+
+/// The most current a regulator is made to give. An `Imax` field on the symbol comes first.
+#[must_use]
+pub fn regulator_limit_amps(comp: &SchematicComponent) -> Option<f64> {
+    if let Some(v) = comp
+        .prop("Imax")
+        .and_then(|v| parse_engineering_value(v).ok())
+        .map(|v| v.value)
+        .filter(|v| (1e-3..=100.0).contains(v))
+    {
+        return Some(v);
+    }
+    part_names(comp).find_map(|name| {
+        REGULATOR_LIMITS
+            .iter()
+            .filter(|(part, _)| name.starts_with(part))
+            .max_by_key(|(part, _)| part.len())
+            .map(|&(_, a)| a)
     })
 }
 

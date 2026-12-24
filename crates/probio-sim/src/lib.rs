@@ -34,8 +34,9 @@ pub use bundled::{
     VerifiedBundledRuntime, BUNDLED_MANIFEST_FILENAME, REQUIRED_BUNDLED_CODEMODELS,
 };
 pub use checks::{
-    check_board, stress_reports, Basis, BoardFlows, BoardReport, CheckCoverage, CheckInput,
-    ChipSupply, PinDrop, Verdict, VerdictLevel,
+    check_board, explain_net, stress_reports, Basis, BoardFlows, BoardReport, CheckCoverage,
+    CheckInput, ChipSupply, LimitedBy, PinDrop, Supply, SupplyFrom, Taker, Verdict, VerdictLevel,
+    Why, WhyStep,
 };
 pub use copper::BoardCopper;
 pub use deck::{
