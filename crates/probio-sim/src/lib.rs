@@ -7,6 +7,7 @@ pub mod bundled;
 pub mod deck;
 pub mod instruments;
 pub mod sanitizer;
+pub mod small_signal;
 pub mod specs;
 pub mod worker_client;
 pub mod worker_pool;
@@ -41,6 +42,11 @@ pub use instruments::{
     trace_for_pin, BhCoreConfig, DeviceCurve, MultiDeviceCurveResult, PdnSpiceResult,
 };
 pub use sanitizer::{sanitize_spice_deck, sanitize_spice_token, SanitizeError, SanitizePolicy};
+pub use small_signal::{
+    loop_break_points, run_dc_sweep, run_loop_gain, run_noise, source_references, DcSweepResult,
+    LoopBreakPoint, LoopGainResult, LoopInjection, LoopProbe, NoiseContributor, NoiseResult,
+    SweepTrace, SweepVariable,
+};
 pub use specs::{applies_to, check_spec, required_analysis, Measured, SpecResult};
 pub use worker_client::{
     read_heartbeat_slot, read_worker_response_frame, write_heartbeat_slot,

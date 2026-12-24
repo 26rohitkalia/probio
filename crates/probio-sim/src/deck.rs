@@ -18,7 +18,9 @@ use probio_mcu::{
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::instruments::strip_source_ac_stimulus;
 use crate::sanitizer::{sanitize_spice_deck, sanitize_spice_token, SanitizeError, SanitizePolicy};
+use crate::small_signal::{LoopInjection, LoopProbe, LOOP_PIN_NODE};
 use crate::{AnalysisKind, FaultMode};
 
 /// Leak from every node to ground unless overridden: 1 TΩ, the same as ngspice's own `gmin`.
@@ -162,7 +164,7 @@ impl AnalysisConfig {
                 f_start_hz,
                 f_stop_hz,
             } => format!(
-                ".noise v({output_node}) {input_source} dec {points_per_dec} {f_start_hz:e} {f_stop_hz:e}"
+                ".noise v({output_node}) {input_source} dec {points_per_dec} {f_start_hz:e} {f_stop_hz:e} 1"
             ),
             Self::TransferFunction {
                 output_expr,
@@ -237,8 +239,6 @@ pub enum VirtualBenchElement {
     ScopeProbeLoad { net_name: String },
     /// Virtual jumper wire shorting two nets via `1 mΩ`.
     Jumper { net_a: String, net_b: String },
-    /// Virtual AC loop-gain Tian/Middlebrook probe injected at a net.
-    TianLoopProbe { net_name: String },
     /// Non-destructive per-component `OPEN` or `SHORT` fault.
     Fault {
         component: ComponentId,
@@ -313,6 +313,8 @@ pub struct DeckOptions {
     pub pot_wipers: HashMap<ComponentId, f64>,
     /// Optional interactive tactile pushbutton / switch states (`true` = CLOSED `10 mΩ`, `false` = OPEN `1 GΩ`).
     pub switch_states: HashMap<ComponentId, bool>,
+    /// Opens a feedback loop at one pin for small-signal analysis (see `small_signal`).
+    pub loop_probe: Option<LoopProbe>,
 }
 
 /// Generated SPICE netlist deck along with warm-worker parameter bindings, ammeter branch map, & net map.
@@ -327,6 +329,10 @@ pub struct GeneratedDeck {
     pub net_map: HashMap<String, String>,
     /// Real pure-Rust AVR microcontroller specs coupled to `V_MCU_* external` sources in `spice_deck`.
     pub mcu_specs: Vec<McuRunSpec>,
+    /// Source reference -> SPICE element name, for analyses that name their input.
+    pub source_elements: HashMap<String, String>,
+    /// Resistor reference -> SPICE element name.
+    pub resistor_elements: HashMap<String, String>,
     /// Parts that are not simulated as themselves. Show these next to any result.
     pub model_notes: Vec<ModelNote>,
 }
@@ -412,11 +418,27 @@ pub fn build_spice_deck(
     let mut ammeter_branches: HashMap<String, String> = HashMap::new();
     let mut mcu_specs: Vec<McuRunSpec> = Vec::new();
     let mut model_notes: Vec<ModelNote> = Vec::new();
+    let mut source_elements: HashMap<String, String> = HashMap::new();
+    let mut resistor_elements: HashMap<String, String> = HashMap::new();
+    let probe_pin = opts.loop_probe.as_ref().and_then(|probe| {
+        let comp = doc.components.iter().find(|c| c.id == probe.component)?;
+        comp.pins.iter().copied().find(|pid| {
+            doc.pins
+                .get(pid.0 as usize)
+                .is_some_and(|p| p.number == probe.pin)
+        })
+    });
     let mut models_needed: BTreeSet<String> = BTreeSet::new();
     let mut includes_needed: BTreeSet<String> = BTreeSet::new();
     let mut param_lines = String::new();
     let mut body_lines = String::new();
-    let is_ac_analysis = matches!(analysis, AnalysisConfig::AcSmallSignal { .. });
+    let is_ac_analysis = matches!(
+        analysis,
+        AnalysisConfig::AcSmallSignal { .. } | AnalysisConfig::Noise { .. }
+    ) && opts.loop_probe.is_none();
+    // With a loop probe or a noise input, any other AC source would add to the answer.
+    let single_stimulus =
+        opts.loop_probe.is_some() || matches!(analysis, AnalysisConfig::Noise { .. });
 
     // Collect model/subcircuit names explicitly supplied in schematic text directives or `extra_models`
     let mut user_defined_models: BTreeSet<String> = BTreeSet::new();
@@ -443,7 +465,7 @@ pub fn build_spice_deck(
     let mut driven_power_nets: BTreeSet<String> = BTreeSet::new();
     for comp in &doc.components {
         if ComponentClass::classify(comp) == ComponentClass::Source {
-            let nodes = component_pin_nodes(doc, comp, &net_map);
+            let nodes = component_pin_nodes(doc, comp, &net_map, None);
             for n in nodes {
                 if n != "0" {
                     driven_power_nets.insert(n);
@@ -478,7 +500,7 @@ pub fn build_spice_deck(
             continue;
         }
         let fault = faults.get(&comp.id).copied().unwrap_or(FaultMode::Normal);
-        let mut nodes = component_pin_nodes(doc, comp, &net_map);
+        let mut nodes = component_pin_nodes(doc, comp, &net_map, probe_pin);
         if nodes.len() < 2 {
             continue;
         }
@@ -674,6 +696,9 @@ pub fn build_spice_deck(
                     ComponentClass::Inductor => ratings.dcr_ohm.or(ratings.rser_ohm),
                     _ => None,
                 };
+                if class == ComponentClass::Resistor {
+                    resistor_elements.insert(comp.reference.clone(), elem_name.clone());
+                }
                 let ic_suffix = if class == ComponentClass::Inductor {
                     opts.initial_inductor_currents
                         .get(&comp.reference)
@@ -742,6 +767,10 @@ pub fn build_spice_deck(
                     comp.prop("Sim.Type"),
                     chosen_ac_source == Some(comp.id),
                 );
+                source_elements.insert(comp.reference.clone(), elem.clone());
+                if single_stimulus && chosen_ac_source != Some(comp.id) {
+                    spec = strip_source_ac_stimulus(&spec);
+                }
                 if opts.sim_time_offset_s > 0.0 && opts.sim_time_offset_s.is_finite() {
                     if let AnalysisConfig::Transient { stop_s, .. } = analysis {
                         spec = shift_source_spec_for_time_offset(
@@ -784,6 +813,7 @@ pub fn build_spice_deck(
                         &safe_ref,
                         &model,
                         resolved.pins,
+                        probe_pin,
                     )
                 });
                 match placed {
@@ -1017,6 +1047,25 @@ pub fn build_spice_deck(
         }
     }
 
+    // Both signals of the double-injection method; only one is active per run. The voltage source
+    // also measures the current that returns to the loop's driver.
+    if let (Some(probe), Some(pid)) = (&opts.loop_probe, probe_pin) {
+        let net = doc
+            .pins
+            .get(pid.0 as usize)
+            .and_then(|p| p.net)
+            .and_then(|n| doc.nets.get(n.0 as usize))
+            .and_then(|n| net_map.get(&n.name));
+        if let Some(net) = net {
+            let (v, i) = match probe.injection {
+                LoopInjection::Voltage => (1, 0),
+                LoopInjection::Current => (0, 1),
+            };
+            let _ = writeln!(body_lines, "V_LOOP_PROBE {net} {LOOP_PIN_NODE} dc 0 ac {v}");
+            let _ = writeln!(body_lines, "I_LOOP_PROBE 0 {LOOP_PIN_NODE} dc 0 ac {i}");
+        }
+    }
+
     // Inject Virtual Bench overlays (`FR-SIM-05`)
     for (i, vb) in opts.virtual_bench.iter().enumerate() {
         match vb {
@@ -1038,36 +1087,6 @@ pub fn build_spice_deck(
                     .cloned()
                     .unwrap_or_else(|| sanitize_node_name(net_b));
                 let _ = writeln!(body_lines, "R_VJUMP_{i} {na} {nb} 1m");
-            }
-            VirtualBenchElement::TianLoopProbe { net_name } => {
-                // Real series Tian/Middlebrook voltage + current loop-gain injection splitting the node
-                let sp = net_map
-                    .get(net_name)
-                    .cloned()
-                    .unwrap_or_else(|| sanitize_node_name(net_name));
-                let split_node = format!("{sp}_tian_ret");
-                // Rebind first non-source occurrence of `sp` in `body_lines` to `split_node` so the
-                // AC probe breaks the loop in series instead of shorting across itself!
-                let mut replaced_once = false;
-                let mut new_body = String::with_capacity(body_lines.len() + 64);
-                for line in body_lines.lines() {
-                    if !replaced_once && !line.starts_with('*') && !line.starts_with('V') {
-                        let toks: Vec<&str> = line.split_whitespace().collect();
-                        if toks.len() >= 3 && toks[1] == sp {
-                            let mut mod_toks = toks;
-                            mod_toks[1] = split_node.as_str();
-                            let _ = writeln!(new_body, "{}", mod_toks.join(" "));
-                            replaced_once = true;
-                            continue;
-                        }
-                    }
-                    let _ = writeln!(new_body, "{line}");
-                }
-                body_lines = new_body;
-                let _ = writeln!(body_lines, "V_TIAN_{i} {sp} {split_node} dc 0 ac 1");
-                if !replaced_once {
-                    let _ = writeln!(body_lines, "R_TIAN_RET_{i} {split_node} 0 1G");
-                }
             }
             VirtualBenchElement::Fault { .. } => {}
             VirtualBenchElement::VirtualFunctionGen {
@@ -1337,6 +1356,8 @@ pub fn build_spice_deck(
         ammeter_branches,
         net_map,
         mcu_specs,
+        source_elements,
+        resistor_elements,
         model_notes,
     })
 }
@@ -1491,6 +1512,7 @@ fn merge_opamp_5_nodes(
     comp: &SchematicComponent,
     net_map: &HashMap<String, String>,
     unit_nodes: &[String],
+    probe_pin: Option<PinId>,
 ) -> Vec<String> {
     let mut in_p = unit_nodes.first().cloned();
     let mut in_n = unit_nodes.get(1).cloned();
@@ -1498,27 +1520,33 @@ fn merge_opamp_5_nodes(
     let mut v_pos: Option<String> = None;
     let mut v_neg: Option<String> = None;
 
-    // Inspect all units sharing `(reference, sheet_path)` for explicit `IN+`/`IN-`/`V+`/`V-`/`OUT` pins!
-    for sib in &doc.components {
-        if sib.reference == comp.reference && sib.sheet_path == comp.sheet_path {
-            for &pid in &sib.pins {
-                let Some(pin) = doc.pins.get(pid.0 as usize) else {
-                    continue;
-                };
-                let sp = pin
-                    .net
+    // Supply pins may be drawn on any unit of the chip. Signal pins belong to this unit only:
+    // every half of a dual op-amp has its own `+`, `-` and output.
+    for unit in &doc.components {
+        if unit.reference != comp.reference {
+            continue;
+        }
+        let is_this_unit = unit.id == comp.id;
+        for &pid in &unit.pins {
+            let Some(pin) = doc.pins.get(pid.0 as usize) else {
+                continue;
+            };
+            let node = if probe_pin == Some(pid) {
+                Some(LOOP_PIN_NODE.to_string())
+            } else {
+                pin.net
                     .and_then(|nid| doc.nets.get(nid.0 as usize))
                     .and_then(|n| net_map.get(&n.name))
-                    .cloned();
-                let Some(sp_node) = sp else { continue };
-                match pin.name.trim().to_ascii_uppercase().as_str() {
-                    "+" | "IN+" | "INP" | "NONINV" => in_p = Some(sp_node),
-                    "-" | "IN-" | "INN" | "INV" => in_n = Some(sp_node),
-                    "V+" | "VCC" | "VDD" | "VS+" => v_pos = Some(sp_node),
-                    "V-" | "VEE" | "VSS" | "VS-" => v_neg = Some(sp_node),
-                    "OUT" | "O" | "VO" | "VOUT" => out = Some(sp_node),
-                    _ => {}
-                }
+                    .cloned()
+            };
+            let Some(node) = node else { continue };
+            match pin.name.trim().to_ascii_uppercase().as_str() {
+                "+" | "IN+" | "INP" | "NONINV" if is_this_unit => in_p = Some(node),
+                "-" | "IN-" | "INN" | "INV" if is_this_unit => in_n = Some(node),
+                "OUT" | "O" | "VO" | "VOUT" if is_this_unit => out = Some(node),
+                "V+" | "VCC" | "VDD" | "VS+" => v_pos = Some(node),
+                "V-" | "VEE" | "VSS" | "VS-" => v_neg = Some(node),
+                _ => {}
             }
         }
     }
@@ -1668,6 +1696,7 @@ fn device_card(
     safe_ref: &str,
     model: &str,
     model_pins: Option<usize>,
+    probe_pin: Option<PinId>,
 ) -> Result<String, String> {
     let needs = |n: usize| {
         if nodes.len() >= n {
@@ -1698,7 +1727,7 @@ fn device_card(
             match model_pins {
                 Some(5) if is_amp && nodes.len() != 5 => {
                     // One unit of a multi-unit chip: its supply pins are on a sibling unit.
-                    let merged = merge_opamp_5_nodes(doc, comp, net_map, nodes);
+                    let merged = merge_opamp_5_nodes(doc, comp, net_map, nodes, probe_pin);
                     if merged[2] == merged[3] {
                         return Err("its supply pins are not connected".to_string());
                     }
@@ -1905,11 +1934,15 @@ fn component_pin_nodes(
     doc: &SchematicDocument,
     comp: &SchematicComponent,
     net_map: &HashMap<String, String>,
+    probe_pin: Option<PinId>,
 ) -> Vec<String> {
     resolve_ordered_pin_ids(doc, comp)
         .into_iter()
         .filter_map(|pid| doc.pins.get(pid.0 as usize))
         .map(|pin| {
+            if probe_pin == Some(pin.id) {
+                return LOOP_PIN_NODE.to_string();
+            }
             pin.net
                 .and_then(|nid| doc.nets.get(nid.0 as usize))
                 .and_then(|n| net_map.get(&n.name))

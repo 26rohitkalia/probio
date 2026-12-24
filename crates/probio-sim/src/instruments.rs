@@ -502,7 +502,7 @@ pub fn run_pdn_impedance_spice_range(
     })
 }
 
-fn strip_source_ac_stimulus(line: &str) -> String {
+pub(crate) fn strip_source_ac_stimulus(line: &str) -> String {
     let toks: Vec<&str> = line.split_whitespace().collect();
     let mut out: Vec<String> = Vec::with_capacity(toks.len());
     let mut i = 0;
