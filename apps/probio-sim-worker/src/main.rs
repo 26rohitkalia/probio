@@ -944,9 +944,15 @@ fn main() {
         .filter(|p| p.exists())
         .or(env_report.libngspice_path);
 
-    let mut engine = lib_path
-        .as_deref()
-        .and_then(|p| ngspice_ffi::NgSpiceEngine::load(p).ok());
+    let loaded = lib_path.as_deref().map_or_else(
+        || Err("libngspice shared library not found on this host".to_string()),
+        ngspice_ffi::NgSpiceEngine::load,
+    );
+    // Why there is no engine is told to whoever asks for a simulation.
+    let (mut engine, no_engine) = match loaded {
+        Ok(engine) => (Some(engine), String::new()),
+        Err(reason) => (None, reason),
+    };
     let backend_name = if engine.is_some() {
         "libngspice-ffi"
     } else {
@@ -1042,8 +1048,7 @@ fn main() {
                             }
                         } else {
                             WorkerResponse::Err {
-                                message: "libngspice shared library not found on this host"
-                                    .to_string(),
+                                message: no_engine.clone(),
                                 console_log: String::new(),
                             }
                         }
@@ -1088,7 +1093,7 @@ fn main() {
                     }
                 } else {
                     WorkerResponse::Err {
-                        message: "libngspice shared library not found on this host".to_string(),
+                        message: no_engine.clone(),
                         console_log: String::new(),
                     }
                 }
