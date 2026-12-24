@@ -59,6 +59,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sweeps run one simulation per physical core and leave room for the app. Release builds are optimised across crates.
 
 ### Fixed
+- The last points of a run could be thousands of volts of noise, when the simulator closed in on the stop time in ever smaller steps. They no longer count as peaks.
+- Track heating uses the effective (RMS) current, so tracks that carry short bursts are no longer judged too cool.
 - `probio-sim`: a supply fed by a regulator was also held at the voltage in its name, which hid a wrongly set regulator. A regulator with nothing at its input could draw over 100 A.
 - `probio-sim`: a linear regulator draws its load current from its input, so its heat and the load on the supply before it are right.
 - `probio-sim`: a ferrite bead marked `600R` was simulated as 600 H.

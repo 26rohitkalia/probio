@@ -20,6 +20,28 @@ use crate::regulators::{
 /// Less than this through a net is not worth solving.
 const LEAST_A: f64 = 1e-3;
 
+/// Ripple is looked at in this many moments at most.
+const MOMENTS: usize = 4000;
+
+/// How a current moves around its average, as values whose squares add up to its variance.
+fn ripple_of(time: &[f64], ys: &[f64], mean: f64) -> Vec<f64> {
+    let n = time.len().min(ys.len());
+    if n < 2 || time[n - 1] <= time[0] {
+        return Vec::new();
+    }
+    // An odd stride, so that it does not keep step with a signal sampled in powers of two.
+    let stride = n.div_ceil(MOMENTS) | 1;
+    let span = time[n - 1] - time[0];
+    (0..n)
+        .step_by(stride)
+        .map(|k| {
+            let from = time[k.saturating_sub(stride / 2)];
+            let to = time[(k + stride.div_ceil(2)).min(n - 1)];
+            (ys[k] - mean) * ((to - from) / span).sqrt()
+        })
+        .collect()
+}
+
 /// Average over time, however uneven the steps are.
 fn average(time: &[f64], ys: &[f64]) -> f64 {
     let n = time.len().min(ys.len());
@@ -75,6 +97,10 @@ pub(super) fn chip_supplies(board: &Board) -> Vec<ChipSupply> {
 struct Pushes<'b, 'a> {
     board: &'b Board<'a>,
     by_pin: HashMap<u32, f64>,
+    /// See [`ripple_of`], for each part that has any.
+    ripples: Vec<Vec<f64>>,
+    /// Which of them a pin has, and whether it pushes or takes it.
+    ripple_at: HashMap<u32, (usize, f64)>,
 }
 
 impl<'a> Pushes<'_, 'a> {
@@ -103,6 +129,56 @@ impl<'a> Pushes<'_, 'a> {
 
     fn at(&self, pin: &PlacedPin) -> f64 {
         self.by_pin.get(&pin.id.0).copied().unwrap_or(0.0)
+    }
+
+    /// Split the ripple of some pins into patterns that are independent of each other. What a track
+    /// carries in each of them adds up in squares. The first few hold nearly all of it.
+    fn ripple(&self, pins: &[u32]) -> Vec<Vec<(u32, f64)>> {
+        const MOST: usize = 6;
+        let of: Vec<(u32, &[f64], f64)> = pins
+            .iter()
+            .filter_map(|p| {
+                let &(i, sign) = self.ripple_at.get(p)?;
+                Some((*p, self.ripples[i].as_slice(), sign))
+            })
+            .collect();
+        let dot = |a: usize, b: usize| {
+            let sum: f64 = of[a].1.iter().zip(of[b].1).map(|(x, y)| x * y).sum();
+            sum * of[a].2 * of[b].2
+        };
+        let mut left: Vec<f64> = (0..of.len()).map(|i| dot(i, i)).collect();
+        let whole: f64 = left.iter().sum();
+        let mut patterns: Vec<Vec<f64>> = Vec::new();
+        while patterns.len() < MOST {
+            let Some(top) = (0..of.len()).max_by(|&a, &b| left[a].total_cmp(&left[b])) else {
+                break;
+            };
+            if left[top] < LEAST_A * LEAST_A || left.iter().sum::<f64>() < 0.01 * whole {
+                break;
+            }
+            let scale = left[top].sqrt();
+            let next: Vec<f64> = (0..of.len())
+                .map(|i| {
+                    let known: f64 = patterns.iter().map(|l| l[i] * l[top]).sum();
+                    (dot(i, top) - known) / scale
+                })
+                .collect();
+            for (l, x) in left.iter_mut().zip(&next) {
+                *l = (*l - x * x).max(0.0);
+            }
+            patterns.push(next);
+        }
+        patterns
+            .into_iter()
+            .map(|l| of.iter().map(|(p, _, _)| *p).zip(l).collect())
+            .collect()
+    }
+
+    /// Effective value of the ripple at a pin.
+    fn ripple_rms(&self, pin: u32) -> f64 {
+        self.ripple_at.get(&pin).map_or(0.0, |&(i, _)| {
+            self.ripples[i].iter().map(|x| x * x).sum::<f64>().sqrt()
+        })
     }
 
     fn total(&self, net: NetId) -> f64 {
@@ -203,6 +279,8 @@ fn currents<'b, 'a>(board: &'b Board<'a>, regulators: &[Regulator]) -> Pushes<'b
     let mut pushes = Pushes {
         board,
         by_pin: HashMap::new(),
+        ripples: Vec::new(),
+        ripple_at: HashMap::new(),
     };
     let Some(plot) = board.input.plot else {
         return pushes;
@@ -211,6 +289,7 @@ fn currents<'b, 'a>(board: &'b Board<'a>, regulators: &[Regulator]) -> Pushes<'b
         let ends = match board.class[i] {
             _ if !board.fitted[i] => continue,
             ComponentClass::Resistor
+            | ComponentClass::Capacitor
             | ComponentClass::Inductor
             | ComponentClass::Diode
             | ComponentClass::Switch
@@ -223,10 +302,22 @@ fn currents<'b, 'a>(board: &'b Board<'a>, regulators: &[Regulator]) -> Pushes<'b
             continue;
         };
         let (_, through) = extract_real_component_vi(doc, comp, plot, board.input.ammeter_branches);
-        let through = average(&plot.x, &through);
-        if through.is_finite() {
-            *pushes.by_pin.entry(from.0).or_default() -= through;
-            *pushes.by_pin.entry(to.0).or_default() += through;
+        let mean = average(&plot.x, &through);
+        if !mean.is_finite() {
+            continue;
+        }
+        let ripple = ripple_of(&plot.x, &through, mean);
+        if ripple.iter().map(|x| x * x).sum::<f64>() > LEAST_A * LEAST_A {
+            pushes
+                .ripple_at
+                .insert(from.0, (pushes.ripples.len(), -1.0));
+            pushes.ripple_at.insert(to.0, (pushes.ripples.len(), 1.0));
+            pushes.ripples.push(ripple);
+        }
+        // What charges a capacitor during the run does not keep flowing.
+        if board.class[i] != ComponentClass::Capacitor {
+            *pushes.by_pin.entry(from.0).or_default() -= mean;
+            *pushes.by_pin.entry(to.0).or_default() += mean;
         }
     }
     for load in board.input.loads {
@@ -366,11 +457,33 @@ fn solve<'a>(
     #[allow(clippy::cast_precision_loss)]
     let share = -total / feeding.len().max(1) as f64;
     entering.extend(feeding.iter().map(|&p| (p, share)));
+    let pads_of: HashMap<u32, &Vec<usize>> = on_board
+        .pads
+        .iter()
+        .filter(|(pin, _)| !source.pins.contains(&pin.id.0))
+        .map(|(pin, pads)| (pin.id.0, pads))
+        .collect();
+    let pins: Vec<u32> = pads_of.keys().copied().collect();
+    let ripple: Vec<Vec<(usize, f64)>> = pushes
+        .ripple(&pins)
+        .into_iter()
+        .map(|pattern| {
+            pattern
+                .into_iter()
+                .flat_map(|(pin, amps)| {
+                    let pads = pads_of[&pin];
+                    #[allow(clippy::cast_precision_loss)]
+                    let share = amps / pads.len() as f64;
+                    pads.iter().map(move |&p| (p, share))
+                })
+                .collect()
+        })
+        .collect();
     let drop = copper
         .net(on_board.net)
         .as_ref()
         .as_ref()?
-        .solve(&entering, *feeding.first()?)?;
+        .solve_with_ripple(&entering, &ripple, *feeding.first()?)?;
     Some(Solved {
         on_board,
         source,
@@ -397,6 +510,16 @@ fn source_of<'a>(
         .fitted_pins_on(net)
         .filter(|p| pushes.at(p) > LEAST_A)
         .max_by(|a, b| pushes.at(a).total_cmp(&pushes.at(b)));
+    let rippling = || {
+        board
+            .fitted_pins_on(net)
+            .filter(|p| pushes.ripple_rms(p.id.0) > LEAST_A)
+            .max_by(|a, b| {
+                pushes
+                    .ripple_rms(a.id.0)
+                    .total_cmp(&pushes.ripple_rms(b.id.0))
+            })
+    };
     if let Some(pin) = strongest.filter(|_| pushes.total(net) > -LEAST_A) {
         return Ok(all_of(pushes.part(pin)));
     }
@@ -426,6 +549,10 @@ fn source_of<'a>(
     entries.dedup();
     let name = board.net_name(net);
     match entries[..] {
+        // Nothing but ripple, as between a capacitor and what it couples to.
+        [] | [_, _, ..] if pushes.total(net).abs() < LEAST_A && rippling().is_some() => {
+            Ok(all_of(rippling().map_or("", |p| pushes.part(p))))
+        }
         [one] => Ok(all_of(one)),
         [] => Err(format!("{name}: can't tell where it comes onto the board")),
         _ => Err(format!(
@@ -480,7 +607,7 @@ pub(super) fn check(board: &mut Board) -> Vec<PinDrop> {
         .filter(|&n| {
             board
                 .fitted_pins_on(n)
-                .any(|p| pushes.at(p).abs() > LEAST_A)
+                .any(|p| pushes.at(p).abs() > LEAST_A || pushes.ripple_rms(p.id.0) > LEAST_A)
         })
         .collect();
     for net in nets {
@@ -655,8 +782,9 @@ pub(super) fn check(board: &mut Board) -> Vec<PinDrop> {
 fn narrowest(copper: &BoardCopper, solved: &Solved) -> Option<String> {
     let mut by_kind: HashMap<(usize, u64), (f64, f64)> = HashMap::new();
     let mut total = 0.0;
-    for &(i, amps) in &solved.drop.tracks {
-        let t = &copper.layout.tracks[i];
+    for flow in &solved.drop.tracks {
+        let amps = flow.amps.abs();
+        let t = &copper.layout.tracks[flow.index];
         let length = distance(t.from, t.to);
         let heat = amps * amps * length / t.width;
         total += heat;
@@ -693,14 +821,14 @@ fn warmest<'a>(
             .drop
             .tracks
             .iter()
-            .map(|&(i, a)| (&layout.tracks[i], a))
+            .map(|f| (&layout.tracks[f.index], f.rms))
             .filter(|(t, a)| t.width <= width && *a > 0.9 * amps)
             .map(|(t, _)| distance(t.from, t.to))
             .sum();
         length > 3.0
     };
-    let tracks = solved.drop.tracks.iter().filter_map(|&(i, a)| {
-        let t = &layout.tracks[i];
+    let tracks = solved.drop.tracks.iter().filter_map(|f| {
+        let (t, a) = (&layout.tracks[f.index], f.rms);
         let outside = t.layer == 0 || t.layer == last;
         let warm = warming_c(a, t.width * layout.layers[t.layer].thickness_mm, outside);
         (warm > 20.0 && long_enough(t.width, a)).then(|| {
@@ -708,8 +836,8 @@ fn warmest<'a>(
             (warm, a, what, t.from)
         })
     });
-    let vias = solved.drop.vias.iter().filter_map(|&(i, a)| {
-        let v = &layout.vias[i];
+    let vias = solved.drop.vias.iter().filter_map(|f| {
+        let (v, a) = (&layout.vias[f.index], f.rms);
         let warm = warming_c(a, via_area_mm2(v.drill), true);
         (warm > 20.0).then(|| (warm, a, format!("via with a {} mm hole", v.drill), v.at))
     });
@@ -725,7 +853,7 @@ fn warmest<'a>(
             reference: solved.source.part,
             headline: format!("Copper of {name} warms by about {:.0} °C", warm.min(999.0)),
             why: format!(
-                "{} goes through a {what}, at x {:.1}, y {:.1} mm on the board.",
+                "{} (RMS) goes through a {what}, at x {:.1}, y {:.1} mm on the board.",
                 amps(current),
                 at[0],
                 at[1]

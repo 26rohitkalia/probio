@@ -141,7 +141,7 @@ fn current_splits_between_parallel_tracks() {
         .unwrap()
         .solve(&[(1, -4.0)], 0)
         .unwrap();
-    let amps: Vec<f64> = drop.tracks.iter().map(|t| t.1).collect();
+    let amps: Vec<f64> = drop.tracks.iter().map(|t| t.amps.abs()).collect();
     assert!(
         (amps[0] - 1.0).abs() < 0.01 && (amps[1] - 3.0).abs() < 0.03,
         "{amps:?}"

@@ -104,9 +104,19 @@ pub struct NetDrop {
     /// Index into the board's pads, with the voltage there relative to the reference pad. None for
     /// pads that no copper joins to it.
     pub pads: Vec<(usize, Option<f64>)>,
-    /// The largest current in each track that carries any, by index into the board's tracks.
-    pub tracks: Vec<(usize, f64)>,
-    pub vias: Vec<(usize, f64)>,
+    pub tracks: Vec<Flow>,
+    pub vias: Vec<Flow>,
+}
+
+/// Current in a track or via, where it carries most.
+#[derive(Debug, Clone, Copy)]
+pub struct Flow {
+    /// Into the board's tracks or vias.
+    pub index: usize,
+    /// Average, positive from a track's start to its end.
+    pub amps: f64,
+    /// With the ripple, which is what warms it.
+    pub rms: f64,
 }
 
 /// Nodes that turn out to be the same piece of metal.
@@ -537,29 +547,58 @@ impl NetCopper {
     /// leaves is negative). The reference pad takes up whatever they don't add up to.
     #[must_use]
     pub fn solve(&self, currents: &[(usize, f64)], reference: usize) -> Option<NetDrop> {
+        self.solve_with_ripple(currents, &[], reference)
+    }
+
+    /// Like [`Self::solve`] for the average currents, with patterns of ripple around them that are
+    /// independent of each other, so that their heat adds up.
+    #[must_use]
+    pub fn solve_with_ripple(
+        &self,
+        currents: &[(usize, f64)],
+        ripple: &[Vec<(usize, f64)>],
+        reference: usize,
+    ) -> Option<NetDrop> {
         let node_of = |pad: usize| self.pads.iter().find(|(p, _)| *p == pad).map(|(_, n)| *n);
         let ground = node_of(reference)?;
-        let mut inject = vec![0.0; self.network.size()];
-        for &(pad, amps) in currents {
-            if let Some(n) = node_of(pad) {
-                inject[n] += amps;
+        let solve = |currents: &[(usize, f64)]| {
+            let mut inject = vec![0.0; self.network.size()];
+            for &(pad, amps) in currents {
+                if let Some(n) = node_of(pad) {
+                    inject[n] += amps;
+                }
             }
-        }
-        let volts = self.network.solve(&inject, ground);
-        let mut tracks: Vec<(usize, f64)> = Vec::new();
-        let mut vias: Vec<(usize, f64)> = Vec::new();
-        for &(piece, a, b, siemens) in &self.pieces {
-            let (Some(va), Some(vb)) = (volts[a], volts[b]) else {
+            self.network.solve(&inject, ground)
+        };
+        let through = |volts: &[Option<f64>], &(_, a, b, siemens): &(Piece, usize, usize, f64)| {
+            Some((volts[a]? - volts[b]?) * siemens)
+        };
+        let volts = solve(currents);
+        let ripple: Vec<_> = ripple.iter().map(|r| solve(r)).collect();
+        let mut tracks: Vec<Flow> = Vec::new();
+        let mut vias: Vec<Flow> = Vec::new();
+        for piece in &self.pieces {
+            let Some(amps) = through(&volts, piece) else {
                 continue;
             };
-            let amps = ((va - vb) * siemens).abs();
-            let (list, index) = match piece {
+            let squares: f64 = ripple
+                .iter()
+                .filter_map(|v| through(v, piece))
+                .map(|a| a * a)
+                .sum();
+            let rms = (amps * amps + squares).sqrt();
+            let (list, index) = match piece.0 {
                 Piece::Track(i) => (&mut tracks, i),
                 Piece::Via(i) => (&mut vias, i),
             };
             match list.last_mut() {
-                Some((last, most)) if *last == index => *most = most.max(amps),
-                _ => list.push((index, amps)),
+                Some(last) if last.index == index => {
+                    if amps.abs() > last.amps.abs() {
+                        last.amps = amps;
+                    }
+                    last.rms = last.rms.max(rms);
+                }
+                _ => list.push(Flow { index, amps, rms }),
             }
         }
         Some(NetDrop {

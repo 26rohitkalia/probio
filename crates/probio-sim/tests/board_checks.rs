@@ -85,14 +85,17 @@ fn sheet(lines: &str) -> SchematicDocument {
 
 /// None if ngspice is not installed, where only what needs no simulation can be tested.
 fn review(doc: &SchematicDocument) -> Option<BoardReport> {
-    let over_time = AnalysisConfig::Transient {
-        step_s: 1e-5,
-        stop_s: 2e-3,
+    review_with(doc, &over(1e-5, 2e-3))
+}
+
+fn over(step_s: f64, stop_s: f64) -> AnalysisConfig {
+    AnalysisConfig::Transient {
+        step_s,
+        stop_s,
         start_s: 0.0,
         max_step_s: None,
         uic: false,
-    };
-    review_with(doc, &over_time)
+    }
 }
 
 fn review_with(doc: &SchematicDocument, analysis: &AnalysisConfig) -> Option<BoardReport> {
@@ -628,4 +631,44 @@ fn copper_takes_its_share_of_a_supply() {
         "{:?}",
         hot.findings
     );
+}
+
+#[test]
+fn short_bursts_warm_a_track_by_more_than_their_average() {
+    // 6 A for a tenth of the time: 0.6 A on average, but 1.9 A of heat.
+    let doc = sheet(
+        "V1 Simulation_SPICE:VPULSE PULSE(0,6,0,1u,1u,100u,1m) 1=DRIVE 2=GND
+         R1 Device:R 1 1=DRIVE 2=GND",
+    );
+    let part = |name: &str, x: f64| {
+        format!(
+            r#"(footprint "f" (layer "F.Cu") (at {x} 0) (property "Reference" "{name}")
+            (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net "DRIVE"))
+            (pad "2" smd rect (at 0 5) (size 1 1) (layers "F.Cu") (net "GND")))"#
+        )
+    };
+    let copper = BoardCopper::new(
+        read_layout(&format!(
+            r#"(kicad_pcb (general (thickness 1.6)) (layers (0 "F.Cu" signal) (2 "B.Cu" signal)) {} {}
+            (segment (start 0 0) (end 50 0) (width 0.2) (layer "F.Cu") (net "DRIVE"))
+            (segment (start 0 5) (end 50 5) (width 5) (layer "F.Cu") (net "GND")))"#,
+            part("V1", 0.0),
+            part("R1", 50.0)
+        ))
+        .unwrap(),
+    );
+    let Some(report) = review_board(&doc, &over(1e-5, 1e-2), &[], Some(&copper)) else {
+        return;
+    };
+    let heat = found(&report, "track-heat");
+    assert_eq!(heat.len(), 1, "{:?}", report.findings);
+    assert!(heat[0].explanation.contains("(RMS)"), "{:?}", heat[0]);
+    let amps: f64 = heat[0]
+        .explanation
+        .split(" A (RMS)")
+        .next()
+        .and_then(|s| s.rsplit(' ').next())
+        .and_then(|s| s.parse().ok())
+        .unwrap();
+    assert!((amps - 1.9).abs() < 0.06, "{amps}");
 }
