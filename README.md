@@ -61,6 +61,23 @@ cargo test --workspace
 ./scripts/bundle_spice_runtime.sh
 ```
 
+## Checking a board on every commit
+
+`probio changes` compares a project with an earlier commit: parts, wiring, voltages, supply currents, findings and the limits in `probio.toml`. It exits with 1 if there is a new problem or a limit is no longer met.
+
+```bash
+probio changes hardware/                        # what you changed since the last commit
+probio changes hardware/ --from main --to HEAD  # what a branch changes
+```
+
+In a GitHub workflow, put the report on the page of the run. Fetch the history (`fetch-depth: 0`), so that there is something to compare with:
+
+```yaml
+- run: probio changes hardware/ --from "origin/$GITHUB_BASE_REF" >> "$GITHUB_STEP_SUMMARY"
+```
+
+`probio export-html hardware/ --out result.html` writes the result as one page that opens in any browser, to keep with a release or send to someone.
+
 ## Docs
 
 - [Verified Performance Report](docs/PERFORMANCE.md)

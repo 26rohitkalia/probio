@@ -58,6 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Power-Up** shows when each supply is ready, in which order chips get theirs, overshoot and the current it takes.
 - **Abuse Tests** try the supply reversed, plugged in live and shorted, and static on every connector. They are estimates and say what they can't judge.
 - Generic fixed regulators no longer all draw 5 mA for themselves. Known low-power ones draw what their datasheet says, and Battery Life names those it doesn't know.
+- `probio changes` says what changed since a git commit, or between two: parts, wiring, voltages, supply currents, findings and limits. It fails when something got worse, so it can check every commit, and it leaves the repository alone.
 - Share Result: one HTML file with the schematic, the waveforms, what the checks found, the limits and the notes, using the same views as the app. It opens in any browser with nothing to install and says nothing about your folders. `probio export-html` now writes the same file.
 
 ### Changed

@@ -2,6 +2,7 @@
 //! 100% project-agnostic: zero hardcoded stop times, frequencies, or silent trace fallbacks.
 
 mod mcp;
+mod revision;
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -11,6 +12,7 @@ use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand, ValueEnum};
+use probio_app_core::changes::{Changes, Run, Version};
 use probio_app_core::share::{checks_of, page, Shared};
 use probio_core::dsp::{analyze_bode_stability, measure_waveform};
 use probio_core::signal::{PlotData, TraceValues};
@@ -24,7 +26,7 @@ use probio_sim::{
     build_spice_deck, check_board, check_spec, discover_environment, explain_net, name_traces,
     required_analysis, stress_reports, suggest_tran_step, AcSweepKind, AnalysisConfig, Basis,
     BoardCopper, BoardReport, CheckInput, DeckOptions, LimitedBy, ModelNote, Rail, SanitizePolicy,
-    Supply, VerdictLevel, VirtualBenchElement, WarmWorkerClient, Why,
+    SpecResult, Supply, VerdictLevel, VirtualBenchElement, WarmWorkerClient, Why,
 };
 
 #[derive(Debug, Parser)]
@@ -172,6 +174,25 @@ enum SubCmd {
         #[arg(long)]
         require_models: bool,
     },
+    /// Say what changed since a git revision: parts, wiring, voltages, findings and limits.
+    /// Fails if there is a new problem or a limit is no longer met.
+    Changes {
+        #[arg(default_value = ".")]
+        project: PathBuf,
+        /// What to compare with: a commit, a branch or a tag.
+        #[arg(long, default_value = "HEAD")]
+        from: String,
+        /// The newer version. Without it, the files as they are now.
+        #[arg(long)]
+        to: Option<String>,
+        #[arg(long, value_enum, default_value_t = CliAnalysis::Tran)]
+        analysis: CliAnalysis,
+        #[arg(long, default_value = "2m")]
+        stop: String,
+        /// Write the report to this file as well.
+        #[arg(long)]
+        markdown: Option<PathBuf>,
+    },
     /// Simulate and write one HTML file with the schematic, waveforms, checks and limits, for any browser.
     ExportHtml {
         project: PathBuf,
@@ -190,6 +211,7 @@ enum SubCmd {
     },
 }
 
+#[derive(Clone, Copy)]
 struct AnalysisFlags<'a> {
     kind: CliAnalysis,
     stop: &'a str,
@@ -540,6 +562,125 @@ fn run_sim_for_doc(
         elapsed_ms,
         model_notes: gen.model_notes,
     })
+}
+
+type Runs = Vec<(CliAnalysis, SimRun)>;
+
+/// Check every spec. Each analysis they need is run once and kept in `runs`.
+fn run_specs(
+    sch: &Path,
+    doc: &SchematicDocument,
+    specs: &[SpecAssertion],
+    flags: &AnalysisFlags<'_>,
+    ac_source: Option<&str>,
+    runs: &mut Runs,
+) -> Result<Vec<SpecResult>, String> {
+    let mut rows = Vec::with_capacity(specs.len());
+    for spec in specs {
+        let kind = CliAnalysis::for_spec(spec, flags.kind)?;
+        if !runs.iter().any(|(k, _)| *k == kind) {
+            let cfg = build_analysis(&AnalysisFlags { kind, ..*flags })?;
+            runs.push((
+                kind,
+                run_sim_for_doc(sch, doc, &cfg, ac_source.map(String::from))?,
+            ));
+        }
+        if let Some((_, run)) = runs.iter().find(|(k, _)| *k == kind) {
+            rows.push(check_spec(spec, &run.plot, &run.ammeters));
+        }
+    }
+    Ok(rows)
+}
+
+/// One version of a project, simulated and held to `specs`.
+struct Tried {
+    doc: SchematicDocument,
+    run: Result<(Runs, Vec<SpecResult>), String>,
+}
+
+impl Tried {
+    fn version(&self) -> Version<'_> {
+        Version {
+            doc: &self.doc,
+            run: self.run.as_ref().ok().and_then(|(runs, limits)| {
+                let (_, first) = runs.first()?;
+                Some(Run {
+                    plot: &first.plot,
+                    checks: &first.checks,
+                    limits,
+                })
+            }),
+        }
+    }
+}
+
+fn try_version(
+    project: &Path,
+    specs: &[SpecAssertion],
+    flags: &AnalysisFlags<'_>,
+) -> Result<Tried, String> {
+    let sch = resolve_sch_path(project)?;
+    let doc = load_hierarchical_schematic(&sch).map_err(|e| e.to_string())?;
+    let mut runs = Vec::new();
+    let run = build_analysis(flags)
+        .and_then(|cfg| run_sim_for_doc(&sch, &doc, &cfg, None))
+        .and_then(|first| {
+            runs.push((flags.kind, first));
+            run_specs(&sch, &doc, specs, flags, None, &mut runs)
+        })
+        .map(|rows| (runs, rows));
+    Ok(Tried { doc, run })
+}
+
+/// The limits in the `probio.toml` next to a project. None if there is no such file.
+fn limits_of(project: &Path) -> Result<Vec<SpecAssertion>, String> {
+    let file = resolve_sch_path(project)?.with_file_name("probio.toml");
+    if !file.is_file() {
+        return Ok(Vec::new());
+    }
+    ProbioConfig::load(&file)
+        .map(|c| c.specs)
+        .map_err(|e| format!("`{}`: {e}", file.display()))
+}
+
+/// Compare two versions. The report, and whether the newer one is worse.
+fn what_changed(
+    project: &Path,
+    from: &str,
+    to: Option<&str>,
+    flags: &AnalysisFlags<'_>,
+) -> Result<(String, bool), String> {
+    let old = revision::check_out(project, from)?;
+    let newer = to.map(|r| revision::check_out(project, r)).transpose()?;
+    let new = newer.as_ref().map_or(project, |c| c.project.as_path());
+    let specs = limits_of(new)?;
+    let (before, after) = std::thread::scope(|s| {
+        let before = s.spawn(|| try_version(&old.project, &specs, flags));
+        let after = try_version(new, &specs, flags);
+        (before.join(), after)
+    });
+    let before = before.map_err(|_| "comparing failed".to_string())??;
+    let after = after?;
+    let note = match (&before.run, &after.run) {
+        (Ok(_), Ok(_)) => None,
+        (Err(e), Err(_)) => Some(format!(
+            "Neither version could be simulated, so only the circuits are compared: {e}"
+        )),
+        (Ok(_), Err(e)) => Some(format!(
+            "It could be simulated before, and can't be any more: {e}"
+        )),
+        (Err(e), Ok(_)) => Some(format!("It can be simulated now. Before, it couldn't: {e}")),
+    };
+    let mut changes = Changes::between(before.version(), after.version());
+    changes.broke = before.run.is_ok() && after.run.is_err();
+    let title = format!(
+        "What changed since {from}{}",
+        to.map_or_else(String::new, |t| format!(", up to {t}"))
+    );
+    Ok((
+        changes.to_markdown(&title, note.as_deref()),
+        changes.is_worse(),
+    ))
 }
 
 fn main() -> ExitCode {
@@ -939,46 +1080,31 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
-            // Each analysis that a spec needs is run once.
-            let mut runs: Vec<(CliAnalysis, SimRun)> = Vec::new();
-            let mut rows = Vec::with_capacity(config.specs.len());
-            for spec in &config.specs {
-                let kind = match CliAnalysis::for_spec(spec, analysis) {
-                    Ok(k) => k,
-                    Err(e) => {
-                        eprintln!("error: {e}");
-                        return ExitCode::from(2);
-                    }
-                };
-                if !runs.iter().any(|(k, _)| *k == kind) {
-                    let cfg = match build_analysis(&AnalysisFlags {
-                        kind,
-                        stop: &stop,
-                        start: &start,
-                        max_step: max_step.as_deref(),
-                        uic,
-                        f_start: &f_start,
-                        f_stop: &f_stop,
-                        points,
-                    }) {
-                        Ok(c) => c,
-                        Err(e) => {
-                            eprintln!("error: {e}");
-                            return ExitCode::from(2);
-                        }
-                    };
-                    match run_sim_for_doc(&sch, &doc, &cfg, ac_source.clone()) {
-                        Ok(r) => runs.push((kind, r)),
-                        Err(e) => {
-                            eprintln!("error: {e}");
-                            return ExitCode::from(1);
-                        }
-                    }
+            let flags = AnalysisFlags {
+                kind: analysis,
+                stop: &stop,
+                start: &start,
+                max_step: max_step.as_deref(),
+                uic,
+                f_start: &f_start,
+                f_stop: &f_stop,
+                points,
+            };
+            let mut runs = Vec::new();
+            let rows = match run_specs(
+                &sch,
+                &doc,
+                &config.specs,
+                &flags,
+                ac_source.as_deref(),
+                &mut runs,
+            ) {
+                Ok(rows) => rows,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(1);
                 }
-                if let Some((_, run)) = runs.iter().find(|(k, _)| *k == kind) {
-                    rows.push(check_spec(spec, &run.plot, &run.ammeters));
-                }
-            }
+            };
             let elapsed_ms: f64 = runs.iter().map(|(_, r)| r.elapsed_ms).sum();
             let traces: usize = runs.iter().map(|(_, r)| r.plot.traces.len()).sum();
             // The parts are the same in every analysis, so any run's notes will do.
@@ -1040,6 +1166,40 @@ fn main() -> ExitCode {
             }
         }
 
+        SubCmd::Changes {
+            project,
+            from,
+            to,
+            analysis,
+            stop,
+            markdown,
+        } => {
+            let flags = AnalysisFlags {
+                kind: analysis,
+                stop: &stop,
+                start: "0",
+                max_step: None,
+                uic: false,
+                f_start: "10",
+                f_stop: "1Meg",
+                points: 35,
+            };
+            let (report, worse) = match what_changed(&project, &from, to.as_deref(), &flags) {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(2);
+                }
+            };
+            println!("{report}");
+            if let Some(file) = markdown {
+                if let Err(e) = fs::write(&file, &report) {
+                    eprintln!("error writing `{}`: {e}", file.display());
+                    return ExitCode::from(2);
+                }
+            }
+            ExitCode::from(u8::from(worse))
+        }
         SubCmd::ExportHtml {
             project,
             out,

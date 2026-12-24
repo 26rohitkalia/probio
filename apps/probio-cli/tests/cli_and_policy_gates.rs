@@ -237,6 +237,106 @@ fn verify_runs_every_analysis_the_specs_ask_for() {
 }
 
 #[test]
+fn changes_since_a_commit_name_what_got_worse_and_leave_the_repository_alone() {
+    let top = std::env::temp_dir().join(format!("probio changes {}", std::process::id()));
+    let _ = fs::remove_dir_all(&top);
+    let project = top.join("hardware");
+    fs::create_dir_all(&project).unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&top)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let resistor = |name: &str, value: &str, y: u32| {
+        format!(
+            r#"(symbol (lib_id "Device:R") (at 100 {y} 0) (uuid "{name}")
+                (property "Reference" "{name}") (property "Value" "{value}"))"#
+        )
+    };
+    let board = |lower: &str| {
+        format!(
+            r#"(kicad_sch (version 20231120) (lib_symbols
+              (symbol "power:GND" (power) (symbol "GND_1_1" (pin power_in line (at 0 0 90) (length 0) (name "GND") (number "1"))))
+              (symbol "power:+5V" (power) (symbol "+5V_1_1" (pin power_in line (at 0 0 90) (length 0) (name "+5V") (number "1"))))
+              (symbol "Device:R" (symbol "R_1_1"
+                (pin passive line (at 0 3.81 270) (length 1.27) (name "~") (number "1"))
+                (pin passive line (at 0 -3.81 90) (length 1.27) (name "~") (number "2")))))
+            (symbol (lib_id "power:+5V") (at 100 46.19 0) (uuid "p1") (property "Reference" "\#PWR01") (property "Value" "+5V"))
+            (symbol (lib_id "power:GND") (at 100 73.81 0) (uuid "p2") (property "Reference" "\#PWR02") (property "Value" "GND"))
+            {} {}
+            (wire (pts (xy 100 53.81) (xy 100 66.19)))
+            (label "SENSE-" (at 100 60 0)))"#,
+            resistor("R1", "10k", 50),
+            resistor("R2", lower, 70),
+        )
+        .replace("\\#", "#")
+    };
+    let sheet = project.join("board.kicad_sch");
+    fs::write(&sheet, board("10k")).unwrap();
+    fs::write(
+        project.join("probio.toml"),
+        "[[specs]]\nname = \"Sense\"\nexpression = \"V(SENSE-)\"\nmax = 2.6\n",
+    )
+    .unwrap();
+    git(&["init", "-q"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "first"]);
+    let run = |args: &[&str]| {
+        let out = Command::new(probio_bin())
+            .arg("changes")
+            .arg(&project)
+            .args(args)
+            .output()
+            .expect("run probio changes");
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned()
+                + &String::from_utf8_lossy(&out.stderr),
+        )
+    };
+    let (code, same) = run(&[]);
+    assert!(
+        code == Some(0) && same.contains("Nothing changed"),
+        "{same}"
+    );
+
+    fs::write(&sheet, board("30k")).unwrap();
+    let (code, text) = run(&[]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("1 limit no longer met"), "{text}");
+    assert!(text.contains("R2: 10k → 30k"), "{text}");
+    assert!(
+        text.contains("| SENSE- | 2.5") && text.contains("| 3.75"),
+        "{text}"
+    );
+    // Between two commits, whatever the working copy holds.
+    git(&["commit", "-qam", "second"]);
+    fs::write(&sheet, "not a schematic").unwrap();
+    let (code, text) = run(&["--from", "HEAD~1", "--to", "HEAD"]);
+    assert!(code == Some(1) && text.contains("R2: 10k → 30k"), "{text}");
+    assert_eq!(
+        git(&["status", "--porcelain"]).trim(),
+        "M hardware/board.kicad_sch"
+    );
+    let (code, text) = run(&["--from=--help"]);
+    assert!(
+        code == Some(2) && text.contains("git doesn't know"),
+        "{text}"
+    );
+    let _ = fs::remove_dir_all(&top);
+}
+
+#[test]
 fn layer4_architecture_crate_isolation_double_precision_and_trademark_gates() {
     let root = workspace_root();
 

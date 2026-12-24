@@ -3,6 +3,7 @@
 //! DAW `S`/`M` trace mask restore, 2-track `CoordinateSpine`, Zoom History stack, external
 //! reload buffering, and memoized `f32` plot vertex selectors (`SRS §3.5–§3.9`, `ADR-0001`).
 
+pub mod changes;
 pub mod share;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
