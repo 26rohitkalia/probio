@@ -119,6 +119,12 @@ export class ScopeCanvas {
     this._laneFromRects = null;
     this._cursorSnapInfo = null; // { which, x, y, label }
     this._hoverPlayhead = false;
+    this.hoveredTraceName = null;     // External hover from Channel Strip or Schematic
+    this._curveHoveredTrace = null;   // Direct curve hover inside plot
+    this._hoveredPacket = null;       // Protocol packet pill hover { x, y, w, h, pkt }
+    this._hoverAxis = null;           // 'x' | 'y' | null
+    this._hoverAxisPaneId = 0;
+    this._hoverTriggerMarker = false;
 
     this._bindEvents();
     this.resize();
@@ -583,6 +589,14 @@ export class ScopeCanvas {
       this.renderOverlay();
     }
     this.emitReadout();
+  }
+
+  setHoveredTrace(name) {
+    const clean = name || null;
+    if (clean === this.hoveredTraceName) return;
+    this.hoveredTraceName = clean;
+    this.renderStatic();
+    this.renderOverlay();
   }
 
   setHoverGhostNet(netName) {
@@ -1540,14 +1554,18 @@ export class ScopeCanvas {
           ctx.rect(allPr.x, allPr.y, allPr.w, allPr.h);
           ctx.clip();
         }
-        ctx.globalAlpha = alpha;
+        const activeHover = this.hoveredTraceName || this._curveHoveredTrace;
         ctx.setLineDash(dashed ? [5, 4] : []);
         for (const tr of traces) {
           if (!this.isTraceVisible(tr.name)) continue;
           const v = tr.verts;
           if (!v || v.length < 4) continue;
+          const isHovTr = activeHover && tr.name === activeHover;
+          const isDimmedTr = activeHover && !isHovTr && !dashed;
+          const trAlpha = isDimmedTr ? alpha * 0.28 : alpha;
           const fromR = isMorphing ? this._laneFromRects.get(tr.name) : null;
           ctx.save();
+          ctx.globalAlpha = trAlpha;
           if (fromR && pr.h > 1) {
             const curY = fromR.y + (pr.y - fromR.y) * this._laneMorphT;
             const curH = fromR.h + (pr.h - fromR.h) * this._laneMorphT;
@@ -1557,7 +1575,7 @@ export class ScopeCanvas {
           }
 
           // Ultra-subtle 6% vertical area tint under active solid traces for studio depth
-          if (!dashed && alpha > 0.85) {
+          if (!dashed && trAlpha > 0.65) {
             ctx.save();
             const grad = ctx.createLinearGradient(0, pr.y, 0, pr.y + pr.h);
             grad.addColorStop(0, hexWithAlpha(tr.color, tok.isLight ? 0.08 : 0.075));
@@ -1589,15 +1607,15 @@ export class ScopeCanvas {
             ctx.restore();
           }
 
-          // Crisp 1.75px phosphor trace stroke
+          // Crisp phosphor trace stroke (thickens cleanly on hover!)
           ctx.save();
           ctx.strokeStyle = tr.color;
-          ctx.lineWidth = dashed ? 1.35 : 1.75;
+          ctx.lineWidth = dashed ? 1.35 : (isHovTr ? 2.4 : 1.75);
           ctx.lineJoin = 'round';
           ctx.lineCap = 'round';
           if (!dashed && !tok.isLight) {
-            ctx.shadowColor = hexWithAlpha(tr.color, 0.35);
-            ctx.shadowBlur = 4;
+            ctx.shadowColor = hexWithAlpha(tr.color, isHovTr ? 0.58 : 0.35);
+            ctx.shadowBlur = isHovTr ? 7 : 4;
           }
           ctx.beginPath();
           let started = false;
@@ -1675,14 +1693,14 @@ export class ScopeCanvas {
         ctx.save();
         const rx = pane.x + pane.w;
         ctx.fillStyle = (this.liveActive && !this.triggerLocked) ? tok.ink3 : tok.amber;
-        ctx.globalAlpha = this.liveActive || this._dragTarget === 'trig-level' ? 1.0 : 0.78;
+        ctx.globalAlpha = this.liveActive || this._dragTarget === 'trig-level' || this._hoverTriggerMarker ? 1.0 : 0.78;
         ctx.beginPath();
         ctx.moveTo(rx + 1, ty);
         ctx.lineTo(rx + 12, ty - 5.5);
         ctx.lineTo(rx + 12, ty + 5.5);
         ctx.closePath();
         ctx.fill();
-        if (this._dragTarget === 'trig-level' || performance.now() < this._showTriggerLineUntil) {
+        if (this._dragTarget === 'trig-level' || this._hoverTriggerMarker || performance.now() < this._showTriggerLineUntil) {
           ctx.strokeStyle = tok.amber;
           ctx.lineWidth = 1;
           ctx.setLineDash([4, 4]);
@@ -1690,9 +1708,65 @@ export class ScopeCanvas {
           ctx.moveTo(pane.x, ty);
           ctx.lineTo(rx, ty);
           ctx.stroke();
+          ctx.setLineDash([]);
+          const arrow = this.triggerSlope === 'falling' ? '↘' : '↗';
+          const tlbl = `Trig ${formatEngUnit(lvl, 'V', 3)} ${arrow}`;
+          ctx.font = '700 10px "SF Mono", Menlo, monospace';
+          const tw = Math.ceil(ctx.measureText(tlbl).width + 12);
+          const bx = rx - tw - 6;
+          const by = Math.max(pane.y + 4, Math.min(pane.y + pane.h - 21, ty - 9));
+          ctx.fillStyle = tok.surface;
+          ctx.strokeStyle = tok.amber;
+          ctx.fillRect(bx, by, tw, 17);
+          ctx.strokeRect(bx, by, tw, 17);
+          ctx.fillStyle = tok.amber;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(tlbl, bx + tw * 0.5, by + 9);
         }
         ctx.restore();
       }
+    }
+
+    // 1.5. Axis-Gutter Hover Discoverability Band ("Drag to scale · Dbl-click to fit")
+    if (this._hoverAxis && !this._dragTarget) {
+      ctx.save();
+      const hint = this._hoverAxis === 'y' ? 'Drag Y to scale V/div · Dbl-click to fit' : 'Drag X to scale T/div · Dbl-click to fit';
+      ctx.font = '600 10px "Inter", system-ui, sans-serif';
+      const tw = Math.ceil(ctx.measureText(hint).width + 14);
+      if (this._hoverAxis === 'y') {
+        const hp = panes.find((p) => p.paneId === this._hoverAxisPaneId) || panes[0];
+        if (hp) {
+          ctx.fillStyle = tok.isLight ? 'rgba(16, 232, 138, 0.09)' : 'rgba(16, 232, 138, 0.08)';
+          ctx.fillRect(2, hp.y, prAll.x - 4, hp.h);
+          const bx = prAll.x + 8;
+          const by = Math.max(hp.y + 6, Math.min(hp.y + hp.h - 24, (this.hoverY ?? hp.y + 16) - 10));
+          ctx.fillStyle = tok.hudGlass;
+          ctx.strokeStyle = tok.emerald;
+          ctx.lineWidth = 1;
+          ctx.fillRect(bx, by, tw, 20);
+          ctx.strokeRect(bx, by, tw, 20);
+          ctx.fillStyle = tok.ink1;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(hint, bx + 7, by + 10.5);
+        }
+      } else if (this._hoverAxis === 'x') {
+        ctx.fillStyle = tok.isLight ? 'rgba(16, 232, 138, 0.09)' : 'rgba(16, 232, 138, 0.08)';
+        ctx.fillRect(prAll.x, prAll.y + prAll.h + 1, prAll.w, this.height - (prAll.y + prAll.h) - 2);
+        const bx = Math.min(prAll.x + prAll.w - tw - 6, Math.max(prAll.x + 6, (this.hoverX ?? prAll.x + 40) - tw * 0.5));
+        const by = prAll.y + prAll.h - 24;
+        ctx.fillStyle = tok.hudGlass;
+        ctx.strokeStyle = tok.emerald;
+        ctx.lineWidth = 1;
+        ctx.fillRect(bx, by, tw, 20);
+        ctx.strokeRect(bx, by, tw, 20);
+        ctx.fillStyle = tok.ink1;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(hint, bx + 7, by + 10.5);
+      }
+      ctx.restore();
     }
 
     // 2. Stationary A/B Cursors (OFF by default; readout lives cleanly in the Scope bar, NOT over traces!)
@@ -1879,8 +1953,55 @@ export class ScopeCanvas {
       ctx.restore();
     }
 
-    // 4. Live Hover Crosshair + Curve-Tracking Dots (100% local in-memory, 120fps, ZERO IPC!)
+    // 4. Live Hover Crosshair + Curve-Tracking Dots + Direct Curve Callout (120fps local, ZERO IPC!)
     const allTraces = [...this.visibleTraces, ...this.mathTraces];
+    if (this._hoveredPacket && this.summary && !this.summary.is_complex) {
+      const hp = this._hoveredPacket;
+      const pkt = hp.pkt;
+      const span = Math.max(1e-18, this.xMax - this.xMin);
+      const x0 = prAll.x + ((pkt.t_start_s - this.xMin) / span) * prAll.w;
+      const x1 = prAll.x + ((pkt.t_end_s - this.xMin) / span) * prAll.w;
+      const dur = Math.max(1e-12, pkt.t_end_s - pkt.t_start_s);
+      ctx.save();
+      // Bit-boundary vertical ticks under hovered packet
+      const slices = pkt.protocol === 'UART' ? 10 : pkt.protocol === 'SPI' || pkt.protocol === 'I2C' ? 8 : 2;
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.32)';
+      ctx.setLineDash([2, 3]);
+      ctx.lineWidth = 1;
+      for (let s = 0; s <= slices; s++) {
+        const bx = Math.round(x0 + (s / slices) * (x1 - x0)) + 0.5;
+        if (bx >= prAll.x && bx <= prAll.x + prAll.w) {
+          ctx.beginPath();
+          ctx.moveTo(bx, prAll.y + 20);
+          ctx.lineTo(bx, prAll.y + prAll.h);
+          ctx.stroke();
+        }
+      }
+      ctx.setLineDash([]);
+      // Rich decoded breakdown tooltip card
+      let detail = `${pkt.protocol}  ${pkt.label} · Δt ${formatEngUnit(dur, 's', 3)} (${formatEngUnit(1 / dur, 'Hz', 3)})`;
+      if (pkt.protocol === 'UART' && pkt.value != null && Number.isFinite(pkt.value)) {
+        const byte = pkt.value & 0xff;
+        const ascii = byte >= 32 && byte <= 126 ? `'${String.fromCharCode(byte)}'` : 'ctrl';
+        const bin = byte.toString(2).padStart(8, '0');
+        detail = `UART 8N1  0x${byte.toString(16).toUpperCase().padStart(2, '0')} (${ascii}) · ${bin}b · Δt ${formatEngUnit(dur, 's', 3)}`;
+      }
+      ctx.font = '600 10.5px "SF Mono", Menlo, monospace';
+      const tw = Math.ceil(ctx.measureText(detail).width + 16);
+      const bx = Math.min(prAll.x + prAll.w - tw - 6, Math.max(prAll.x + 6, hp.x));
+      const by = hp.y + hp.h + 5;
+      ctx.fillStyle = tok.hudGlass;
+      ctx.strokeStyle = '#38BDF8';
+      ctx.lineWidth = 1;
+      ctx.fillRect(bx, by, tw, 22);
+      ctx.strokeRect(bx, by, tw, 22);
+      ctx.fillStyle = tok.ink1;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(detail, bx + 8, by + 11.5);
+      ctx.restore();
+    }
+
     if (this.hoverX != null && this.hoverX >= prAll.x && this.hoverX <= prAll.x + prAll.w && this.rawPlot) {
       const px = Math.round(this.hoverX) + 0.5;
       const frac = (this.hoverX - prAll.x) / prAll.w;
@@ -1894,6 +2015,9 @@ export class ScopeCanvas {
       ctx.stroke();
       ctx.setLineDash([]);
 
+      let bestCurve = null;
+      let bestDist = 16;
+
       for (const pane of panes) {
         const yr = this._paneYRange(pane.paneId);
         const dy = Math.max(1e-15, yr.yMax - yr.yMin);
@@ -1904,16 +2028,57 @@ export class ScopeCanvas {
           const yv = this._interpAtX(this.rawPlot.x, yArr, xVal);
           if (yv == null || !Number.isFinite(yv)) continue;
           const sy = ((yr.yMax - yv) / dy) * pane.h;
+          const absY = pane.y + sy;
           if (sy >= -2 && sy <= pane.h + 2) {
-            ctx.fillStyle = tok.bg;
+            const dY = this.hoverY != null ? Math.abs(absY - this.hoverY) : Infinity;
+            if (dY < bestDist) {
+              bestDist = dY;
+              bestCurve = { tr, yv, absY, yArr, pane };
+            }
+            const isActiveCurve = (this.hoveredTraceName || this._curveHoveredTrace) === tr.name;
+            ctx.fillStyle = isActiveCurve ? tr.color : tok.bg;
             ctx.strokeStyle = tr.color;
-            ctx.lineWidth = 2;
+            ctx.lineWidth = isActiveCurve ? 2.4 : 1.8;
             ctx.beginPath();
-            ctx.arc(px, pane.y + sy, 3.6, 0, Math.PI * 2);
+            ctx.arc(px, absY, isActiveCurve ? 4.5 : 3.4, 0, Math.PI * 2);
             ctx.fill();
             ctx.stroke();
           }
         }
+      }
+
+      // Floating rich callout next to directly hovered curve (exact value + local slope dV/dt!)
+      if (bestCurve && !this._hoveredPacket && !this._dragTarget) {
+        const { tr, yv, absY, yArr } = bestCurve;
+        const unit = tr.summary?.unit_symbol || tr.unit || 'V';
+        let extra = '';
+        if (!this.summary?.is_complex && this.rawPlot.x.length > 2) {
+          const dt = Math.max(1e-12, (this.xMax - this.xMin) * 0.004);
+          const yPrev = this._interpAtX(this.rawPlot.x, yArr, xVal - dt);
+          const yNext = this._interpAtX(this.rawPlot.x, yArr, xVal + dt);
+          if (yPrev != null && yNext != null) {
+            const slope = (yNext - yPrev) / (2 * dt);
+            if (Math.abs(slope) > 1e-3 && unit === 'V') {
+              const sign = slope >= 0 ? '+' : '−';
+              extra = ` · dV/dt ${sign}${formatEngUnit(Math.abs(slope), 'V/s', 2)}`;
+            }
+          }
+        }
+        const disp = tr.name.includes('(') || tr.name.includes('#') ? tr.name : `V(${tr.name})`;
+        const txt = `${disp}: ${formatEngUnit(yv, unit, 3)}${extra}`;
+        ctx.font = '600 10.5px "SF Mono", Menlo, monospace';
+        const tw = Math.ceil(ctx.measureText(txt).width + 14);
+        const bx = px + 12 + tw > prAll.x + prAll.w ? px - tw - 10 : px + 12;
+        const by = Math.max(prAll.y + 6, Math.min(prAll.y + prAll.h - 24, absY - 11));
+        ctx.fillStyle = tok.hudGlass;
+        ctx.strokeStyle = tr.color;
+        ctx.lineWidth = 1;
+        ctx.fillRect(bx, by, tw, 21);
+        ctx.strokeRect(bx, by, tw, 21);
+        ctx.fillStyle = tok.ink1;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(txt, bx + 7, by + 11);
       }
       ctx.restore();
     }
@@ -2344,19 +2509,58 @@ export class ScopeCanvas {
         return;
       }
 
-      // Contextual cursor affordances
-      const onPkt = this._packetHitRects.some((h) => sx >= h.x && sx <= h.x + h.w && sy >= h.y && sy <= h.y + h.h);
+      // Contextual cursor & discoverable hover affordances (packet breakdown, axis gutter, trigger preview, direct curve hover)
+      const hitPkt = this._packetHitRects.find((h) => sx >= h.x && sx <= h.x + h.w && sy >= h.y && sy <= h.y + h.h) || null;
       const onPlayhead = this.playheadFrac != null && !this.liveActive && Math.abs(sx - (pr.x + this.playheadFrac * pr.w)) < 10;
+      const onTrigEdge = !!(this.summary && !this.summary.is_complex && sx >= pr.x + pr.w - 4 && sy >= pr.y && sy <= pr.y + pr.h);
+      const onYGutter = sx < pr.x && sy >= pr.y && sy <= pr.y + pr.h;
+      const onXGutter = sy > pr.y + pr.h && sx >= pr.x && sx <= pr.x + pr.w;
+
+      this._hoveredPacket = hitPkt;
       this._hoverPlayhead = onPlayhead;
-      if (onPkt) cv.style.cursor = 'pointer';
+      this._hoverTriggerMarker = onTrigEdge;
+      this._hoverAxis = onYGutter ? 'y' : onXGutter ? 'x' : null;
+      if (onYGutter) this._hoverAxisPaneId = this._paneAtY(sy).paneId;
+
+      if (hitPkt) cv.style.cursor = 'pointer';
       else if (onPlayhead) cv.style.cursor = 'ew-resize';
-      else if (this.summary && !this.summary.is_complex && sx >= pr.x + pr.w - 4) cv.style.cursor = 'ns-resize';
-      else if (sx < pr.x) cv.style.cursor = 'ns-resize';
-      else if (sy > pr.y + pr.h) cv.style.cursor = 'ew-resize';
+      else if (onTrigEdge) cv.style.cursor = 'ns-resize';
+      else if (onYGutter) cv.style.cursor = 'ns-resize';
+      else if (onXGutter) cv.style.cursor = 'ew-resize';
       else cv.style.cursor = e.shiftKey ? 'crosshair' : 'grab';
+
+      // Find nearest trace curve within 16px vertically for bidirectional hover cross-highlighting
+      let nextCurve = null;
+      if (sx >= pr.x && sx <= pr.x + pr.w && sy >= pr.y && sy <= pr.y + pr.h && this.rawPlot && !hitPkt) {
+        const xVal = this._fracToX((sx - pr.x) / pr.w);
+        const panes = this.paneLayout();
+        const allTraces = [...this.visibleTraces, ...this.mathTraces];
+        let bestD = 16;
+        for (const pane of panes) {
+          if (sy < pane.y - 6 || sy > pane.y + pane.h + 6) continue;
+          const yr = this._paneYRange(pane.paneId);
+          const dy = Math.max(1e-15, yr.yMax - yr.yMin);
+          for (const tr of allTraces) {
+            if (!this.isTraceVisible(tr.name) || (tr.pane ?? 0) !== pane.paneId) continue;
+            const yArr = tr.rawY || tr.y || this.rawPlot.traces.get(tr.name);
+            if (!yArr) continue;
+            const yv = this._interpAtX(this.rawPlot.x, yArr, xVal);
+            if (yv == null || !Number.isFinite(yv)) continue;
+            const absY = pane.y + ((yr.yMax - yv) / dy) * pane.h;
+            const d = Math.abs(absY - sy);
+            if (d < bestD) { bestD = d; nextCurve = tr.name; }
+          }
+        }
+      }
+      const curveChanged = nextCurve !== this._curveHoveredTrace;
+      this._curveHoveredTrace = nextCurve;
 
       this.hoverX = sx;
       this.hoverY = sy;
+      if (curveChanged) {
+        this.renderStatic();
+        this.cb.onHoverTrace?.(nextCurve);
+      }
       this.renderOverlay();
       this.emitReadout();
     });
@@ -2395,9 +2599,18 @@ export class ScopeCanvas {
     });
 
     cv.addEventListener('pointerleave', () => {
+      const hadCurve = this._curveHoveredTrace != null;
       this.hoverX = null;
       this.hoverY = null;
       this._hoverPlayhead = false;
+      this._hoverAxis = null;
+      this._hoverTriggerMarker = false;
+      this._hoveredPacket = null;
+      this._curveHoveredTrace = null;
+      if (hadCurve) {
+        this.renderStatic();
+        this.cb.onHoverTrace?.(null);
+      }
       this.renderOverlay();
       this.emitReadout();
     });

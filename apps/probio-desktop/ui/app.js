@@ -429,6 +429,7 @@ const schCanvas = new SchematicCanvas(
       document.getElementById('btn-clear-spotlight').classList.toggle('hidden', schCanvas.spotlightCompId == null);
     },
     onHoverComponent: (comp, sx, sy) => {
+      syncChannelHoverForComponent(comp);
       if (state.focusLockedComp) return;
       updateFocusCard(comp, sx, sy, false);
     },
@@ -616,6 +617,9 @@ const scopeCanvas = new ScopeCanvas(
     onScrubPlayhead: (globalFrac) => {
       if (state.playing) stopPlayback();
       applyTimeFrame(globalFrac, true);
+    },
+    onHoverTrace: (traceName) => {
+      syncExternalTraceHover(traceName);
     },
     onProtocolFrameInspect: (note) => {
       elCursorHud.textContent = note;
@@ -1629,10 +1633,13 @@ function renderPhysicsReview() {
   }
 
   document.querySelectorAll('#rail-pane-review [data-spot-comp]').forEach((row) => {
+    const cid = Number(row.dataset.spotComp);
     row.addEventListener('click', () => {
-      const comp = compById(Number(row.dataset.spotComp));
+      const comp = compById(cid);
       if (comp) spotlightComponent(comp);
     });
+    row.addEventListener('mouseenter', () => schCanvas.setExternalHighlight({ compId: cid }));
+    row.addEventListener('mouseleave', () => schCanvas.setExternalHighlight(null));
   });
 }
 
@@ -1656,7 +1663,18 @@ function renderProbePanel() {
     })
     .join('') || '<div style="color:var(--ink-3);font-size:12px">No non-ground nets found.</div>';
   el.querySelectorAll('[data-probe-net]').forEach((row) => {
-    row.addEventListener('click', () => toggleProbe(row.dataset.probeNet));
+    const netName = row.dataset.probeNet;
+    row.addEventListener('click', () => toggleProbe(netName));
+    row.addEventListener('mouseenter', () => {
+      schCanvas.setExternalHighlight({ netName });
+      if (state.probedNets.has(netName)) scopeCanvas.setHoveredTrace(netName);
+      else scopeCanvas.setHoverGhostNet(netName);
+    });
+    row.addEventListener('mouseleave', () => {
+      schCanvas.setExternalHighlight(null);
+      scopeCanvas.setHoveredTrace(null);
+      scopeCanvas.setHoverGhostNet(null);
+    });
   });
 }
 
@@ -2512,6 +2530,51 @@ function handleSchematicExternalDragDrop(payload) {
   }
 }
 
+function stripNetNameFromTrace(raw) {
+  const m = /^v\((.+)\)$/i.exec(String(raw || '').trim());
+  return m ? m[1] : String(raw || '').trim();
+}
+
+function syncExternalTraceHover(traceName) {
+  elScopeLegend.querySelectorAll('.ch-card').forEach((c) => {
+    c.classList.toggle('ch-hover-sync', !!traceName && c.dataset.chipTrace === traceName);
+  });
+  if (!traceName) {
+    schCanvas.setExternalHighlight(null);
+    return;
+  }
+  const net = stripNetNameFromTrace(traceName);
+  const compRef = /^[IP]\(([^)]+)\)$/i.exec(traceName)?.[1];
+  if (compRef && state.schematic) {
+    const c = state.schematic.components.find((x) => x.reference.toLowerCase() === compRef.toLowerCase());
+    schCanvas.setExternalHighlight(c ? { compId: c.id } : null);
+  } else {
+    schCanvas.setExternalHighlight({ netName: net });
+  }
+}
+
+function syncChannelHoverForComponent(comp) {
+  if (!comp) {
+    elScopeLegend.querySelectorAll('.ch-card.ch-hover-sync').forEach((c) => c.classList.remove('ch-hover-sync'));
+    return;
+  }
+  const refLower = comp.reference.toLowerCase();
+  const connected = new Set();
+  if (state.schematic && Array.isArray(state.schematic.nets)) {
+    for (const n of state.schematic.nets) {
+      if (n.is_ground) continue;
+      if ((n.pins || []).some((p) => p.component === comp.id || p.reference === comp.reference)) {
+        connected.add(n.name.toLowerCase());
+      }
+    }
+  }
+  elScopeLegend.querySelectorAll('.ch-card').forEach((c) => {
+    const tr = (c.dataset.chipTrace || '').toLowerCase();
+    const match = tr === `i(${refLower})` || tr === `p(${refLower})` || connected.has(stripNetNameFromTrace(tr));
+    c.classList.toggle('ch-hover-sync', match);
+  });
+}
+
 // ============================================================================
 // Dedicated Left Channel Strip Cards (Dot=Mute, Body=Solo, Pointer Drag=Reorder/Diff, ×=Remove)
 // ============================================================================
@@ -2598,6 +2661,15 @@ function renderScopeLegend() {
     card.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       openTraceChipContextMenu(name, e.clientX, e.clientY, isMath);
+    });
+
+    card.addEventListener('mouseenter', () => {
+      scopeCanvas.setHoveredTrace(name);
+      syncExternalTraceHover(name);
+    });
+    card.addEventListener('mouseleave', () => {
+      scopeCanvas.setHoveredTrace(null);
+      syncExternalTraceHover(null);
     });
 
     // Smooth Pointer-Driven Channel Reorder + Drop-Onto-Channel Differential Probe `V(A) − V(B)`
@@ -2751,9 +2823,34 @@ function renderConsoleAndLinter() {
   document.getElementById('console-pre').textContent =
     state.simSummary.console_log || 'libngspice completed cleanly with zero warnings.';
   const f = state.simSummary.lint_findings || [];
-  document.getElementById('linter-pre').textContent = f.length
-    ? f.map((x) => `[${x.severity}] ${x.reference}: ${x.headline}\n    ${x.explanation}`).join('\n\n')
-    : '✓ Plain-English Circuit Linter: zero DC anomalies detected.';
+  const linterHost = document.getElementById('dock-body-linter');
+  if (linterHost) {
+    if (!f.length) {
+      linterHost.innerHTML = `<pre class="console-pre" id="linter-pre">✓ Plain-English Circuit Linter: zero DC anomalies detected.</pre>`;
+    } else {
+      linterHost.innerHTML = `<div class="linter-list" id="linter-pre">${f.map((x) => {
+        const comp = state.schematic && state.schematic.components.find((c) => c.reference === x.reference);
+        const sevCls = x.severity === 'ERROR' ? 'err' : x.severity === 'WARN' ? 'warn' : 'ok';
+        return `<div class="linter-row" ${comp ? `data-linter-cid="${comp.id}"` : ''}>
+          <div class="linter-row-head">
+            <span class="tag-flat ${sevCls}">${escapeHtml(x.severity)}</span>
+            <strong class="mono">${escapeHtml(x.reference)}</strong>
+            <span style="color:var(--ink-1);font-weight:600">${escapeHtml(x.headline)}</span>
+          </div>
+          <div class="linter-row-body">${escapeHtml(x.explanation)}</div>
+        </div>`;
+      }).join('')}</div>`;
+      linterHost.querySelectorAll('[data-linter-cid]').forEach((row) => {
+        const cid = Number(row.dataset.linterCid);
+        row.addEventListener('mouseenter', () => schCanvas.setExternalHighlight({ compId: cid }));
+        row.addEventListener('mouseleave', () => schCanvas.setExternalHighlight(null));
+        row.addEventListener('click', () => {
+          const comp = compById(cid);
+          if (comp) spotlightComponent(comp);
+        });
+      });
+    }
+  }
 }
 
 const CHEV_SVG = `<svg class="insp-chev" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square"><path d="M3.5 2L6.5 5L3.5 8"/></svg>`;

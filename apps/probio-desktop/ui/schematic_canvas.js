@@ -40,6 +40,7 @@ export class SchematicCanvas {
     this.hoveredNetName = null;
     this.hoveredValueCompId = null;
     this._fileDropTarget = null; // { compIds: number[], label: string }
+    this.externalHighlight = null; // { netName?: string, compId?: number }
     this.selectedCompId = null;
     this.spotlightCompId = null;
     this.probedNets = new Set();
@@ -1039,18 +1040,24 @@ export class SchematicCanvas {
       ctx.restore();
     }
 
-    // 4.4. Inline Value Scrubbing Highlight (horizontal drag affordance)
+    // 4.4. Inline Value Scrubbing Highlight (horizontal drag affordance with ‹ val › pill)
     if (this.hoveredValueCompId != null || this._scrubbingValue) {
       const targetCid = this._scrubbingValue ? this._scrubbingValue.comp.id : this.hoveredValueCompId;
       const vr = this._valueLabelRects.find((r) => r.cid === targetCid);
       if (vr) {
         ctx.save();
+        ctx.fillStyle = t.isLight ? 'rgba(16, 232, 138, 0.12)' : 'rgba(16, 232, 138, 0.14)';
         ctx.strokeStyle = t.accent;
         ctx.lineWidth = 1.25;
-        ctx.beginPath();
-        ctx.moveTo(vr.x + 2, vr.y + vr.h - 1.5);
-        ctx.lineTo(vr.x + vr.w - 2, vr.y + vr.h - 1.5);
+        drawRoundRect(ctx, vr.x - 10, vr.y - 2, vr.w + 20, vr.h + 4, 5);
+        ctx.fill();
         ctx.stroke();
+        ctx.fillStyle = t.accentText;
+        ctx.font = '700 10px "SF Mono", Menlo, monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('‹', vr.x - 5, vr.y + vr.h * 0.5);
+        ctx.fillText('›', vr.x + vr.w + 5, vr.y + vr.h * 0.5);
         if (this._scrubbingValue) {
           ctx.fillStyle = t.surface;
           ctx.strokeStyle = t.accent;
@@ -1058,13 +1065,68 @@ export class SchematicCanvas {
           const hint = '◄ E24 / ⇧E96 ►';
           ctx.font = '600 9px "SF Mono", Menlo, monospace';
           const hw = Math.ceil(ctx.measureText(hint).width + 10);
-          ctx.fillRect(Math.round(vr.x) + 0.5, Math.round(vr.y + vr.h + 2) + 0.5, hw, 15);
-          ctx.strokeRect(Math.round(vr.x) + 0.5, Math.round(vr.y + vr.h + 2) + 0.5, hw, 15);
+          drawRoundRect(ctx, Math.round(vr.x - 10) + 0.5, Math.round(vr.y + vr.h + 4) + 0.5, hw, 16, 4);
+          ctx.fill();
+          ctx.stroke();
           ctx.fillStyle = t.accentText;
           ctx.textAlign = 'left';
           ctx.textBaseline = 'middle';
-          ctx.fillText(hint, vr.x + 5, vr.y + vr.h + 10);
+          ctx.fillText(hint, vr.x - 5, vr.y + vr.h + 12.5);
         }
+        ctx.restore();
+      }
+    }
+
+    // 4.5. Bidirectional Cross-Highlight: External Scope/Diagnostics Hover & Hovered Component Connected Nets
+    const hlNets = new Set();
+    if (this.externalHighlight?.netName) hlNets.add(this.externalHighlight.netName);
+    if (this.hoveredCompId != null) {
+      const hComp = this._compById(this.hoveredCompId);
+      if (hComp && this.doc && Array.isArray(this.doc.nets)) {
+        for (const n of this.doc.nets) {
+          if (n.is_ground) continue;
+          if ((n.pins || []).some((p) => p.component === hComp.id || p.reference === hComp.reference)) {
+            hlNets.add(n.name);
+          }
+        }
+      }
+    }
+    if (hlNets.size > 0 && this.doc && Array.isArray(this.doc.wires)) {
+      ctx.save();
+      ctx.lineCap = 'round';
+      for (const w of this.doc.wires) {
+        const wn = this._wireNetName(w);
+        if (!wn || !hlNets.has(wn)) continue;
+        const isExt = this.externalHighlight?.netName === wn;
+        const col = this.traceColors.get(wn) || t.accent;
+        const [x1, y1] = this.worldToScreen(w.start[0], w.start[1]);
+        const [x2, y2] = this.worldToScreen(w.end[0], w.end[1]);
+        ctx.strokeStyle = col;
+        ctx.globalAlpha = isExt ? 0.92 : 0.48;
+        ctx.lineWidth = isExt ? Math.max(3.6, 0.55 * this.cam.scale) : Math.max(2.6, 0.36 * this.cam.scale);
+        if (isExt && !t.isLight) {
+          ctx.shadowColor = col;
+          ctx.shadowBlur = 8;
+        }
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+    if (this.externalHighlight?.compId != null) {
+      const hComp = this._compById(this.externalHighlight.compId);
+      const b = hComp ? this._compScreenBox(hComp) : null;
+      if (b) {
+        ctx.save();
+        ctx.strokeStyle = t.amber;
+        ctx.fillStyle = t.isLight ? 'rgba(245, 158, 11, 0.10)' : 'rgba(245, 158, 11, 0.14)';
+        ctx.lineWidth = 1.8;
+        ctx.setLineDash([4, 3]);
+        drawRoundRect(ctx, b.x - 6, b.y - 6, b.w + 12, b.h + 12, 6);
+        ctx.fill();
+        ctx.stroke();
         ctx.restore();
       }
     }
@@ -1900,6 +1962,16 @@ export class SchematicCanvas {
       }
     }
     return best;
+  }
+
+  setExternalHighlight(hl) {
+    const next = hl && (hl.netName || hl.compId != null) ? hl : null;
+    if (
+      (next == null && this.externalHighlight == null) ||
+      (next && this.externalHighlight && next.netName === this.externalHighlight.netName && next.compId === this.externalHighlight.compId)
+    ) return;
+    this.externalHighlight = next;
+    this.renderOverlay();
   }
 
   setFileDropTarget(target) {
