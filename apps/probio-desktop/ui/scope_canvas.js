@@ -77,6 +77,7 @@ export class ScopeCanvas {
     this.stackedLanes = false; // false = Overlaid, true = Per-channel Stacked Y-Lanes
     this.tracePanes = new Map();
     this.traceCustomColors = new Map();
+    this.netColors = new Map(); // probed net -> colour, shared with the schematic so both always agree
     this.paneYRanges = new Map(); // paneIdx -> { yMin, yMax, locked }
     this.mathDefs = [];
     this.mathTraces = [];
@@ -127,7 +128,10 @@ export class ScopeCanvas {
     this._hoverTriggerMarker = false;
 
     this._bindEvents();
-    this.resize();
+    this.resize();    new ResizeObserver(() => {
+      const r = this.wrap.getBoundingClientRect();
+      if (Math.floor(r.width) !== this.width || Math.floor(r.height) !== this.height || window.devicePixelRatio !== this.dpr) this.resize();
+    }).observe(this.wrap);
   }
 
   _tokens() {
@@ -914,12 +918,27 @@ export class ScopeCanvas {
   resize() {
     const rect = this.wrap.getBoundingClientRect();
     if (rect.width < 4 || rect.height < 4) return;
+    const from = this.plotRect();
     this.width = Math.floor(rect.width);
     this.height = Math.floor(rect.height);
     this.dpr = window.devicePixelRatio || 1;
     for (const cv of [this.staticCanvas, this.overlayCanvas]) {
       cv.width = Math.round(this.width * this.dpr);
       cv.height = Math.round(this.height * this.dpr);
+    }
+    // Stored comparison traces are in pane pixels: scale them with the plot instead of leaving them behind.
+    const to = this.plotRect();
+    this.ghostTrailTraces = null;
+    for (const t of this.baselineTraces || []) {
+      for (let i = 0; i + 1 < t.verts.length; i += 2) {
+        t.verts[i] *= to.w / from.w;
+        t.verts[i + 1] *= to.h / from.h;
+      }
+    }
+    if (!this.rawPlot) {
+      // Traces are re-fetched asynchronously here: draw what we have so the plot never flashes blank.
+      this.renderStatic();
+      this.renderOverlay();
     }
     this.refreshVertices();
   }
@@ -1156,7 +1175,7 @@ export class ScopeCanvas {
       const paneId = this.getTracePane(tr.name);
       const pr = paneMap.get(paneId) || panes[0];
       const yr = this._paneYRange(paneId);
-      const color = this.traceCustomColors.get(tr.name) || pal[i % pal.length];
+      const color = this.traceCustomColors.get(tr.name) || this.netColors.get(tr.name) || pal[i % pal.length];
       const verts = this._projectRawToVerts(this.rawPlot.x, rawY, pr, yr);
       nextTraces.push({ name: tr.name, color, pane: paneId, verts, summary: tr, rawY });
     }
@@ -1193,7 +1212,7 @@ export class ScopeCanvas {
       const paneId = this.getTracePane(tr.name);
       const pr = paneMap.get(paneId) || panes[0];
       const yr = this._paneYRange(paneId);
-      const color = this.traceCustomColors.get(tr.name) || pal[i % pal.length];
+      const color = this.traceCustomColors.get(tr.name) || this.netColors.get(tr.name) || pal[i % pal.length];
       let verts = new Float32Array(0);
       try {
         verts = await this.cb.fetchVerticesBin(

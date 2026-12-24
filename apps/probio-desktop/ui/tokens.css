@@ -445,7 +445,7 @@ button:disabled {
   font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
-  transition: color var(--dur-snap), background var(--dur-snap), transform 90ms ease-out;
+  transition: color var(--dur-snap), background var(--dur-snap);
 }
 
 .seg button:hover, .view-switch button:hover { color: var(--ink-1); }
@@ -732,12 +732,10 @@ button:disabled {
   border-right: 1px solid var(--rule);
   min-height: 0;
   overflow: hidden;
-  transition: width var(--dur-glide) var(--ease-move);
 }
 
 .dock-left > * {
   min-width: var(--dock-left-w);
-  transition: opacity 140ms var(--ease-move);
 }
 .dock-left.collapsed { width: 0; border-right: 0; }
 .dock-left.collapsed > * { opacity: 0; pointer-events: none; }
@@ -842,13 +840,12 @@ button:disabled {
   background: var(--raised);
   text-align: left;
   min-width: 0;
-  transition: background var(--dur-snap), border-color var(--dur-snap), transform var(--dur-snap);
+  transition: background var(--dur-snap), border-color var(--dur-snap);
 }
 
 .inst-tile:hover {
   background: var(--hover);
   border-color: var(--rule-strong);
-  transform: translateY(-1px);
 }
 
 .inst-tile.active {
@@ -1320,12 +1317,10 @@ button:disabled {
   border-right: 1px solid var(--rule);
   min-height: 0;
   overflow: hidden;
-  transition: width var(--dur-glide) var(--ease-move);
 }
 
 .scope-channels > * {
   min-width: var(--scope-ch-w);
-  transition: opacity 140ms var(--ease-move);
 }
 .scope-channels.collapsed { width: 0; border-right: 0; }
 .scope-channels.collapsed > * { opacity: 0; pointer-events: none; }
@@ -1485,11 +1480,6 @@ button:disabled {
   background-color: var(--accent-tint) !important;
 }
 
-.sash-resetting .scope-dock,
-.sash-resetting .schematic-stage {
-  transition: height 180ms var(--ease-move), flex-basis 180ms var(--ease-move);
-}
-
 .ch-top {
   display: flex;
   align-items: center;
@@ -1505,11 +1495,10 @@ button:disabled {
   background: var(--ch-color, var(--trace-0));
   flex: none;
   padding: 0;
-  transition: background var(--dur-snap), transform var(--dur-snap);
+  transition: background var(--dur-snap);
 }
 
 .ch-card.muted .ch-dot { background: transparent; }
-.ch-dot:hover { transform: scale(1.22); }
 
 .ch-name {
   font-family: var(--font-mono);
@@ -1698,13 +1687,26 @@ input[type="range"].studio-range.hud-slider { width: 96px; flex: none; }
   border-left: 1px solid var(--rule);
   min-height: 0;
   overflow: hidden;
-  transition: width var(--dur-glide) var(--ease-move);
 }
 
 .dock-right > * {
   min-width: var(--dock-right-w);
-  transition: opacity 140ms var(--ease-move);
 }
+.dock-right.floating {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  bottom: 60px; /* clears the canvas toolbar */
+  z-index: 16;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-float);
+}
+.dock-right.floating.on-left { right: auto; left: 12px; }
+.dock-right.floating.collapsed { display: none; }
+.insp-right .energy-ledger { right: calc(var(--dock-right-w) + 24px); }
+.insp-left .spice-err-banner { left: calc(var(--dock-right-w) + 24px); }
+
 .dock-right.collapsed { width: 0; border-left: 0; }
 .dock-right.collapsed > * { opacity: 0; pointer-events: none; }
 
@@ -1842,12 +1844,11 @@ input[type="range"].studio-range::-webkit-slider-thumb {
   border-radius: 50%;
   background: var(--ink-1);
   border: 2px solid var(--surface);
-  transition: background var(--dur-snap), transform var(--dur-snap);
+  transition: background var(--dur-snap);
 }
 input[type="range"].studio-range:hover::-webkit-slider-thumb,
 input[type="range"].studio-range:active::-webkit-slider-thumb {
   background: var(--accent);
-  transform: scale(1.15);
 }
 
 /* Foldable Studio Inspector Sections */
@@ -2076,27 +2077,6 @@ input[type="range"].studio-range:active::-webkit-slider-thumb {
 
 .val-flash {
   animation: probioValFlash 220ms ease-out;
-}
-
-/* Tactile Press Micro-Physics (`:active`) */
-.btn-run:active:not(:disabled),
-.btn-live-split:active:not(:disabled),
-.pill-btn:active:not(:disabled),
-.sync-btn:active:not(:disabled),
-.cmdk-btn:active:not(:disabled),
-.icon-btn:active:not(:disabled),
-.icon-btn-sm:active:not(:disabled),
-.icon-btn-xs:active:not(:disabled),
-.rail-btn:active:not(:disabled),
-.cp-btn:active:not(:disabled),
-.sc-btn:active:not(:disabled),
-.btn-flat:active:not(:disabled),
-.btn-ghost:active:not(:disabled),
-.hud-play-btn:active:not(:disabled),
-.seg button:active:not(:disabled),
-.view-switch button:active:not(:disabled),
-.inst-tile:active {
-  transform: scale(0.965);
 }
 
 /* Scoped 120ms Theme Crossfade (never active during hover/drag) */
@@ -2407,7 +2387,7 @@ html.theme-switching .scope-float-hud {
   padding: 0;
   cursor: pointer;
 }
-.ctx-swatch:hover { transform: scale(1.18); border-color: var(--ink-1); }
+.ctx-swatch:hover { border-color: var(--ink-1); }
 
 /* Floating In-Canvas Inline Value Editor */
 .inline-val-editor {

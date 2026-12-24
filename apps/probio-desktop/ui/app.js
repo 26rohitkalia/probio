@@ -43,6 +43,7 @@ const state = {
   uic: false,
   showUnnamedNets: false,
   probedNets: new Set(),
+  netColorSlots: new Map(), // probed net -> palette index
   pinnedCallouts: [],
   valueOverrides: new Map(),
   propertyPatches: new Map(), // cid -> Map<propName, value> (e.g. Sim.Name, Sim.Pins from Pin Mapper)
@@ -173,7 +174,6 @@ function applyUiScale(scale) {
   state.uiScale = scale;
   document.documentElement.style.zoom = String(scale);
   syncMenuCheckmarks();
-  queueMicrotask(() => { schCanvas.resize(); scopeCanvas.resize(); });
 }
 
 /** Smart 1-2-5 numeric nudge with Shift (10×) and Alt (0.1×) modifiers & seamless unit rollover! */
@@ -402,7 +402,7 @@ function syncMenuCheckmarks() {
   const leftOpen = !document.getElementById('dock-left').classList.contains('collapsed');
   const rightOpen = !document.getElementById('dock-right').classList.contains('collapsed');
   document.getElementById('sash-left')?.classList.toggle('hidden', !leftOpen);
-  document.getElementById('sash-right')?.classList.toggle('hidden', !rightOpen);
+  document.getElementById('sash-right')?.classList.toggle('hidden', !rightOpen || document.getElementById('dock-right').classList.contains('floating'));
 
   document.querySelectorAll('#activity-rail .rail-btn[data-rail]').forEach((b) => {
     b.classList.toggle('on', leftOpen && b.dataset.rail === state.activeRail);
@@ -518,6 +518,13 @@ listenEvent('sim-progress', (ev) => {
   }
 });
 
+// Value scrubs run one at a time: each step must start from the value the previous one produced.
+let _valueScrubQueue = Promise.resolve();
+function queueValueScrub(job) {
+  _valueScrubQueue = _valueScrubQueue.then(job).catch(() => {});
+  return _valueScrubQueue;
+}
+
 const schCanvas = new SchematicCanvas(
   document.getElementById('sch-canvas-wrap'),
   document.getElementById('sch-static'),
@@ -563,14 +570,6 @@ const schCanvas = new SchematicCanvas(
     },
     onContextMenu: (comp, netName, clientX, clientY) => {
       openSchematicContextMenu(comp, netName, clientX, clientY);
-    },
-    onAltScrollTune: async (comp, steps) => {
-      const cur = state.valueOverrides.get(comp.id) ?? comp.value;
-      try {
-        const nextVal = await invoke('step_e24_value', { current: cur, steps, series: 'E24' });
-        scopeCanvas.captureGhostTrail(1100);
-        await applyLocalEdit(comp, nextVal, true);
-      } catch (_) {}
     },
     onHoverNet: (netName) => {
       scopeCanvas.setHoverGhostNet(netName);
@@ -636,14 +635,12 @@ const schCanvas = new SchematicCanvas(
         setStatus(`Power clamp P(${comp.reference}): ${res.error}`);
       }
     },
-    onScrubValueStep: async (comp, steps, series) => {
+    onScrubValueStep: (comp, steps, series) => queueValueScrub(async () => {
       const cur = state.valueOverrides.get(comp.id) ?? comp.value;
-      try {
-        const nextVal = await invoke('step_e24_value', { current: cur, steps, series: series || 'E24' });
-        scopeCanvas.captureGhostTrail(1600);
-        await applyLocalEdit(comp, nextVal, true, { coalesce: true });
-      } catch (_) {}
-    },
+      const nextVal = await invoke('step_e24_value', { current: cur, steps, series: series || 'E24' });
+      scopeCanvas.captureGhostTrail(1600);
+      await applyLocalEdit(comp, nextVal, true, { coalesce: true });
+    }),
     onClickStressBadge: (badge) => {
       if (!badge || !state.simSummary) return;
       const comp = compById(badge.compId);
@@ -826,11 +823,22 @@ function applyRangeInputToState() {
 
 function syncTraceColors() {
   const pal = activeTracePalette();
+  // A net keeps its colour slot while probed, so removing one probe never recolours the others.
+  for (const name of [...state.netColorSlots.keys()]) if (!state.probedNets.has(name)) state.netColorSlots.delete(name);
+  for (const name of state.probedNets) {
+    if (state.netColorSlots.has(name)) continue;
+    const used = new Set(state.netColorSlots.values());
+    let slot = 0;
+    while (used.has(slot)) slot++;
+    state.netColorSlots.set(name, slot);
+  }
   schCanvas.traceColors.clear();
-  const list = [...state.probedNets];
-  list.forEach((name, idx) => {
-    schCanvas.traceColors.set(name, pal[idx % pal.length]);
-  });
+  scopeCanvas.netColors.clear();
+  for (const [name, slot] of state.netColorSlots) {
+    const color = scopeCanvas.traceCustomColors.get(name) || pal[slot % pal.length];
+    schCanvas.traceColors.set(name, color);
+    scopeCanvas.netColors.set(name, color);
+  }
   schCanvas.probedNets = new Set(state.probedNets);
   schCanvas.pinnedCallouts = new Set(state.pinnedCallouts);
   schCanvas.valueOverrides = new Map(state.valueOverrides);
@@ -848,11 +856,9 @@ function setViewMode(mode) {
   document.querySelectorAll('#view-switch button').forEach((b) => {
     b.classList.toggle('on', b.dataset.view === mode);
   });
-  queueMicrotask(() => {
-    syncSegmentedThumbs();
-    schCanvas.resize();
-    scopeCanvas.resize();
-  });
+  placeInspector();
+  syncSegmentedThumbs();
+  schCanvas.resize({ recenter: true });
 }
 
 function setDockTab(tab) {
@@ -870,10 +876,6 @@ function setDockTab(tab) {
   const mathOn = document.getElementById('scope-math-btn')?.classList.contains('on');
   document.getElementById('scope-decode-bar')?.classList.toggle('hidden', tab !== 'scope' || !decodeOn);
   document.getElementById('scope-math-bar')?.classList.toggle('hidden', tab !== 'scope' || !mathOn);
-  queueMicrotask(() => {
-    schCanvas.resize();
-    scopeCanvas.resize();
-  });
 }
 
 const RAIL_TITLES = {
@@ -890,7 +892,6 @@ function selectRailPanel(panel, { toggleIfOpen = false } = {}) {
   if (toggleIfOpen && isOpen && state.activeRail === panel) {
     dock.classList.add('collapsed');
     syncMenuCheckmarks();
-    queueMicrotask(() => { schCanvas.resize(); scopeCanvas.resize(); });
     return;
   }
   state.activeRail = panel;
@@ -903,10 +904,6 @@ function selectRailPanel(panel, { toggleIfOpen = false } = {}) {
   });
   if (panel === 'calc') renderCalculatorUI();
   if (panel === 'instruments') renderInstrumentLauncher();
-  queueMicrotask(() => {
-    schCanvas.resize();
-    scopeCanvas.resize();
-  });
 }
 
 const INSTRUMENT_CATALOG = [
@@ -1598,6 +1595,33 @@ async function toggleProbe(netName) {
   }
 }
 
+/**
+ * Unpinned, the inspector floats over the schematic so selecting a part never moves the canvas.
+ * Pinned (or with no schematic on screen) it is a normal docked column.
+ */
+function placeInspector(comp = state.selectedComp) {
+  const dock = document.getElementById('dock-right');
+  const floating = !state.inspectorPinned && state.viewMode !== 'analysis';
+  const parent = floating ? elPaneSch : document.getElementById('workbench');
+  if (dock.parentElement !== parent) parent.append(dock);
+  dock.classList.toggle('floating', floating);
+  const box = floating && comp ? schCanvas._compScreenBox(comp) : null;
+  if (box) {
+    // Open on whichever side leaves the selected part (and its value label) visible.
+    const w = dock.offsetWidth || 284;
+    const coveredRight = box.x + box.w + 70 > schCanvas.width - w - 24;
+    const coveredLeft = box.x < w + 24;
+    const nowLeft = dock.classList.contains('on-left');
+    if (coveredRight && coveredLeft) dock.classList.toggle('on-left', box.x + box.w / 2 > schCanvas.width / 2);
+    else if (nowLeft ? coveredLeft : coveredRight) dock.classList.toggle('on-left', !nowLeft);
+  }
+  const open = !dock.classList.contains('collapsed');
+  elPaneSch.classList.toggle('insp-right', floating && open && !dock.classList.contains('on-left'));
+  schCanvas.rightInset = floating && open && !dock.classList.contains('on-left') ? dock.offsetWidth + 12 : 0;
+  schCanvas.renderOverlay();
+  elPaneSch.classList.toggle('insp-left', floating && open && dock.classList.contains('on-left'));
+}
+
 function selectComponent(comp) {
   state.selectedComp = comp;
   schCanvas.setSelectedComponentId(comp ? comp.id : null);
@@ -1613,9 +1637,9 @@ function selectComponent(comp) {
     if (!state.inspectorPinned) dockR.classList.add('collapsed');
     if (elInspTitle) elInspTitle.textContent = 'Inspector';
   }
+  placeInspector(comp);
   syncMenuCheckmarks();
   renderInspector(comp);
-  queueMicrotask(() => { schCanvas.resize(); scopeCanvas.resize(); });
 }
 
 function spotlightComponent(comp) {
@@ -2259,7 +2283,7 @@ function openTraceChipContextMenu(traceName, x, y, isMath = false) {
     menu.querySelector('[data-cx="solo"]').addEventListener('click', () => { hideContextMenu(); scopeCanvas.toggleSolo(traceName); renderScopeLegend(); });
     menu.querySelector('[data-cx="mute"]').addEventListener('click', () => { hideContextMenu(); scopeCanvas.toggleMute(traceName); renderScopeLegend(); });
     menu.querySelectorAll('[data-swatch]').forEach((b) => {
-      b.addEventListener('click', () => { hideContextMenu(); scopeCanvas.setTraceColor(traceName, b.dataset.swatch); renderScopeLegend(); });
+      b.addEventListener('click', () => { hideContextMenu(); scopeCanvas.setTraceColor(traceName, b.dataset.swatch); syncTraceColors(); schCanvas.renderStatic(); schCanvas.renderOverlay(); renderScopeLegend(); });
     });
     for (const p of [0, 1, 2]) {
       menu.querySelector(`[data-cx="p${p}"]`).addEventListener('click', () => { hideContextMenu(); scopeCanvas.setTracePane(traceName, p); renderScopeLegend(); });
@@ -3807,7 +3831,7 @@ async function openSettingsModal() {
       <div class="kv-row"><span style="color:var(--ink-3)">kicad-cli</span><span style="font-size:11px">${escapeHtml(env.kicad_cli_path || 'Native parser')}</span></div>
       <div class="kv-row"><span style="color:var(--ink-3)">sim-worker</span><span style="font-size:11px">${escapeHtml(env.worker_bin_path || 'Auto')}</span></div>
     </div>
-    <label class="hrow"><span>Trackpad Pan Mode (Two-finger scroll pans · Pinch zooms)</span><input id="set-tp-pan" type="checkbox" ${schCanvas.trackpadPanMode ? 'checked' : ''} /></label>
+    <label class="hrow"><span>Scroll pans the schematic (pinch or ⌘+scroll zooms)</span><input id="set-tp-pan" type="checkbox" ${schCanvas.trackpadPanMode ? 'checked' : ''} /></label>
     <label class="hrow"><span>Reduced Motion (0 ms transitions)</span><input id="set-rm" type="checkbox" ${document.body.classList.contains('reduced-motion') ? 'checked' : ''} /></label>
     <label class="hrow"><span>High Contrast Rules</span><input id="set-hc" type="checkbox" ${document.body.classList.contains('high-contrast') ? 'checked' : ''} /></label>`);
   scheduleSyncSegmentedThumbs(elModalBody);
@@ -3821,7 +3845,7 @@ async function openSettingsModal() {
   document.getElementById('set-tp-pan').addEventListener('change', (e) => {
     schCanvas.setTrackpadPanMode(e.target.checked);
     try { localStorage.setItem('probio.trackpadPan', e.target.checked ? '1' : '0'); } catch (_) {}
-    showToast(e.target.checked ? 'Trackpad Pan Mode enabled (Pinch to zoom)' : 'Wheel Zoom Mode enabled');
+    showToast(e.target.checked ? 'Scroll pans · pinch or ⌘+scroll zooms' : 'Scroll zooms the schematic');
   });
   document.getElementById('set-rm').addEventListener('change', (e) => document.body.classList.toggle('reduced-motion', e.target.checked));
   document.getElementById('set-hc').addEventListener('change', (e) => {
@@ -3922,7 +3946,6 @@ function toggleLeftDock() {
   } else {
     dock.classList.add('collapsed');
     syncMenuCheckmarks();
-    queueMicrotask(() => { schCanvas.resize(); scopeCanvas.resize(); });
   }
 }
 
@@ -3931,8 +3954,8 @@ function toggleRightDock() {
   const nextOpen = dock.classList.contains('collapsed');
   dock.classList.toggle('collapsed', !nextOpen);
   if (!nextOpen) state.inspectorPinned = false;
+  placeInspector();
   syncMenuCheckmarks();
-  queueMicrotask(() => { schCanvas.resize(); scopeCanvas.resize(); });
 }
 
 function setChannelsCollapsed(collapsed) {
@@ -3940,7 +3963,6 @@ function setChannelsCollapsed(collapsed) {
   document.getElementById('scope-channels')?.classList.toggle('collapsed', state.channelsCollapsed);
   document.getElementById('btn-expand-channels')?.classList.toggle('hidden', !state.channelsCollapsed);
   syncMenuCheckmarks();
-  queueMicrotask(() => scopeCanvas.resize());
 }
 
 // ============================================================================
@@ -4164,7 +4186,6 @@ document.getElementById('scope-math-btn').addEventListener('click', (e) => {
   const open = bar.classList.toggle('hidden') === false;
   e.currentTarget.classList.toggle('on', open);
   if (open) { renderMathPresets(); document.getElementById('scope-math-input').focus(); }
-  queueMicrotask(() => scopeCanvas.resize());
 });
 document.getElementById('scope-math-add').addEventListener('click', addScopeMathFromInput);
 document.getElementById('scope-math-input').addEventListener('keydown', (e) => {
@@ -4180,7 +4201,6 @@ document.getElementById('scope-decode-btn').addEventListener('click', (e) => {
     refreshDecodeNetSelectors();
     runScopeProtocolDecode();
   }
-  queueMicrotask(() => scopeCanvas.resize());
 });
 document.getElementById('decode-proto-sel').addEventListener('change', (e) => {
   const proto = e.target.value;
@@ -4341,7 +4361,6 @@ document.querySelectorAll('#activity-rail .rail-btn[data-rail]').forEach((btn) =
 document.getElementById('btn-close-left')?.addEventListener('click', () => {
   document.getElementById('dock-left').classList.add('collapsed');
   syncMenuCheckmarks();
-  queueMicrotask(() => { schCanvas.resize(); scopeCanvas.resize(); });
 });
 document.getElementById('btn-close-right')?.addEventListener('click', () => {
   state.inspectorPinned = false;
@@ -4349,6 +4368,7 @@ document.getElementById('btn-close-right')?.addEventListener('click', () => {
 });
 document.getElementById('btn-pin-right')?.addEventListener('click', () => {
   state.inspectorPinned = !state.inspectorPinned;
+  placeInspector();
   syncMenuCheckmarks();
 });
 document.getElementById('btn-open-kicad')?.addEventListener('click', () => pickAndOpenKicad());
@@ -4442,15 +4462,9 @@ document.getElementById('chk-show-unnamed-nets').addEventListener('change', (e) 
 });
 
 elSplitDiv.addEventListener('dblclick', () => {
-  elCenterCol.classList.add('sash-resetting');
-  document.documentElement.style.setProperty('--scope-h', '316px');
+  document.documentElement.style.removeProperty('--scope-h');
   elPaneSch.style.flex = '';
   elPaneScope.style.flex = '';
-  setTimeout(() => {
-    elCenterCol.classList.remove('sash-resetting');
-    schCanvas.resize();
-    scopeCanvas.resize();
-  }, 190);
 });
 elSplitDiv.addEventListener('pointerdown', (e) => {
   elSplitDiv.classList.add('dragging');
@@ -4465,8 +4479,6 @@ elSplitDiv.addEventListener('pointerdown', (e) => {
       const scopeH = Math.max(150, Math.min(rect.height - 160, rect.bottom - ev.clientY));
       document.documentElement.style.setProperty('--scope-h', `${Math.round(scopeH)}px`);
     }
-    schCanvas.resize();
-    scopeCanvas.resize();
   };
   const onUp = () => {
     elSplitDiv.classList.remove('dragging');
@@ -4550,11 +4562,10 @@ document.getElementById('btn-popout').addEventListener('click', () => {
   invoke('open_popout_window', { tab: target }).catch(() => {});
 });
 
-function wireSash(sashId, cssVar, side, defaultPx) {
+function wireSash(sashId, cssVar, side) {
   const sash = document.getElementById(sashId);
   sash.addEventListener('dblclick', () => {
-    document.documentElement.style.setProperty(cssVar, `${defaultPx}px`);
-    queueMicrotask(() => { schCanvas.resize(); scopeCanvas.resize(); });
+    document.documentElement.style.removeProperty(cssVar);
   });
   sash.addEventListener('pointerdown', (e) => {
     sash.classList.add('dragging');
@@ -4563,8 +4574,6 @@ function wireSash(sashId, cssVar, side, defaultPx) {
       const w = side === 'left' ? (ev.clientX - 44) : (window.innerWidth - ev.clientX);
       const clamped = Math.max(200, Math.min(420, w));
       document.documentElement.style.setProperty(cssVar, `${clamped}px`);
-      schCanvas.resize();
-      scopeCanvas.resize();
     };
     const onUp = () => {
       sash.classList.remove('dragging');
@@ -4575,8 +4584,8 @@ function wireSash(sashId, cssVar, side, defaultPx) {
     sash.addEventListener('pointerup', onUp);
   });
 }
-wireSash('sash-left', '--dock-left-w', 'left', 268);
-wireSash('sash-right', '--dock-right-w', 'right', 284);
+wireSash('sash-left', '--dock-left-w', 'left');
+wireSash('sash-right', '--dock-right-w', 'right');
 
 window.addEventListener('keydown', async (e) => {
   if (e.isComposing) return;
@@ -4712,8 +4721,7 @@ document.getElementById('dock-body-instrument')?.addEventListener('wheel', (e) =
 }, { passive: false });
 
 window.addEventListener('resize', () => {
-  schCanvas.resize();
-  scopeCanvas.resize();
+  schCanvas.resize({ recenter: true });
   syncSegmentedThumbs();
 });
 
@@ -4750,7 +4758,7 @@ window.addEventListener('resize', () => {
   setViewMode('bench');
   setDockTab('scope');
   try {
-    if (localStorage.getItem('probio.trackpadPan') === '1') schCanvas.setTrackpadPanMode(true);
+    if (localStorage.getItem('probio.trackpadPan') === '0') schCanvas.setTrackpadPanMode(false);
   } catch (_) {}
   renderInstrumentLauncher();
   syncMenuCheckmarks();

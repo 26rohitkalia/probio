@@ -9,6 +9,13 @@
  * - Explicitly user-pinned compact telemetry callouts (`<= 6` parts)
  */
 
+import {
+  cameraAtAnchor, clampScale, createStepAccumulator, pinCamera, wheelPixels, wheelZoomFactor, zoomAnchor,
+} from './interaction.js';
+
+/** Selection frame margin around a part, small enough not to strike through its labels. */
+const SEL_PAD_MM = 0.4;
+
 export class SchematicCanvas {
   constructor(wrapEl, staticCanvas, overlayCanvas, callbacks) {
     this.wrap = wrapEl;
@@ -29,9 +36,12 @@ export class SchematicCanvas {
     this.doc = null;
     this.cam = { x: 0, y: 0, scale: 6.0 };
     this.targetCam = { x: 0, y: 0, scale: 6.0 };
+    this._zoomAnchor = null;   // { sx, sy, wx, wy, target }: point a wheel zoom keeps under the cursor
+    this._fitCam = null;       // targetCam last set by fitToView (identity check = "still fitted")
+    this._valueWheelSteps = createStepAccumulator(40);
     this.dimAlpha = 1.0;       // Smoothly cross-fades 1.0 <-> 0.20 during Spotlight
     this.targetDimAlpha = 1.0;
-    this._selBox = null;       // Smoothly lerped screen-space selection rect { x, y, w, h }
+    this._selBox = null;       // Screen-space selection rect { x, y, w, h }
     this.width = 640;
     this.height = 480;
     this.dpr = window.devicePixelRatio || 1;
@@ -42,7 +52,7 @@ export class SchematicCanvas {
     this._fileDropTarget = null; // { compIds: number[], label: string }
     this.externalHighlight = null; // { netName?: string, compId?: number }
     this.modKeys = { alt: false, shift: false };
-    this.trackpadPanMode = false;
+    this.trackpadPanMode = true;      // two-finger scroll pans; pinch or ⌘+scroll zooms
     this._benchActionHit = null; // { kind: 'switch'|'pot', comp, x, y, w, h }
     this._draggingPot = null;    // { comp, startX, startWiper, curWiper }
     this.selectedCompId = null;
@@ -64,6 +74,7 @@ export class SchematicCanvas {
     this._scrubbingValue = null;      // { comp, startX, lastStepX, moved }
     this._pointerScreen = null;       // { sx, sy }
     this.showVoltageLegend = true;
+    this.rightInset = 0;              // px covered by the floating inspector
     this.minimapMode = 'auto';        // 'auto' | 'on' | 'off'
     this._minimapRect = null;
     this._draggingMinimap = false;
@@ -88,6 +99,11 @@ export class SchematicCanvas {
 
     this._bindEvents();
     this.resize();
+    // Fires after layout and before paint, so the bitmap never shows stretched while panels move.
+    new ResizeObserver(() => {
+      const r = this.wrap.getBoundingClientRect();
+      if (Math.floor(r.width) !== this.width || Math.floor(r.height) !== this.height || window.devicePixelRatio !== this.dpr) this.resize();
+    }).observe(this.wrap);
   }
 
   /** On-demand self-terminating vsync animation engine (`0.0%` CPU once settled!). */
@@ -117,9 +133,15 @@ export class SchematicCanvas {
       const dy = this.targetCam.y - this.cam.y;
       const ds = this.targetCam.scale - this.cam.scale;
       if (Math.abs(dx) > 1e-3 || Math.abs(dy) > 1e-3 || Math.abs(ds) > 1e-3) {
-        this.cam.x += dx * kCam;
-        this.cam.y += dy * kCam;
-        this.cam.scale += ds * kCam;
+        const scale = this.cam.scale + ds * kCam;
+        if (this._zoomAnchor?.target === this.targetCam) {
+          // Derive x/y from the anchor: easing pan and scale separately makes the cursor point swim.
+          this.cam = cameraAtAnchor(this._zoomAnchor, scale, this.width, this.height);
+        } else {
+          this.cam.x += dx * kCam;
+          this.cam.y += dy * kCam;
+          this.cam.scale = scale;
+        }
         staticDirty = true;
         overlayDirty = true;
         keepGoing = true;
@@ -142,31 +164,10 @@ export class SchematicCanvas {
         staticDirty = true;
       }
 
-      // 3. Smooth selection frame glide between components
+      // 3. Selection frame is locked to its part (it must never lag behind the camera)
       const tBox = this._targetSelBox();
-      if (tBox) {
-        if (!this._selBox) {
-          this._selBox = { ...tBox };
-          overlayDirty = true;
-        } else {
-          const kSel = 1 - Math.exp(-dt * 24);
-          const bx = tBox.x - this._selBox.x;
-          const by = tBox.y - this._selBox.y;
-          const bw = tBox.w - this._selBox.w;
-          const bh = tBox.h - this._selBox.h;
-          if (Math.abs(bx) > 0.4 || Math.abs(by) > 0.4 || Math.abs(bw) > 0.4 || Math.abs(bh) > 0.4) {
-            this._selBox.x += bx * kSel;
-            this._selBox.y += by * kSel;
-            this._selBox.w += bw * kSel;
-            this._selBox.h += bh * kSel;
-            overlayDirty = true;
-            keepGoing = true;
-          } else {
-            this._selBox = { ...tBox };
-          }
-        }
-      } else if (this._selBox) {
-        this._selBox = null;
+      if (JSON.stringify(tBox) !== JSON.stringify(this._selBox)) {
+        this._selBox = tBox;
         overlayDirty = true;
       }
 
@@ -220,8 +221,8 @@ export class SchematicCanvas {
 
   _compScreenBox(comp) {
     if (!comp || !comp.bbox_min || !comp.bbox_max || (comp.sheet_path && comp.sheet_path !== '/')) return null;
-    const [x0, y0] = this.worldToScreen(comp.bbox_min[0] - 1.4, comp.bbox_min[1] - 1.4);
-    const [x1, y1] = this.worldToScreen(comp.bbox_max[0] + 1.4, comp.bbox_max[1] + 1.4);
+    const [x0, y0] = this.worldToScreen(comp.bbox_min[0] - SEL_PAD_MM, comp.bbox_min[1] - SEL_PAD_MM);
+    const [x1, y1] = this.worldToScreen(comp.bbox_max[0] + SEL_PAD_MM, comp.bbox_max[1] + SEL_PAD_MM);
     return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
   }
 
@@ -235,8 +236,8 @@ export class SchematicCanvas {
     const cid = this.spotlightCompId != null ? this.spotlightCompId : this.selectedCompId;
     const c = this._compById(cid);
     if (!c || (c.sheet_path && c.sheet_path !== '/')) return null;
-    const [x0, y0] = this.worldToScreen(c.bbox_min[0] - 1.4, c.bbox_min[1] - 1.4);
-    const [x1, y1] = this.worldToScreen(c.bbox_max[0] + 1.4, c.bbox_max[1] + 1.4);
+    const [x0, y0] = this.worldToScreen(c.bbox_min[0] - SEL_PAD_MM, c.bbox_min[1] - SEL_PAD_MM);
+    const [x1, y1] = this.worldToScreen(c.bbox_max[0] + SEL_PAD_MM, c.bbox_max[1] + SEL_PAD_MM);
     return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
   }
 
@@ -284,6 +285,7 @@ export class SchematicCanvas {
     this.targetDimAlpha = 1.0;
     this._selBox = null;
     this._probeSnapPt = null;
+    this.resize({ recenter: true });
     this.fitToView(true);
   }
 
@@ -453,6 +455,7 @@ export class SchematicCanvas {
       y: (minY + maxY) * 0.5,
       scale: Math.min(scaleX, scaleY, 13.0),
     };
+    this._fitCam = this.targetCam;
     if (instant || document.body.classList.contains('reduced-motion')) {
       this.cam = { ...this.targetCam };
       this.renderStatic();
@@ -467,9 +470,20 @@ export class SchematicCanvas {
     this._baseCacheKey = '';
   }
 
-  resize() {
+  /**
+   * Match the bitmap to the on-screen size. By default drawn content stays still on screen;
+   * `recenter` (window or layout changes) keeps the view centred and re-fits it if it was fitted.
+   */
+  resize({ recenter = false } = {}) {
     const rect = this.wrap.getBoundingClientRect();
     if (rect.width < 4 || rect.height < 4) return;
+    const wasFitted = this._fitCam === this.targetCam;
+    if (this._viewRect && !recenter) {
+      this.cam = pinCamera(this.cam, this._viewRect, rect);
+      this.targetCam = pinCamera(this.targetCam, this._viewRect, rect);
+    }
+    this._viewRect = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+    this._zoomAnchor = null;
     this.width = Math.floor(rect.width);
     this.height = Math.floor(rect.height);
     this.dpr = window.devicePixelRatio || 1;
@@ -480,6 +494,11 @@ export class SchematicCanvas {
       cv.height = ph;
     }
     this._baseCacheKey = '';
+    if (recenter && wasFitted) {
+      this.fitToView(true);
+      return;
+    }
+    this._selBox = this._targetSelBox();
     this.renderStatic();
     this.renderOverlay();
   }
@@ -951,8 +970,8 @@ export class SchematicCanvas {
     if (this.hoveredCompId != null && this.hoveredCompId !== this.selectedCompId && this.hoveredCompId !== this.spotlightCompId) {
       const c = this._compById(this.hoveredCompId);
       if (c && (!c.sheet_path || c.sheet_path === '/')) {
-        const [x0, y0] = this.worldToScreen(c.bbox_min[0] - 1.4, c.bbox_min[1] - 1.4);
-        const [x1, y1] = this.worldToScreen(c.bbox_max[0] + 1.4, c.bbox_max[1] + 1.4);
+        const [x0, y0] = this.worldToScreen(c.bbox_min[0] - SEL_PAD_MM, c.bbox_min[1] - SEL_PAD_MM);
+        const [x1, y1] = this.worldToScreen(c.bbox_max[0] + SEL_PAD_MM, c.bbox_max[1] + SEL_PAD_MM);
         ctx.save();
         ctx.strokeStyle = t.rule;
         ctx.lineWidth = 1;
@@ -1839,6 +1858,13 @@ export class SchematicCanvas {
   }
 
   _renderVoltageLegend(ctx, t) {
+    ctx.save();
+    ctx.translate(-this.rightInset, 0);
+    this._paintVoltageLegend(ctx, t);
+    ctx.restore();
+  }
+
+  _paintVoltageLegend(ctx, t) {
     if (this.width < 320 || this.height < 180) return;
     let minV = 0, maxV = 0;
     for (const [k, v] of this.nodeVoltages.entries()) {
@@ -2065,6 +2091,23 @@ export class SchematicCanvas {
     if (this.hoveredCompId != null) this.renderOverlay();
   }
 
+  /** Move the view immediately (drag or two-finger pan), ending any glide in progress. */
+  _panTo(x, y) {
+    this.cam = { x, y, scale: this.cam.scale };
+    this.targetCam = { ...this.cam };
+    this._selBox = this._targetSelBox();
+    this.renderStatic();
+    this.renderOverlay();
+  }
+
+  /** Zoom by `factor`, keeping the point at (sx, sy) under the cursor. Defaults to the viewport centre. */
+  zoomBy(factor, sx = this.width / 2, sy = this.height / 2) {
+    const anchor = zoomAnchor(this.cam, sx, sy, this.width, this.height);
+    this.targetCam = cameraAtAnchor(anchor, clampScale(this.targetCam.scale * factor), this.width, this.height);
+    this._zoomAnchor = { ...anchor, target: this.targetCam };
+    this._ensureAnim();
+  }
+
   setTrackpadPanMode(enabled) {
     this.trackpadPanMode = !!enabled;
   }
@@ -2166,12 +2209,7 @@ export class SchematicCanvas {
       const mm = this._minimapRect;
       if (mm && sx >= mm.x && sx <= mm.x + mm.w && sy >= mm.y && sy <= mm.y + mm.h) {
         this._draggingMinimap = true;
-        this.targetCam.x = (sx - mm.ox) / mm.sc;
-        this.targetCam.y = (sy - mm.oy) / mm.sc;
-        this.cam.x = this.targetCam.x;
-        this.cam.y = this.targetCam.y;
-        this.renderStatic();
-        this.renderOverlay();
+        this._panTo((sx - mm.ox) / mm.sc, (sy - mm.oy) / mm.sc);
         cv.setPointerCapture(e.pointerId);
         return;
       }
@@ -2314,23 +2352,14 @@ export class SchematicCanvas {
       }
       if (this._draggingMinimap && this._minimapRect) {
         const mm = this._minimapRect;
-        this.cam.x = (sx - mm.ox) / mm.sc;
-        this.cam.y = (sy - mm.oy) / mm.sc;
-        this.targetCam.x = this.cam.x;
-        this.targetCam.y = this.cam.y;
-        this.renderStatic();
-        this.renderOverlay();
+        this._panTo((sx - mm.ox) / mm.sc, (sy - mm.oy) / mm.sc);
         return;
       }
       if (this._draggingPan && this._panStart) {
-        this.cam.x = this._panStart.cx - (e.clientX - this._panStart.x) / this.cam.scale;
-        this.cam.y = this._panStart.cy - (e.clientY - this._panStart.y) / this.cam.scale;
-        this.targetCam.x = this.cam.x;
-        this.targetCam.y = this.cam.y;
-        this.targetCam.scale = this.cam.scale;
-        this._selBox = this._targetSelBox();
-        this.renderStatic();
-        this.renderOverlay();
+        this._panTo(
+          this._panStart.cx - (e.clientX - this._panStart.x) / this.cam.scale,
+          this._panStart.cy - (e.clientY - this._panStart.y) / this.cam.scale
+        );
         return;
       }
       const [wx, wy] = this.screenToWorld(sx, sy);
@@ -2460,49 +2489,22 @@ export class SchematicCanvas {
       const sy = e.clientY - rect.top;
       const [wx, wy] = this.screenToWorld(sx, sy);
 
-      // Scroll wheel directly over any R/C/L value label -> step E24 (Shift = E96) live!
-      const valComp = this._hitTestValueLabel(sx, sy);
-      if (valComp) {
-        const step = e.deltaY < 0 ? 1 : -1;
-        this.cb.onScrubValueStep?.(valComp, step, e.shiftKey ? 'E96' : 'E24');
-        return;
-      }
-
+      // ⌥+scroll over a part or its value steps E24 (Shift = E96). Plain scroll never edits the circuit.
       if (e.altKey) {
-        const comp = this._hitTestComponent(wx, wy);
+        const comp = this._hitTestValueLabel(sx, sy) || this._hitTestComponent(wx, wy);
         if (comp) {
-          const step = e.deltaY < 0 ? (e.shiftKey ? 24 : 1) : (e.shiftKey ? -24 : -1);
-          this.cb.onAltScrollTune(comp, step);
+          const steps = this._valueWheelSteps(wheelPixels(e).dy || wheelPixels(e).dx);
+          if (steps) this.cb.onScrubValueStep?.(comp, steps, e.shiftKey ? 'E96' : 'E24');
           return;
         }
       }
 
-      // macOS Trackpad Pan Mode: two-finger scroll pans smoothly; pinch (`ctrlKey`) zooms toward cursor!
       if (this.trackpadPanMode && !e.ctrlKey && !e.metaKey) {
-        this.cam.x += e.deltaX / this.cam.scale;
-        this.cam.y += e.deltaY / this.cam.scale;
-        this.targetCam.x = this.cam.x;
-        this.targetCam.y = this.cam.y;
-        this.targetCam.scale = this.cam.scale;
-        this._selBox = this._targetSelBox();
-        this.renderStatic();
-        this.renderOverlay();
+        const { dx, dy } = wheelPixels(e);
+        this._panTo(this.cam.x + dx / this.cam.scale, this.cam.y + dy / this.cam.scale);
         return;
       }
-
-      // Smooth 120Hz damped wheel zoom toward pointer cursor!
-      const factor = e.deltaY < 0 ? 1.15 : 0.87;
-      const nextScale = Math.max(0.20, Math.min(28.0, this.targetCam.scale * factor));
-      const wxBefore = (sx - this.width * 0.5) / this.targetCam.scale + this.targetCam.x;
-      const wyBefore = (sy - this.height * 0.5) / this.targetCam.scale + this.targetCam.y;
-      const wxAfter = (sx - this.width * 0.5) / nextScale + this.targetCam.x;
-      const wyAfter = (sy - this.height * 0.5) / nextScale + this.targetCam.y;
-      this.targetCam = {
-        x: this.targetCam.x + (wxBefore - wxAfter),
-        y: this.targetCam.y + (wyBefore - wyAfter),
-        scale: nextScale,
-      };
-      this._ensureAnim();
+      this.zoomBy(wheelZoomFactor(e), sx, sy);
     }, { passive: false });
   }
 }
