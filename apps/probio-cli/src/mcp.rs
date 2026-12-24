@@ -20,14 +20,14 @@ use probio_kicad::{
     ParameterSeverity, ProbioConfig, SymbolPatch,
 };
 use probio_sim::{
-    audit_soa_stress, build_spice_deck, discover_environment, extract_real_component_vi,
-    lint_circuit_operating_point, suggest_tran_step, AcSweepKind, AnalysisConfig, DeckOptions,
-    FaultMode, SanitizePolicy, VirtualBenchElement, WarmWorkerClient,
+    audit_soa_stress, build_spice_deck, check_spec, discover_environment,
+    extract_real_component_vi, lint_circuit_operating_point, required_analysis, suggest_tran_step,
+    AcSweepKind, AnalysisConfig, DeckOptions, FaultMode, SanitizePolicy, VirtualBenchElement,
+    WarmWorkerClient,
 };
 use serde_json::{json, Value};
 
 use crate::resolve_sch_path;
-use crate::spec::check_spec;
 
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 
@@ -236,7 +236,7 @@ fn mcp_tool_definitions() -> Value {
                 "properties": {
                     "project": { "type": "string" },
                     "spec": { "type": "string", "description": "Optional explicit probio.toml path" },
-                    "analysis": { "type": "string", "enum": ["op", "tran", "ac"], "default": "tran" },
+                    "analysis": { "type": "string", "enum": ["op", "tran", "ac"], "default": "tran", "description": "For specs that do not name their own analysis" },
                     "stop": { "type": "string", "default": "2m" }
                 },
                 "required": ["project"]
@@ -543,11 +543,11 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
                 parse_engineering_value(args.get("stop").and_then(Value::as_str).unwrap_or("2m"))
                     .map_err(|e| e.to_string())?
                     .value;
-            let analysis = match args
+            let default_analysis = args
                 .get("analysis")
                 .and_then(Value::as_str)
-                .unwrap_or("tran")
-            {
+                .unwrap_or("tran");
+            let config_for = |name: &str| match name {
                 "op" => AnalysisConfig::OperatingPoint,
                 "ac" => AnalysisConfig::AcSmallSignal {
                     sweep: AcSweepKind::Decade,
@@ -574,7 +574,6 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
                 },
                 ..DeckOptions::default()
             };
-            let gen = build_spice_deck(&doc, &analysis, &opts).map_err(|e| e.to_string())?;
             let env = discover_environment();
             let worker_bin = env
                 .worker_bin_path
@@ -582,20 +581,32 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
             let mut client = WarmWorkerClient::spawn(worker_bin, env.libngspice_path)
                 .map_err(|e| e.to_string())?;
             client.set_include_policy(project_dir, allowed_roots);
-            let (db, _log, elapsed_ms) = client
-                .run_deck(&gen.spice_deck, "mcp_verify")
-                .map_err(|e| e.to_string())?;
-            let plot = db
-                .plots
-                .into_iter()
-                .next()
-                .ok_or_else(|| "empty plot".to_string())?;
 
-            let checked: Vec<_> = cfg
-                .specs
-                .iter()
-                .map(|s| check_spec(s, &plot, &gen.ammeter_branches))
-                .collect();
+            // Each analysis that a spec needs is run once.
+            let mut runs = Vec::new();
+            let mut checked = Vec::with_capacity(cfg.specs.len());
+            let mut elapsed_ms = 0.0;
+            for spec in &cfg.specs {
+                let name = required_analysis(spec)?.unwrap_or(default_analysis);
+                if !runs.iter().any(|(n, _, _)| *n == name) {
+                    let gen = build_spice_deck(&doc, &config_for(name), &opts)
+                        .map_err(|e| e.to_string())?;
+                    let (db, _log, ms) = client
+                        .run_deck(&gen.spice_deck, "mcp_verify")
+                        .map_err(|e| e.to_string())?;
+                    elapsed_ms += ms;
+                    let plot = db
+                        .plots
+                        .into_iter()
+                        .next()
+                        .ok_or_else(|| "empty plot".to_string())?;
+                    runs.push((name, plot, gen));
+                }
+                if let Some((_, plot, gen)) = runs.iter().find(|(n, _, _)| *n == name) {
+                    checked.push(check_spec(spec, plot, &gen.ammeter_branches));
+                }
+            }
+            let model_notes = runs.first().map(|(_, _, gen)| gen.model_notes.clone());
             // An empty spec file verifies nothing, so it must not read as a pass.
             let all_pass = !checked.is_empty() && checked.iter().all(|r| r.pass);
             let rows: Vec<Value> = checked
@@ -618,7 +629,7 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
                 "all_pass": all_pass,
                 "elapsed_ms": elapsed_ms,
                 "specs": rows,
-                "parts_not_simulated_as_themselves": gen.model_notes,
+                "parts_not_simulated_as_themselves": model_notes.unwrap_or_default(),
             }))
         }
         "propose_kicad_patch" => {

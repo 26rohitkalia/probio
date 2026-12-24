@@ -7,6 +7,7 @@ pub mod bundled;
 pub mod deck;
 pub mod instruments;
 pub mod sanitizer;
+pub mod specs;
 pub mod worker_client;
 pub mod worker_pool;
 
@@ -40,6 +41,7 @@ pub use instruments::{
     trace_for_pin, BhCoreConfig, DeviceCurve, MultiDeviceCurveResult, PdnSpiceResult,
 };
 pub use sanitizer::{sanitize_spice_deck, sanitize_spice_token, SanitizeError, SanitizePolicy};
+pub use specs::{applies_to, check_spec, required_analysis, Measured, SpecResult};
 pub use worker_client::{
     read_heartbeat_slot, read_worker_response_frame, write_heartbeat_slot,
     write_worker_response_frame, HeartbeatSnapshot, WarmWorkerClient, WorkerCommand,

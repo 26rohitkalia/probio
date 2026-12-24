@@ -373,6 +373,7 @@ custom_key = "keep_me"
         min: None,
         max: Some(0.05),
         unit: Some("V".to_string()),
+        analysis: None,
     });
     cfg.save(&cfg_path).unwrap();
     let reloaded = fs::read_to_string(&cfg_path).unwrap();

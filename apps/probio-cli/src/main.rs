@@ -2,7 +2,6 @@
 //! 100% project-agnostic: zero hardcoded stop times, frequencies, or silent trace fallbacks.
 
 mod mcp;
-mod spec;
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -10,7 +9,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use crate::spec::check_spec;
 use clap::{Parser, Subcommand, ValueEnum};
 use probio_core::dsp::{analyze_bode_stability, measure_waveform};
 use probio_core::signal::{PlotData, TraceValues};
@@ -18,12 +16,12 @@ use probio_core::value::{format_engineering, parse_engineering_value};
 use probio_core::Unit;
 use probio_kicad::{
     audit_component_parameters, load_hierarchical_schematic, ParameterSeverity, ProbioConfig,
-    SchematicDocument,
+    SchematicDocument, SpecAssertion,
 };
 use probio_sim::{
-    audit_soa_stress, build_spice_deck, discover_environment, extract_real_component_vi,
-    lint_circuit_operating_point, suggest_tran_step, AcSweepKind, AnalysisConfig, DeckOptions,
-    ModelNote, SanitizePolicy, WarmWorkerClient,
+    audit_soa_stress, build_spice_deck, check_spec, discover_environment,
+    extract_real_component_vi, lint_circuit_operating_point, required_analysis, suggest_tran_step,
+    AcSweepKind, AnalysisConfig, DeckOptions, ModelNote, SanitizePolicy, WarmWorkerClient,
 };
 
 #[derive(Debug, Parser)]
@@ -37,11 +35,23 @@ struct Cli {
     command: SubCmd,
 }
 
-#[derive(Debug, Copy, Clone, ValueEnum)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, ValueEnum)]
 enum CliAnalysis {
     Op,
     Tran,
     Ac,
+}
+
+impl CliAnalysis {
+    /// The analysis a spec is checked in: its own if it names one, otherwise the chosen default.
+    fn for_spec(spec: &SpecAssertion, default: Self) -> Result<Self, String> {
+        Ok(match required_analysis(spec)? {
+            Some("op") => Self::Op,
+            Some("tran") => Self::Tran,
+            Some("ac") => Self::Ac,
+            _ => default,
+        })
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -100,7 +110,7 @@ enum SubCmd {
         /// Optional path to `probio.toml` (defaults to sibling `probio.toml`)
         #[arg(long)]
         spec: Option<PathBuf>,
-        /// Analysis type (`op`, `tran`, `ac`)
+        /// Analysis (`op`, `tran`, `ac`) for specs that do not name one with `analysis = "..."`
         #[arg(long, value_enum, default_value_t = CliAnalysis::Tran)]
         analysis: CliAnalysis,
         /// Transient stop time (e.g., `2m`, `50m`)
@@ -765,41 +775,54 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
-            let cfg = match build_analysis(&AnalysisFlags {
-                kind: analysis,
-                stop: &stop,
-                start: &start,
-                max_step: max_step.as_deref(),
-                uic,
-                f_start: &f_start,
-                f_stop: &f_stop,
-                points,
-            }) {
-                Ok(c) => c,
-                Err(e) => {
-                    eprintln!("error: {e}");
-                    return ExitCode::from(2);
+            // Each analysis that a spec needs is run once.
+            let mut runs: Vec<(CliAnalysis, SimRun)> = Vec::new();
+            let mut rows = Vec::with_capacity(config.specs.len());
+            for spec in &config.specs {
+                let kind = match CliAnalysis::for_spec(spec, analysis) {
+                    Ok(k) => k,
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        return ExitCode::from(2);
+                    }
+                };
+                if !runs.iter().any(|(k, _)| *k == kind) {
+                    let cfg = match build_analysis(&AnalysisFlags {
+                        kind,
+                        stop: &stop,
+                        start: &start,
+                        max_step: max_step.as_deref(),
+                        uic,
+                        f_start: &f_start,
+                        f_stop: &f_stop,
+                        points,
+                    }) {
+                        Ok(c) => c,
+                        Err(e) => {
+                            eprintln!("error: {e}");
+                            return ExitCode::from(2);
+                        }
+                    };
+                    match run_sim_for_doc(&sch, &doc, &cfg, ac_source.clone()) {
+                        Ok(r) => runs.push((kind, r)),
+                        Err(e) => {
+                            eprintln!("error: {e}");
+                            return ExitCode::from(1);
+                        }
+                    }
                 }
-            };
-            let run = match run_sim_for_doc(&sch, &doc, &cfg, ac_source) {
-                Ok(r) => r,
-                Err(e) => {
-                    eprintln!("error: {e}");
-                    return ExitCode::from(1);
+                if let Some((_, run)) = runs.iter().find(|(k, _)| *k == kind) {
+                    rows.push(check_spec(spec, &run.plot, &run.ammeters));
                 }
-            };
-            let SimRun {
-                plot,
-                ammeters,
-                elapsed_ms,
-                model_notes,
-            } = run;
-
-            let rows: Vec<_> = config
-                .specs
-                .iter()
-                .map(|s| check_spec(s, &plot, &ammeters))
-                .collect();
+            }
+            let elapsed_ms: f64 = runs.iter().map(|(_, r)| r.elapsed_ms).sum();
+            let traces: usize = runs.iter().map(|(_, r)| r.plot.traces.len()).sum();
+            // The parts are the same in every analysis, so any run's notes will do.
+            let model_notes = runs
+                .into_iter()
+                .next()
+                .map(|(_, r)| r.model_notes)
+                .unwrap_or_default();
             let models_ok = !require_models || model_notes.is_empty();
             let all_pass = models_ok && !rows.is_empty() && rows.iter().all(|r| r.pass);
 
@@ -807,7 +830,7 @@ fn main() -> ExitCode {
                 "# Probio Hardware Verification Report\n\n- **Schematic:** `{}`\n- **Spec File:** `{}`\n- **Runtime:** `{elapsed_ms:.1} ms` ({} traces)\n\n| Spec | Expression | Measured | Bounds | Status |\n|---|---|---|---|---|\n",
                 sch.display(),
                 spec_path.display(),
-                plot.traces.len()
+                traces
             );
             for r in &rows {
                 let meas_s = r.measured_text();

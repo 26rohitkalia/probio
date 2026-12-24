@@ -13,6 +13,7 @@ probio-core = { path = "../probio-core" }
 serde = { workspace = true }
 thiserror = { workspace = true }
 toml = { workspace = true }
+toml_edit = "0.22"
 
 [lints]
 workspace = true

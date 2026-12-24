@@ -194,6 +194,46 @@ max = 15.0
     let _ = fs::remove_file(&html_out);
 }
 
+/// One file can hold limits for several analyses; each is checked in its own, whatever the default.
+#[test]
+fn verify_runs_every_analysis_the_specs_ask_for() {
+    let sch = workspace_root().join("examples/rc-mosfet-test/rc-mosfet-test.kicad_sch");
+    let file = std::env::temp_dir().join(format!("probio_multi_spec_{}.toml", std::process::id()));
+    let verify = |specs: &str| {
+        fs::write(&file, format!("schema_version = 1\n{specs}")).unwrap();
+        let out = Command::new(probio_bin())
+            .arg("verify")
+            .arg(&sch)
+            .arg("--spec")
+            .arg(&file)
+            .output()
+            .expect("run probio verify");
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let spec = |analysis: &str, max: &str| {
+        format!("\n[[specs]]\nname = \"{analysis}\"\nexpression = \"max(vout)\"\nmax = {max}\nanalysis = \"{analysis}\"\n")
+    };
+
+    let all = spec("tran", "1e6") + &spec("ac", "1e6") + &spec("op", "1e6");
+    let (ok, out, err) = verify(&all);
+    assert!(ok, "{out}{err}");
+    assert_eq!(out.matches("**PASS**").count(), 3, "{out}");
+
+    // A failing limit counts even though it is not about the default analysis.
+    let (ok, out, _) = verify(&(spec("tran", "1e6") + &spec("ac", "-1.0")));
+    assert!(!ok, "{out}");
+    assert!(out.contains("**FAIL**"), "{out}");
+
+    let (ok, _, err) = verify(&spec("trans", "1e6"));
+    assert!(!ok);
+    assert!(err.contains("unknown analysis"), "{err}");
+    let _ = fs::remove_file(&file);
+}
+
 #[test]
 fn layer4_architecture_crate_isolation_double_precision_and_trademark_gates() {
     let root = workspace_root();

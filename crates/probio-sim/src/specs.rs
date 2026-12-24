@@ -1,4 +1,4 @@
-//! `probio.toml` spec evaluation shared by `probio verify` and the MCP `verify_specs` tool.
+//! `probio.toml` spec evaluation shared by the desktop app, `probio verify` and MCP.
 //!
 //! A hardware CI gate must never pass by accident, so every ambiguous spec fails with a reason:
 //! unknown signals, missing limits, and units that do not match what was measured.
@@ -11,18 +11,20 @@ use probio_core::signal::{PlotData, Trace, TraceValues};
 use probio_core::value::{format_engineering, parse_engineering_value};
 use probio_core::Unit;
 use probio_kicad::SpecAssertion;
-use probio_sim::sanitize_node_name;
+use serde::Serialize;
+
+use crate::deck::sanitize_node_name;
 
 /// What an expression measured. Scalars have `min == max`; a waveform keeps both extremes so a
 /// lower limit is checked against its lowest point, not its peak.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct Measured {
     pub min: f64,
     pub max: f64,
     pub unit: Unit,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SpecResult {
     pub name: String,
     pub expression: String,
@@ -34,6 +36,7 @@ pub struct SpecResult {
 }
 
 impl SpecResult {
+    #[must_use]
     pub fn measured_text(&self) -> String {
         let value = self.measured.map(|m| {
             let lo = format_engineering(m.min, m.unit);
@@ -53,6 +56,41 @@ impl SpecResult {
     }
 }
 
+/// The analysis a spec has to be measured in, or `None` if any will do.
+///
+/// Bandwidth and phase margin only exist in AC, so those say `ac` even when the file does not.
+pub fn required_analysis(spec: &SpecAssertion) -> Result<Option<&'static str>, String> {
+    if let Some(name) = spec.analysis.as_deref() {
+        return ["op", "tran", "ac"]
+            .into_iter()
+            .find(|known| known.eq_ignore_ascii_case(name.trim()))
+            .map(Some)
+            .ok_or_else(|| {
+                format!(
+                    "`{}`: unknown analysis `{name}` (use `op`, `tran` or `ac`)",
+                    spec.name
+                )
+            });
+    }
+    let expr = spec.expression.trim().to_ascii_lowercase();
+    Ok((expr.starts_with("bw(") || expr.starts_with("pm(")).then_some("ac"))
+}
+
+/// Whether a spec is about this kind of result. A misspelt analysis counts, so that it is seen.
+#[must_use]
+pub fn applies_to(spec: &SpecAssertion, plot: &PlotData) -> bool {
+    let ran = if plot.is_complex {
+        "ac"
+    } else if plot.x.len() <= 1 {
+        "op"
+    } else {
+        "tran"
+    };
+    required_analysis(spec).map_or(true, |needed| needed.map_or(true, |a| a == ran))
+}
+
+#[must_use]
+#[allow(clippy::implicit_hasher)]
 pub fn check_spec(
     spec: &SpecAssertion,
     plot: &PlotData,
@@ -67,6 +105,10 @@ pub fn check_spec(
         pass: false,
         diagnostic: None,
     };
+    if let Err(e) = required_analysis(spec) {
+        result.diagnostic = Some(e);
+        return result;
+    }
     let measured = match measure(plot, ammeter_branches, &spec.expression) {
         Ok(m) => m,
         Err(e) => {
@@ -321,6 +363,7 @@ mod tests {
             min,
             max,
             unit: unit.map(str::to_string),
+            analysis: None,
         };
         check_spec(&spec, &plot, &ammeters)
     }
@@ -349,6 +392,30 @@ mod tests {
         assert!(wrong.diagnostic.unwrap().contains("measures `V`"));
         assert!(!check("max(vout)", None, Some(9.0), Some("bananas")).pass);
         assert!(!check("max(nope)", None, Some(9.0), None).pass);
+    }
+
+    #[test]
+    fn a_spec_is_only_about_its_own_analysis() {
+        let (tran, ammeters) = plot();
+        let spec = |expression: &str, analysis: Option<&str>| SpecAssertion {
+            name: "t".to_string(),
+            expression: expression.to_string(),
+            min: Some(0.0),
+            max: None,
+            unit: None,
+            analysis: analysis.map(str::to_string),
+        };
+        assert!(applies_to(&spec("max(vout)", None), &tran));
+        assert!(applies_to(&spec("max(vout)", Some("Tran")), &tran));
+        assert!(!applies_to(&spec("max(vout)", Some("ac")), &tran));
+        assert!(!applies_to(&spec("bw(vout)", None), &tran));
+
+        // A typo must be reported, not quietly skipped.
+        let typo = spec("max(vout)", Some("trans"));
+        assert!(applies_to(&typo, &tran));
+        let result = check_spec(&typo, &tran, &ammeters);
+        assert!(!result.pass);
+        assert!(result.diagnostic.unwrap().contains("unknown analysis"));
     }
 
     #[test]

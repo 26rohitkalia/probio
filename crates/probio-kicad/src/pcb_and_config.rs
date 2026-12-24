@@ -20,6 +20,8 @@ pub enum ConfigError {
     TomlWrite(#[from] toml::ser::Error),
     #[error("PCB parse error: {0}")]
     Pcb(#[from] CstError),
+    #[error("TOML syntax error: {0}")]
+    Edit(#[from] toml_edit::TomlError),
 }
 
 /// Extracted post-layout copper parasitics for one KiCad PCB net (`FR-KICAD-06`).
@@ -137,6 +139,9 @@ pub struct SpecAssertion {
     pub min: Option<f64>,
     pub max: Option<f64>,
     pub unit: Option<String>,
+    /// Analysis this limit is about: `tran`, `ac` or `op`. Unset means whichever one is run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub analysis: Option<String>,
 }
 
 /// Named Scope View Preset persisted in `probio.toml` (`SRS §3.10`).
@@ -194,9 +199,131 @@ impl ProbioConfig {
         Ok(toml::from_str(&text)?)
     }
 
+    /// Replace only the `[[specs]]` in a config file. Every other setting, and the comments on
+    /// specs that are still there, stay as the user wrote them. Creates the file if needed.
+    pub fn save_specs(path: &Path, specs: &[SpecAssertion]) -> Result<(), ConfigError> {
+        let text = match fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                "schema_version = 1\n".to_string()
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let mut file: toml_edit::DocumentMut = text.parse()?;
+        let mut old: Vec<toml_edit::Table> = file
+            .get("specs")
+            .and_then(toml_edit::Item::as_array_of_tables)
+            .map(|a| a.iter().cloned().collect())
+            .unwrap_or_default();
+        let mut tables = toml_edit::ArrayOfTables::new();
+        for spec in specs {
+            let is = |t: &toml_edit::Table, key: &str, text: &str| {
+                t.get(key).and_then(toml_edit::Item::as_str) == Some(text)
+            };
+            let mut t = old
+                .iter()
+                .position(|t| is(t, "name", &spec.name) && is(t, "expression", &spec.expression))
+                .or_else(|| old.iter().position(|t| is(t, "name", &spec.name)))
+                .map(|i| old.remove(i))
+                .unwrap_or_default();
+            set_text(&mut t, "name", Some(&spec.name));
+            set_text(&mut t, "expression", Some(&spec.expression));
+            set_number(&mut t, "min", spec.min);
+            set_number(&mut t, "max", spec.max);
+            set_text(&mut t, "unit", spec.unit.as_deref());
+            set_text(&mut t, "analysis", spec.analysis.as_deref());
+            tables.push(t);
+        }
+        if tables.is_empty() {
+            file.remove("specs");
+        } else {
+            file["specs"] = toml_edit::Item::ArrayOfTables(tables);
+        }
+        fs::write(path, file.to_string())?;
+        Ok(())
+    }
+
     pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
         let text = toml::to_string_pretty(self)?;
         fs::write(path, text)?;
         Ok(())
+    }
+}
+
+/// Set a key only if its value differs, so an untouched line keeps its formatting.
+fn set_text(t: &mut toml_edit::Table, key: &str, text: Option<&str>) {
+    match text {
+        None => drop(t.remove(key)),
+        Some(v) if t.get(key).and_then(toml_edit::Item::as_str) == Some(v) => {}
+        Some(v) => t[key] = toml_edit::value(v),
+    }
+}
+
+fn set_number(t: &mut toml_edit::Table, key: &str, number: Option<f64>) {
+    #[allow(clippy::cast_precision_loss)]
+    let current = t
+        .get(key)
+        .and_then(|i| i.as_float().or_else(|| i.as_integer().map(|n| n as f64)));
+    match number {
+        None => drop(t.remove(key)),
+        Some(v) if current == Some(v) => {}
+        Some(v) => t[key] = toml_edit::value(v),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec(name: &str, max: f64) -> SpecAssertion {
+        SpecAssertion {
+            name: name.to_string(),
+            expression: "Vpp(out)".to_string(),
+            min: None,
+            max: Some(max),
+            unit: None,
+            analysis: Some("tran".to_string()),
+        }
+    }
+
+    #[test]
+    fn saving_limits_leaves_the_rest_of_the_file_alone() {
+        let dir = std::env::temp_dir().join(format!("probio_save_specs_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("probio.toml");
+        let _ = fs::remove_file(&path);
+
+        // No file yet: it is created.
+        ProbioConfig::save_specs(&path, &[spec("Ripple", 0.05)]).unwrap();
+        assert_eq!(
+            ProbioConfig::load(&path).unwrap().specs,
+            [spec("Ripple", 0.05)]
+        );
+
+        fs::write(
+            &path,
+            "# bench setup\nschema_version = 1\nprobes = [\"V(out)\"] # the rail\n\n\
+             # The ADC needs this\n[[specs]]\nname = \"Ripple\"\nexpression = \"Vpp(out)\"\nmax = 5 # volts\n\n\
+             [[specs]]\nname = \"Old\"\nexpression = \"V(out)\"\nmin = 1.0\n\n[future]\nkey = 1\n",
+        )
+        .unwrap();
+        let wanted = [spec("Ripple", 5.0), spec("New", 2.0)];
+        ProbioConfig::save_specs(&path, &wanted).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        for kept in [
+            "# bench setup",
+            "# the rail",
+            "# The ADC needs this",
+            "max = 5 # volts",
+            "[future]\nkey = 1",
+        ] {
+            assert!(text.contains(kept), "lost `{kept}` in:\n{text}");
+        }
+        assert!(!text.contains("Old"));
+        assert_eq!(ProbioConfig::load(&path).unwrap().specs, wanted);
+
+        ProbioConfig::save_specs(&path, &[]).unwrap();
+        assert!(ProbioConfig::load(&path).unwrap().specs.is_empty());
+        let _ = fs::remove_dir_all(&dir);
     }
 }
