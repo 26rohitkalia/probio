@@ -112,6 +112,11 @@ export class ScopeCanvas {
     this.wipeFrac = 0.5;
     this._deepZoomTimer = null;
     this.decodedPackets = [];
+    this._vpGlideRaf = null;
+    this._vpGlideTarget = null;
+    this._laneMorphRaf = null;
+    this._laneMorphT = 1;
+    this._laneFromRects = null;
 
     this._bindEvents();
     this.resize();
@@ -447,13 +452,134 @@ export class ScopeCanvas {
   // ==========================================================================
   // Multi-Pane, Stacked Y-Lanes, Hover Ghost Preview, Trace Customization & Math
   // ==========================================================================
+  _cancelViewportGlide() {
+    if (this._vpGlideRaf != null) {
+      cancelAnimationFrame(this._vpGlideRaf);
+      this._vpGlideRaf = null;
+    }
+    this._vpGlideTarget = null;
+  }
+
+  _glideViewportTo({ xMin = null, xMax = null, paneYRanges = null, durationMs = 180, immediateDeep = false }) {
+    if (!this.summary) return;
+    const fromXMin = this.xMin;
+    const fromXMax = this.xMax;
+    const toXMin = xMin != null && Number.isFinite(xMin) ? xMin : fromXMin;
+    const toXMax = xMax != null && Number.isFinite(xMax) ? xMax : fromXMax;
+
+    const fromY = new Map();
+    const toY = new Map();
+    if (paneYRanges) {
+      for (const [pid, target] of paneYRanges.entries()) {
+        const cur = this._paneYRange(pid);
+        fromY.set(pid, { yMin: cur.yMin, yMax: cur.yMax });
+        toY.set(pid, { yMin: target.yMin, yMax: target.yMax, locked: target.locked });
+      }
+    }
+
+    const dxChanged = Math.abs(toXMin - fromXMin) > 1e-14 || Math.abs(toXMax - fromXMax) > 1e-14;
+    let dyChanged = false;
+    for (const [pid, t] of toY.entries()) {
+      const f = fromY.get(pid);
+      if (!f || Math.abs(t.yMin - f.yMin) > 1e-12 || Math.abs(t.yMax - f.yMax) > 1e-12) {
+        dyChanged = true;
+        break;
+      }
+    }
+    if (!dxChanged && !dyChanged) return;
+
+    this._cancelViewportGlide();
+    const t0 = performance.now();
+    const dur = Math.max(40, durationMs);
+    this._vpGlideTarget = { xMin: toXMin, xMax: toXMax, paneYRanges: toY };
+
+    const step = (now) => {
+      const p = Math.min(1, (now - t0) / dur);
+      const ease = 1 - Math.pow(1 - p, 3);
+      this.xMin = fromXMin + (toXMin - fromXMin) * ease;
+      this.xMax = fromXMax + (toXMax - fromXMax) * ease;
+      for (const [pid, t] of toY.entries()) {
+        const f = fromY.get(pid);
+        const nyMin = f.yMin + (t.yMin - f.yMin) * ease;
+        const nyMax = f.yMax + (t.yMax - f.yMax) * ease;
+        this.paneYRanges.set(pid, { yMin: nyMin, yMax: nyMax, locked: p >= 1 ? !!t.locked : true });
+        if (pid === 0) { this.yMin = nyMin; this.yMax = nyMax; }
+      }
+      this._projectFromActiveData();
+      this.renderStatic();
+      this.renderOverlay();
+      this.emitReadout();
+      if (p < 1) {
+        this._vpGlideRaf = requestAnimationFrame(step);
+      } else {
+        this._vpGlideRaf = null;
+        this._vpGlideTarget = null;
+        if (immediateDeep) this._refreshAfterZoomOrPan(true);
+        else this._scheduleDeepZoomRefetch();
+      }
+    };
+    this._vpGlideRaf = requestAnimationFrame(step);
+  }
+
+  _scheduleDeepZoomRefetch() {
+    if (this.liveActive) return;
+    if (this._deepZoomTimer) clearTimeout(this._deepZoomTimer);
+    this._deepZoomTimer = setTimeout(() => {
+      this._deepZoomTimer = null;
+      this._refreshAfterZoomOrPan(true);
+    }, 140);
+  }
+
   setStackedLanes(enabled) {
-    this.stackedLanes = !!enabled;
+    const next = !!enabled;
+    if (next === this.stackedLanes) return;
+    // Snapshot each trace's current screen Y band before switching layout so traces glide smoothly
+    const prevPanes = this.paneLayout();
+    const prevById = new Map(prevPanes.map((p) => [p.paneId, p]));
+    const fromRects = new Map();
+    for (const tr of this.visibleTraces) {
+      const p = prevById.get(tr.pane ?? 0) || prevPanes[0];
+      if (p) fromRects.set(tr.name, { y: p.y, h: p.h });
+    }
+    for (const mt of this.mathTraces) {
+      const p = prevById.get(mt.pane ?? 0) || prevPanes[0];
+      if (p) fromRects.set(mt.name, { y: p.y, h: p.h });
+    }
+
+    this.stackedLanes = next;
     this.paneYRanges.clear();
     this._autoScaleUnlockedPanes({ expandOnly: false });
     this._projectFromActiveData();
-    this.renderStatic();
-    this.renderOverlay();
+
+    if (this._laneMorphRaf != null) {
+      cancelAnimationFrame(this._laneMorphRaf);
+      this._laneMorphRaf = null;
+    }
+    if (fromRects.size > 0) {
+      this._laneFromRects = fromRects;
+      this._laneMorphT = 0;
+      const t0 = performance.now();
+      const dur = 180;
+      const step = (now) => {
+        const p = Math.min(1, (now - t0) / dur);
+        this._laneMorphT = 1 - Math.pow(1 - p, 3);
+        this.renderStatic();
+        this.renderOverlay();
+        if (p < 1) {
+          this._laneMorphRaf = requestAnimationFrame(step);
+        } else {
+          this._laneMorphRaf = null;
+          this._laneMorphT = 1;
+          this._laneFromRects = null;
+          this.renderStatic();
+          this.renderOverlay();
+        }
+      };
+      this._laneMorphRaf = requestAnimationFrame(step);
+    } else {
+      this.renderStatic();
+      this.renderOverlay();
+    }
     this.emitReadout();
   }
 
@@ -472,14 +598,14 @@ export class ScopeCanvas {
     const hi = Math.max(t0, t1);
     const span = Math.max(1e-8, hi - lo);
     const pad = span * 0.22;
-    this.xMin = Math.max(this.summary.x_min, lo - pad);
-    this.xMax = Math.min(this.summary.x_max, hi + pad);
-    if (this.xMax <= this.xMin) {
-      this.xMin = this.summary.x_min;
-      this.xMax = this.summary.x_max;
+    let nxMin = Math.max(this.summary.x_min, lo - pad);
+    let nxMax = Math.min(this.summary.x_max, hi + pad);
+    if (nxMax <= nxMin) {
+      nxMin = this.summary.x_min;
+      nxMax = this.summary.x_max;
     }
     this.userZoomedX = true;
-    this._refreshAfterZoomOrPan();
+    this._glideViewportTo({ xMin: nxMin, xMax: nxMax, durationMs: 180, immediateDeep: true });
   }
 
   getTracePane(name) {
@@ -526,10 +652,24 @@ export class ScopeCanvas {
   }
 
   resetPaneYRange(paneId) {
+    const prevY = new Map();
+    const panes = this.paneLayout();
+    for (const p of panes) {
+      if (paneId == null || p.paneId === paneId) {
+        const cur = this._paneYRange(p.paneId);
+        prevY.set(p.paneId, { yMin: cur.yMin, yMax: cur.yMax });
+      }
+    }
     if (paneId == null) this.paneYRanges.clear();
     else this.paneYRanges.delete(paneId);
     this._autoScaleUnlockedPanes({ expandOnly: false });
-    this.refreshVertices();
+    const targetY = new Map();
+    for (const [pid] of prevY.entries()) {
+      const autoR = this._paneYRange(pid);
+      targetY.set(pid, { yMin: autoR.yMin, yMax: autoR.yMax, locked: false });
+      this.paneYRanges.set(pid, { ...prevY.get(pid), locked: true });
+    }
+    this._glideViewportTo({ paneYRanges: targetY, durationMs: 180 });
   }
 
   setSigDigits(d) {
@@ -1101,8 +1241,8 @@ export class ScopeCanvas {
     if (!this.summary) return;
     this.zoomStack = [];
     this.userZoomedX = false;
-    this.paneYRanges.clear();
     if (this.liveActive) {
+      this.paneYRanges.clear();
       this._autoScaleUnlockedPanes({ expandOnly: false });
       if (this.liveModeKind === 'trig') this._applyTriggeredView();
       else {
@@ -1115,11 +1255,23 @@ export class ScopeCanvas {
       this.emitReadout();
       return;
     }
+    const prevY = new Map();
+    for (const p of this.paneLayout()) {
+      const cur = this._paneYRange(p.paneId);
+      prevY.set(p.paneId, { yMin: cur.yMin, yMax: cur.yMax });
+    }
     this.xOriginOffset = 0;
-    this.xMin = this.summary.x_min;
-    this.xMax = this.summary.x_max > this.summary.x_min ? this.summary.x_max : this.summary.x_min + 1e-3;
+    const txMin = this.summary.x_min;
+    const txMax = this.summary.x_max > this.summary.x_min ? this.summary.x_max : this.summary.x_min + 1e-3;
+    this.paneYRanges.clear();
     this._autoScaleUnlockedPanes({ expandOnly: false });
-    this._refreshAfterZoomOrPan(true);
+    const targetY = new Map();
+    for (const [pid, old] of prevY.entries()) {
+      const autoR = this._paneYRange(pid);
+      targetY.set(pid, { yMin: autoR.yMin, yMax: autoR.yMax, locked: false });
+      this.paneYRanges.set(pid, { yMin: old.yMin, yMax: old.yMax, locked: true });
+    }
+    this._glideViewportTo({ xMin: txMin, xMax: txMax, paneYRanges: targetY, durationMs: 180, immediateDeep: true });
   }
 
   exportPngDataUrl() {
@@ -1375,15 +1527,32 @@ export class ScopeCanvas {
       const zeroY = Math.max(pr.y, Math.min(pr.y + pr.h, pr.y + ((yr.yMax - 0) / Math.max(1e-15, yr.yMax - yr.yMin)) * pr.h));
       const drawList = (traces, clipRect, dashed, alpha) => {
         ctx.save();
-        ctx.beginPath();
-        ctx.rect(clipRect.x, clipRect.y, clipRect.w, clipRect.h);
-        ctx.clip();
+        const isMorphing = this._laneMorphT < 0.999 && this._laneFromRects;
+        if (!isMorphing) {
+          ctx.beginPath();
+          ctx.rect(clipRect.x, clipRect.y, clipRect.w, clipRect.h);
+          ctx.clip();
+        } else {
+          const allPr = this.plotRect();
+          ctx.beginPath();
+          ctx.rect(allPr.x, allPr.y, allPr.w, allPr.h);
+          ctx.clip();
+        }
         ctx.globalAlpha = alpha;
         ctx.setLineDash(dashed ? [5, 4] : []);
         for (const tr of traces) {
           if (!this.isTraceVisible(tr.name)) continue;
           const v = tr.verts;
           if (!v || v.length < 4) continue;
+          const fromR = isMorphing ? this._laneFromRects.get(tr.name) : null;
+          ctx.save();
+          if (fromR && pr.h > 1) {
+            const curY = fromR.y + (pr.y - fromR.y) * this._laneMorphT;
+            const curH = fromR.h + (pr.h - fromR.h) * this._laneMorphT;
+            const syScale = Math.max(0.05, curH / pr.h);
+            ctx.translate(0, curY - pr.y * syScale);
+            ctx.scale(1, syScale);
+          }
 
           // Ultra-subtle 6% vertical area tint under active solid traces for studio depth
           if (!dashed && alpha > 0.85) {
@@ -1440,6 +1609,7 @@ export class ScopeCanvas {
             else ctx.lineTo(px, py);
           }
           ctx.stroke();
+          ctx.restore();
           ctx.restore();
         }
         ctx.restore();
@@ -1865,6 +2035,7 @@ export class ScopeCanvas {
     const cv = this.staticCanvas;
     cv.addEventListener('pointerdown', (e) => {
       if (e.button === 2) return;
+      this._cancelViewportGlide();
       const rect = cv.getBoundingClientRect();
       const sx = e.clientX - rect.left;
       const sy = e.clientY - rect.top;
@@ -2096,9 +2267,9 @@ export class ScopeCanvas {
       } else if (sy > pr.y + pr.h && this.summary) {
         this.userZoomedX = false;
         this.xOriginOffset = 0;
-        this.xMin = this.summary.x_min;
-        this.xMax = this.summary.x_max > this.summary.x_min ? this.summary.x_max : this.summary.x_min + 1e-3;
-        this._refreshAfterZoomOrPan(true);
+        const txMin = this.summary.x_min;
+        const txMax = this.summary.x_max > this.summary.x_min ? this.summary.x_max : this.summary.x_min + 1e-3;
+        this._glideViewportTo({ xMin: txMin, xMax: txMax, durationMs: 180, immediateDeep: true });
       } else {
         this.resetZoomAll();
       }
@@ -2128,6 +2299,10 @@ export class ScopeCanvas {
       const zoomY = onYGutter || e.shiftKey || e.ctrlKey || e.metaKey;
       const zoomX = !onYGutter && (!e.shiftKey || e.ctrlKey || e.metaKey);
 
+      let nextXMin = this._vpGlideTarget?.xMin ?? this.xMin;
+      let nextXMax = this._vpGlideTarget?.xMax ?? this.xMax;
+      const nextYMap = new Map();
+
       if (zoomX) {
         if (this.liveActive && !this.userZoomedX) {
           this.liveWindowSpan = Math.max(1e-7, Math.min(2.0, this.liveWindowSpan * factor));
@@ -2136,37 +2311,42 @@ export class ScopeCanvas {
             this.xMax = this.rollCursorT || this.xMax;
             this.xMin = this.xMax - this.liveWindowSpan;
           }
+          this._refreshAfterZoomOrPan();
+          return;
         } else {
           const fx = Math.max(0, Math.min(1, (sx - pr.x) / pr.w));
           if (this.summary.is_complex) {
-            const l0 = Math.log10(Math.max(1e-12, this.xMin));
-            const l1 = Math.log10(Math.max(1e-12, this.xMax));
+            const l0 = Math.log10(Math.max(1e-12, nextXMin));
+            const l1 = Math.log10(Math.max(1e-12, nextXMax));
             const lc = l0 + fx * (l1 - l0);
             const span = Math.max(0.05, Math.min(8, (l1 - l0) * factor));
-            this.xMin = Math.pow(10, lc - fx * span);
-            this.xMax = Math.pow(10, lc + (1 - fx) * span);
+            nextXMin = Math.pow(10, lc - fx * span);
+            nextXMax = Math.pow(10, lc + (1 - fx) * span);
           } else {
-            const xc = this.xMin + fx * (this.xMax - this.xMin);
-            const span = Math.max(1e-11, (this.xMax - this.xMin) * factor);
-            this.xMin = xc - fx * span;
-            this.xMax = xc + (1 - fx) * span;
+            const xc = nextXMin + fx * (nextXMax - nextXMin);
+            const span = Math.max(1e-11, (nextXMax - nextXMin) * factor);
+            nextXMin = xc - fx * span;
+            nextXMax = xc + (1 - fx) * span;
           }
           this.userZoomedX = true;
         }
       }
 
       if (zoomY) {
-        const yr = this._paneYRange(pane.paneId);
+        const curTgt = this._vpGlideTarget?.paneYRanges?.get(pane.paneId);
+        const yr = curTgt || this._paneYRange(pane.paneId);
         const fy = Math.max(0, Math.min(1, (sy - pane.y) / Math.max(20, pane.h)));
         const yc = yr.yMax - fy * (yr.yMax - yr.yMin);
         const span = Math.max(1e-9, (yr.yMax - yr.yMin) * factor);
-        const nyMax = yc + fy * span;
-        const nyMin = yc - (1 - fy) * span;
-        this.paneYRanges.set(pane.paneId, { yMin: nyMin, yMax: nyMax, locked: true });
-        if (pane.paneId === 0) { this.yMin = nyMin; this.yMax = nyMax; }
+        nextYMap.set(pane.paneId, { yMin: yc - (1 - fy) * span, yMax: yc + fy * span, locked: true });
       }
 
-      this._refreshAfterZoomOrPan();
+      this._glideViewportTo({
+        xMin: zoomX ? nextXMin : null,
+        xMax: zoomX ? nextXMax : null,
+        paneYRanges: nextYMap.size ? nextYMap : null,
+        durationMs: 85,
+      });
     }, { passive: false });
   }
 }
