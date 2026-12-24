@@ -42,3 +42,13 @@ jobs:
 
       - name: Run workspace test suite
         run: cargo test --workspace --all-targets
+
+  ui-rules:
+    name: UI interaction rules
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test apps/probio-desktop/ui-tests/interaction.test.mjs

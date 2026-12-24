@@ -15,3 +15,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `probio-cli` & `probio-kicad-plugin`: `probio doctor`, `check`, `run`, `verify --markdown`, `export-html`, automated Layer 4 architecture/precision/idle-CPU/trademark policy gates, and ultra-thin `< 250 LOC` KiCad PCM companion extension.
 - `probio-desktop`: pure-Cargo Tauri v2 **Probium UI** desktop workbench (zero Node/Bun/`node_modules`) with canvas-first dark-studio architecture: native OS menu bar (`tauri::menu`), single `44px` calm top studio bar with unified `▶ Run | ⚡ Live` split transport, `44px` vertical Activity Rail with collapsible drawer and 2-column 12-instrument visual launcher, auto-hiding contextual Right Inspector, floating frosted-glass schematic pill toolbar, zoom-adaptive dot-grid & purposeful EDA color grammar (Obsidian / Graphite / Paper Studio Light), collapsible left Scope Channel Strip with phosphor-grade 120 fps min-max pixel-envelope traces and direct X/Y axis scaling, theme-native instrument charts, Command Palette (`⌘K`), and lossless KiCad CST Diff & Sync Gate (`⌥↵`).
 - Software Requirements Specification ([docs/SRS.md](docs/SRS.md)), ADRs 0001–0004 ([docs/adr/](docs/adr/)), GPL-3.0-or-later licensing, GitHub CI workflow, and Manta Glider SVG/PNG brand asset kit (`assets/brand/`).
+- `probio-desktop`: Find Part (`⌘F`), keyboard zoom (`⌘+` / `⌘−` / `⌘0`), hold-`Space` panning, `Delete` to remove a probe, and layout, preferences and window position restored on launch.
+
+### Changed
+- `probio-desktop`: two-finger scroll pans the schematic; pinch or `⌘`+scroll zooms at the cursor. The previous behaviour is a setting.
+- `probio-desktop`: Select mode highlights a clicked net instead of probing it. Double-click the wire, or press `V` for Probe mode.
+- `probio-desktop`: part values step with `⌥`+scroll only, never plain scroll. Clicking away from the inline editor saves; `Esc` discards.
+- `probio-desktop`: the unpinned inspector floats over the schematic instead of resizing it, and instruments open from a compact list.
+- `probio-desktop`: one visual system with four text sizes, two control heights, one corner style, and green kept for Run, active and passing states.
+
+### Fixed
+- `probio-desktop`: canvases stretching while panels moved, the view drifting during zoom, and probe colours differing between schematic and scope.
+- `probio-desktop`: single-letter shortcuts firing with `⌘` held, `⌥E` on Mac keyboards, drags getting stuck when interrupted, and the power clamp gesture being unreachable.
