@@ -4,6 +4,22 @@ const UI = '-apple-system, BlinkMacSystemFont, "Inter", "SF Pro Text", "Segoe UI
 
 export const FONT_MONO = `500 10px ${MONO}`;
 export const FONT_MONO_STRONG = `600 10px ${MONO}`;
+export const FONT_MONO_BODY = `400 11px ${MONO}`;
 export const FONT_MONO_LG = `600 11px ${MONO}`;
 export const FONT_UI = `500 10px ${UI}`;
+export const FONT_UI_BODY = `500 11px ${UI}`;
 export const FONT_UI_LG = `600 11px ${UI}`;
+
+const widths = new Map();
+/** Text width, remembered: labels are measured on every zoom frame. */
+export function textWidth(ctx, font, text) {
+  const key = `${font}|${text}`;
+  let w = widths.get(key);
+  if (w == null) {
+    if (widths.size > 8000) widths.clear();
+    ctx.font = font;
+    w = ctx.measureText(text).width;
+    widths.set(key, w);
+  }
+  return w;
+}

@@ -33,23 +33,26 @@
   --info: #38BDF8;
 
   /* Frosted HUD & Soft Elevation */
-  --hud-glass: rgba(18, 22, 30, 0.82);
+  --hud-glass: rgba(18, 22, 30, 0.95);
   --hud-border: rgba(255, 255, 255, 0.12);
   --shadow-float: 0 10px 28px rgba(0, 0, 0, 0.45), 0 1px 2px rgba(0, 0, 0, 0.30);
   --shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(255, 255, 255, 0.06);
 
   /* Purposeful EDA Schematic & Scope Canvas Tokens */
   --sch-bg: #0C0F14;
-  --sch-grid: rgba(148, 163, 184, 0.18);
-  --sch-body: #DCE6F2;
-  --sch-ic-stroke: #EAB308;
-  --sch-ic-fill: rgba(234, 179, 8, 0.065);
-  --sch-pwr-pos: #FB7185;
+  --sch-grid: rgba(148, 163, 184, 0.13);
+  --sch-body: #A9B6C8;
+  --sch-part-fill: rgba(169, 182, 200, 0.06);
+  --volt-pos: #7CC4A4;
+  --volt-neg: #D98A9A;
+  --select: #8AB4F8;
+  --select-fill: rgba(138, 180, 248, 0.10);
+  --sch-pwr-pos: #8B9BB2;
   --sch-pwr-gnd: #64748B;
-  --sch-pin: #8B9BB2;
+  --sch-pin: #6B7C93;
   --sch-wire-zero: #6B7C93;
   --scope-bg: #0B0E13;
-  --scope-grid: rgba(148, 163, 184, 0.11);
+  --scope-grid: rgba(148, 163, 184, 0.09);
   --scope-grid-major: rgba(148, 163, 184, 0.20);
 
   /* 8-Color Jewel Trace Palette */
@@ -131,12 +134,10 @@
   --ink-1: #F3F6FA;
   --ink-2: #C0CCDC;
   --ink-3: #8D9CB2;
-  --hud-glass: rgba(27, 34, 46, 0.84);
+  --hud-glass: rgba(27, 34, 46, 0.95);
   --sch-bg: #141922;
-  --sch-grid: rgba(148, 163, 184, 0.20);
-  --sch-body: #E2EAF4;
-  --sch-ic-stroke: #FBBF24;
-  --sch-ic-fill: rgba(251, 191, 36, 0.08);
+  --sch-grid: rgba(148, 163, 184, 0.15);
+  --sch-body: #B4C0D0;
   --scope-bg: #121720;
   --scope-grid: rgba(148, 163, 184, 0.13);
   --scope-grid-major: rgba(148, 163, 184, 0.23);
@@ -163,16 +164,19 @@
   --amber-bg: rgba(217, 119, 6, 0.11);
   --crimson: #E11D48;
   --crimson-bg: rgba(225, 29, 72, 0.11);
-  --hud-glass: rgba(255, 255, 255, 0.86);
+  --hud-glass: rgba(255, 255, 255, 0.95);
   --hud-border: rgba(15, 23, 42, 0.13);
   --shadow-float: 0 10px 26px rgba(15, 23, 42, 0.12), 0 1px 3px rgba(15, 23, 42, 0.08);
   --shadow-modal: 0 24px 60px rgba(15, 23, 42, 0.22), 0 0 0 1px rgba(15, 23, 42, 0.08);
   --sch-bg: #F8FAFC;
   --sch-grid: rgba(15, 23, 42, 0.13);
-  --sch-body: #1E293B;
-  --sch-ic-stroke: #B45309;
-  --sch-ic-fill: rgba(217, 119, 6, 0.07);
-  --sch-pwr-pos: #DC2626;
+  --sch-body: #475569;
+  --sch-part-fill: rgba(71, 85, 105, 0.06);
+  --volt-pos: #2F7D5F;
+  --volt-neg: #B4475C;
+  --select: #2563EB;
+  --select-fill: rgba(37, 99, 235, 0.08);
+  --sch-pwr-pos: #475569;
   --sch-pwr-gnd: #475569;
   --sch-pin: #64748B;
   --sch-wire-zero: #64748B;

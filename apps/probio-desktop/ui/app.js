@@ -4542,6 +4542,7 @@ function restoreLayout() {
   document.body.classList.toggle('reduced-motion', prefs.reducedMotion ?? matchMedia('(prefers-reduced-motion: reduce)').matches);
   document.body.classList.toggle('high-contrast', !!prefs.highContrast);
   schCanvas.setTrackpadPanMode(prefs.trackpadPan ?? true);
+  schCanvas.biasMap = !!prefs.voltageColors;
   if (isPopout) return;
   state.splitFraction = prefs.splitFraction ?? null;
   state.inspectorPinned = !!prefs.inspectorPinned;
@@ -4617,6 +4618,7 @@ document.getElementById('tool-probe').addEventListener('click', () => {
 const toggleBias = () => {
   schCanvas.biasMap = !schCanvas.biasMap;
   document.getElementById('tool-bias').classList.toggle('on', schCanvas.biasMap);
+  remember({ voltageColors: schCanvas.biasMap });
   syncMenuCheckmarks();
   schCanvas.renderStatic();
   schCanvas.renderOverlay();

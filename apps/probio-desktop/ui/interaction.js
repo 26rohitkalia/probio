@@ -131,6 +131,7 @@ const PREF_RULES = {
   inspectorPinned: bool,
   channelsCollapsed: bool,
   trackpadPan: bool,
+  voltageColors: bool,
   reducedMotion: bool,
   highContrast: bool,
 };

@@ -51,4 +51,4 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: node --test apps/probio-desktop/ui-tests/interaction.test.mjs
+      - run: node --test apps/probio-desktop/ui-tests/*.test.mjs

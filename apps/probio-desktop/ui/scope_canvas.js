@@ -1477,13 +1477,12 @@ export class ScopeCanvas {
       ctx.fillStyle = tok.well;
       ctx.fillRect(pr.x, pr.y, pr.w, pr.h);
 
-      // 1. Calm Dotted Major/Minor `1-2-5` Y Graticule
+      // 1. Faint `1-2-5` Y Graticule
       ctx.font = FONT_MONO_LG;
       ctx.fillStyle = tok.ink3;
 
       const targetYTicks = Math.max(3, Math.min(6, Math.floor(pr.h / 36)));
       const yTicks = compute125Ticks(yr.yMin, yr.yMax, targetYTicks);
-      const yMinorStep = yTicks.length >= 2 ? (yTicks[1] - yTicks[0]) * 0.5 : 0;
       for (let ti = 0; ti < yTicks.length; ti++) {
         const val = yTicks[ti];
         const frac = (yr.yMax - val) / Math.max(1e-15, yr.yMax - yr.yMin);
@@ -1495,7 +1494,7 @@ export class ScopeCanvas {
             ctx.setLineDash([]);
           } else {
             ctx.strokeStyle = tok.grid;
-            ctx.setLineDash([2, 3]);
+            ctx.setLineDash([]);
           }
           ctx.lineWidth = 1;
           ctx.beginPath();
@@ -1508,23 +1507,6 @@ export class ScopeCanvas {
           ctx.textAlign = 'right';
           ctx.textBaseline = 'middle';
           ctx.fillText(yUnit === 'dB' ? `${val.toFixed(0)} dB` : formatEngUnit(val, yUnit, 3), pr.x - 7, py);
-        }
-        // Subtle minor horizontal subdivision halfway between major ticks
-        if (yMinorStep > 0 && ti + 1 < yTicks.length) {
-          const midVal = val + yMinorStep;
-          const mFrac = (yr.yMax - midVal) / Math.max(1e-15, yr.yMax - yr.yMin);
-          const my = Math.round(pr.y + mFrac * pr.h) + 0.5;
-          if (my > pr.y + 4 && my < pr.y + pr.h - 4) {
-            ctx.save();
-            ctx.strokeStyle = tok.grid;
-            ctx.globalAlpha = 0.42;
-            ctx.setLineDash([1, 5]);
-            ctx.beginPath();
-            ctx.moveTo(pr.x, my);
-            ctx.lineTo(pr.x + pr.w, my);
-            ctx.stroke();
-            ctx.restore();
-          }
         }
       }
 
@@ -1540,8 +1522,7 @@ export class ScopeCanvas {
         const isTriggerOrigin = !isComplex && this.liveActive && this.liveModeKind === 'trig' && Math.abs(xVal) < dxSpan * 1e-4;
         ctx.save();
         ctx.strokeStyle = isTriggerOrigin ? 'rgba(245, 158, 11, 0.40)' : tok.grid;
-        ctx.setLineDash(isTriggerOrigin ? [] : [2, 3]);
-        ctx.lineWidth = 1;
+                ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.moveTo(px, pr.y);
         ctx.lineTo(px, pr.y + pr.h);
@@ -1560,7 +1541,7 @@ export class ScopeCanvas {
       ctx.strokeStyle = tok.border;
       ctx.strokeRect(pr.x + 0.5, pr.y + 0.5, pr.w, pr.h);
 
-      // 3. Phosphor-Grade Anti-Aliased Traces (1.75px stroke + ultra-subtle 6% vertical area tint)
+      // 3. Traces
       const paneTraces = allTraces.filter((t) => (t.pane ?? 0) === pr.paneId);
       const zeroY = Math.max(pr.y, Math.min(pr.y + pr.h, pr.y + ((yr.yMax - 0) / Math.max(1e-15, yr.yMax - yr.yMin)) * pr.h));
       const drawList = (traces, clipRect, dashed, alpha) => {
@@ -1596,8 +1577,8 @@ export class ScopeCanvas {
             ctx.scale(1, syScale);
           }
 
-          // Ultra-subtle 6% vertical area tint under active solid traces for studio depth
-          if (!dashed && trAlpha > 0.65) {
+          // Area tint marks the hovered trace only: several at once blend into mud
+          if (!dashed && isHovTr) {
             ctx.save();
             const grad = ctx.createLinearGradient(0, pr.y, 0, pr.y + pr.h);
             grad.addColorStop(0, hexWithAlpha(tr.color, tok.isLight ? 0.08 : 0.075));
@@ -1632,13 +1613,9 @@ export class ScopeCanvas {
           // Crisp phosphor trace stroke (thickens cleanly on hover!)
           ctx.save();
           ctx.strokeStyle = tr.color;
-          ctx.lineWidth = dashed ? 1.35 : (isHovTr ? 2.4 : 1.75);
+          ctx.lineWidth = dashed ? 1.1 : (isHovTr ? 2 : 1.4);
           ctx.lineJoin = 'round';
           ctx.lineCap = 'round';
-          if (!dashed && !tok.isLight) {
-            ctx.shadowColor = hexWithAlpha(tr.color, isHovTr ? 0.58 : 0.35);
-            ctx.shadowBlur = isHovTr ? 7 : 4;
-          }
           ctx.beginPath();
           let started = false;
           for (let i = 0; i < v.length; i += 2) {

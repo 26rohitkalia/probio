@@ -22,8 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `probio-desktop`: Select mode highlights a clicked net instead of probing it. Double-click the wire, or press `V` for Probe mode.
 - `probio-desktop`: part values step with `⌥`+scroll only, never plain scroll. Clicking away from the inline editor saves; `Esc` discards.
 - `probio-desktop`: the unpinned inspector floats over the schematic instead of resizing it, and instruments open from a compact list.
+- `probio-desktop`: schematics draw in neutral ink so colour always means data: probes, voltages (with Bias on) or faults. Labels are placed so they never overlap, and line weight follows zoom.
+- `probio-desktop`: each net has one tag showing its name and, when probed, its live voltage. Scope traces are thinner, without fills or glow.
 - `probio-desktop`: one visual system with four text sizes, two control heights, one corner style, and green kept for Run, active and passing states.
 
 ### Fixed
 - `probio-desktop`: canvases stretching while panels moved, the view drifting during zoom, and probe colours differing between schematic and scope.
+- `probio-desktop`: schematic SVG export failing on sheets with junctions, rectangles or circles.
 - `probio-desktop`: single-letter shortcuts firing with `⌘` held, `⌥E` on Mac keyboards, drags getting stuck when interrupted, and the power clamp gesture being unreachable.

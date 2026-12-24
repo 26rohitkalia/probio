@@ -37,7 +37,7 @@ We use **Conventional Commits** and a clean linear `main` history (squash/rebase
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-node --test apps/probio-desktop/ui-tests/interaction.test.mjs  # UI rules, no npm install needed
+node --test apps/probio-desktop/ui-tests/*.test.mjs  # UI rules, no npm install needed
 ```
 
 All pull requests must include unit tests for new domain logic and keep CI green across macOS, Linux, and Windows.
