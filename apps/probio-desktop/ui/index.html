@@ -143,7 +143,7 @@
           <section class="rail-pane" id="rail-pane-review">
             <div class="readiness-bar" id="readiness-banner">
               <span class="st-dot" id="readiness-dot"></span>
-              <span id="readiness-text" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Loading schematic…</span>
+              <span id="readiness-text" class="ellipsis">Loading schematic…</span>
             </div>
 
             <div class="panel-sec">
@@ -159,7 +159,7 @@
                 <span>Readiness &amp; Schema</span>
                 <span id="audit-badge" class="tag-flat ok">Ready</span>
               </h3>
-              <div style="display:flex;justify-content:space-between;align-items:center">
+              <div class="row-apart">
                 <span class="eyebrow" id="review-param-count">0 items</span>
                 <button id="btn-clear-spotlight" class="link-btn hidden">Clear Spotlight</button>
               </div>
@@ -190,7 +190,7 @@
                 <span>Candidates (<span id="history-badge" class="mono">0</span>)</span>
                 <button id="btn-save-snapshot" class="link-btn" title="Save Starred Snapshot (⌘⇧S)">+ Snapshot</button>
               </h3>
-              <div style="font-size:var(--fs-sm);color:var(--ink-3)">Hover to ghost-peek · Click to Wipe-compare.</div>
+              <div class="t-sm t-dim">Hover to ghost-peek · Click to Wipe-compare.</div>
               <div id="step-history-list" class="hlist"></div>
             </div>
           </section>
@@ -206,7 +206,7 @@
                 <option value="opamp_gain">Op-Amp Gain Resistors</option>
                 <option value="pcb_trace">IPC-2221 PCB Copper Trace</option>
               </select>
-              <div id="calc-fields" style="display:flex;flex-direction:column;gap:10px"></div>
+              <div id="calc-fields" class="stack gap-10"></div>
               <div id="calc-output" style="border-top:1px solid var(--rule);padding-top:12px;display:flex;flex-direction:column;gap:6px"></div>
             </div>
           </section>
@@ -270,7 +270,7 @@
           <aside class="energy-ledger hidden" id="energy-ledger" aria-label="Energy and Power Loss Ledger">
             <div class="el-head">
               <strong>Energy Ledger</strong>
-              <span class="mono" id="el-eff" style="color:var(--accent-text)">—</span>
+              <span class="t-ok mono" id="el-eff">—</span>
               <button class="el-close" id="btn-close-energy" title="Close Energy Ledger (⌥E)">×</button>
             </div>
             <div class="el-summary" id="el-summary"></div>
@@ -337,31 +337,31 @@
           <div class="scope-math-bar hidden" id="scope-math-bar">
             <span class="eyebrow">Math</span>
             <input id="scope-math-input" class="mono" placeholder="V(vout) - V(vin)  or  V(vout) * I(R2)  or  deriv(V(vgate))" />
-            <select id="scope-math-pane" class="select-flat" style="height:var(--ctl-h);font-size:var(--fs-sm)" title="Target oscilloscope pane">
+            <select id="scope-math-pane" class="ctl t-sm select-flat" title="Target oscilloscope pane">
               <option value="0">Pane 1</option>
               <option value="1">Pane 2</option>
               <option value="2">Pane 3</option>
             </select>
-            <button id="scope-math-add" class="sc-btn on" style="height:var(--ctl-h)">+ Plot</button>
-            <div id="scope-math-presets" style="display:flex;gap:5px"></div>
+            <button id="scope-math-add" class="ctl sc-btn on">+ Plot</button>
+            <div id="scope-math-presets" class="row gap-5"></div>
             <div id="scope-math-list" style="display:flex;gap:5px;flex-wrap:wrap"></div>
           </div>
 
           <!-- Analog-Voltage Protocol Decoder Bar (UART / PWM / I2C / SPI) -->
           <div class="scope-math-bar hidden" id="scope-decode-bar">
             <span class="eyebrow">Decode</span>
-            <select id="decode-proto-sel" class="select-flat" style="height:var(--ctl-h);font-size:var(--fs-sm)">
+            <select id="decode-proto-sel" class="ctl t-sm select-flat">
               <option value="UART">UART (8N1)</option>
               <option value="PWM">PWM Duty/Freq</option>
               <option value="I2C">I²C (SCL+SDA)</option>
               <option value="SPI">SPI (SCK+MOSI)</option>
             </select>
-            <select id="decode-net1-sel" class="select-flat mono" style="height:var(--ctl-h);font-size:var(--fs-sm)" title="Primary signal net"></select>
-            <select id="decode-net2-sel" class="select-flat mono hidden" style="height:var(--ctl-h);font-size:var(--fs-sm)" title="Secondary signal net (SDA / MOSI)"></select>
+            <select id="decode-net1-sel" class="ctl t-sm select-flat mono" title="Primary signal net"></select>
+            <select id="decode-net2-sel" class="ctl t-sm select-flat mono hidden" title="Secondary signal net (SDA / MOSI)"></select>
             <input id="decode-baud-inp" class="mono" style="width:104px;flex:0 0 auto" placeholder="Auto baud" title="Optional baud rate (e.g. 115200, blank = auto-baud)" />
-            <button id="decode-run-btn" class="sc-btn on" style="height:var(--ctl-h)">Run</button>
-            <button id="decode-clear-btn" class="sc-btn" style="height:var(--ctl-h)">Clear</button>
-            <span id="decode-summary" class="mono" style="font-size:var(--fs-sm);color:var(--ink-3)"></span>
+            <button id="decode-run-btn" class="ctl sc-btn on">Run</button>
+            <button id="decode-clear-btn" class="ctl sc-btn">Clear</button>
+            <span id="decode-summary" class="t-sm t-dim mono"></span>
           </div>
 
           <!-- Smart Suggested Probes Strip (shown when Scope has no probed nets) -->
@@ -379,12 +379,12 @@
                 </div>
                 <div class="sc-ch-list" id="scope-legend"></div>
                 <div class="sc-ch-trig hidden" id="scope-trig-grp">
-                  <div class="seg" style="width:100%;height:var(--ctl-h-sm)">
-                    <button class="on" id="scope-mode-trig" style="flex:1;font-size:var(--fs-xs)" title="Edge-Triggered Sweep">Trig</button>
-                    <button id="scope-mode-roll" style="flex:1;font-size:var(--fs-xs)" title="Continuous Roll">Roll</button>
+                  <div class="wide ctl-sm seg">
+                    <button class="grow t-xs on" id="scope-mode-trig" title="Edge-Triggered Sweep">Trig</button>
+                    <button id="scope-mode-roll" class="grow t-xs" title="Continuous Roll">Roll</button>
                   </div>
-                  <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
-                    <button class="sc-btn mono" id="scope-trig-slope" style="height:var(--ctl-h-sm)" title="Toggle Trigger Slope">↗ Rise</button>
+                  <div class="row-apart gap-6">
+                    <button class="ctl-sm sc-btn mono" id="scope-trig-slope" title="Toggle Trigger Slope">↗ Rise</button>
                     <span class="tag-flat ok" id="scope-trig-badge">TRIG</span>
                   </div>
                 </div>
@@ -438,7 +438,7 @@
       <aside class="dock-right collapsed" id="dock-right">
         <div class="drawer-head">
           <span class="drawer-title" id="insp-header-title">Inspector</span>
-          <div style="display:flex;align-items:center;gap:4px">
+          <div class="row gap-4">
             <button id="btn-pin-right" class="icon-btn-sm" title="Keep Inspector open">
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" style="width:13px;height:13px"><path d="M9.5 2.5L13.5 6.5L10.5 9.5L11.2 12L8.5 9.3L4.5 13.3L2.7 11.5L6.7 7.5L4 4.8L6.5 5.5L9.5 2.5Z"/></svg>
             </button>
@@ -446,7 +446,7 @@
           </div>
         </div>
         <div class="insp-scroll" id="inspector-body">
-          <div class="insp-pad" style="color:var(--ink-3)">
+          <div class="t-dim insp-pad">
             Click any component on the schematic to inspect live voltage, current, power, and parameters.
           </div>
         </div>
@@ -455,14 +455,14 @@
 
     <!-- 3. SINGLE CALM 24px BOTTOM STATUS STRIP -->
     <footer class="statusbar" id="status-rail">
-      <span style="display:inline-flex;align-items:center;gap:6px">
+      <span class="row gap-6">
         <span class="st-dot" id="status-dot"></span>
         <b id="status-engine">libngspice</b>
       </span>
       <span class="grow" id="status-msg">Ready</span>
       <button class="status-limits hidden" id="status-limits" title="Show the pass/fail limits"></button>
       <button class="status-models hidden" id="status-models" title="Parts that are not simulated as themselves"></button>
-      <span class="mono" id="status-coords" style="color:var(--ink-3)"></span>
+      <span class="t-dim mono" id="status-coords"></span>
       <span class="mono" id="status-stats">0 pts · 0.0 ms</span>
       <span class="mono hidden" id="read-solve-val">—</span>
       <span class="mono" id="status-activity">Idle (0% CPU)</span>
@@ -477,7 +477,7 @@
   <div class="drop-scrim hidden" id="drop-scrim">
     <div class="drop-card">
       <strong>Drop KiCad Schematic, SPICE Library, or MCU Firmware</strong>
-      <span style="color:var(--ink-3);font-size:var(--fs-sm)">Accepts .kicad_sch · .kicad_pro · .lib · .mod · .hex · .elf</span>
+      <span class="t-dim t-sm">Accepts .kicad_sch · .kicad_pro · .lib · .mod · .hex · .elf</span>
     </div>
   </div>
 
@@ -485,8 +485,8 @@
   <div class="modal-scrim" id="modal-scrim" aria-hidden="true">
     <div class="modal-card" id="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title" tabindex="-1">
       <div class="modal-head">
-        <strong id="modal-title" style="font-size:var(--fs-lg)">Modal</strong>
-        <button id="btn-modal-close" class="pill-btn" style="height:var(--ctl-h-sm)">Esc</button>
+        <strong id="modal-title" class="t-lg">Modal</strong>
+        <button id="btn-modal-close" class="ctl-sm pill-btn">Esc</button>
       </div>
       <div class="modal-body" id="modal-body"></div>
     </div>
