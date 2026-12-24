@@ -24,7 +24,7 @@ export function nextScale(value, up) {
   const decade = 10 ** Math.floor(Math.log10(value) + 1e-9);
   const lead = value / decade;
   const steps = [0.5, 1, 2, 5, 10, 20];
-  const next = up ? steps.find((s) => s > lead * 1.01) : steps.findLast((s) => s < lead * 0.99);
+  const next = up ? steps.find((s) => s > lead * 1.01) : steps.filter((s) => s < lead * 0.99).pop();
   return Number((next * decade).toPrecision(3));
 }
 
