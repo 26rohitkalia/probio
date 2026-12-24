@@ -2279,6 +2279,9 @@ html.theme-switching .scope-float-hud {
   animation: probioModalIn var(--dur-glide) var(--ease-move);
 }
 
+.modal-card:focus { outline: none; }
+.cmdk-empty { padding: 16px 8px; color: var(--ink-3); }
+
 .modal-head {
   display: flex;
   align-items: center;

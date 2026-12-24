@@ -10,7 +10,7 @@
  */
 
 import {
-  cameraAtAnchor, clampScale, createStepAccumulator, pinCamera, wheelPixels, wheelZoomFactor, zoomAnchor,
+  CLICK_SLOP_PX, cameraAtAnchor, clampScale, createStepAccumulator, pinCamera, wheelPixels, wheelZoomFactor, zoomAnchor,
 } from './interaction.js';
 
 /** Selection frame margin around a part, small enough not to strike through its labels. */
@@ -95,7 +95,10 @@ export class SchematicCanvas {
     this._lastFrameTs = 0;
 
     this._draggingPan = false;
-    this._panStart = null;
+    this._panStart = null;            // { x, y, cam, isBlankPress, moved }
+    this.spaceHeld = false;           // hold Space to pan with the pointer
+    this._spaceUsed = false;          // that Space press was used for panning
+    this.selectedNetName = null;
 
     this._bindEvents();
     this.resize();
@@ -215,6 +218,7 @@ export class SchematicCanvas {
   }
 
   setSelectedComponentId(cid) {
+    if (cid != null) this.selectedNetName = null;
     this.selectedCompId = cid;
     this._ensureAnim();
   }
@@ -278,6 +282,7 @@ export class SchematicCanvas {
     this._kclNetGraphs.clear();
     this.hoveredCompId = null;
     this.hoveredNetName = null;
+    this.selectedNetName = null;
     this.spotlightCompId = null;
     this.pinnedCardState.clear();
     this._cardHitRects = [];
@@ -1116,6 +1121,7 @@ export class SchematicCanvas {
     // 4.5. Bidirectional Cross-Highlight: External Scope/Diagnostics Hover & Hovered Component Connected Nets
     const hlNets = new Set();
     if (this.externalHighlight?.netName) hlNets.add(this.externalHighlight.netName);
+    if (this.selectedNetName) hlNets.add(this.selectedNetName);
     if (this.hoveredCompId != null) {
       const hComp = this._compById(this.hoveredCompId);
       if (hComp && this.doc && Array.isArray(this.doc.nets)) {
@@ -1133,7 +1139,7 @@ export class SchematicCanvas {
       for (const w of this.doc.wires) {
         const wn = this._wireNetName(w);
         if (!wn || !hlNets.has(wn)) continue;
-        const isExt = this.externalHighlight?.netName === wn;
+        const isExt = this.externalHighlight?.netName === wn || this.selectedNetName === wn;
         const col = this.traceColors.get(wn) || t.accent;
         const [x1, y1] = this.worldToScreen(w.x1, w.y1);
         const [x2, y2] = this.worldToScreen(w.x2, w.y2);
@@ -2091,6 +2097,61 @@ export class SchematicCanvas {
     if (this.hoveredCompId != null) this.renderOverlay();
   }
 
+  /** `isBlankPress`: the press landed on empty canvas, so releasing without moving clears the selection. */
+  _beginPan(e, isBlankPress = false) {
+    const rect = this.staticCanvas.getBoundingClientRect();
+    this._draggingPan = true;
+    this._spaceUsed = this._spaceUsed || this.spaceHeld;
+    this._panStart = {
+      x: e.clientX, y: e.clientY, sx: e.clientX - rect.left, sy: e.clientY - rect.top,
+      cam: { ...this.cam }, isBlankPress, moved: false,
+    };
+    this.staticCanvas.style.cursor = 'grabbing';
+    this.staticCanvas.setPointerCapture(e.pointerId);
+  }
+
+  /** Abandon the drag in progress and put everything back as it was. Returns false if nothing was dragging. */
+  cancelDrag() {
+    const scrub = this._scrubbingValue;
+    const pot = this._draggingPot;
+    const card = this._draggingCard;
+    const pan = this._panStart;
+    const external = this._dragDiff?.external || this._compDownPending?.activeExternal;
+    const active = !!(scrub || pot || card || pan || this._dragDiff || this._compDownPending || this._wireDownPending || this._draggingMinimap);
+    if (!active) return false;
+    this._scrubbingValue = null;
+    this._draggingPot = null;
+    this._draggingCard = null;
+    this._dragDiff = null;
+    this._compDownPending = null;
+    this._wireDownPending = null;
+    this._draggingMinimap = false;
+    this._draggingPan = false;
+    this._panStart = null;
+    if (scrub?.moved) this.cb.onScrubCancel?.(scrub.comp);
+    if (pot) this.cb.onDragPotWiper?.(pot.comp, pot.startWiper, true);
+    if (card) Object.assign(this.pinnedCardState.get(card.cid) || {}, { dx: card.origDx, dy: card.origDy });
+    if (external) this.cb.onExternalDragCancel?.();
+    if (pan?.moved) this._panTo(pan.cam.x, pan.cam.y);
+    this.staticCanvas.style.cursor = this.spaceHeld ? 'grab' : 'default';
+    this.renderOverlay();
+    return true;
+  }
+
+  /** Highlight one net. Selecting never changes probes. */
+  selectNet(netName) {
+    if (this.selectedNetName === netName) return;
+    this.selectedNetName = netName;
+    if (netName) this.cb.onSelectNet?.(netName);
+    this.renderOverlay();
+  }
+
+  setSpaceHeld(held) {
+    this.spaceHeld = held;
+    if (held) this._spaceUsed = false;
+    if (!this._draggingPan) this.staticCanvas.style.cursor = held ? 'grab' : 'default';
+  }
+
   /** Move the view immediately (drag or two-finger pan), ending any glide in progress. */
   _panTo(x, y) {
     this.cam = { x, y, scale: this.cam.scale };
@@ -2135,6 +2196,11 @@ export class SchematicCanvas {
       const sx = e.clientX - rect.left;
       const sy = e.clientY - rect.top;
 
+      if (e.button === 1 || this.spaceHeld) {
+        this._beginPan(e);
+        return;
+      }
+
       // 0.2. Direct On-Canvas Interactive Switch Toggle or Potentiometer Drag Pill!
       const ba = this._benchActionHit;
       if (ba && sx >= ba.x - 4 && sx <= ba.x + ba.w + 4 && sy >= ba.y - 4 && sy <= ba.y + ba.h + 4) {
@@ -2175,6 +2241,7 @@ export class SchematicCanvas {
         if (valComp) {
           this.selectedCompId = valComp.id;
           this._scrubbingValue = { comp: valComp, startX: sx, lastStepX: sx, moved: false };
+          this.cb.onScrubBegin?.(valComp);
           cv.setPointerCapture(e.pointerId);
           this.renderOverlay();
           return;
@@ -2216,10 +2283,9 @@ export class SchematicCanvas {
 
       const [wx, wy] = this.screenToWorld(sx, sy);
 
-      if (e.button === 1 || e.shiftKey) {
-        this._draggingPan = true;
-        this._panStart = { x: e.clientX, y: e.clientY, cx: this.cam.x, cy: this.cam.y };
-        cv.setPointerCapture(e.pointerId);
+      // Alt+Shift+click on a part is the power clamp, handled below.
+      if (e.shiftKey && !e.altKey) {
+        this._beginPan(e);
         return;
       }
 
@@ -2245,6 +2311,7 @@ export class SchematicCanvas {
         return;
       }
       if (comp) {
+        this.selectedNetName = null;
         this.selectedCompId = comp.id;
         this._ensureAnim();
         this.cb.onSelectComponent(comp, sx, sy);
@@ -2255,11 +2322,7 @@ export class SchematicCanvas {
         this._wireDownPending = { netName, sx: pt.sx, sy: pt.sy, pointerId: e.pointerId };
         cv.setPointerCapture(e.pointerId);
       } else {
-        if (this.spotlightCompId != null) this.clearSpotlight();
-        this.cb.onSelectComponent(null, sx, sy);
-        this._draggingPan = true;
-        this._panStart = { x: e.clientX, y: e.clientY, cx: this.cam.x, cy: this.cam.y };
-        cv.setPointerCapture(e.pointerId);
+        this._beginPan(e, true); // deselects on release, and only if this stays a click
       }
     });
 
@@ -2356,10 +2419,12 @@ export class SchematicCanvas {
         return;
       }
       if (this._draggingPan && this._panStart) {
-        this._panTo(
-          this._panStart.cx - (e.clientX - this._panStart.x) / this.cam.scale,
-          this._panStart.cy - (e.clientY - this._panStart.y) / this.cam.scale
-        );
+        const ps = this._panStart;
+        const dx = e.clientX - ps.x;
+        const dy = e.clientY - ps.y;
+        if (!ps.moved && Math.hypot(dx, dy) < CLICK_SLOP_PX) return;
+        ps.moved = true;
+        this._panTo(ps.cam.x - dx / this.cam.scale, ps.cam.y - dy / this.cam.scale);
         return;
       }
       const [wx, wy] = this.screenToWorld(sx, sy);
@@ -2375,7 +2440,7 @@ export class SchematicCanvas {
 
       const onBadge = this._stressBadgeRects.some((h) => sx >= h.x && sx <= h.x + h.w && sy >= h.y && sy <= h.y + h.h)
         || this._stimBadgeRects.some((h) => sx >= h.x && sx <= h.x + h.w && sy >= h.y && sy <= h.y + h.h);
-      cv.style.cursor = onBadge ? 'pointer' : valLabelComp ? 'ew-resize' : this.mode === 'probe' ? 'crosshair' : 'default';
+      cv.style.cursor = this.spaceHeld ? 'grab' : valLabelComp ? 'ew-resize' : this.mode === 'probe' ? 'crosshair' : (onBadge || comp || netName) ? 'pointer' : 'default';
 
       this.cb.onCursorMove?.(wx, wy, netName, netName ? this._lookupNetVoltage(netName) : null);
 
@@ -2434,15 +2499,29 @@ export class SchematicCanvas {
       if (this._wireDownPending) {
         const w = this._wireDownPending;
         this._wireDownPending = null;
-        this._triggerProbePulse(w.sx, w.sy, this.traceColors.get(w.netName) || this._tokens().accent);
-        this.cb.onToggleProbe(w.netName);
+        if (this.mode === 'probe') {
+          this._triggerProbePulse(w.sx, w.sy, this.traceColors.get(w.netName) || this._tokens().accent);
+          this.cb.onToggleProbe(w.netName);
+        } else {
+          this.selectNet(w.netName);
+        }
         return;
       }
+      if (this._panStart?.isBlankPress && !this._panStart.moved) {
+        if (this.spotlightCompId != null) this.clearSpotlight();
+        this.selectNet(null);
+        this.cb.onSelectComponent(null, this._panStart.sx, this._panStart.sy);
+      }
+      if (this._draggingPan) cv.style.cursor = this.spaceHeld ? 'grab' : 'default';
       this._draggingPan = false;
       this._panStart = null;
       this._draggingCard = null;
       this._draggingMinimap = false;
     });
+
+    // The system can end a drag without a pointerup (app switch, gesture, unplugged mouse).
+    cv.addEventListener('pointercancel', () => this.cancelDrag());
+    cv.addEventListener('lostpointercapture', () => this.cancelDrag());
 
     cv.addEventListener('contextmenu', (e) => {
       e.preventDefault();
@@ -2479,7 +2558,10 @@ export class SchematicCanvas {
       if (comp) {
         const [cx, cy] = this.worldToScreen(comp.x, comp.y);
         this.cb.onDoubleClickComponent(comp, rect.left + cx, rect.top + cy);
+        return;
       }
+      const net = this.mode === 'select' ? this._closestWirePoint(sx, sy) : null;
+      if (net) this.cb.onToggleProbe(net.netName);
     });
 
     cv.addEventListener('wheel', (e) => {

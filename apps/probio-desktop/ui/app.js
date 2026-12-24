@@ -9,6 +9,7 @@
 
 import { SchematicCanvas } from './schematic_canvas.js';
 import { ScopeCanvas, activeTracePalette, formatEngUnit } from './scope_canvas.js';
+import { shortcutFor } from './interaction.js';
 import { renderInstrumentView, escapeHtml, parseEngNumber } from './instruments.js';
 
 const invoke = (cmd, args = {}) => {
@@ -29,7 +30,6 @@ const THEMES = ['obsidian', 'graphite', 'light'];
 const state = {
   demos: [],
   themeIdx: 0,
-  openMenuName: null,
   projectTitle: '',
   projectPath: null,
   isDemo: true,
@@ -343,7 +343,6 @@ function showToast(message, { tone = 'ok', actionLabel = null, onAction = null, 
 
 let _moreMenuCloseTimer = null;
 function closeTopMenus(immediate = false) {
-  state.openMenuName = null;
   document.getElementById('scope-more-btn')?.classList.remove('on');
   if (!elScopeMoreMenu || elScopeMoreMenu.classList.contains('hidden')) return;
   if (_moreMenuCloseTimer) { clearTimeout(_moreMenuCloseTimer); _moreMenuCloseTimer = null; }
@@ -520,6 +519,7 @@ listenEvent('sim-progress', (ev) => {
 
 // Value scrubs run one at a time: each step must start from the value the previous one produced.
 let _valueScrubQueue = Promise.resolve();
+let _scrubOrigin = null; // { comp, value } when the current value drag began; also marks its undo entry
 function queueValueScrub(job) {
   _valueScrubQueue = _valueScrubQueue.then(job).catch(() => {});
   return _valueScrubQueue;
@@ -547,6 +547,24 @@ const schCanvas = new SchematicCanvas(
       updateFocusCard(comp, sx, sy, false);
     },
     onToggleProbe: (netName) => toggleProbe(netName),
+    onSelectNet: (netName) => {
+      selectComponent(null);
+      const v = schCanvas.nodeVoltages.get(netName);
+      const hint = state.probedNets.has(netName) ? 'Delete removes its probe' : 'double-click to probe, or V for Probe mode';
+      setStatus(`Net ${netName}${Number.isFinite(v) ? ` · ${formatEngUnit(v, 'V')}` : ''} · ${hint}`);
+    },
+    onScrubBegin: (comp) => {
+      _scrubOrigin = { comp, value: state.valueOverrides.get(comp.id) ?? comp.value };
+    },
+    onScrubCancel: (comp) => {
+      const origin = _scrubOrigin;
+      if (origin?.comp !== comp) return;
+      queueValueScrub(async () => {
+        state.undoStack = state.undoStack.filter((u) => u.gesture !== origin);
+        await applyLocalEdit(comp, origin.value, true, { skipHistory: true });
+        setStatus(`${comp.reference} back to ${origin.value}`);
+      });
+    },
     onDoubleClickComponent: (comp, screenX, screenY) => {
       selectComponent(comp);
       if (isSwitchComponent(comp)) {
@@ -635,12 +653,12 @@ const schCanvas = new SchematicCanvas(
         setStatus(`Power clamp P(${comp.reference}): ${res.error}`);
       }
     },
-    onScrubValueStep: (comp, steps, series) => queueValueScrub(async () => {
+    onScrubValueStep: (comp, steps, series) => { const gesture = schCanvas._scrubbingValue ? _scrubOrigin : null; queueValueScrub(async () => {
       const cur = state.valueOverrides.get(comp.id) ?? comp.value;
       const nextVal = await invoke('step_e24_value', { current: cur, steps, series: series || 'E24' });
       scopeCanvas.captureGhostTrail(1600);
-      await applyLocalEdit(comp, nextVal, true, { coalesce: true });
-    }),
+      await applyLocalEdit(comp, nextVal, true, { coalesce: true, gesture });
+    }); },
     onClickStressBadge: (badge) => {
       if (!badge || !state.simSummary) return;
       const comp = compById(badge.compId);
@@ -1478,11 +1496,12 @@ async function applyLocalEdit(comp, newVal, tryWarm, opts = {}) {
   if (!opts.skipHistory) {
     const now = Date.now();
     const top = state.undoStack[state.undoStack.length - 1];
-    if (opts.coalesce && top && top.kind === 'value' && top.comp.id === comp.id && now - top.ts < 500) {
+    const sameEdit = opts.gesture ? top?.gesture === opts.gesture : (!top?.gesture && now - top?.ts < 500);
+    if (opts.coalesce && top && top.kind === 'value' && top.comp.id === comp.id && sameEdit) {
       top.next = newVal;
       top.ts = now;
     } else {
-      state.undoStack.push({ kind: 'value', comp, prev, next: newVal, ts: now });
+      state.undoStack.push({ kind: 'value', comp, prev, next: newVal, ts: now, gesture: opts.gesture });
     }
     state.redoStack = [];
   }
@@ -2143,10 +2162,12 @@ function closeInlineValueEditor(commit = false) {
 }
 
 elInlineInput.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') { e.preventDefault(); closeInlineValueEditor(true); }
-  else if (e.key === 'Escape') { e.preventDefault(); closeInlineValueEditor(false); }
+  if (e.key !== 'Enter' && e.key !== 'Escape') return;
+  e.preventDefault();
+  e.stopPropagation(); // Esc closes only the editor, not the selection behind it
+  closeInlineValueEditor(e.key === 'Enter');
 });
-elInlineInput.addEventListener('blur', () => closeInlineValueEditor(false));
+elInlineInput.addEventListener('blur', () => closeInlineValueEditor(true)); // clicking away keeps the edit
 
 function hideSpiceErrorBanner() {
   elSpiceErrBanner.classList.add('hidden');
@@ -2732,10 +2753,13 @@ function syncChannelHoverForComponent(comp) {
 // ============================================================================
 // Dedicated Left Channel Strip Cards (Dot=Mute, Body=Solo, Pointer Drag=Reorder/Diff, ×=Remove)
 // ============================================================================
+/** Ends the panel drag in progress (channel card or divider), if any. Set while dragging. */
+let _cancelPanelDrag = null;
+
 function renderScopeLegend() {
   const cntEl = document.getElementById('scope-ch-count');
   if (!state.simSummary) {
-    elScopeLegend.innerHTML = '<div class="sc-ch-empty">Click any wire on the schematic to probe its waveform.</div>';
+    elScopeLegend.innerHTML = '<div class="sc-ch-empty">No probes yet. Double-click a wire, or press V and click one.</div>';
     if (cntEl) cntEl.textContent = '0';
     return;
   }
@@ -2773,7 +2797,7 @@ function renderScopeLegend() {
 
   if (cntEl) cntEl.textContent = String(allItems.length);
   if (!allItems.length) {
-    elScopeLegend.innerHTML = '<div class="sc-ch-empty">No probed nets. Click a schematic wire or pick from Probes.</div>';
+    elScopeLegend.innerHTML = '<div class="sc-ch-empty">No probes yet. Double-click a wire, or press V and click one.</div>';
     return;
   }
 
@@ -2893,12 +2917,17 @@ function renderScopeLegend() {
         }
       };
 
-      const onUp = () => {
+      const endDrag = () => {
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', endDrag);
+        _cancelPanelDrag = null;
         clearTargets();
         card.classList.remove('ch-dragging');
         if (ghostEl) { ghostEl.remove(); ghostEl = null; }
+      };
+      const onUp = () => {
+        endDrag();
 
         if (!dragging) {
           scopeCanvas.toggleSolo(name);
@@ -2952,6 +2981,8 @@ function renderScopeLegend() {
 
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', endDrag);
+      _cancelPanelDrag = endDrag;
     });
   });
 
@@ -3643,25 +3674,45 @@ function renderInspector(comp) {
 // Modals: Diff & Sync, Command Palette, Settings, Shortcuts
 // ============================================================================
 let _modalCloseTimer = null;
+let _modalOnClose = null;   // runs once when the open dialog closes, however it is dismissed
+let _modalReturnFocus = null;
 function openModal(kind, title, html) {
   if (_modalCloseTimer) { clearTimeout(_modalCloseTimer); _modalCloseTimer = null; }
   elModalScrim.classList.remove('closing');
   closeTopMenus(true);
+  const prevOnClose = _modalOnClose;
+  _modalOnClose = null;
+  prevOnClose?.();
+  if (!state.modalKind) _modalReturnFocus = document.activeElement;
+  document.getElementById('app-shell').inert = true; // keeps Tab inside the dialog
   state.modalKind = kind;
   elModalTitle.textContent = title;
   elModalBody.innerHTML = html;
   elModalScrim.classList.add('open');
   elModalScrim.setAttribute('aria-hidden', 'false');
+  document.getElementById('modal-card').focus({ preventScroll: true });
+}
+
+/** Give keyboard users their place back; pointer users never had a focused control. */
+function restoreFocusTo(el) {
+  restoreCanvasFocus();
+  if (el && el !== document.body && el.isConnected) el.focus({ preventScroll: true });
 }
 
 function closeModal(immediate = false) {
   if (_modalCloseTimer) { clearTimeout(_modalCloseTimer); _modalCloseTimer = null; }
   state.modalKind = null;
+  const onClose = _modalOnClose;
+  _modalOnClose = null;
+  onClose?.();
+  document.getElementById('app-shell').inert = false;
+  const returnTo = _modalReturnFocus;
+  _modalReturnFocus = null;
   if (!elModalScrim.classList.contains('open')) return;
   if (immediate) {
     elModalScrim.classList.remove('open', 'closing');
     elModalScrim.setAttribute('aria-hidden', 'true');
-    restoreCanvasFocus();
+    if (!state.modalKind) restoreFocusTo(returnTo);
     return;
   }
   elModalScrim.classList.add('closing');
@@ -3669,7 +3720,7 @@ function closeModal(immediate = false) {
     _modalCloseTimer = null;
     elModalScrim.classList.remove('open', 'closing');
     elModalScrim.setAttribute('aria-hidden', 'true');
-    restoreCanvasFocus();
+    if (!state.modalKind) restoreFocusTo(returnTo);
   }, 110);
 }
 
@@ -3719,19 +3770,19 @@ async function openDiffGate() {
   });
 }
 
-function openCommandPalette() {
+function openCommandPalette({ partsOnly = false } = {}) {
   const prevTheme = THEMES[state.themeIdx];
   const prevCam = { ...schCanvas.targetCam };
   let committed = false;
 
-  const partItems = (state.schematic ? state.schematic.components : []).slice(0, 32).map((c) => ({
-    label: `Go to Part: ${c.reference} (${c.value})`,
+  const partItems = (state.schematic ? state.schematic.components : []).filter((c) => !c.reference.startsWith('#')).map((c) => ({
+    label: partsOnly ? `${c.reference} · ${c.value}` : `Go to Part: ${c.reference} (${c.value})`,
     hint: 'Part',
     preview: () => { schCanvas.setExternalHighlight({ compId: c.id }); schCanvas.spotlightComponent(c.id); },
     run: () => { schCanvas.setExternalHighlight(null); spotlightComponent(c); },
   }));
 
-  const items = [
+  const items = partsOnly ? partItems : [
     { label: 'Run Simulation / Start Live', hint: 'F5 / ⌘↵', run: () => handleRunBeaconClick() },
     { label: 'Stop Active Simulation or Live Bench', hint: '⌘.', run: () => stopActiveSimOrLive() },
     { label: 'Toggle Manual-Armed Live Bench Mode', hint: 'Live', run: () => elBtnLiveMode.click() },
@@ -3760,8 +3811,8 @@ function openCommandPalette() {
     ...partItems,
   ];
 
-  openModal('cmdk', 'Command Palette (⌘K)', `
-    <input id="cmdk-input" class="eng-input" placeholder="Type command, theme, part, instrument, or circuit… (↑/↓ preview, ↵ run)" />
+  openModal('cmdk', partsOnly ? 'Find Part (⌘F)' : 'Command Palette (⌘K)', `
+    <input id="cmdk-input" class="eng-input" placeholder="${partsOnly ? 'Reference or value, e.g. R1 or 100n' : 'Type command, theme, part, instrument, or circuit… (↑/↓ preview, ↵ run)'}" />
     <div id="cmdk-list" class="hlist" style="max-height:320px;overflow-y:auto"></div>`);
   const inp = document.getElementById('cmdk-input');
   const listEl = document.getElementById('cmdk-list');
@@ -3792,7 +3843,7 @@ function openCommandPalette() {
     activeIdx = 0;
     listEl.innerHTML = filt
       .map((it, i) => `<div class="hrow ${i === 0 ? 'cmdk-active' : ''}" data-ci="${i}"><span>${escapeHtml(it.label)}</span><span class="kbd">${escapeHtml(it.hint)}</span></div>`)
-      .join('');
+      .join('') || `<div class="cmdk-empty">Nothing matches “${escapeHtml(inp.value)}”</div>`;
     listEl.querySelectorAll('[data-ci]').forEach((row) => {
       const i = Number(row.dataset.ci);
       row.addEventListener('mouseenter', () => applyHighlight(i));
@@ -3804,11 +3855,8 @@ function openCommandPalette() {
     if (e.key === 'ArrowDown') { e.preventDefault(); applyHighlight(activeIdx + 1); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); applyHighlight(activeIdx - 1); }
     else if (e.key === 'Enter' && filt[activeIdx]) { e.preventDefault(); committed = true; closeModal(); filt[activeIdx].run(); }
-    else if (e.key === 'Escape') { revertPreview(); }
   });
-  const origClose = document.getElementById('btn-modal-close');
-  const onDismiss = () => { revertPreview(); origClose?.removeEventListener('click', onDismiss); };
-  origClose?.addEventListener('click', onDismiss, { once: true });
+  _modalOnClose = revertPreview;
   render();
   inp.focus();
 }
@@ -3859,22 +3907,28 @@ function openShortcutsModal() {
   openModal('shortcuts', 'Probium Keyboard & Scope Shortcuts (?)', `
     <table class="data-table mono">
       <tbody>
-        <tr><td>F5 / ⌘↵</td><td>Run Simulation or Start Continuous Rolling Live Bench</td></tr>
-        <tr><td>⌘.</td><td>Stop Active Simulation or Live Bench (0% CPU)</td></tr>
-        <tr><td>Space</td><td>Freeze / Resume Live Bench or Play / Pause States</td></tr>
-        <tr><td>Scope Wheel</td><td>Zoom X (Timebase) · Shift+Wheel / Y-Gutter: Zoom Y (V/div) · ⌘+Wheel: Both</td></tr>
-        <tr><td>Scope Drag</td><td>Box-Zoom X &amp; Y · ⌥+Drag / Axis-Drag: Pan · Double-Click: Auto-Fit</td></tr>
-        <tr><td>DblClick Part</td><td>In-Canvas Inline Value Editor · Right-Click: Context Menu</td></tr>
-        <tr><td>⌘⇧D / ⌥E / Z</td><td>Cycle Bypass (OPEN/SHORT) · Energy Ledger · Zoom to Selection</td></tr>
-        <tr><td>⌘⇧S</td><td>Save Starred Design Snapshot</td></tr>
-        <tr><td>⌘1 / ⌘\\ / ⌘3</td><td>Bench / Split / Analysis Layout</td></tr>
-        <tr><td>⌘B / ⌘I / ⌘O</td><td>Toggle Left Panel / Toggle Inspector / Open KiCad</td></tr>
-        <tr><td>⌥+Scroll / ↑↓</td><td>E24 / 1-2-5 Smart Nudge (Shift=10×, Alt=0.1×)</td></tr>
-        <tr><td>V / B / L / F</td><td>Probe Mode / Bias Flags / Current Beads / Smooth Fit</td></tr>
-        <tr><td>W / [</td><td>Baseline Wipe Curtain / Pop Zoom History</td></tr>
-        <tr><td>⌥↵</td><td>KiCad Lossless CST Diff &amp; Sync Gate</td></tr>
-        <tr><td>⌘Z / ⇧⌘Z</td><td>Universal Undo / Redo (Values + Bypass)</td></tr>
-        <tr><td>Esc</td><td>Peel Stack (Context → Menu → Modal → Inline → Card → Spotlight)</td></tr>
+        <tr><td>F5 or ⌘↵</td><td>Run, or start Live</td></tr>
+        <tr><td>⌘.</td><td>Stop</td></tr>
+        <tr><td>Space</td><td>Play or freeze. Hold over the schematic and drag to pan</td></tr>
+        <tr><td>Scroll</td><td>Pan the schematic. Pinch or ⌘+scroll zooms at the cursor</td></tr>
+        <tr><td>⌘+ / ⌘− / ⌘0</td><td>Zoom in, zoom out, fit</td></tr>
+        <tr><td>F / Z</td><td>Fit all / zoom to selection</td></tr>
+        <tr><td>⌘F</td><td>Find a part</td></tr>
+        <tr><td>Click</td><td>Select a part or net. Double-click edits a value or probes a wire</td></tr>
+        <tr><td>V, then click</td><td>Probe wires. Drag from one wire to another for V(A) − V(B)</td></tr>
+        <tr><td>Delete</td><td>Remove the selected net’s probe or focused channel</td></tr>
+        <tr><td>Drag a value, or ⌥+scroll</td><td>Step through E24 values (Shift for E96)</td></tr>
+        <tr><td>Esc</td><td>Cancel a drag, close a menu, or clear the selection</td></tr>
+        <tr><td>⌘Z / ⌘⇧Z</td><td>Undo / redo</td></tr>
+        <tr><td>⌘⇧D</td><td>Cycle bypass (open, short, normal)</td></tr>
+        <tr><td>⌘⇧S / ⌥↵</td><td>Save a snapshot / review the KiCad diff</td></tr>
+        <tr><td>⌘1 / ⌘\\ / ⌘3</td><td>Bench, Split, Analysis layout</td></tr>
+        <tr><td>⌘B / ⌘I / ⌘O</td><td>Left panel / inspector / open KiCad project</td></tr>
+        <tr><td>B / L / ⌥E</td><td>Bias flags / current flow / energy ledger</td></tr>
+        <tr><td>Scope scroll</td><td>Zoom time. Shift zooms volts, ⌘ zooms both</td></tr>
+        <tr><td>Scope drag</td><td>Pan. Shift+drag box-zooms, dragging an axis scales it, double-click fits</td></tr>
+        <tr><td>W / [</td><td>Baseline wipe / previous zoom</td></tr>
+        <tr><td>?</td><td>This list</td></tr>
       </tbody>
     </table>`);
 }
@@ -4461,6 +4515,18 @@ document.getElementById('chk-show-unnamed-nets').addEventListener('change', (e) 
   renderProbePanel();
 });
 
+function trackDividerDrag(el, onMove) {
+  const end = () => {
+    el.classList.remove('dragging');
+    el.removeEventListener('pointermove', onMove);
+    for (const t of ['pointerup', 'pointercancel', 'lostpointercapture']) el.removeEventListener(t, end);
+    _cancelPanelDrag = null;
+  };
+  el.addEventListener('pointermove', onMove);
+  for (const t of ['pointerup', 'pointercancel', 'lostpointercapture']) el.addEventListener(t, end);
+  _cancelPanelDrag = end;
+}
+
 elSplitDiv.addEventListener('dblclick', () => {
   document.documentElement.style.removeProperty('--scope-h');
   elPaneSch.style.flex = '';
@@ -4480,19 +4546,13 @@ elSplitDiv.addEventListener('pointerdown', (e) => {
       document.documentElement.style.setProperty('--scope-h', `${Math.round(scopeH)}px`);
     }
   };
-  const onUp = () => {
-    elSplitDiv.classList.remove('dragging');
-    elSplitDiv.removeEventListener('pointermove', onMove);
-    elSplitDiv.removeEventListener('pointerup', onUp);
-  };
-  elSplitDiv.addEventListener('pointermove', onMove);
-  elSplitDiv.addEventListener('pointerup', onUp);
+  trackDividerDrag(elSplitDiv, onMove);
 });
 
 elBtnDiff.addEventListener('click', openDiffGate);
 document.getElementById('btn-cmdk').addEventListener('click', openCommandPalette);
 document.getElementById('btn-shortcuts').addEventListener('click', openShortcutsModal);
-document.getElementById('btn-modal-close').addEventListener('click', closeModal);
+document.getElementById('btn-modal-close').addEventListener('click', () => closeModal());
 elModalScrim.addEventListener('click', (e) => { if (e.target === elModalScrim) closeModal(); });
 
 document.querySelectorAll('#analysis-seg button').forEach((btn) => {
@@ -4575,97 +4635,125 @@ function wireSash(sashId, cssVar, side) {
       const clamped = Math.max(200, Math.min(420, w));
       document.documentElement.style.setProperty(cssVar, `${clamped}px`);
     };
-    const onUp = () => {
-      sash.classList.remove('dragging');
-      sash.removeEventListener('pointermove', onMove);
-      sash.removeEventListener('pointerup', onUp);
-    };
-    sash.addEventListener('pointermove', onMove);
-    sash.addEventListener('pointerup', onUp);
+    trackDividerDrag(sash, onMove);
   });
 }
 wireSash('sash-left', '--dock-left-w', 'left');
 wireSash('sash-right', '--dock-right-w', 'right');
 
-window.addEventListener('keydown', async (e) => {
-  if (e.isComposing) return;
-  const inInput = e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT';
+async function stepHistory(redo) {
+  const from = redo ? state.redoStack : state.undoStack;
+  const to = redo ? state.undoStack : state.redoStack;
+  const entry = from.pop();
+  if (!entry) { setStatus(redo ? 'Nothing to redo' : 'Nothing to undo'); return; }
+  to.push(entry);
+  const value = redo ? entry.next : entry.prev;
+  if (entry.kind === 'bypass') await cycleComponentBypass(entry.comp, value, { skipHistory: true });
+  else await applyLocalEdit(entry.comp, value, true, { skipHistory: true });
+  const msg = `${redo ? 'Redid' : 'Undid'} ${entry.comp.reference} → ${value}`;
+  setStatus(msg);
+  showToast(msg, { actionLabel: redo ? 'Undo' : 'Redo', onAction: () => stepHistory(!redo) });
+}
 
-  if ((e.metaKey || e.ctrlKey) && e.key === '.') { e.preventDefault(); await stopActiveSimOrLive(); return; }
-  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); await handleRunBeaconClick(); return; }
-  if (e.key === 'F5') { e.preventDefault(); await handleRunBeaconClick(); return; }
-  if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'd') { e.preventDefault(); await cycleComponentBypass(state.selectedComp); return; }
-  if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 's') { e.preventDefault(); saveDesignSnapshot(); return; }
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'o') { e.preventDefault(); await pickAndOpenKicad(); return; }
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b') { e.preventDefault(); toggleLeftDock(); return; }
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'i') { e.preventDefault(); toggleRightDock(); return; }
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openCommandPalette(); return; }
-  if ((e.metaKey || e.ctrlKey) && e.key === ',') { e.preventDefault(); openSettingsModal(); return; }
-  if ((e.metaKey || e.ctrlKey) && e.key === '1') { e.preventDefault(); setViewMode('bench'); return; }
-  if ((e.metaKey || e.ctrlKey) && e.key === '\\') { e.preventDefault(); setViewMode(state.viewMode === 'split' ? 'bench' : 'split'); return; }
-  if ((e.metaKey || e.ctrlKey) && e.key === '3') { e.preventDefault(); setViewMode('analysis'); return; }
-  if (e.altKey && e.key === 'Enter') { e.preventDefault(); openDiffGate(); return; }
-  if (e.altKey && e.key.toLowerCase() === 'e') { e.preventDefault(); toggleEnergyLedger(); return; }
-
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && !inInput) {
-    e.preventDefault();
-    if (e.shiftKey) {
-      const entry = state.redoStack.pop();
-      if (entry) {
-        state.undoStack.push(entry);
-        if (entry.kind === 'bypass') await cycleComponentBypass(entry.comp, entry.next, { skipHistory: true });
-        else await applyLocalEdit(entry.comp, entry.next, true, { skipHistory: true });
-        setStatus(`Redid: ${entry.comp.reference} → ${entry.next}`);
-        showToast(`Redid ${entry.comp.reference} → ${entry.next}`);
-      }
-    } else {
-      const entry = state.undoStack.pop();
-      if (entry) {
-        state.redoStack.push(entry);
-        if (entry.kind === 'bypass') await cycleComponentBypass(entry.comp, entry.prev, { skipHistory: true });
-        else await applyLocalEdit(entry.comp, entry.prev, true, { skipHistory: true });
-        setStatus(`Undid: ${entry.comp.reference} → ${entry.prev}`);
-        showToast(`Undid ${entry.comp.reference} → ${entry.prev}`, {
-          actionLabel: 'Redo',
-          onAction: () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', metaKey: true, shiftKey: true })),
-        });
-      }
-    }
+/** Esc peels back one layer at a time: drag, menu, dialog, mode, then selection. */
+function handleEscape() {
+  if (schCanvas.cancelDrag() || scopeCanvas.cancelDrag()) return;
+  if (_cancelPanelDrag) { _cancelPanelDrag(); return; }
+  if (!elCtxMenu.classList.contains('hidden')) { hideContextMenu(); return; }
+  if (!elInlineEditor.classList.contains('hidden')) { closeInlineValueEditor(false); return; }
+  if (elScopeMoreMenu && !elScopeMoreMenu.classList.contains('hidden')) { closeTopMenus(); restoreCanvasFocus(); return; }
+  if (state.modalKind) { closeModal(); return; }
+  if (state.focusLockedComp && elFocusCard.classList.contains('visible')) {
+    state.focusLockedComp = null;
+    elFocusCard.classList.remove('visible', 'locked');
     return;
   }
-
-  if (e.key === 'Escape') {
-    if (!elCtxMenu.classList.contains('hidden')) { hideContextMenu(); return; }
-    if (!elInlineEditor.classList.contains('hidden')) { closeInlineValueEditor(false); return; }
-    if (state.openMenuName) { closeTopMenus(); restoreCanvasFocus(); return; }
-    if (state.modalKind) { closeModal(); return; }
-    if (state.focusLockedComp || elFocusCard.classList.contains('visible')) {
-      state.focusLockedComp = null;
-      elFocusCard.classList.remove('visible', 'locked');
-      return;
-    }
-    if (schCanvas.mode !== 'select') { document.getElementById('tool-select').click(); return; }
-    if (scopeCanvas.wipeEnabled) { document.getElementById('scope-wipe-btn').click(); return; }
-    if (schCanvas.spotlightCompId != null) {
-      schCanvas.clearSpotlight();
-      document.getElementById('btn-clear-spotlight').classList.add('hidden');
-      return;
-    }
-    if (state.selectedComp) { selectComponent(null); return; }
+  if (schCanvas.mode !== 'select') { document.getElementById('tool-select').click(); return; }
+  if (scopeCanvas.wipeEnabled) { document.getElementById('scope-wipe-btn').click(); return; }
+  if (schCanvas.spotlightCompId != null) {
+    schCanvas.clearSpotlight();
+    document.getElementById('btn-clear-spotlight').classList.add('hidden');
     return;
   }
+  if (schCanvas.selectedNetName) { schCanvas.selectNet(null); return; }
+  if (state.selectedComp) selectComponent(null);
+}
 
-  if (inInput) return;
-  if (e.code === 'Space') { e.preventDefault(); togglePlayback(); return; }
-  const k = e.key.toLowerCase();
-  if (k === 'b') toggleBias();
-  else if (k === 'l') toggleFlow();
-  else if (k === 'v') document.getElementById('tool-probe').click();
-  else if (k === 'f') document.getElementById('tool-fit-sch').click();
-  else if (k === 'z') schCanvas.zoomToSelected();
-  else if (k === 'w') document.getElementById('scope-wipe-btn').click();
-  else if (k === '[') scopeCanvas.popZoom();
-  else if (e.key === '?') openShortcutsModal();
+/** Delete removes the focused scope channel, or the probe on the selected net. */
+function removeSelectedProbe() {
+  const card = document.activeElement?.closest?.('.ch-card');
+  if (card) { card.querySelector('.ch-x')?.click(); return; }
+  const net = schCanvas.selectedNetName;
+  if (!net || !state.probedNets.has(net)) return;
+  toggleProbe(net);
+  showToast(`Removed probe on ${net}`, { actionLabel: 'Undo', onAction: () => { if (!state.probedNets.has(net)) toggleProbe(net); } });
+}
+
+const KEY_ACTIONS = {
+  escape: handleEscape,
+  run: () => handleRunBeaconClick(),
+  stop: () => stopActiveSimOrLive(),
+  open: () => pickAndOpenKicad(),
+  bypass: () => cycleComponentBypass(state.selectedComp),
+  snapshot: () => saveDesignSnapshot(),
+  undo: () => stepHistory(false),
+  redo: () => stepHistory(true),
+  palette: () => openCommandPalette(),
+  'find-part': () => openCommandPalette({ partsOnly: true }),
+  settings: () => openSettingsModal(),
+  shortcuts: () => openShortcutsModal(),
+  'toggle-left': () => toggleLeftDock(),
+  'toggle-right': () => toggleRightDock(),
+  'view-bench': () => setViewMode('bench'),
+  'view-split': () => setViewMode(state.viewMode === 'split' ? 'bench' : 'split'),
+  'view-analysis': () => setViewMode('analysis'),
+  'zoom-in': () => schCanvas.zoomBy(1.25),
+  'zoom-out': () => schCanvas.zoomBy(1 / 1.25),
+  'zoom-fit': () => document.getElementById('tool-fit-sch').click(),
+  fit: () => document.getElementById('tool-fit-sch').click(),
+  'zoom-selection': () => schCanvas.zoomToSelected(),
+  'review-diff': () => openDiffGate(),
+  energy: () => toggleEnergyLedger(),
+  'toggle-bias': () => toggleBias(),
+  'toggle-flow': () => toggleFlow(),
+  'probe-mode': () => document.getElementById('tool-probe').click(),
+  'toggle-wipe': () => document.getElementById('scope-wipe-btn').click(),
+  'pop-zoom': () => scopeCanvas.popZoom(),
+  remove: removeSelectedProbe,
+};
+
+// What a text field held when it was focused, so Esc can put it back.
+const _valueOnFocus = new WeakMap();
+const isTextField = (el) => el?.matches?.('textarea, select, input');
+document.addEventListener('focusin', (e) => { if (isTextField(e.target)) _valueOnFocus.set(e.target, e.target.value); });
+
+window.addEventListener('keydown', (e) => {
+  const inInput = isTextField(e.target);
+  if (e.key === 'Escape' && inInput && !state.modalKind) {
+    if (e.target.matches('input:not([type="checkbox"]), textarea')) e.target.value = _valueOnFocus.get(e.target) ?? e.target.value;
+    e.target.blur();
+    return;
+  }
+  const action = shortcutFor(e, {
+    inInput,
+    modalOpen: !!state.modalKind,
+    onControl: !!e.target.matches?.('button:focus-visible'),
+  });
+  if (!action) return;
+  e.preventDefault();
+  if (action === 'space') {
+    // Over the schematic, holding Space pans and a tap plays. Elsewhere it plays right away.
+    if (e.repeat) return;
+    if (schCanvas._pointerScreen) schCanvas.setSpaceHeld(true);
+    else togglePlayback();
+    return;
+  }
+  KEY_ACTIONS[action]();
+});
+window.addEventListener('keyup', (e) => {
+  if (e.code !== 'Space' || !schCanvas.spaceHeld) return;
+  schCanvas.setSpaceHeld(false);
+  if (!schCanvas._spaceUsed) togglePlayback();
 });
 
 // Live Modifier-Key Tracking (Alt = Current Clamp badge, Shift+Alt = Power Clamp badge)
@@ -4675,7 +4763,10 @@ window.addEventListener('keydown', (e) => {
 window.addEventListener('keyup', (e) => {
   if (e.key === 'Alt' || e.key === 'Shift') schCanvas.setModifierKeys({ alt: e.altKey, shift: e.shiftKey });
 });
-window.addEventListener('blur', () => schCanvas.setModifierKeys({ alt: false, shift: false }));
+window.addEventListener('blur', () => {
+  schCanvas.setModifierKeys({ alt: false, shift: false });
+  schCanvas.setSpaceHeld(false);
+});
 
 // Arrow-Key Keyboard Navigation across Activity Rail, Channel Strip, Instrument Grid & Context Menus
 document.addEventListener('keydown', (e) => {

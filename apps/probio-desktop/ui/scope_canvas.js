@@ -1877,7 +1877,7 @@ export class ScopeCanvas {
             ctx.stroke();
             ctx.setLineDash([]);
             ctx.globalAlpha = 1;
-            const tag = `Ghost Preview: V(${this.hoverGhostNet}) [Click wire to pin]`;
+            const tag = `Ghost Preview: V(${this.hoverGhostNet}) [double-click wire to probe]`;
             ctx.font = '600 10px "SF Mono", Menlo, monospace';
             const tw = Math.ceil(ctx.measureText(tag).width + 12);
             ctx.fillStyle = tok.surface;
@@ -2356,11 +2356,34 @@ export class ScopeCanvas {
   // ==========================================================================
   // Real Hardware Oscilloscope Mouse / Trackpad Ergonomics
   // ==========================================================================
+  /** Abandon the drag in progress and restore the view it started from. Returns false if nothing was dragging. */
+  cancelDrag() {
+    const target = this._dragTarget;
+    if (!target) return false;
+    this._dragTarget = null;
+    this._panStart = null;
+    this._boxStart = null;
+    this._boxCur = null;
+    this._cursorSnapInfo = null;
+    Object.assign(this, this._dragUndo);
+    this.staticCanvas.style.cursor = 'grab';
+    if (target === 'playhead' && this._dragUndo.playheadFrac != null) this._emitLinkedScrubAtViewFrac(this._dragUndo.playheadFrac);
+    this._refreshAfterZoomOrPan();
+    return true;
+  }
+
   _bindEvents() {
     const cv = this.staticCanvas;
+    cv.addEventListener('pointercancel', () => this.cancelDrag());
+    cv.addEventListener('lostpointercapture', () => this.cancelDrag());
     cv.addEventListener('pointerdown', (e) => {
       if (e.button === 2) return;
       this._cancelViewportGlide();
+      this._dragUndo = {
+        xMin: this.xMin, xMax: this.xMax, yMin: this.yMin, yMax: this.yMax, userZoomedX: this.userZoomedX,
+        paneYRanges: new Map(this.paneYRanges), cursorAFrac: this.cursorAFrac, cursorBFrac: this.cursorBFrac,
+        wipeFrac: this.wipeFrac, triggerLevel: this.triggerLevel, playheadFrac: this.playheadFrac,
+      };
       const rect = cv.getBoundingClientRect();
       const sx = e.clientX - rect.left;
       const sy = e.clientY - rect.top;
