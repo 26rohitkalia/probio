@@ -72,7 +72,7 @@ const limitsReply = () => JSON.parse(JSON.stringify({ limits, results: judge(), 
 const decades = (a, b, n = 200) => Array.from({ length: n }, (_, i) => a * (b / a) ** (i / (n - 1)));
 
 window.__TAURI__ = {
-  event: { listen: async () => () => {} },
+  event: { listen: async (name, fn) => { (window.__listeners ??= {})[name] = fn; return () => { delete window.__listeners[name]; }; } },
   core: {
     invoke: async (c, a) => {
       __calls.push([c, a]);
@@ -143,7 +143,7 @@ window.__TAURI__ = {
             })),
             fft: null,
             bode: null,
-            soa: [],
+            soa: window.__soa || [],
             lint_findings: [],
             spice_deck: '* deck',
             console_log: 'ok',
@@ -249,6 +249,73 @@ window.__TAURI__ = {
             ],
           };
         }
+        case 'run_bode_spice': {
+          const freqs_hz = decades(a.fStartHz, a.fStopHz);
+          return {
+            trace_name: a.outputNet, input_ref_name: a.inputNet, freqs_hz, elapsed_ms: 5,
+            mag_db: freqs_hz.map((f) => 20 - 20 * Math.log10(Math.hypot(1, f / 1e3))), phase_deg: freqs_hz.map((f) => -Math.atan(f / 1e3) * 180 / Math.PI),
+            stability: { cutoff_minus_3db_hz: 1e3, gain_crossover_hz: 1e4, phase_margin_deg: 96, phase_crossover_hz: null, gain_margin_db: null },
+          };
+        }
+        case 'run_fft_spice': {
+          const freqs_hz = Array.from({ length: 1025 }, (_, i) => i * 500);
+          return {
+            trace_name: a.targetNet, window: a.window, elapsed_ms: 5,
+            fft: {
+              freqs_hz, mag_db: freqs_hz.map((f, i) => (i && f % 1000 === 0 && f <= 5000 ? -12 * f / 1000 : -90 - 5 * Math.sin(i))),
+              fundamental_hz: 1000, fundamental_db: -12, harmonics_dbc: [[2, 2000, -12], [3, 3000, -24], [4, 4000, -36], [5, 5000, -48]], thd_pct: 26.1, sfdr_db: 12, snr_db: 71.2, enob: 11.5,
+            },
+          };
+        }
+        case 'run_pdn_cmd': {
+          const freqs_hz = decades(a.fStartHz, a.fStopHz);
+          const z_mag_ohm = freqs_hz.map((f) => 0.05 + 4 / Math.hypot(1, Math.log10(f / 1e5) * 4));
+          return { rail_net: a.railNet, freqs_hz, z_mag_ohm, peak_z_ohm: 4.05, peak_freq_hz: 1e5, z_target_ohm: a.zTargetOhm, pass: a.zTargetOhm > 4.05, elapsed_ms: 5 };
+        }
+        case 'run_monte_carlo_suite': {
+          const samples = Array.from({ length: a.runs }, (_, i) => 5 + 0.3 * Math.sin(i * 12.9) * Math.cos(i * 4.1));
+          for (const [i, sample] of samples.entries()) {
+            window.__listeners['mc-trial-progress']?.({ payload: { sample, completed: i + 1, total: a.runs } });
+            if (window.__slow) await new Promise((r) => setTimeout(r, window.__slow));
+          }
+          return {
+            mc: { samples, yield_summary: { count: a.runs, mean: 5, sigma: 0.15, cp: 1.11, cpk: 1.08, yield_pct: 97.1, ppm_defects: 28571 }, top_leverage_part: 'R1' },
+            tornado: [{ reference: 'R1', metric_at_low: 4.8, metric_at_high: 5.2, span: 0.4 }, { reference: 'R2', metric_at_low: 4.95, metric_at_high: 5.05, span: 0.1 }],
+            target_trace: a.targetNet, metric_label: `V(${a.targetNet}) ${a.metric.toUpperCase()}`, spec_tol_pct: a.specTolPct, spice_runs_executed: a.runs, elapsed_ms: 80, worker_pool_size: 4,
+            spaghetti_x: X, spaghetti_runs: samples.slice(0, 20).map((s) => T.vout.map((v) => v * s / 5)),
+          };
+        }
+        case 'run_pvt_suite': {
+          const corners = ['FF', 'TT', 'SS'].flatMap((process, p) => [90, 100, 110].flatMap((supply_v, s) => [-40, 25, 125].map((temp_c, t) => ({ process, supply_v, temp_c, metric: 5 + (p - 1) * 0.3 + (s - 1) * 0.5 + (t - 1) * 0.1, pass: s !== 0 || p !== 0, is_worst: p + s + t === 0 }))));
+          for (const payload of corners) window.__listeners['pvt-corner-progress']?.({ payload });
+          return { target_trace: a.targetNet, metric_label: `V(${a.targetNet}) ${a.metric.toUpperCase()}`, spec_tol_pct: a.specTolPct, corners, spice_runs_executed: 27, elapsed_ms: 90, worker_pool_size: 4 };
+        }
+        case 'run_fmea_spice': {
+          const row = (component_id, reference, fault, faulted_metric, delta_pct, severity, converged = true) => ({ component_id, reference, fault, nominal_metric: 11.9, faulted_metric, delta_pct, severity, converged });
+          const id = (r) => window.__t.state.schematic.components.find((c) => c.reference === r).id;
+          return { target_trace: a.targetNet, metric_label: `V(${a.targetNet}) VPP`, rows: [row(id('R1'), 'R1', 'OPEN', 0, 100, 'CRITICAL'), row(id('R1'), 'R1', 'SHORT', 0, 100, 'CRITICAL', false), row(id('M1'), 'M1', 'OPEN', 9.9, 16.8, 'MAJOR'), row(id('M1'), 'M1', 'SHORT', 11.8, 0.8, 'MINOR')], spice_runs_executed: 5, elapsed_ms: 40, worker_pool_size: 4 };
+        }
+        case 'run_goal_seek_spice': {
+          const achieved_v = window.__missed ? a.targetV / 2 : a.targetV * 1.01;
+          return { reference: a.reference, target_trace: a.targetNet, metric_label: `V(${a.targetNet}) ${a.metric.toUpperCase()}`, target_v: a.targetV, best_value: 1234, best_formatted: '1.23k', snapped_e24: 1200, snapped_formatted: '1.2k', achieved_v, error_v: Math.abs(achieved_v - a.targetV), spice_runs_executed: 6, history: [[1000, 1], [2000, 4], [1500, 3], [1234, achieved_v]], elapsed_ms: 30 };
+        }
+        case 'run_electro_thermal_cmd':
+          return { reference: a.reference, package: '0603', t_ambient_c: a.tAmbientC, time_s: X, elapsed_ms: 4, trajectory: { tj_c: X.map((t) => a.tAmbientC + 30 * (1 - Math.exp(-t / 5e-4))), peak_tj_c: a.tAmbientC + 29.5, thermal_runaway: false } };
+        case 'list_curve_tracer_devices':
+          return [{ model_name: '2N7002', label: '2N7002 (M1 · in schematic)', from_schematic: true }, { model_name: 'BC547B', label: 'BC547B (NPN 45 V)', from_schematic: false }];
+        case 'run_curve_tracer_spice': {
+          const x_v = Array.from({ length: 61 }, (_, i) => a.vMax * i / 60);
+          return { model_name: a.modelName, device_kind: 'N-MOSFET', x_label: 'Vds (V)', y_label: '|Id| (mA)', elapsed_ms: 4, curves: [2.2, 2.8, 3.5].map((g) => ({ step_label: `Vgs = ${g} V`, x_v, y_ma: x_v.map((v) => 40 * g * Math.tanh(v)) })) };
+        }
+        case 'compute_bh_loop': {
+          const h = a.hPeak ?? 900;
+          const turn = Array.from({ length: 200 }, (_, i) => i * Math.PI / 100);
+          return { loop_data: { h_a_per_m: turn.map((p) => h * Math.cos(p)), b_tesla: turn.map((p) => a.bsTesla * Math.tanh(2 * Math.cos(p - 0.3))), core_loss_w: 0.012 }, derived_from_inductor: a.inductorRef, h_peak_used: h, freq_hz_used: a.freqHz ?? 1e5, elapsed_ms: 6 };
+        }
+        case 'read_lab_notebook':
+          return { content: '# Notes\n\npeaks at {{vout.max}}, not {{nothing.max}}\n', backing_path: '/p/probio-notes.md' };
+        case 'write_lab_notebook':
+          return 'Saved /p/probio-notes.md';
         case 'search_models':
         case 'list_virtual_stimuli':
           return [];

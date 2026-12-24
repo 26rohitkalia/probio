@@ -1,0 +1,20 @@
+/** Every instrument, in launcher order. The menu bar in `main.rs` uses the same names. */
+export const INSTRUMENT_CATALOG = [
+  { kind: 'bode', name: 'Frequency Response', tag: 'Bode', desc: 'Gain and phase from one point to another', icon: '<path d="M2.5 14C6 14 7.5 4.5 11.5 4.5C14.5 4.5 15.5 10.5 17.5 13"/>' },
+  { kind: 'loop', name: 'Loop Gain', tag: 'PM', desc: 'Is the feedback stable? Phase and gain margin', icon: '<path d="M4 7H14.5A2.5 2.5 0 0117 9.5V11A2.5 2.5 0 0114.5 13.5H4"/><path d="M6.5 4.5L4 7L6.5 9.5"/>' },
+  { kind: 'noise', name: 'Noise', tag: 'nV/√Hz', desc: 'Noise at an output and the parts that cause it', icon: '<path d="M2.5 10L4.5 7L6 13L8 5L10 15L12 6.5L14 12.5L15.5 9L17.5 10"/>' },
+  { kind: 'dcsweep', name: 'DC Sweep', tag: '.dc', desc: 'Sweep a source, resistor or temperature', icon: '<path d="M3 16V4M3 16H17"/><path d="M5 14C9 14 9 6 16 6"/>' },
+  { kind: 'fft', name: 'Spectrum', tag: 'FFT', desc: 'Harmonics and distortion of a signal', icon: '<path d="M3 16V12M6.5 16V5M10 16V9M13.5 16V11M17 16V14"/>' },
+  { kind: 'pdn', name: 'Supply Impedance', tag: 'PDN', desc: 'How stiff a supply rail is at each frequency', icon: '<path d="M3 14L7 11L10.5 5L14 10L17 7"/><path d="M3 8H17" stroke-dasharray="2 2" opacity="0.5"/>' },
+  { kind: 'mc', name: 'Monte Carlo', tag: 'MC', desc: 'What part tolerances do to a result', icon: '<path d="M3 16C6 16 7.5 4 10 4C12.5 4 14 16 17 16"/>' },
+  { kind: 'pvt', name: 'Corners', tag: 'PVT', desc: 'Fast and slow silicon, high and low supply, hot and cold', icon: '<rect x="3" y="3" width="4" height="4"/><rect x="8" y="3" width="4" height="4"/><rect x="13" y="3" width="4" height="4"/><rect x="3" y="8" width="4" height="4"/><rect x="8" y="8" width="4" height="4"/><rect x="13" y="8" width="4" height="4"/>' },
+  { kind: 'fmea', name: 'Fault Sweep', tag: 'FMEA', desc: 'What happens when each part fails open or short', icon: '<path d="M10 3L17 16H3L10 3Z"/><path d="M10 8V11.5M10 14H10.01"/>' },
+  { kind: 'soa', name: 'Stress & Heat', tag: 'SOA', desc: 'How hard each part is driven, and how hot it gets', icon: '<path d="M10 3V12.5M10 12.5A2.5 2.5 0 1010 17.5A2.5 2.5 0 1010 12.5Z"/>' },
+  { kind: 'curve', name: 'Curve Tracer', tag: 'I–V', desc: 'Current against voltage for a transistor or diode', icon: '<path d="M3 16C5 9 9 7 17 6.5M3 16C5.5 11.5 9.5 10.5 17 10M3 16C6 14 10 13.5 17 13.5"/>' },
+  { kind: 'opt', name: 'Find a Value', tag: 'E24', desc: 'The standard value that hits a target', icon: '<circle cx="10" cy="10" r="6"/><circle cx="10" cy="10" r="2.2"/><path d="M10 2V4M10 16V18M2 10H4M16 10H18"/>' },
+  { kind: 'bh', name: 'Magnetic Core', tag: 'B–H', desc: 'Hysteresis and loss of an inductor core', icon: '<path d="M4 15C8 15 9 5 16 5C12 5 11 15 4 15Z"/>' },
+  { kind: 'deck', name: 'Netlist', tag: '.cir', desc: 'What the simulator was given', icon: '<path d="M5 4H15V16H5Z"/><path d="M7.5 8H12.5M7.5 11H12.5M7.5 14H10.5"/>' },
+  { kind: 'notes', name: 'Notebook', tag: '.md', desc: 'Notes with live readings, saved with the project', icon: '<path d="M4 3.5H14.5L16.5 5.5V16.5H4V3.5Z"/><path d="M7 8.5H13M7 11.5H11"/>' },
+];
+
+export const instrumentName = (kind) => INSTRUMENT_CATALOG.find((it) => it.kind === kind)?.name ?? kind;

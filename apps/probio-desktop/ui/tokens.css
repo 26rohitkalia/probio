@@ -1935,27 +1935,6 @@ input[type="range"].studio-range:active::-webkit-slider-thumb {
   padding: 0 12px;
 }
 
-.knob-box {
-  background: var(--raised);
-  border: 1px solid var(--rule);
-  border-radius: var(--r-sm);
-  padding: 12px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-
-.knob-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  font-size: var(--fs-sm);
-  color: var(--ink-2);
-}
-
-.knob-row strong { color: var(--ink-1); font-weight: 600; }
-
 .inst-canvas {
   width: 100%;
   height: 230px;
@@ -1969,7 +1948,20 @@ input[type="range"].studio-range:active::-webkit-slider-thumb {
 .inst-field { display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-xs); color: var(--ink-3); }
 .inst-field .eng-input { width: 84px; }
 .inst-field .pill-select { max-width: 240px; }
+.inst-field-set { display: contents; }
 .inst-result { display: flex; flex-direction: column; gap: 14px; }
+.inst-result.partial [data-final] { display: none; }
+.inst-actions { display: flex; align-items: center; gap: 8px; }
+.inst-table td { font-family: var(--font-mono); }
+.inst-table .link-btn { text-decoration: underline; text-decoration-color: var(--rule-strong); text-underline-offset: 3px; }
+.inst-table .link-btn:hover { text-decoration-color: currentColor; }
+.inst-text {
+  margin: 0; padding: 12px; overflow: auto; border: 1px solid var(--rule); border-radius: var(--r-sm); background: var(--ground);
+  color: var(--ink-1); font-family: var(--font-mono); font-size: var(--fs-sm); line-height: 1.5;
+}
+textarea.inst-text { flex: 1; min-height: 190px; resize: vertical; }
+#notes-preview { white-space: pre-wrap; }
+.inst-fill { flex: 1; }
 .inst-card figure { min-width: 0; margin: 0; }
 .inst-card figcaption { margin-bottom: 6px; font-size: var(--fs-xs); color: var(--ink-3); }
 .inst-message { color: var(--ink-2); font-size: var(--fs-sm); line-height: 1.5; max-width: 70ch; }
@@ -1981,12 +1973,12 @@ input[type="range"].studio-range:active::-webkit-slider-thumb {
 .inst-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .inst-chip {
   display: inline-flex; align-items: center; gap: 7px;
-  height: 24px; padding: 0 4px 0 9px;
+  height: 24px; padding: 0 9px;
   border: 1px solid var(--rule); border-radius: var(--r-sm); background: var(--raised);
   font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--ink-1);
 }
 .inst-chip i { width: 8px; height: 8px; border-radius: 50%; background: var(--ch-color); }
-.inst-chip button { width: 18px; height: 18px; border: 0; background: transparent; color: var(--ink-3); }
+.inst-chip button { margin-right: -5px; width: 18px; height: 18px; border: 0; background: transparent; color: var(--ink-3); }
 .inst-chip button:hover:not(:disabled) { color: var(--ink-1); }
 .inst-chip button:disabled { visibility: hidden; }
 

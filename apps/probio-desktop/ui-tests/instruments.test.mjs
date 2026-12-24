@@ -1,0 +1,26 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { INSTRUMENT_CATALOG } from '../ui/instrument_catalog.js';
+import { describeMetric } from '../ui/instrument_kit.js';
+import { histogram } from '../ui/variation_views.js';
+
+test('the menu bar calls every instrument by its name in the launcher', () => {
+  const rust = readFileSync(new URL('../src-tauri/src/main.rs', import.meta.url), 'utf8');
+  const menu = Object.fromEntries([...rust.matchAll(/"inst:(\w+)", "([^"]+)"/g)].map(([, kind, name]) => [kind, name.replaceAll('&&', '&')]));
+  assert.deepEqual(menu, Object.fromEntries(INSTRUMENT_CATALOG.map((it) => [it.kind, it.name])));
+});
+
+test('a histogram counts every sample once, whatever they are', () => {
+  for (const samples of [[1, 2, 2, 3], [5, 5, 5], [0], [-1, 1, NaN], Array.from({ length: 60 }, (_, i) => Math.sin(i))]) {
+    const { xs, ys } = histogram(samples);
+    assert.equal(ys.reduce((a, b) => a + b, 0), samples.filter(Number.isFinite).length);
+    assert.ok(xs.every((x, i) => i === 0 || x > xs[i - 1]));
+  }
+  assert.deepEqual(histogram([]), { xs: [], ys: [] });
+});
+
+test('a measured quantity is put in words', () => {
+  assert.equal(describeMetric('V(out) VPP'), 'Peak to peak of V(out)');
+  assert.equal(describeMetric('V(out) THD'), 'V(out) THD');
+});

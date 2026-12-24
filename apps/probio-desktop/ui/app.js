@@ -8,8 +8,9 @@ import { SchematicCanvas } from './schematic_canvas.js';
 import { ScopeCanvas, activeTracePalette, decodeBinaryPlotBuffer, formatEngUnit } from './scope_canvas.js';
 import { isUnnamedNet, loadPrefs, savePrefs, shortcutFor } from './interaction.js';
 import { forgetProject, loadSession, markOpened, restoreView, saveView } from './session.js';
+import { INSTRUMENT_CATALOG, instrumentName } from './instrument_catalog.js';
 import { renderInstrumentView } from './instruments.js';
-import { escapeHtml, parseEngNumber } from './instrument_kit.js';
+import { escapeHtml, parseEngNumber, repaintPlots } from './instrument_kit.js';
 import { createLimitsPanel, scopeLimitLines, tally } from './limits.js';
 
 const invoke = (cmd, args = {}) => {
@@ -437,6 +438,7 @@ function applyTheme(name) {
   if (state.modalKind !== 'cmdk') remember({ theme: THEMES[state.themeIdx] }); // palette previews are not a choice
   syncMenuCheckmarks();
   syncTraceColors();
+  repaintPlots();
   schCanvas.renderStatic();
   schCanvas.renderOverlay();
   if (state.simSummary) {
@@ -947,29 +949,11 @@ function selectRailPanel(panel, { toggleIfOpen = false } = {}) {
   if (panel === 'instruments') renderInstrumentLauncher();
 }
 
-const INSTRUMENT_CATALOG = [
-  { kind: 'bode', name: 'Bode / AC', tag: '.ac', desc: 'Gain and phase from an input to an output', icon: '<path d="M2.5 14C6 14 7.5 4.5 11.5 4.5C14.5 4.5 15.5 10.5 17.5 13"/>' },
-  { kind: 'loop', name: 'Loop Gain', tag: 'PM', desc: 'Is the feedback stable? Phase and gain margin', icon: '<path d="M4 7H14.5A2.5 2.5 0 0117 9.5V11A2.5 2.5 0 0114.5 13.5H4"/><path d="M6.5 4.5L4 7L6.5 9.5"/>' },
-  { kind: 'noise', name: 'Noise', tag: 'nV/√Hz', desc: 'Noise at an output and the parts that cause it', icon: '<path d="M2.5 10L4.5 7L6 13L8 5L10 15L12 6.5L14 12.5L15.5 9L17.5 10"/>' },
-  { kind: 'dcsweep', name: 'DC Sweep', tag: '.dc', desc: 'Sweep a source, resistor or temperature', icon: '<path d="M3 16V4M3 16H17"/><path d="M5 14C9 14 9 6 16 6"/>' },
-  { kind: 'fft', name: 'FFT & THD', tag: 'FFT', desc: 'Harmonic spectrum & noise floor', icon: '<path d="M3 16V12M6.5 16V5M10 16V9M13.5 16V11M17 16V14"/>' },
-  { kind: 'pdn', name: 'PDN Z(f)', tag: 'Z(f)', desc: 'Rail impedance vs. target mask', icon: '<path d="M3 14L7 11L10.5 5L14 10L17 7"/><path d="M3 8H17" stroke-dasharray="2 2" opacity="0.5"/>' },
-  { kind: 'mc', name: 'Monte Carlo', tag: 'MC', desc: 'Yield, Cpk & Tornado sensitivity', icon: '<path d="M3 16C6 16 7.5 4 10 4C12.5 4 14 16 17 16"/>' },
-  { kind: 'pvt', name: '27-Corner PVT', tag: 'PVT', desc: 'Process, voltage & temp matrix', icon: '<rect x="3" y="3" width="4" height="4"/><rect x="8" y="3" width="4" height="4"/><rect x="13" y="3" width="4" height="4"/><rect x="3" y="8" width="4" height="4"/><rect x="8" y="8" width="4" height="4"/><rect x="13" y="8" width="4" height="4"/>' },
-  { kind: 'fmea', name: 'FMEA Sweep', tag: 'FMEA', desc: 'Automated open/short fault table', icon: '<path d="M10 3L17 16H3L10 3Z"/><path d="M10 8V11.5M10 14H10.01"/>' },
-  { kind: 'soa', name: 'SOA & Thermal', tag: '°C', desc: 'Power stress & Foster Tj(t)', icon: '<path d="M10 3V12.5M10 12.5A2.5 2.5 0 1010 17.5A2.5 2.5 0 1010 12.5Z"/>' },
-  { kind: 'curve', name: 'Curve Tracer', tag: '.dc', desc: 'IV family for MOSFET, BJT & diode', icon: '<path d="M3 16C5 9 9 7 17 6.5M3 16C5.5 11.5 9.5 10.5 17 10M3 16C6 14 10 13.5 17 13.5"/>' },
-  { kind: 'opt', name: 'E24 Goal-Seek', tag: 'OPT', desc: 'Auto-solve E24/E96 targets', icon: '<circle cx="10" cy="10" r="6"/><circle cx="10" cy="10" r="2.2"/><path d="M10 2V4M10 16V18M2 10H4M16 10H18"/>' },
-  { kind: 'bh', name: 'B–H Core', tag: 'B–H', desc: 'Chan magnetic hysteresis loop', icon: '<path d="M4 15C8 15 9 5 16 5C12 5 11 15 4 15Z"/>' },
-  { kind: 'deck', name: 'SPICE Netlist', tag: '.cir', desc: 'Inspect generated ngspice deck', icon: '<path d="M5 4H15V16H5Z"/><path d="M7.5 8H12.5M7.5 11H12.5M7.5 14H10.5"/>' },
-  { kind: 'notes', name: 'Lab Notebook', tag: '.md', desc: 'Markdown notes saved to project', icon: '<path d="M4 3.5H14.5L16.5 5.5V16.5H4V3.5Z"/><path d="M7 8.5H13M7 11.5H11"/>' },
-];
-
 function renderInstrumentLauncher() {
   const host = document.getElementById('inst-launcher-grid');
   if (!host) return;
   host.innerHTML = INSTRUMENT_CATALOG.map((it) => `
-    <button class="inst-tile ${state.activeInstrument === it.kind && state.dockTab === 'instrument' ? 'active' : ''}" data-inst="${it.kind}" data-launch-name="${escapeHtml(it.name)}" title="${escapeHtml(it.desc)}">
+    <button class="inst-tile ${state.activeInstrument === it.kind && state.dockTab === 'instrument' ? 'active' : ''}" data-inst="${it.kind}" title="${escapeHtml(it.desc)}">
       <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${it.icon}</svg>
       <span class="inst-tile-name">${escapeHtml(it.name)}</span>
       <span class="inst-tile-tag">${escapeHtml(it.tag)}</span>
@@ -977,7 +961,7 @@ function renderInstrumentLauncher() {
   `).join('');
   host.querySelectorAll('[data-inst]').forEach((b) => {
     b.addEventListener('click', () => {
-      openInstrument(b.dataset.inst, b.dataset.launchName);
+      openInstrument(b.dataset.inst);
       renderInstrumentLauncher();
     });
   });
@@ -2541,7 +2525,7 @@ function openTraceChipContextMenu(traceName, x, y, isMath = false) {
     ${!isMath ? '<button class="ctx-item" data-cx="show"><span>Show on Schematic</span></button>' : ''}
     ${!isMath ? '<button class="ctx-item" data-cx="limits"><span>Set Limits…</span></button>' : ''}
     ${!isMath ? '<button class="ctx-item" data-cx="trig"><span>Set as Trigger Channel</span></button>' : ''}
-    ${!isMath ? '<button class="ctx-item" data-cx="fft"><span>Inspect in FFT Spectrum…</span></button>' : ''}
+    ${!isMath ? '<button class="ctx-item" data-cx="fft"><span>Open in Spectrum…</span></button>' : ''}
     <button class="ctx-item" data-cx="rem" style="color:var(--crimson)"><span>Remove Trace</span></button>`, (menu) => {
     menu.querySelector('[data-cx="solo"]').addEventListener('click', () => { hideContextMenu(); scopeCanvas.toggleSolo(traceName); renderScopeLegend(); });
     menu.querySelector('[data-cx="mute"]').addEventListener('click', () => { hideContextMenu(); scopeCanvas.toggleMute(traceName); renderScopeLegend(); });
@@ -2560,7 +2544,7 @@ function openTraceChipContextMenu(traceName, x, y, isMath = false) {
       setStatus(`Trigger source set to ${traceName}`);
     });
     const fftBtn = menu.querySelector('[data-cx="fft"]');
-    if (fftBtn) fftBtn.addEventListener('click', () => { hideContextMenu(); openInstrument('fft', 'FFT Spectrum'); });
+    if (fftBtn) fftBtn.addEventListener('click', () => { hideContextMenu(); openInstrument('fft', { net: traceName }); });
     menu.querySelector('[data-cx="rem"]').addEventListener('click', () => {
       hideContextMenu();
       if (isMath) { scopeCanvas.removeMathExpression(traceName); renderScopeLegend(); renderMathChipList(); }
@@ -2919,33 +2903,7 @@ function handleSchematicExternalDragDrop(payload) {
   }
 
   if (hit.type === 'instrument') {
-    const meta = INSTRUMENT_CATALOG.find((x) => x.kind === hit.kind);
-    openInstrument(hit.kind, meta ? meta.name : hit.name);
-    queueMicrotask(() => {
-      if (kind === 'net' && netName) {
-        const netSelectIds = ['bode-out-sel', 'fft-net-sel', 'pdn-rail-sel', 'mc-net-sel', 'pvt-net-sel', 'fmea-net-sel', 'noise-out'];
-        for (const sid of netSelectIds) {
-          const sel = document.getElementById(sid);
-          if (sel) {
-            const match = [...sel.options].find((o) => o.value === netName || o.value === `v(${netName})`);
-            if (match) sel.value = match.value;
-          }
-        }
-      } else if (kind === 'comp' && comp) {
-        const tjSel = document.getElementById('tj-comp-sel');
-        if (tjSel) {
-          const m = [...tjSel.options].find((o) => o.value === comp.reference);
-          if (m) tjSel.value = m.value;
-        }
-        const ctSel = document.getElementById('ct-model-sel');
-        if (ctSel && comp.value) {
-          const m = [...ctSel.options].find((o) => o.value.toLowerCase().includes(comp.value.toLowerCase()));
-          if (m) ctSel.value = m.value;
-        }
-      }
-      const runBtn = document.querySelector('#dock-body-instrument .btn-run');
-      if (runBtn) runBtn.click();
-    });
+    openInstrument(hit.kind, kind === 'net' ? { net: netName } : { part: comp?.reference });
   }
 }
 
@@ -4083,20 +4041,8 @@ function openCommandPalette({ partsOnly = false } = {}) {
     { label: 'Open Design Calculators', hint: 'Calc', run: () => selectRailPanel('calc') },
     { label: 'Open KiCad Project…', hint: '⌘O', run: () => pickAndOpenKicad() },
     { label: 'Review & Sync KiCad Diff…', hint: '⌥↵', run: () => openDiffGate() },
-    { label: 'Instrument: Bode / AC Transfer Function', hint: '.ac', run: () => openInstrument('bode', 'Bode / AC') },
-    { label: 'Instrument: Loop Gain & Phase Margin', hint: 'Stability', run: () => openInstrument('loop', 'Loop Gain') },
-    { label: 'Instrument: Noise', hint: '.noise', run: () => openInstrument('noise', 'Noise') },
-    { label: 'Instrument: DC Sweep (Source, Resistor, Temperature)', hint: '.dc', run: () => openInstrument('dcsweep', 'DC Sweep') },
+    ...INSTRUMENT_CATALOG.map((it) => ({ label: `Instrument: ${it.name}`, hint: it.tag, words: it.desc, run: () => openInstrument(it.kind) })),
     { label: 'Pass/Fail Limits', hint: 'Limits', run: () => openLimits() },
-    { label: 'Instrument: PDN Target Impedance Z(f)', hint: 'Z(f)', run: () => openInstrument('pdn', 'PDN Z(f)') },
-    { label: 'Instrument: Monte Carlo & Tornado', hint: 'MC', run: () => openInstrument('mc', 'Monte Carlo') },
-    { label: 'Instrument: 27-Corner PVT Matrix', hint: 'PVT', run: () => openInstrument('pvt', 'PVT Matrix') },
-    { label: 'Instrument: Device Curve Tracer', hint: '.dc', run: () => openInstrument('curve', 'Curve Tracer') },
-    { label: 'Instrument: Automated FMEA Sweep', hint: 'FMEA', run: () => openInstrument('fmea', 'FMEA Sweep') },
-    { label: 'Instrument: E24 Goal-Seek Optimizer', hint: 'OPT', run: () => openInstrument('opt', 'Goal-Seek') },
-    { label: 'Instrument: FFT Spectrum & THD', hint: 'FFT', run: () => openInstrument('fft', 'FFT Spectrum') },
-    { label: 'Instrument: SOA Stress & Thermal Tj(t)', hint: 'SOA', run: () => openInstrument('soa', 'SOA & Thermal') },
-    { label: 'Instrument: Nonlinear Magnetic B–H Core', hint: 'B–H', run: () => openInstrument('bh', 'Magnetic B–H') },
     ...state.demos.map((d) => ({ label: `Load Demo: ${d.name}`, hint: 'Demo', run: () => loadDemoById(d.id) })),
     ...sheetItems,
     ...partItems,
@@ -4132,7 +4078,7 @@ function openCommandPalette({ partsOnly = false } = {}) {
 
   const render = () => {
     const q = inp.value.toLowerCase();
-    filt = items.filter((it) => it.label.toLowerCase().includes(q));
+    filt = items.filter((it) => `${it.label} ${it.words ? `${it.hint} ${it.words}` : ''}`.toLowerCase().includes(q));
     activeIdx = 0;
     listEl.innerHTML = filt
       .map((it, i) => `<div class="hrow ${i === 0 ? 'cmdk-active' : ''}" data-ci="${i}"><span>${escapeHtml(it.label)}</span><span class="kbd">${escapeHtml(it.hint)}</span></div>`)
@@ -4265,16 +4211,17 @@ const instApi = {
   },
 };
 
-function openInstrument(kind, title) {
+/** Open an instrument, starting from a net or part when it was opened for one. */
+function openInstrument(kind, focus = {}) {
   stopPlayback();
   closeTopMenus();
   state.activeInstrument = kind;
   const tabEl = document.getElementById('active-instrument-tab');
   tabEl.classList.remove('hidden');
-  tabEl.textContent = title;
+  tabEl.textContent = instrumentName(kind);
   setDockTab('instrument');
   setViewMode('analysis');
-  renderInstrumentView(kind, document.getElementById('instrument-root'), state, instApi);
+  renderInstrumentView(kind, document.getElementById('instrument-root'), state, instApi, focus);
 }
 
 async function pickAndOpenKicad() {
@@ -4700,8 +4647,7 @@ listenEvent('native-menu-action', (ev) => {
   if (id.startsWith('demo:')) { loadDemoById(id.slice(5)); return; }
   if (id.startsWith('inst:')) {
     const kind = id.slice(5);
-    const meta = INSTRUMENT_CATALOG.find((x) => x.kind === kind);
-    openInstrument(kind, meta ? meta.name : kind.toUpperCase());
+    openInstrument(kind);
     return;
   }
   if (id === 'cmdk') { openCommandPalette(); return; }
@@ -5180,8 +5126,7 @@ window.addEventListener('resize', () => {
       applyLoadedProject(existing);
       await limitsPanel.load();
       if (popout.startsWith('inst:')) {
-        const k = popout.slice(5);
-        openInstrument(k, k.toUpperCase());
+        openInstrument(popout.slice(5));
       } else {
         setViewMode('analysis');
         setDockTab('scope');

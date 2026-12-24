@@ -1,0 +1,114 @@
+// Every instrument in the launcher: one layout, one kind of plot, one kind of message.
+const root = $('#instrument-root');
+const calls = (name) => __calls.filter(([c]) => c === name).map(([, a]) => a);
+const open = async (kind) => {
+  if ($('#dock-left').classList.contains('collapsed') || state.activeRail !== 'instruments') $('[data-rail="instruments"]').click();
+  await pause(30);
+  $(`[data-inst="${kind}"]`).click();
+  await wait(250);
+};
+const run = async (values = {}) => {
+  for (const [id, v] of Object.entries(values)) root.querySelector(`#${id}`).value = v;
+  root.querySelector('.inst-form').requestSubmit();
+  await wait(120);
+};
+const drawn = (id) => {
+  const c = document.getElementById(id);
+  const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+  let n = 0;
+  for (let i = 0; i < d.length; i += 4) if (Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2]) > 70) n++;
+  return n > 200;
+};
+const text = (selector) => root.querySelector(selector).innerText;
+const message = () => root.querySelector('.inst-message');
+
+window.__soa = [
+  { reference: 'R1', peak_v: 5, peak_i: 0.005, peak_p_w: 0.025, max_stress_pct: 25, status: 'SAFE' },
+  { reference: 'M1', peak_v: 12, peak_i: 0.4, peak_p_w: 0.9, max_stress_pct: 130, status: 'OVER-STRESS' },
+];
+$('#btn-run').click();
+await wait(500);
+
+const kinds = [...document.querySelectorAll('[data-inst]')].map((b) => b.dataset.inst);
+for (const kind of kinds) {
+  await open(kind);
+  const name = $(`[data-inst="${kind}"] .inst-tile-name`).textContent;
+  const titles = [...root.querySelectorAll('h3')].map((h) => h.textContent.trim());
+  const styled = [...root.querySelectorAll('[style]')].filter((e) => e.getAttribute('style').trim() && !e.closest('.inst-chip, .noise-bar') && e.tagName !== 'CANVAS').length;
+  check(`${name} uses the shared layout`, titles.includes(name) && !styled && $('#active-instrument-tab').textContent === name && !/libngspice|WarmWorker|Real /.test(root.innerText), `${titles} / ${styled} inline styles`);
+  await screenshot(`inst-${kind}`);
+}
+
+await open('bode');
+check('the response is drawn with its bandwidth', drawn('bode-mag') && drawn('bode-phase') && text('#bode-facts').includes('1 kHz'), text('#bode-facts'));
+const plain = $('#bode-mag').toDataURL();
+root.querySelector('[data-baseline="keep"]').click();
+await run({ 'bode-f1': '100k' });
+const withBase = $('#bode-mag').toDataURL();
+const show = root.querySelector('[data-baseline="show"]');
+check('a kept baseline is named and drawn behind the next run', show.innerText.startsWith('Baseline: V(') && withBase !== plain, show.innerText);
+show.click();
+check('and can be hidden', $('#bode-mag').toDataURL() !== withBase && show.getAttribute('aria-pressed') === 'false');
+await run({ 'bode-f0': '1Meg', 'bode-f1': '10' });
+check('a backwards range is explained, not run', calls('run_bode_spice').length === 3 && message().textContent.includes('below the stop'));
+
+await open('fft');
+check('a spectrum lists its harmonics', drawn('fft-plot') && text('#fft-harmonics').includes('2nd harmonic, 2 kHz') && text('#fft-harmonics').includes('−12.0 dBc'.replace('−', '-')), text('#fft-harmonics'));
+check('the record time is read with its unit', calls('run_fft_spice').at(-1).stopS === state.stopS, JSON.stringify(calls('run_fft_spice').at(-1)));
+await run({ 'fft-stop': 'soon' });
+check('a value that is not a number is explained', message().textContent.includes('must be a number') && calls('run_fft_spice').length === 2);
+
+await open('pdn');
+check('supply impedance passes', text('#pdn-verdict').includes('Below target') && drawn('pdn-plot'));
+await run({ 'pdn-ztarget': '1' });
+check('and fails', text('#pdn-verdict').includes('Above target') && text('#pdn-verdict').includes('4.05 Ω'), text('#pdn-verdict'));
+
+window.__slow = 15;
+$('[data-inst="mc"]').click();
+await pause(200);
+check('Monte Carlo shows its progress', /\d+ of 35 runs done/.test(message().textContent) && root.querySelector('.inst-result').classList.contains('partial') && drawn('mc-hist') && !root.querySelector('#mc-facts').offsetParent, message().textContent);
+for (let i = 0; i < 60 && !message().classList.contains('hidden'); i++) await pause(50);
+window.__slow = 0;
+check('then the verdict, the runs and each part', text('#mc-verdict').includes('97.1% pass') && text('#mc-verdict').includes('RMS of V(') && drawn('mc-waves') && root.querySelectorAll('#mc-parts tbody tr').length === 2 && message().classList.contains('hidden'), text('#mc-verdict'));
+root.querySelector('#mc-parts [data-ref="R1"]').click();
+await wait(300);
+check('a part in a table leads to the schematic', state.selectedComp?.reference === 'R1');
+
+await open('pvt');
+check('corners count what fails', text('#pvt-verdict').includes('3 of 27 fail') && root.querySelectorAll('#pvt-corners tbody tr').length === 27 && text('#pvt-corners').includes('Slow'), text('#pvt-verdict'));
+
+await open('fmea');
+check('faults without a solution say so', text('#fmea-verdict').includes('2 critical') && text('#fmea-faults').includes('No solution'), text('#fmea-verdict'));
+
+await open('opt');
+check('finding a value waits for a target', !calls('run_goal_seek_spice').length && message().textContent.includes('Press Run'));
+await run({ 'opt-target-v': '3.3 V' });
+check('and offers the standard value', text('#opt-verdict').includes('Found') && $('#btn-apply-e24').textContent === `Set ${root.querySelector('#opt-comp-sel').value} to 1.2k` && calls('run_goal_seek_spice')[0].targetV === 3.3, text('#opt-verdict'));
+window.__missed = true;
+await run();
+check('a miss is not called found', text('#opt-verdict').includes('Closest'));
+
+await open('soa');
+check('the hottest part comes first', root.querySelector('#tj-comp-sel').value === 'M1' && text('#tj-facts').includes('54.5 °C') && drawn('tj-plot') && root.innerText.includes('Over its limit'), text('#tj-facts'));
+
+await open('curve');
+check('device curves are drawn and named', drawn('ct-plot') && root.querySelectorAll('.inst-chip').length === 3 && text('#ct-plot-fig figcaption') === '|Id| against Vds', text('#ct-plot-fig figcaption'));
+
+await open('bh');
+check('a core without an inductor uses the field given', calls('compute_bh_loop').at(-1).hPeak === 260 && drawn('bh-plot'));
+await run({ 'bh-gap': '-1' });
+check('a negative gap is refused', message().textContent.includes('at least zero'), message().textContent);
+
+await open('notes');
+check('notes show readings and leave unknown ones alone', text('#notes-preview').includes('5 V') && text('#notes-preview').includes('{{nothing.max}}'), text('#notes-preview'));
+
+$('[data-rail="instruments"]').click();
+await open('bode');
+const dark = $('#bode-mag').toDataURL();
+const theme = document.documentElement.dataset.theme;
+$('#btn-theme-quick').click();
+$('#btn-theme-quick').click();
+await wait(100);
+check('plots follow the theme', document.documentElement.dataset.theme !== theme && $('#bode-mag').toDataURL() !== dark);
+await screenshot('inst-bode-other-theme');
+check('no script errors', !__errs.length, __errs.join('\n'));

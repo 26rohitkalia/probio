@@ -620,7 +620,7 @@ pub fn read_lab_notebook(state: State<'_, AppRuntimeState>) -> Result<NotebookPa
         .cloned()
         .unwrap_or_else(|| "net".to_string());
     let default_md = format!(
-        "# Lab Notebook — {}\n\n- Design goal: verify operating margins, dynamics, and SOA stress.\n- Live libngspice metrics: V({default_net}) max={{{{{default_net}.max}}}}, rms={{{{{default_net}.rms}}}}, vpp={{{{{default_net}.vpp}}}}\n",
+        "# {}\n\n- Goal:\n- V({default_net}): highest {{{{{default_net}.max}}}}, RMS {{{{{default_net}.rms}}}}, peak to peak {{{{{default_net}.vpp}}}}\n",
         rt.project_title
     );
     if let Some(ref sch_path) = rt.current_path {

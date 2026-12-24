@@ -3,9 +3,8 @@
  * The app, `probio verify` and CI all check the same file.
  */
 
-import { escapeHtml, parseEngNumber } from './instrument_kit.js';
+import { UNIT_SYMBOL, escapeHtml, parseEngNumber } from './instrument_kit.js';
 import { formatEngUnit } from './scope_canvas.js';
-import { UNIT_SYMBOL } from './small_signal_views.js';
 
 const MEASURES = [
   ['', 'At all times'], ['max', 'Maximum'], ['min', 'Minimum'], ['avg', 'Average'],

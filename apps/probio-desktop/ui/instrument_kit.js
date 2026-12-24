@@ -1,8 +1,11 @@
-/** Shared by the instrument views: net pickers, number entry and plots. */
+/** Shared by the instrument views: the form and result layout, net pickers, number entry and plots. */
 
 import { isUnnamedNet } from './interaction.js';
 import { FONT_MONO, FONT_MONO_LG, FONT_MONO_STRONG } from './canvas_type.js';
-import { compute125Ticks, computeLogTicks, formatEngUnit } from './scope_canvas.js';
+import { activeTracePalette, compute125Ticks, computeLogTicks, formatEngUnit } from './scope_canvas.js';
+
+/** Symbols of the units the simulator reports. */
+export const UNIT_SYMBOL = { Volt: 'V', Ampere: 'A', Watt: 'W', Ohm: 'Ω', Hertz: 'Hz', Second: 's', Decibel: 'dB', Degree: '°', Celsius: '°C', Percent: '%' };
 
 export function escapeHtml(str) {
   return String(str ?? '')
@@ -20,9 +23,11 @@ export function getSchematicNets(state) {
   return named.length ? [...named, ...unnamed] : raw.filter((n) => !n.is_ground);
 }
 
-export function defaultTargetNet(state) {
+/** The net to start with: the one the instrument was opened for, else a probed one, else the first. */
+export function defaultTargetNet(state, wanted) {
   const nets = getSchematicNets(state);
   if (!nets.length) return '';
+  if (wanted && nets.some((n) => n.name === wanted)) return wanted;
   for (const p of state.probedNets || []) {
     if (nets.some((n) => n.name === p)) return p;
   }
@@ -37,16 +42,15 @@ export function netSelectOptions(state, selected) {
     .join('');
 }
 
-export function metricSelectOptions(selected = 'rms') {
-  return [
-    ['rms', 'RMS'],
-    ['vpp', 'Vpp'],
-    ['max', 'Max'],
-    ['min', 'Min'],
-    ['avg', 'DC / Avg'],
-  ]
-    .map(([v, l]) => `<option value="${v}" ${v === selected ? 'selected' : ''}>${l}</option>`)
-    .join('');
+const METRICS = [['rms', 'RMS'], ['vpp', 'Peak to peak'], ['max', 'Maximum'], ['min', 'Minimum'], ['avg', 'Average']];
+
+export const metricOptions = (selected = 'rms') => METRICS.map(([v, l]) => option(v, l, v === selected)).join('');
+
+/** `V(out) VPP` from the simulator, in words. */
+export function describeMetric(label) {
+  const [, signal, kind] = /^(.*?)\s+(\w+)$/.exec(label) || [null, label, ''];
+  const name = METRICS.find(([v]) => v === kind.toLowerCase())?.[1];
+  return name ? `${name} of ${signal}` : label;
 }
 
 export function parseEngNumber(raw, fallback) {
@@ -67,20 +71,152 @@ export function parseEngNumber(raw, fallback) {
   return num * scale;
 }
 
-export function arrayMinMax(arr) {
-  let min = Infinity;
-  let max = -Infinity;
-  for (let i = 0; i < arr.length; i++) {
-    const v = arr[i];
-    if (!Number.isFinite(v)) continue;
-    if (v < min) min = v;
-    if (v > max) max = v;
-  }
-  if (!Number.isFinite(min) || !Number.isFinite(max)) return [0, 1];
-  return [min, max];
+// ---------------------------------------------------------------------------------------------
+// Layout: one form, one message line, one result
+// ---------------------------------------------------------------------------------------------
+
+export const option = (value, label, selected) => `<option value="${escapeHtml(value)}" ${selected ? 'selected' : ''}>${escapeHtml(label)}</option>`;
+export const field = (label, control) => `<label class="inst-field"><span>${label}</span>${control}</label>`;
+export const number = (id, value, title) => `<input id="${id}" class="eng-input" value="${escapeHtml(value)}" title="${title}" />`;
+export const select = (id, options) => `<select id="${id}" class="pill-select">${options}</select>`;
+export const range = (prefix, from, to) => field('From', number(`${prefix}-f0`, from, 'Start frequency')) + field('To', number(`${prefix}-f1`, to, 'Stop frequency'));
+export const figure = (id, caption) => `<figure id="${id}-fig"><figcaption>${caption}</figcaption><canvas id="${id}" class="inst-canvas"></canvas></figure>`;
+
+export const card = (title, controls, body) => `
+  <div class="inst-card">
+    <h3><span>${title}</span></h3>
+    <form class="inst-form">${controls}<button class="btn-run">Run</button></form>
+    <p class="inst-message hidden" role="status"></p>
+    <div class="inst-result hidden">${body}</div>
+  </div>`;
+
+/** A card for when there is nothing to run. */
+export const emptyCard = (title, text) => `<div class="inst-card"><h3><span>${title}</span></h3><p class="inst-message">${text}</p></div>`;
+
+export const facts = (rows) => rows.map(([name, value]) => `<div><span>${name}</span><strong class="mono">${value ? escapeHtml(value) : '—'}</strong></div>`).join('');
+export const badge = (tone, text) => `<span class="step-badge ${tone}">${escapeHtml(text)}</span>`;
+export const verdict = (tone, title, text) => `${badge(tone, title)}<span>${escapeHtml(text)}</span>`;
+
+/** Table of ready-made cells. */
+export const table = (heads, rows) => `<table class="data-table inst-table"><thead><tr>${heads.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+
+/** A part's name that leads to it on the schematic. Needs `linkParts` once it is on the page. */
+export const partLink = (reference) => `<button type="button" class="link-btn mono" data-ref="${escapeHtml(reference)}" title="Show ${escapeHtml(reference)} on the schematic">${escapeHtml(reference)}</button>`;
+export function linkParts(root, api) {
+  root.querySelectorAll('[data-ref]').forEach((b) => b.addEventListener('click', () => api.showPart(b.dataset.ref)));
 }
 
-export function setupCanvas(id, defaultH = 220) {
+/** Read a number from the form, or explain what is wrong with it. */
+export function readNumber(root, id, name, { min = -Infinity, above = -Infinity } = {}) {
+  const v = parseEngNumber(root.querySelector(`#${id}`).value, NaN);
+  if (!Number.isFinite(v)) throw `${name} must be a number.`;
+  if (v <= above) throw `${name} must be above ${above === 0 ? 'zero' : above}.`;
+  if (v < min) throw `${name} must be at least ${min === 0 ? 'zero' : min}.`;
+  return v;
+}
+
+/** Read a frequency range from the form, or explain what is wrong with it. */
+export function readRange(root, prefix) {
+  const [f0, f1] = ['f0', 'f1'].map((k) => parseEngNumber(root.querySelector(`#${prefix}-${k}`).value, NaN));
+  if (!(f0 > 0) || !(f1 > f0)) throw 'The start frequency must be above zero and below the stop frequency.';
+  return { fStartHz: f0, fStopHz: f1 };
+}
+
+/**
+ * Run now and whenever the form is submitted. A result that arrives after the view was replaced is dropped.
+ * With `hint`, wait for the first click and show the hint until then.
+ */
+export async function wire(root, work, show, { hint } = {}) {
+  const form = root.querySelector('.inst-form');
+  const message = root.querySelector('.inst-message');
+  const result = root.querySelector('.inst-result');
+  const button = form.querySelector('.btn-run');
+  let again = false; // the form changed while a run was in progress
+  const say = (text) => {
+    message.textContent = text;
+    message.classList.toggle('hidden', !text);
+  };
+  const execute = async () => {
+    if (button.disabled) { again = true; return; }
+    button.disabled = true;
+    button.textContent = 'Running…';
+    try {
+      const answer = await work({ say, result });
+      if (!form.isConnected) return;
+      say('');
+      result.classList.remove('hidden', 'partial');
+      show(answer);
+    } catch (err) {
+      say(String(err?.message || err));
+      result.classList.add('hidden');
+      result.classList.remove('partial');
+    } finally {
+      button.disabled = false;
+      button.textContent = 'Run';
+      if (again && form.isConnected) { again = false; execute(); }
+    }
+  };
+  form.addEventListener('submit', (e) => { e.preventDefault(); execute(); });
+  if (hint) say(hint);
+  else await execute();
+}
+
+/** Listen to a progress event while `work` runs. Nothing arrives once the view is gone. */
+export async function withProgress(root, event, onProgress, work) {
+  const form = root.querySelector('.inst-form');
+  const stop = await window.__TAURI__?.event?.listen(event, ({ payload }) => {
+    if (payload && form.isConnected) onProgress(payload);
+  }).catch(() => null);
+  try {
+    return await work();
+  } finally {
+    stop?.();
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Baselines: a kept result, drawn dashed behind the next ones
+// ---------------------------------------------------------------------------------------------
+
+const baselines = new Map();
+export const baselineButtons = '<div class="inst-actions"><button type="button" class="btn-ghost" data-baseline="keep">Keep as baseline</button><button type="button" class="sc-btn" data-baseline="show"></button></div>';
+
+/**
+ * Connect the baseline buttons and draw. `curves` maps a plot to its { xs, ys }, and
+ * `draw(baseline)` draws the plots, adding `baseline(plot)` to the series of each.
+ */
+export function wireBaseline(root, kind, state, label, curves, draw) {
+  const key = `${kind}|${state.projectPath || state.projectTitle}`;
+  const [keep, show] = ['keep', 'show'].map((k) => root.querySelector(`[data-baseline="${k}"]`));
+  const paint = () => {
+    const kept = baselines.get(key);
+    show.classList.toggle('hidden', !kept);
+    show.classList.toggle('on', !!kept?.shown);
+    show.setAttribute('aria-pressed', String(!!kept?.shown));
+    show.textContent = kept ? `Baseline: ${kept.label}` : '';
+    draw((plot) => (kept?.shown ? [{ name: 'Baseline', dashed: true, ...kept.curves[plot] }] : []));
+  };
+  keep.onclick = () => { baselines.set(key, { label, curves, shown: true }); paint(); };
+  show.onclick = () => { baselines.get(key).shown = !baselines.get(key).shown; paint(); };
+  paint();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Plots
+// ---------------------------------------------------------------------------------------------
+
+/** Name and colour of each line in a plot. Colours are places in the palette, so they follow the theme. */
+export const chips = (names) => names.map((name, i) => `<span class="inst-chip" data-color="${i}" style="--ch-color:${plotColor(i)}"><i></i>${escapeHtml(name)}</span>`).join('');
+
+export const plotColor = (i) => activeTracePalette()[i % activeTracePalette().length];
+
+/** Draw everything again after the theme changed. */
+export function repaintPlots() {
+  document.querySelectorAll('.inst-canvas').forEach((cv) => { if (cv._plot && cv.clientWidth) paintPlot(cv); });
+  document.querySelectorAll('.inst-chip[data-color]').forEach((c) => c.style.setProperty('--ch-color', plotColor(Number(c.dataset.color))));
+}
+
+function setupCanvas(id, defaultH = 220) {
   const cv = document.getElementById(id);
   if (!cv) return null;
   const rect = cv.getBoundingClientRect();
@@ -108,331 +244,21 @@ export function setupCanvas(id, defaultH = 220) {
   return { ctx, w, h, colors };
 }
 
-export function drawLineCanvas(id, xs, ys, color, xUnit, yUnit, opts = {}) {
-  if (!xs.length || !ys.length) return;
-  const s = setupCanvas(id);
-  if (!s) return;
-  const { ctx, w, h, colors } = s;
-  const pad = { l: 62, r: 16, t: 14, b: 26 };
-  const pw = w - pad.l - pad.r, ph = h - pad.t - pad.b;
-  const [xMin, xMaxRaw] = arrayMinMax(xs);
-  const xMax = xMaxRaw > xMin ? xMaxRaw : xMin + 1;
-  let [yMin, yMax] = arrayMinMax(ys);
-  if (opts.refLineY != null && Number.isFinite(opts.refLineY)) {
-    yMin = Math.min(yMin, opts.refLineY);
-    yMax = Math.max(yMax, opts.refLineY);
-  }
-  if (opts.ghostYs && opts.ghostYs.length) {
-    const [gyMin, gyMax] = arrayMinMax(opts.ghostYs);
-    yMin = Math.min(yMin, gyMin);
-    yMax = Math.max(yMax, gyMax);
-  }
-  if (Math.abs(yMax - yMin) < 1e-9) { yMin -= 1; yMax += 1; }
-
-  ctx.save();
-  ctx.strokeStyle = colors.grid;
-  ctx.setLineDash([2, 4]);
-  for (let i = 1; i < 4; i++) {
-    const py = Math.round(pad.t + (i / 4) * ph) + 0.5;
-    ctx.beginPath(); ctx.moveTo(pad.l, py); ctx.lineTo(pad.l + pw, py); ctx.stroke();
-  }
-  for (let i = 1; i < 5; i++) {
-    const px = Math.round(pad.l + (i / 5) * pw) + 0.5;
-    ctx.beginPath(); ctx.moveTo(px, pad.t); ctx.lineTo(px, pad.t + ph); ctx.stroke();
-  }
-  ctx.restore();
-  ctx.strokeStyle = colors.border;
-  ctx.strokeRect(pad.l + 0.5, pad.t + 0.5, pw, ph);
-
-  if (opts.refLineY != null && Number.isFinite(opts.refLineY)) {
-    const ry = pad.t + ph - ((opts.refLineY - yMin) / (yMax - yMin)) * ph;
-    ctx.save();
-    ctx.strokeStyle = '#F87171';
-    ctx.setLineDash([5, 4]);
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    ctx.moveTo(pad.l, ry);
-    ctx.lineTo(pad.l + pw, ry);
-    ctx.stroke();
-    if (opts.refLineLabel) {
-      ctx.fillStyle = '#F87171';
-      ctx.font = FONT_MONO_STRONG;
-      ctx.fillText(opts.refLineLabel, pad.l + 8, ry - 5);
-    }
-    ctx.restore();
-  }
-
-  if (opts.ghostXs && opts.ghostYs && opts.ghostXs.length && opts.ghostYs.length) {
-    ctx.save();
-    ctx.strokeStyle = color;
-    ctx.globalAlpha = 0.42;
-    ctx.setLineDash([5, 4]);
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    const gn = Math.min(opts.ghostXs.length, opts.ghostYs.length);
-    for (let i = 0; i < gn; i++) {
-      const px = pad.l + ((opts.ghostXs[i] - xMin) / Math.max(1e-12, xMax - xMin)) * pw;
-      const py = pad.t + ph - ((opts.ghostYs[i] - yMin) / (yMax - yMin)) * ph;
-      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
-    }
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  ctx.save();
-  ctx.beginPath();
-  for (let i = 0; i < ys.length; i++) {
-    const px = pad.l + ((xs[i] - xMin) / Math.max(1e-12, xMax - xMin)) * pw;
-    const py = pad.t + ph - ((ys[i] - yMin) / (yMax - yMin)) * ph;
-    if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
-  }
-  ctx.lineTo(pad.l + pw, pad.t + ph);
-  ctx.lineTo(pad.l, pad.t + ph);
-  ctx.closePath();
-  ctx.fillStyle = color;
-  ctx.globalAlpha = 0.06;
-  ctx.fill();
-  ctx.restore();
-
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 1.85;
-  ctx.lineJoin = 'round';
-  ctx.beginPath();
-  for (let i = 0; i < ys.length; i++) {
-    const px = pad.l + ((xs[i] - xMin) / Math.max(1e-12, xMax - xMin)) * pw;
-    const py = pad.t + ph - ((ys[i] - yMin) / (yMax - yMin)) * ph;
-    if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
-  }
-  ctx.stroke();
-
-  const fmtY = (v) => opts.yLog10 ? formatEngUnit(Math.pow(10, v), yUnit) : `${v.toFixed(1)} ${yUnit}`;
-  const fmtX = (v) => opts.xLog10 ? formatEngUnit(Math.pow(10, v), xUnit) : opts.xEng ? formatEngUnit(v, xUnit) : `${v.toFixed(1)} ${xUnit}`;
-  ctx.fillStyle = colors.axis;
-  ctx.font = FONT_MONO;
-  ctx.fillText(fmtY(yMax), 4, pad.t + 9);
-  ctx.fillText(fmtY((yMax + yMin) * 0.5), 4, pad.t + ph * 0.5 + 3);
-  ctx.fillText(fmtY(yMin), 4, pad.t + ph);
-  ctx.fillText(fmtX(xMin), pad.l, h - 7);
-  ctx.textAlign = 'right';
-  ctx.fillText(fmtX(xMax), w - pad.r, h - 7);
-  ctx.textAlign = 'left';
-}
-
-export function drawSpaghettiCanvas(id, xs, runs, color) {
-  if (!xs.length || !runs.length) return;
-  const s = setupCanvas(id);
-  if (!s) return;
-  const { ctx, w, h, colors } = s;
-  const pad = { l: 58, r: 14, t: 14, b: 22 };
-  const pw = w - pad.l - pad.r, ph = h - pad.t - pad.b;
-  const [xMin, xMaxRaw] = arrayMinMax(xs);
-  const xMax = xMaxRaw > xMin ? xMaxRaw : xMin + 1;
-  let yMin = Infinity, yMax = -Infinity;
-  for (const r of runs) {
-    for (let i = 0; i < r.length; i++) {
-      const v = r[i];
-      if (v < yMin) yMin = v;
-      if (v > yMax) yMax = v;
-    }
-  }
-  if (!Number.isFinite(yMin) || Math.abs(yMax - yMin) < 1e-9) { yMin = 0; yMax = 5; }
-
-  ctx.save();
-  ctx.strokeStyle = colors.grid;
-  ctx.setLineDash([2, 4]);
-  for (let i = 1; i < 4; i++) {
-    const py = Math.round(pad.t + (i / 4) * ph) + 0.5;
-    ctx.beginPath(); ctx.moveTo(pad.l, py); ctx.lineTo(pad.l + pw, py); ctx.stroke();
-  }
-  ctx.restore();
-  ctx.strokeStyle = colors.border;
-  ctx.strokeRect(pad.l + 0.5, pad.t + 0.5, pw, ph);
-
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 1.15;
-  ctx.globalAlpha = 0.36;
-  for (const r of runs) {
-    ctx.beginPath();
-    for (let i = 0; i < r.length; i++) {
-      const px = pad.l + ((xs[i] - xMin) / Math.max(1e-12, xMax - xMin)) * pw;
-      const py = pad.t + ph - ((r[i] - yMin) / (yMax - yMin)) * ph;
-      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
-    }
-    ctx.stroke();
-  }
-  ctx.globalAlpha = 1;
-  ctx.fillStyle = colors.axis;
-  ctx.font = FONT_MONO;
-  ctx.fillText(formatEngUnit(yMax, 'V'), 4, pad.t + 9);
-  ctx.fillText(formatEngUnit(yMin, 'V'), 4, pad.t + ph);
-}
-
-export function drawMultiCurveCanvas(id, curves, xLabel, yLabel) {
-  if (!curves.length) return;
-  const s = setupCanvas(id, 300);
-  if (!s) return;
-  const { ctx, w, h, colors } = s;
-  const pad = { l: 62, r: 16, t: 16, b: 28 };
-  const pw = w - pad.l - pad.r, ph = h - pad.t - pad.b;
-  let xMin = Infinity, xMax = -Infinity, yMin = Infinity, yMax = -Infinity;
-  for (const c of curves) {
-    for (let i = 0; i < c.xs.length; i++) { if (c.xs[i] < xMin) xMin = c.xs[i]; if (c.xs[i] > xMax) xMax = c.xs[i]; }
-    for (let i = 0; i < c.ys.length; i++) { if (c.ys[i] < yMin) yMin = c.ys[i]; if (c.ys[i] > yMax) yMax = c.ys[i]; }
-  }
-  if (!Number.isFinite(yMin) || !Number.isFinite(yMax) || Math.abs(yMax - yMin) < 1e-9) {
-    yMin = 0; yMax = 10;
-  } else if (yMin > 0) {
-    yMin = 0;
-  }
-
-  ctx.save();
-  ctx.strokeStyle = colors.grid;
-  ctx.setLineDash([2, 4]);
-  for (let i = 1; i < 5; i++) {
-    const py = Math.round(pad.t + (i / 5) * ph) + 0.5;
-    ctx.beginPath(); ctx.moveTo(pad.l, py); ctx.lineTo(pad.l + pw, py); ctx.stroke();
-  }
-  ctx.restore();
-  ctx.strokeStyle = colors.zero;
-  if (xMin < 0 && xMax > 0) {
-    const zx = Math.round(pad.l + ((0 - xMin) / (xMax - xMin)) * pw) + 0.5;
-    ctx.beginPath(); ctx.moveTo(zx, pad.t); ctx.lineTo(zx, pad.t + ph); ctx.stroke();
-  }
-  if (yMin < 0 && yMax > 0) {
-    const zy = Math.round(pad.t + ph - ((0 - yMin) / (yMax - yMin)) * ph) + 0.5;
-    ctx.beginPath(); ctx.moveTo(pad.l, zy); ctx.lineTo(pad.l + pw, zy); ctx.stroke();
-  }
-  ctx.strokeStyle = colors.border;
-  ctx.strokeRect(pad.l + 0.5, pad.t + 0.5, pw, ph);
-
-  for (const c of curves) {
-    ctx.strokeStyle = c.color;
-    ctx.lineWidth = 2.0;
-    ctx.lineJoin = 'round';
-    ctx.beginPath();
-    for (let i = 0; i < c.ys.length; i++) {
-      const px = pad.l + ((c.xs[i] - xMin) / Math.max(1e-12, xMax - xMin)) * pw;
-      const py = pad.t + ph - ((c.ys[i] - yMin) / Math.max(1e-12, yMax - yMin)) * ph;
-      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
-    }
-    ctx.stroke();
-  }
-
-  ctx.fillStyle = colors.axis;
-  ctx.font = FONT_MONO;
-  ctx.fillText(`${yMax.toFixed(1)} ${yLabel}`, 4, pad.t + 9);
-  ctx.fillText(`${yMin.toFixed(1)}`, 4, pad.t + ph);
-  ctx.fillText(`${xMin.toFixed(1)}`, pad.l, h - 8);
-  ctx.textAlign = 'right';
-  ctx.fillText(`${xMax.toFixed(1)} ${xLabel}`, w - pad.r, h - 8);
-  ctx.textAlign = 'left';
-}
-
-export function drawHistogramCanvas(id, samples, color) {
-  if (!samples.length) return;
-  const s = setupCanvas(id);
-  if (!s) return;
-  const { ctx, w, h, colors } = s;
-  const bins = 20;
-  const [lo, hi] = arrayMinMax(samples);
-  const counts = new Array(bins).fill(0);
-  for (let i = 0; i < samples.length; i++) {
-    const idx = Math.min(bins - 1, Math.floor(((samples[i] - lo) / Math.max(1e-12, hi - lo)) * bins));
-    counts[idx]++;
-  }
-  const [, maxC] = arrayMinMax(counts);
-  const denom = Math.max(1, maxC);
-  const pad = 24;
-  const bw = (w - pad * 2) / bins;
-
-  ctx.save();
-  ctx.strokeStyle = colors.grid;
-  ctx.setLineDash([2, 4]);
-  for (let i = 1; i < 4; i++) {
-    const py = Math.round(pad + (i / 4) * (h - pad * 2)) + 0.5;
-    ctx.beginPath(); ctx.moveTo(pad, py); ctx.lineTo(w - pad, py); ctx.stroke();
-  }
-  ctx.restore();
-
-  ctx.fillStyle = color;
-  ctx.globalAlpha = 0.85;
-  for (let i = 0; i < bins; i++) {
-    const bh = (counts[i] / denom) * (h - pad * 2);
-    if (bh <= 0.5) continue;
-    ctx.fillRect(pad + i * bw + 1.5, h - pad - bh, Math.max(2, bw - 3), bh);
-  }
-  ctx.globalAlpha = 1;
-  ctx.strokeStyle = colors.border;
-  ctx.beginPath();
-  ctx.moveTo(pad, h - pad + 0.5);
-  ctx.lineTo(w - pad, h - pad + 0.5);
-  ctx.stroke();
-
-  ctx.fillStyle = colors.axis;
-  ctx.font = FONT_MONO;
-  ctx.fillText(lo.toFixed(3), pad, h - 6);
-  ctx.textAlign = 'right';
-  ctx.fillText(hi.toFixed(3), w - pad, h - 6);
-  ctx.textAlign = 'left';
-}
-
-export function drawXYCanvas(id, xs, ys, color, xLabel, yLabel) {
-  if (!xs.length || !ys.length) return;
-  const s = setupCanvas(id, 270);
-  if (!s) return;
-  const { ctx, w, h, colors } = s;
-  const pad = 34;
-  const pw = w - pad * 2, ph = h - pad * 2;
-  const [xMin, xMax] = arrayMinMax(xs);
-  const [yMin, yMax] = arrayMinMax(ys);
-  const xSpan = Math.max(1e-9, xMax - xMin);
-  const ySpan = Math.max(1e-9, yMax - yMin);
-
-  ctx.strokeStyle = colors.border;
-  ctx.strokeRect(pad + 0.5, pad + 0.5, pw, ph);
-  ctx.strokeStyle = colors.zero;
-  ctx.beginPath();
-  ctx.moveTo(pad, pad + ph * 0.5); ctx.lineTo(pad + pw, pad + ph * 0.5);
-  ctx.moveTo(pad + pw * 0.5, pad); ctx.lineTo(pad + pw * 0.5, pad + ph);
-  ctx.stroke();
-
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 2.1;
-  ctx.lineJoin = 'round';
-  ctx.beginPath();
-  for (let i = 0; i <= xs.length; i++) {
-    const k = i % xs.length;
-    const px = pad + ((xs[k] - xMin) / xSpan) * pw;
-    const py = pad + ph - ((ys[k] - yMin) / ySpan) * ph;
-    if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
-  }
-  ctx.stroke();
-
-  ctx.fillStyle = colors.axis;
-  ctx.font = FONT_MONO;
-  ctx.fillText(yLabel, pad + pw * 0.5 + 6, pad + 12);
-  ctx.textAlign = 'right';
-  ctx.fillText(xLabel, pad + pw - 6, pad + ph * 0.5 - 6);
-  ctx.textAlign = 'left';
-}
-
-export function setBadge(id, text, tone = 'ok') {
-  const el = document.getElementById(id);
-  if (!el) return;
-  el.textContent = text;
-  el.classList.remove('ok', 'warn', 'err');
-  el.classList.add(tone);
-}
-
 /**
  * Plot with round-number axes and a readout under the pointer.
- * spec: { series: [{ name, color, xs, ys }], xLog, yLog, xUnit, yUnit, marks: [{ x, label }], levels: [{ y, label }] }
+ * spec: { series: [{ name, color, xs, ys, dashed, faint, bars }], xLog, yLog, xUnit, yUnit, marks: [{ x, label }], levels: [{ y, label }], loop, quiet }
+ * `color` is a place in the trace palette. `loop` is for curves that turn back on themselves: the readout follows
+ * the nearest point instead of the nearest x. `quiet` has no readout.
  */
 export function drawPlot(id, spec) {
   const cv = document.getElementById(id);
   if (!cv) return;
   if (!cv._plot) {
-    cv.addEventListener('pointermove', (e) => paintPlot(cv, e.clientX - cv.getBoundingClientRect().left));
+    cv.addEventListener('pointermove', (e) => {
+      if (cv._plot.quiet) return;
+      const r = cv.getBoundingClientRect();
+      paintPlot(cv, e.clientX - r.left, e.clientY - r.top);
+    });
     cv.addEventListener('pointerleave', () => paintPlot(cv));
     new ResizeObserver(() => { if (cv.clientWidth) paintPlot(cv); }).observe(cv);
   }
@@ -440,7 +266,7 @@ export function drawPlot(id, spec) {
   paintPlot(cv);
 }
 
-function paintPlot(cv, hoverPx = null) {
+function paintPlot(cv, hoverPx = null, hoverPy = 0) {
   const spec = cv._plot;
   const s = setupCanvas(cv.id);
   if (!s) return;
@@ -463,8 +289,12 @@ function paintPlot(cv, hoverPx = null) {
   }
   if (!Number.isFinite(y0)) return;
   for (const l of spec.levels || []) { y0 = Math.min(y0, fy(l.y)); y1 = Math.max(y1, fy(l.y)); }
+  const bars = spec.series.find((c) => c.bars);
   const margin = (y1 - y0) * 0.08 || Math.abs(y1) * 0.1 || 1;
-  y0 -= margin; y1 += margin;
+  y0 = bars ? 0 : y0 - margin;
+  y1 += margin;
+  const barWidth = bars && bars.xs.length > 1 ? bars.xs[1] - bars.xs[0] : 0;
+  x0 -= barWidth / 2; x1 += barWidth / 2;
   if (x1 <= x0) x1 = x0 + 1;
   const px = (v) => pad.l + ((fx(v) - x0) / (x1 - x0)) * pw;
   const py = (v) => pad.t + ((y1 - fy(v)) / (y1 - y0)) * ph;
@@ -482,7 +312,7 @@ function paintPlot(cv, hoverPx = null) {
     const t = computeLogTicks(10 ** lo, 10 ** hi);
     return t.length >= 2 ? t : compute125Ticks(10 ** lo, 10 ** hi, 4);
   };
-  const yTicks = spec.yLog ? logTicks(y0, y1) : compute125Ticks(y0, y1, Math.max(3, ph / 44));
+  const yTicks = (spec.yLog ? logTicks(y0, y1) : compute125Ticks(y0, y1, Math.max(3, ph / 44))).filter((t) => !bars || Number.isInteger(t));
   ctx.textAlign = 'right';
   ctx.textBaseline = 'middle';
   for (const t of yTicks) {
@@ -527,8 +357,16 @@ function paintPlot(cv, hoverPx = null) {
   ctx.clip();
   ctx.lineWidth = 1.6;
   ctx.lineJoin = 'round';
+  const color = (c) => (c.dashed ? colors.axis : plotColor(c.color ?? 0));
   for (const c of spec.series) {
-    ctx.strokeStyle = c.color;
+    ctx.strokeStyle = ctx.fillStyle = color(c);
+    ctx.globalAlpha = c.faint ? 0.45 : 1;
+    ctx.setLineDash(c.dashed ? [5, 4] : []);
+    if (c.bars) {
+      const bw = (barWidth / (x1 - x0)) * pw;
+      for (let i = 0; i < c.xs.length; i++) ctx.fillRect(px(c.xs[i]) - bw / 2 + 1, py(c.ys[i]), Math.max(1, bw - 2), py(0) - py(c.ys[i]));
+      continue;
+    }
     ctx.beginPath();
     for (let i = 0; i < c.xs.length; i++) ctx[i ? 'lineTo' : 'moveTo'](px(c.xs[i]), py(c.ys[i]));
     ctx.stroke();
@@ -541,9 +379,15 @@ function paintPlot(cv, hoverPx = null) {
   let snap = null;
   for (const c of spec.series) {
     let best = 0;
-    for (let i = 1; i < c.xs.length; i++) if (Math.abs(fx(c.xs[i]) - at) < Math.abs(fx(c.xs[best]) - at)) best = i;
+    const far = spec.loop
+      ? (i) => Math.hypot(px(c.xs[i]) - hoverPx, py(c.ys[i]) - hoverPy)
+      : (i) => Math.abs(fx(c.xs[i]) - at);
+    for (let i = 1, least = far(0); i < c.xs.length; i++) {
+      const d = far(i);
+      if (d < least) { least = d; best = i; }
+    }
     snap ??= c.xs[best];
-    rows.push({ color: c.color, text: `${spec.series.length > 1 ? `${c.name}  ` : ''}${showY(c.ys[best], 4)}`, y: py(c.ys[best]), x: px(c.xs[best]) });
+    rows.push({ color: color(c), text: `${spec.series.length > 1 ? `${c.name}  ` : ''}${bars ? `${c.ys[best]} ${c.ys[best] === 1 ? 'run' : 'runs'}` : showY(c.ys[best], 4)}`, y: py(c.ys[best]), x: px(c.xs[best]) });
   }
   ctx.strokeStyle = colors.axis;
   line(px(snap), pad.t, px(snap), pad.t + ph);
