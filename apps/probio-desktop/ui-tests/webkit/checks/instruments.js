@@ -58,6 +58,15 @@ check('the record time is read with its unit', calls('run_fft_spice').at(-1).sto
 await run({ 'fft-stop': 'soon' });
 check('a value that is not a number is explained', message().textContent.includes('must be a number') && calls('run_fft_spice').length === 2);
 
+await open('xy');
+await run({ 'xy-x': 'vgate', 'xy-y': 'vout' });
+check('one signal is drawn against another', drawn('xy-plot') && text('#xy-facts').includes('120 mV to 12 V'), text('#xy-facts'));
+await screenshot('inst-xy');
+await open('eye');
+check('the bit rate of an eye is detected', drawn('eye-plot') && text('#eye-note').startsWith('Detected') && text('#eye-facts').includes('Jitter'), text('#eye-note'));
+await run({ 'eye-rate': '10' });
+check('a run too short for an eye says so', message().textContent.includes('too short'), message().textContent);
+
 await open('pdn');
 check('supply impedance passes', text('#pdn-verdict').includes('Below target') && drawn('pdn-plot'));
 await run({ 'pdn-ztarget': '1' });

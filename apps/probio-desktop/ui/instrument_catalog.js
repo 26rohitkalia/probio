@@ -5,6 +5,8 @@ export const INSTRUMENT_CATALOG = [
   { kind: 'noise', name: 'Noise', tag: 'nV/√Hz', desc: 'Noise at an output and the parts that cause it', icon: '<path d="M2.5 10L4.5 7L6 13L8 5L10 15L12 6.5L14 12.5L15.5 9L17.5 10"/>' },
   { kind: 'dcsweep', name: 'DC Sweep', tag: '.dc', desc: 'Sweep a source, resistor or temperature', icon: '<path d="M3 16V4M3 16H17"/><path d="M5 14C9 14 9 6 16 6"/>' },
   { kind: 'fft', name: 'Spectrum', tag: 'FFT', desc: 'Harmonics and distortion of a signal', icon: '<path d="M3 16V12M6.5 16V5M10 16V9M13.5 16V11M17 16V14"/>' },
+  { kind: 'xy', name: 'X-Y Plot', tag: 'X-Y', desc: 'One signal against another', icon: '<path d="M3 3V17H17"/><ellipse cx="10.5" cy="9.5" rx="5.5" ry="2.8" transform="rotate(-38 10.5 9.5)"/>' },
+  { kind: 'eye', name: 'Eye Diagram', tag: 'Eye', desc: 'How clearly a data signal can be read', icon: '<path d="M2 6C6 6 7 14 11 14H18M2 14C6 14 7 6 11 6H18"/>' },
   { kind: 'pdn', name: 'Supply Impedance', tag: 'PDN', desc: 'How stiff a supply rail is at each frequency', icon: '<path d="M3 14L7 11L10.5 5L14 10L17 7"/><path d="M3 8H17" stroke-dasharray="2 2" opacity="0.5"/>' },
   { kind: 'mc', name: 'Monte Carlo', tag: 'MC', desc: 'What part tolerances do to a result', icon: '<path d="M3 16C6 16 7.5 4 10 4C12.5 4 14 16 17 16"/>' },
   { kind: 'pvt', name: 'Corners', tag: 'PVT', desc: 'Fast and slow silicon, high and low supply, hot and cold', icon: '<rect x="3" y="3" width="4" height="4"/><rect x="8" y="3" width="4" height="4"/><rect x="13" y="3" width="4" height="4"/><rect x="3" y="8" width="4" height="4"/><rect x="8" y="8" width="4" height="4"/><rect x="13" y="8" width="4" height="4"/>' },

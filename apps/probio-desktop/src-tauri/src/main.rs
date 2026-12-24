@@ -137,6 +137,8 @@ fn build_native_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri:
         .item(&MenuItemBuilder::with_id("inst:noise", "Noise").build(app)?)
         .item(&MenuItemBuilder::with_id("inst:dcsweep", "DC Sweep").build(app)?)
         .item(&MenuItemBuilder::with_id("inst:fft", "Spectrum").build(app)?)
+        .item(&MenuItemBuilder::with_id("inst:xy", "X-Y Plot").build(app)?)
+        .item(&MenuItemBuilder::with_id("inst:eye", "Eye Diagram").build(app)?)
         .item(&MenuItemBuilder::with_id("inst:pdn", "Supply Impedance").build(app)?)
         .separator()
         .item(&MenuItemBuilder::with_id("inst:mc", "Monte Carlo").build(app)?)

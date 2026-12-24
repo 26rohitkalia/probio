@@ -5,6 +5,7 @@ import { renderFrequencyResponse, renderSpectrum, renderSupplyImpedance } from '
 import { instrumentName } from './instrument_catalog.js';
 import { emptyCard, escapeHtml } from './instrument_kit.js';
 import { renderDcSweep, renderLoopGain, renderNoise } from './small_signal_views.js';
+import { renderEye, renderXY } from './waveform_views.js';
 import { renderCorners, renderFaultSweep, renderFindValue, renderMonteCarlo } from './variation_views.js';
 
 const VIEWS = {
@@ -13,6 +14,8 @@ const VIEWS = {
   noise: renderNoise,
   dcsweep: renderDcSweep,
   fft: renderSpectrum,
+  xy: renderXY,
+  eye: renderEye,
   pdn: renderSupplyImpedance,
   mc: renderMonteCarlo,
   pvt: renderCorners,

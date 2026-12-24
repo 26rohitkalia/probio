@@ -1789,7 +1789,7 @@ async function applySimulationSummary(summary, isWarm, setup = null) {
     renderCandidateList();
   }
 
-  if (state.dockTab === 'instrument' && state.activeInstrument && ['soa', 'deck', 'notes'].includes(state.activeInstrument)) {
+  if (state.dockTab === 'instrument' && state.activeInstrument && ['soa', 'deck', 'notes', 'xy', 'eye'].includes(state.activeInstrument)) {
     renderInstrumentView(state.activeInstrument, document.getElementById('instrument-root'), state, instApi);
   }
 }
@@ -4824,6 +4824,14 @@ const instApi = {
   runFmea: (p) => invoke('run_fmea_spice', p),
   runGoalSeek: (p) => invoke('run_goal_seek_spice', p),
   computeBhLoop: (p) => invoke('compute_bh_loop', p),
+  /** The last run over time: { x, signals: [{ name, unit, y }] }, probed signals first. */
+  waveforms: () => {
+    const plot = scopeCanvas.fullPlot;
+    if (!plot || scopeCanvas.liveActive || state.simSummary?.is_complex || plot.x.length < 3) return null;
+    const units = new Map(state.simSummary.traces.filter((t) => !t.name.includes('#')).map((t) => [t.name, t.unit_symbol || 'V']));
+    const names = [...new Set([...state.probedNets, ...units.keys()])].filter((n) => units.has(n) && plot.traces.has(n));
+    return { x: plot.x, signals: names.map((name) => ({ name, unit: units.get(name), y: plot.traces.get(name) })) };
+  },
   readLabNotebook: () => invoke('read_lab_notebook'),
   writeLabNotebook: (content) => invoke('write_lab_notebook', { content }),
   injectFaultAndView: async (compId, mode) => {
