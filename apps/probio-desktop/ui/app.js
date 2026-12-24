@@ -482,6 +482,9 @@ const schCanvas = new SchematicCanvas(
         setStatus(`Diff probe unavailable: ${res.error || 'run simulation first'}`);
       }
     },
+    onExternalDragMove: (payload) => handleSchematicExternalDragMove(payload),
+    onExternalDragCancel: () => clearSchematicExternalDrag(),
+    onExternalDragDrop: (payload) => handleSchematicExternalDragDrop(payload),
     onAttachCurrentClamp: (comp) => {
       const expr = `I(${comp.reference})`;
       const res = scopeCanvas.addMathExpression(expr, 0);
@@ -2391,6 +2394,121 @@ async function exportScopePng() {
     if (saved) setStatus(`Exported Scope PNG → ${saved}`);
   } catch (err) {
     setStatus(`PNG export failed: ${err}`);
+  }
+}
+
+// ============================================================================
+// Direct Drag from Schematic -> Scope / Math Bar / Instrument Launcher Tile
+// ============================================================================
+let _benchDragChip = null;
+let _benchDropTargetEl = null;
+
+function _findBenchDropTarget(clientX, clientY, kind) {
+  const els = document.elementsFromPoint(clientX, clientY);
+  for (const el of els) {
+    const instTile = el.closest?.('.inst-tile[data-inst]');
+    if (instTile) return { type: 'instrument', el: instTile, kind: instTile.dataset.inst, name: instTile.querySelector('.inst-tile-name')?.textContent || instTile.dataset.inst };
+    const mathBar = el.closest?.('#scope-math-bar');
+    if (mathBar && !mathBar.classList.contains('hidden')) return { type: 'math', el: mathBar };
+    const scopeDrop = el.closest?.('#scope-plot-stage, #scope-channels');
+    if (scopeDrop) return { type: 'scope', el: scopeDrop };
+  }
+  return null;
+}
+
+function clearSchematicExternalDrag() {
+  if (_benchDragChip) { _benchDragChip.remove(); _benchDragChip = null; }
+  if (_benchDropTargetEl) { _benchDropTargetEl.classList.remove('bench-drop-active'); _benchDropTargetEl = null; }
+}
+
+function handleSchematicExternalDragMove(payload) {
+  const { kind, netName, comp, clientX, clientY } = payload;
+  const tag = kind === 'net' ? `V(${netName})` : `${comp.reference}`;
+  if (!_benchDragChip) {
+    _benchDragChip = document.createElement('div');
+    _benchDragChip.className = 'bench-drag-chip';
+    document.body.appendChild(_benchDragChip);
+  }
+  _benchDragChip.style.left = `${clientX}px`;
+  _benchDragChip.style.top = `${clientY}px`;
+
+  const hit = _findBenchDropTarget(clientX, clientY, kind);
+  if (_benchDropTargetEl && (!hit || hit.el !== _benchDropTargetEl)) {
+    _benchDropTargetEl.classList.remove('bench-drop-active');
+    _benchDropTargetEl = null;
+  }
+  let hint = 'Drop on Scope, Math, or Instrument';
+  if (hit) {
+    _benchDropTargetEl = hit.el;
+    _benchDropTargetEl.classList.add('bench-drop-active');
+    if (hit.type === 'scope') hint = kind === 'net' ? `Probe ${tag}` : `Attach Current Clamp I(${comp.reference})`;
+    else if (hit.type === 'math') hint = `Insert ${kind === 'net' ? tag : `I(${comp.reference})`} into Math`;
+    else if (hit.type === 'instrument') hint = `Run ${hit.name} on ${tag}`;
+  }
+  _benchDragChip.innerHTML = `<span>${escapeHtml(tag)}</span><span class="bench-drag-chip-sub">${escapeHtml(hint)}</span>`;
+}
+
+function handleSchematicExternalDragDrop(payload) {
+  const { kind, netName, comp, clientX, clientY } = payload;
+  const hit = _findBenchDropTarget(clientX, clientY, kind);
+  clearSchematicExternalDrag();
+  if (!hit) return;
+
+  if (hit.type === 'scope') {
+    if (kind === 'net' && netName) {
+      if (!state.probedNets.has(netName)) toggleProbe(netName);
+      setStatus(`Probed V(${netName}) via drag-and-drop`);
+    } else if (kind === 'comp' && comp) {
+      const expr = `I(${comp.reference})`;
+      const res = scopeCanvas.addMathExpression(expr, 0);
+      if (res.ok) {
+        renderMathChipList();
+        renderScopeLegend();
+        setStatus(`Attached current clamp ${expr}`);
+      }
+    }
+    return;
+  }
+
+  if (hit.type === 'math') {
+    const token = kind === 'net' ? `V(${netName})` : `I(${comp.reference})`;
+    const inp = document.getElementById('scope-math-input');
+    if (inp) {
+      inp.value = inp.value ? `${inp.value} - ${token}` : token;
+      inp.focus();
+    }
+    setStatus(`Inserted ${token} into Scope Math`);
+    return;
+  }
+
+  if (hit.type === 'instrument') {
+    const meta = INSTRUMENT_CATALOG.find((x) => x.kind === hit.kind);
+    openInstrument(hit.kind, meta ? meta.name : hit.name);
+    queueMicrotask(() => {
+      if (kind === 'net' && netName) {
+        const netSelectIds = ['bode-out-sel', 'fft-net-sel', 'pdn-rail-sel', 'mc-net-sel', 'pvt-net-sel', 'fmea-net-sel'];
+        for (const sid of netSelectIds) {
+          const sel = document.getElementById(sid);
+          if (sel) {
+            const match = [...sel.options].find((o) => o.value === netName || o.value === `v(${netName})`);
+            if (match) sel.value = match.value;
+          }
+        }
+      } else if (kind === 'comp' && comp) {
+        const tjSel = document.getElementById('tj-comp-sel');
+        if (tjSel) {
+          const m = [...tjSel.options].find((o) => o.value === comp.reference);
+          if (m) tjSel.value = m.value;
+        }
+        const ctSel = document.getElementById('ct-model-sel');
+        if (ctSel && comp.value) {
+          const m = [...ctSel.options].find((o) => o.value.toLowerCase().includes(comp.value.toLowerCase()));
+          if (m) ctSel.value = m.value;
+        }
+      }
+      const runBtn = document.querySelector('#dock-body-instrument .btn-run');
+      if (runBtn) runBtn.click();
+    });
   }
 }
 

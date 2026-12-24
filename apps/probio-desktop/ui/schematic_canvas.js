@@ -2017,6 +2017,8 @@ export class SchematicCanvas {
         this.selectedCompId = comp.id;
         this._ensureAnim();
         this.cb.onSelectComponent(comp, sx, sy);
+        this._compDownPending = { comp, sx, sy, activeExternal: false };
+        cv.setPointerCapture(e.pointerId);
       } else if (netName) {
         const pt = snap || { sx, sy };
         this._wireDownPending = { netName, sx: pt.sx, sy: pt.sy, pointerId: e.pointerId };
@@ -2050,6 +2052,18 @@ export class SchematicCanvas {
         return;
       }
 
+      if (this._compDownPending) {
+        const cd = this._compDownPending;
+        const outOfCanvas = sx < 0 || sy < 0 || sx > this.width || sy > this.height;
+        if (!cd.activeExternal && (outOfCanvas || (e.shiftKey && Math.hypot(sx - cd.sx, sy - cd.sy) > 12))) {
+          cd.activeExternal = true;
+        }
+        if (cd.activeExternal) {
+          this.cb.onExternalDragMove?.({ kind: 'comp', comp: cd.comp, clientX: e.clientX, clientY: e.clientY });
+          return;
+        }
+      }
+
       if (this._wireDownPending) {
         const d = Math.hypot(sx - this._wireDownPending.sx, sy - this._wireDownPending.sy);
         if (d > 10) {
@@ -2060,11 +2074,23 @@ export class SchematicCanvas {
             curSx: sx,
             curSy: sy,
             targetNet: null,
+            external: false,
           };
           this._wireDownPending = null;
         }
       }
       if (this._dragDiff) {
+        const outOfCanvas = sx < 0 || sy < 0 || sx > this.width || sy > this.height;
+        if (outOfCanvas) {
+          this._dragDiff.external = true;
+          this.cb.onExternalDragMove?.({ kind: 'net', netName: this._dragDiff.netA, clientX: e.clientX, clientY: e.clientY });
+          this.renderOverlay();
+          return;
+        }
+        if (this._dragDiff.external) {
+          this._dragDiff.external = false;
+          this.cb.onExternalDragCancel?.();
+        }
         const [wxD, wyD] = this.screenToWorld(sx, sy);
         const snapB = this._closestWirePoint(sx, sy);
         const netB = snapB ? snapB.netName : this._hitTestNet(wxD, wyD);
@@ -2137,7 +2163,15 @@ export class SchematicCanvas {
       }
     });
 
-    cv.addEventListener('pointerup', () => {
+    cv.addEventListener('pointerup', (e) => {
+      if (this._compDownPending) {
+        const cd = this._compDownPending;
+        this._compDownPending = null;
+        if (cd.activeExternal) {
+          this.cb.onExternalDragDrop?.({ kind: 'comp', comp: cd.comp, clientX: e.clientX, clientY: e.clientY });
+          return;
+        }
+      }
       if (this._scrubbingValue) {
         const sc = this._scrubbingValue;
         this._scrubbingValue = null;
@@ -2150,7 +2184,9 @@ export class SchematicCanvas {
       if (this._dragDiff) {
         const d = this._dragDiff;
         this._dragDiff = null;
-        if (d.targetNet && d.targetNet !== d.netA) {
+        if (d.external) {
+          this.cb.onExternalDragDrop?.({ kind: 'net', netName: d.netA, clientX: e.clientX, clientY: e.clientY });
+        } else if (d.targetNet && d.targetNet !== d.netA) {
           this._triggerProbePulse(d.curSx, d.curSy, '#38BDF8');
           this.cb.onCreateDiffProbe?.(d.netA, d.targetNet);
         }
@@ -2188,7 +2224,6 @@ export class SchematicCanvas {
         this.hoveredCompId = null;
         this.hoveredNetName = null;
         this.hoveredValueCompId = null;
-    this._fileDropTarget = null; // { compIds: number[], label: string }
         this._probeSnapPt = null;
         this.renderOverlay();
         this.cb.onHoverComponent(null, 0, 0);

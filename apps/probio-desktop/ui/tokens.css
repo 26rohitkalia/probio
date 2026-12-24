@@ -1407,6 +1407,36 @@ button:disabled {
   color: var(--accent-text);
 }
 
+.bench-drag-chip {
+  position: fixed;
+  z-index: 230;
+  pointer-events: none;
+  padding: 6px 11px;
+  border-radius: var(--r-pill);
+  background: var(--surface);
+  border: 1px solid var(--accent);
+  box-shadow: var(--shadow-modal);
+  color: var(--ink-1);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  transform: translate(12px, -50%);
+}
+.bench-drag-chip-sub {
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent-text);
+}
+.bench-drop-active {
+  outline: 2px dashed var(--accent) !important;
+  outline-offset: -2px;
+  background-color: var(--accent-tint) !important;
+}
+
 .sash-resetting .scope-dock,
 .sash-resetting .schematic-stage {
   transition: height 180ms var(--ease-move), flex-basis 180ms var(--ease-move);

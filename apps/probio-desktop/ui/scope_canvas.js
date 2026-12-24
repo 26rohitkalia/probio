@@ -117,6 +117,8 @@ export class ScopeCanvas {
     this._laneMorphRaf = null;
     this._laneMorphT = 1;
     this._laneFromRects = null;
+    this._cursorSnapInfo = null; // { which, x, y, label }
+    this._hoverPlayhead = false;
 
     this._bindEvents();
     this.resize();
@@ -1800,23 +1802,80 @@ export class ScopeCanvas {
       }
     }
 
-    // 3. Synchronized Playhead Spine (only shown in batch scrub/playback mode, NEVER in Live mode!)
+    // 3. Synchronized Draggable Playhead Spine (batch scrub/playback mode, never in Live mode)
     if (this.playheadFrac != null && !this.liveActive && this.summary) {
       const px = Math.round(prAll.x + this.playheadFrac * prAll.w) + 0.5;
+      const activePh = this._dragTarget === 'playhead' || this._hoverPlayhead;
       ctx.save();
-      ctx.strokeStyle = 'rgba(0, 230, 118, 0.55)';
-      ctx.lineWidth = 1.25;
+      ctx.strokeStyle = activePh ? tok.emerald : 'rgba(16, 232, 138, 0.58)';
+      ctx.lineWidth = activePh ? 2.0 : 1.25;
       ctx.beginPath();
       ctx.moveTo(px, prAll.y);
       ctx.lineTo(px, prAll.y + prAll.h);
       ctx.stroke();
-      ctx.fillStyle = tok.emeraldBright;
+
+      // Tactile top handle thumb (grab anywhere on line or top pill to scrub schematic live)
+      const hw = activePh ? 8 : 6;
+      const hh = activePh ? 12 : 9;
+      ctx.fillStyle = tok.emerald;
       ctx.beginPath();
-      ctx.moveTo(px - 4, prAll.y);
-      ctx.lineTo(px + 4, prAll.y);
-      ctx.lineTo(px, prAll.y + 6);
+      ctx.moveTo(px - hw, prAll.y);
+      ctx.lineTo(px + hw, prAll.y);
+      ctx.lineTo(px + hw, prAll.y + hh - 4);
+      ctx.lineTo(px, prAll.y + hh);
+      ctx.lineTo(px - hw, prAll.y + hh - 4);
       ctx.closePath();
       ctx.fill();
+
+      if (this._dragTarget === 'playhead') {
+        const tVal = this._fracToX(this.playheadFrac);
+        const lbl = formatEngUnit(tVal - this.xOriginOffset, this.summary.x_unit || 's', 3);
+        ctx.font = '700 10px "SF Mono", Menlo, monospace';
+        const tw = Math.ceil(ctx.measureText(lbl).width + 12);
+        const bx = Math.min(prAll.x + prAll.w - tw - 4, Math.max(prAll.x + 4, px + 10));
+        const by = prAll.y + 3;
+        ctx.fillStyle = tok.surface;
+        ctx.strokeStyle = tok.emerald;
+        ctx.lineWidth = 1;
+        ctx.fillRect(bx, by, tw, 17);
+        ctx.strokeRect(bx, by, tw, 17);
+        ctx.fillStyle = tok.emeraldBright;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(lbl, bx + tw * 0.5, by + 9);
+      }
+      ctx.restore();
+    }
+
+    // 3.5. Magnetic Cursor Snap-to-Edge Diamond Indicator
+    if (this._cursorSnapInfo && (this._dragTarget === 'A' || this._dragTarget === 'B')) {
+      const sn = this._cursorSnapInfo;
+      ctx.save();
+      const col = sn.which === 'A' ? tok.emerald : '#38BDF8';
+      ctx.fillStyle = col;
+      ctx.strokeStyle = tok.surface;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(sn.x, sn.y - 5.5);
+      ctx.lineTo(sn.x + 5.5, sn.y);
+      ctx.lineTo(sn.x, sn.y + 5.5);
+      ctx.lineTo(sn.x - 5.5, sn.y);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.font = '700 9.5px "SF Mono", Menlo, monospace';
+      const tw = Math.ceil(ctx.measureText(sn.label).width + 10);
+      const bx = Math.min(prAll.x + prAll.w - tw - 4, sn.x + 9);
+      const by = Math.max(prAll.y + 4, sn.y - 10);
+      ctx.fillStyle = tok.surface;
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 1;
+      ctx.fillRect(bx, by, tw, 16);
+      ctx.strokeRect(bx, by, tw, 16);
+      ctx.fillStyle = col;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(sn.label, bx + tw * 0.5, by + 8.5);
       ctx.restore();
     }
 
@@ -1933,6 +1992,88 @@ export class ScopeCanvas {
     ctx.textAlign = 'center';
     ctx.fillText(tag, x, pr.y + 9.5);
     ctx.restore();
+  }
+
+  /** Magnetic Snap-to-Edge for A/B cursors: snaps within ±8px (±18px with Shift) to protocol edges, 50% crossings, or peaks. */
+  _snapCursorFrac(rawFrac, which, wideSnap = false) {
+    this._cursorSnapInfo = null;
+    if (!this.summary || this.summary.is_complex || !this.rawPlot) return rawFrac;
+    const pr = this.plotRect();
+    const span = Math.max(1e-18, this.xMax - this.xMin);
+    const tolPx = wideSnap ? 18 : 8;
+    const targetX = this.xMin + rawFrac * span;
+    let bestFrac = rawFrac;
+    let bestPxDist = tolPx + 0.1;
+    let bestInfo = null;
+
+    // 1. Protocol frame edges
+    for (const pkt of this.decodedPackets) {
+      for (const edgeT of [pkt.t_start_s, pkt.t_end_s]) {
+        if (edgeT < this.xMin || edgeT > this.xMax) continue;
+        const f = (edgeT - this.xMin) / span;
+        const d = Math.abs(f - rawFrac) * pr.w;
+        if (d < bestPxDist) {
+          bestPxDist = d;
+          bestFrac = f;
+          bestInfo = { which, x: pr.x + f * pr.w, y: pr.y + 16, label: `${pkt.protocol} edge` };
+        }
+      }
+    }
+
+    // 2. Visible trace 50% crossings & local extrema
+    const xArr = this.rawPlot.x;
+    const tLo = targetX - (tolPx / pr.w) * span;
+    const tHi = targetX + (tolPx / pr.w) * span;
+    const iStart = Math.max(0, lowerBound(xArr, tLo) - 1);
+    const iEnd = Math.min(xArr.length - 1, lowerBound(xArr, tHi) + 1);
+    const panes = this.paneLayout();
+    const paneMap = new Map(panes.map((p) => [p.paneId, p]));
+
+    for (const tr of this.visibleTraces) {
+      if (!this.isTraceVisible(tr.name)) continue;
+      const yArr = this.rawPlot.traces.get(tr.name);
+      if (!yArr || iEnd <= iStart + 1) continue;
+      const pane = paneMap.get(tr.pane ?? 0) || panes[0];
+      if (!pane) continue;
+      const yr = this._paneYRange(pane.paneId);
+      const mid = tr.summary?.measurements
+        ? (tr.summary.measurements.min + tr.summary.measurements.max) * 0.5
+        : (yr.yMin + yr.yMax) * 0.5;
+      const yToPx = (yv) => pane.y + ((yr.yMax - yv) / Math.max(1e-15, yr.yMax - yr.yMin)) * pane.h;
+
+      for (let i = iStart; i < iEnd; i++) {
+        const y0 = yArr[i];
+        const y1 = yArr[i + 1];
+        if ((y0 <= mid && y1 > mid) || (y0 >= mid && y1 < mid)) {
+          const fracSeg = (mid - y0) / (y1 - y0 || 1e-15);
+          const tc = xArr[i] + fracSeg * (xArr[i + 1] - xArr[i]);
+          const f = (tc - this.xMin) / span;
+          const d = Math.abs(f - rawFrac) * pr.w;
+          if (d < bestPxDist) {
+            bestPxDist = d;
+            bestFrac = f;
+            bestInfo = { which, x: pr.x + f * pr.w, y: yToPx(mid), label: y1 > y0 ? '50% ↗' : '50% ↘' };
+          }
+        }
+        if (i > iStart && i < iEnd) {
+          const ym = yArr[i - 1];
+          const isPeak = y0 > ym && y0 >= y1;
+          const isMin = y0 < ym && y0 <= y1;
+          if (isPeak || isMin) {
+            const f = (xArr[i] - this.xMin) / span;
+            const d = Math.abs(f - rawFrac) * pr.w;
+            if (d < bestPxDist) {
+              bestPxDist = d;
+              bestFrac = f;
+              bestInfo = { which, x: pr.x + f * pr.w, y: yToPx(y0), label: isPeak ? 'Peak' : 'Min' };
+            }
+          }
+        }
+      }
+    }
+
+    this._cursorSnapInfo = bestInfo;
+    return bestFrac;
   }
 
   _fracToX(frac) {
@@ -2125,15 +2266,17 @@ export class ScopeCanvas {
         return;
       }
       if (this._dragTarget === 'A') {
-        this.cursorAFrac = frac;
-        this._emitLinkedScrubAtViewFrac(frac);
+        const snapped = this._snapCursorFrac(frac, 'A', e.shiftKey);
+        this.cursorAFrac = snapped;
+        this._emitLinkedScrubAtViewFrac(snapped);
         this.renderOverlay();
         this.emitReadout();
         return;
       }
       if (this._dragTarget === 'B') {
-        this.cursorBFrac = frac;
-        this._emitLinkedScrubAtViewFrac(frac);
+        const snapped = this._snapCursorFrac(frac, 'B', e.shiftKey);
+        this.cursorBFrac = snapped;
+        this._emitLinkedScrubAtViewFrac(snapped);
         this.renderOverlay();
         this.emitReadout();
         return;
@@ -2203,7 +2346,8 @@ export class ScopeCanvas {
 
       // Contextual cursor affordances
       const onPkt = this._packetHitRects.some((h) => sx >= h.x && sx <= h.x + h.w && sy >= h.y && sy <= h.y + h.h);
-      const onPlayhead = this.playheadFrac != null && !this.liveActive && Math.abs(sx - (pr.x + this.playheadFrac * pr.w)) < 8;
+      const onPlayhead = this.playheadFrac != null && !this.liveActive && Math.abs(sx - (pr.x + this.playheadFrac * pr.w)) < 10;
+      this._hoverPlayhead = onPlayhead;
       if (onPkt) cv.style.cursor = 'pointer';
       else if (onPlayhead) cv.style.cursor = 'ew-resize';
       else if (this.summary && !this.summary.is_complex && sx >= pr.x + pr.w - 4) cv.style.cursor = 'ns-resize';
@@ -2245,6 +2389,7 @@ export class ScopeCanvas {
       this._panStart = null;
       this._boxStart = null;
       this._boxCur = null;
+      this._cursorSnapInfo = null;
       cv.style.cursor = 'grab';
       this.renderOverlay();
     });
@@ -2252,6 +2397,7 @@ export class ScopeCanvas {
     cv.addEventListener('pointerleave', () => {
       this.hoverX = null;
       this.hoverY = null;
+      this._hoverPlayhead = false;
       this.renderOverlay();
       this.emitReadout();
     });
