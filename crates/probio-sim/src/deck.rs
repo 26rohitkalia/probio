@@ -2,11 +2,12 @@
 //! explicit `Sim.Params` (`ESR`/`DCR`/`Rser`) parasitic expansion, curated model injection,
 //! `.kicad_pcb` copper trace parasitics, and warm-worker `.param` binding.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use probio_core::value::{parse_engineering_value, parse_kicad_component_value};
-use probio_core::{ComponentId, PinId};
+use probio_core::{ComponentId, NetId, PinId};
+use probio_kicad::part_data::bead_ohms;
 use probio_kicad::{
     harvest_ratings, match_model, model_from_params, raw_spice_letter, sim_params, source_settings,
     source_wave, value_in_params, ComponentClass, ModelMatch, NetPcbParasitics, SchematicComponent,
@@ -20,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::instruments::strip_source_ac_stimulus;
+use crate::regulators::{design_card, plan as plan_regulators};
 use crate::sanitizer::{sanitize_spice_deck, sanitize_spice_token, SanitizeError, SanitizePolicy};
 use crate::small_signal::{LoopInjection, LoopProbe, LOOP_PIN_NODE};
 use crate::{AnalysisKind, FaultMode};
@@ -382,7 +384,7 @@ pub struct Rail {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RailSource {
-    /// A source drawn on the schematic.
+    /// A source or a regulator on the schematic.
     Schematic,
     /// A supply the user added to the simulation.
     Added,
@@ -506,6 +508,13 @@ fn leaks_for_floating_nets(elements: &str, siemens: f64) -> String {
     out
 }
 
+/// `3.25 V`, without digits that mean nothing.
+fn format_volts(v: f64) -> String {
+    let text = format!("{v:.2}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    format!("{text} V")
+}
+
 /// Generate a sanitized, ready-to-run SPICE deck from a parsed KiCad `SchematicDocument`.
 pub fn build_spice_deck(
     doc: &SchematicDocument,
@@ -604,6 +613,37 @@ pub fn build_spice_deck(
             }
         }
     }
+
+    let held: HashSet<NetId> = doc
+        .nets
+        .iter()
+        .filter(|n| {
+            net_map
+                .get(&n.name)
+                .is_some_and(|sp| driven_power_nets.contains(sp))
+                || opts.virtual_bench.iter().any(|vb| match vb {
+                    VirtualBenchElement::Supply { net_name, .. }
+                    | VirtualBenchElement::VirtualFunctionGen { net_name, .. } => {
+                        *net_name == n.name
+                    }
+                    _ => false,
+                })
+        })
+        .map(|n| n.id)
+        .collect();
+    let regulators = plan_regulators(doc, &opts.value_overrides, &held, |comp| {
+        resolve_model(
+            comp,
+            ComponentClass::Regulator,
+            &user_defined_models,
+            &opts.sanitize_policy,
+            &mut BTreeSet::new(),
+            &mut BTreeSet::new(),
+        )
+        .is_ok_and(|m| m.name.is_ok())
+    });
+    // Written last, once every resistor has its `.param`.
+    let mut designed: Vec<(&SchematicComponent, String)> = Vec::new();
 
     let mut used_elem_refs: BTreeSet<String> = BTreeSet::new();
     for comp in &doc.components {
@@ -706,9 +746,19 @@ pub fn build_spice_deck(
                     _ => 'R',
                 };
                 let elem_name = ensure_prefix(&safe_ref, prefix);
+                let bead = (class == ComponentClass::Inductor)
+                    .then(|| bead_ohms(comp, &raw_val))
+                    .flatten();
                 let parsed =
                     match parse_kicad_component_value(&safe_val, class == ComponentClass::Resistor)
                     {
+                        _ if bead.is_some() => probio_core::value::ParsedValue {
+                            value: bead.unwrap_or_default(),
+                            unit: Some(probio_core::Unit::Ohm),
+                            spice_milli_mega_hazard: false,
+                            suggested_fix: None,
+                            source_formula: None,
+                        },
                         Ok(p) => p,
                         Err(e) => {
                             // Real-world PCB schematics often place ferrite beads (`FB*`, `BLM*`),
@@ -829,6 +879,19 @@ pub fn build_spice_deck(
                     continue;
                 }
 
+                // A coil that has the bead's impedance at 100 MHz, and the loss that keeps it from
+                // ringing.
+                let amount = if bead.is_some() {
+                    let _ = writeln!(
+                        body_lines,
+                        "R_BEAD_{safe_ref} {} {} {{{p_name}}}",
+                        nodes[0], nodes[1]
+                    );
+                    format!("{{{p_name}/6.283185e8}}")
+                } else {
+                    format!("{{{p_name}}}")
+                };
+
                 // Explicit Sim.Params ESR / DCR / Rser parasitic expansion (`FR-KICAD-07`)
                 let series_r = match class {
                     ComponentClass::Capacitor => ratings.esr_ohm.or(ratings.rser_ohm),
@@ -874,14 +937,14 @@ pub fn build_spice_deck(
                     let mid = format!("int_{safe_ref}_ser");
                     let _ = writeln!(
                         body_lines,
-                        "{elem_name} {} {mid} {{{p_name}}}{ic_suffix}",
+                        "{elem_name} {} {mid} {amount}{ic_suffix}",
                         nodes[0]
                     );
                     let _ = writeln!(body_lines, "R_SER_{safe_ref} {mid} {} {r_ser:e}", nodes[1]);
                 } else {
                     let _ = writeln!(
                         body_lines,
-                        "{elem_name} {} {} {{{p_name}}}{ic_suffix}",
+                        "{elem_name} {} {} {amount}{ic_suffix}",
                         nodes[0], nodes[1]
                     );
                 }
@@ -944,6 +1007,27 @@ pub fn build_spice_deck(
                         continue;
                     }
                     KicadDevice::NotDescribed => {}
+                }
+                if let Some(output) = regulators.unpowered.get(&comp.id) {
+                    write_left_out(&mut body_lines, &safe_ref, &nodes);
+                    let mut reason = "nothing feeds its input".to_string();
+                    if let Some(net) = output.and_then(|n| doc.nets.get(n.0 as usize)) {
+                        let _ = write!(reason, ", so {} is held at its named voltage", net.name);
+                    }
+                    add_note(&mut model_notes, comp, true, reason);
+                    continue;
+                }
+                if let Some(design) = regulators.designs.get(&comp.id) {
+                    write_left_out(&mut body_lines, &safe_ref, &nodes);
+                    designed.push((comp, safe_ref));
+                    let reason = format!(
+                        "simulated as an ideal {} regulator, set by {} and {}. Its switching and enable pin are not",
+                        format_volts(design.volts()),
+                        design.upper.0,
+                        design.lower.0
+                    );
+                    add_note(&mut model_notes, comp, false, reason);
+                    continue;
                 }
                 let resolved = resolve_model(
                     comp,
@@ -1170,6 +1254,43 @@ pub fn build_spice_deck(
         }
     }
 
+    for (comp, safe_ref) in designed {
+        let Some(design) = regulators.designs.get(&comp.id) else {
+            continue;
+        };
+        let node = |id: Option<NetId>| {
+            id.and_then(|id| doc.nets.get(id.0 as usize))
+                .and_then(|n| net_map.get(&n.name))
+                .map_or("0", String::as_str)
+        };
+        let ohms = |(reference, value): &(String, f64)| {
+            param_bindings
+                .get(reference)
+                .map_or_else(|| format!("{value:e}"), |p| format!("{{{p}}}"))
+        };
+        body_lines.push_str(&design_card(
+            design,
+            &safe_ref,
+            [
+                node(Some(design.input)),
+                node(design.ground),
+                node(Some(design.output)),
+            ],
+            &format!("{}/{}", ohms(&design.upper), ohms(&design.lower)),
+        ));
+        // What counts for a regulator is the current it delivers.
+        ammeter_branches.insert(
+            comp.reference.clone(),
+            format!("v_reg_{}#branch", safe_ref.to_ascii_lowercase()),
+        );
+    }
+    driven_power_nets.extend(
+        doc.nets
+            .iter()
+            .filter(|n| regulators.fed.contains(&n.id))
+            .filter_map(|n| net_map.get(&n.name).cloned()),
+    );
+
     // Auto-drive standard KiCad named voltage power symbols (e.g. `power:+3V3`, `power:+5V`,
     // `power:+12V`, `power:-12V`) ONLY when no explicit `VSOURCE` already drives that rail!
     let added: HashMap<&str, f64> = opts
@@ -1200,7 +1321,7 @@ pub fn build_spice_deck(
                 if rails.iter().any(|r| r.net == net_name) {
                     continue;
                 }
-                let by_name = parse_power_rail_voltage(&comp.value);
+                let by_name = power_name_volts(&comp.value);
                 let (volts, from) = if driven_power_nets.contains(sp_node) {
                     (None, RailSource::Schematic)
                 } else if let Some(v) = added.get(net_name.as_str()) {
@@ -1680,7 +1801,8 @@ fn default_ac_source(sources: &[&SchematicComponent]) -> Option<ComponentId> {
         .map(|c| c.id)
 }
 
-fn parse_power_rail_voltage(name: &str) -> Option<f64> {
+/// Voltage of a supply named by it: `+3V3`, `-12V`.
+pub(crate) fn power_name_volts(name: &str) -> Option<f64> {
     let s = name.trim().to_ascii_uppercase();
     if s.is_empty()
         || matches!(

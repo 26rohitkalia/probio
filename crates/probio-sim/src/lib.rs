@@ -6,6 +6,7 @@ pub mod analyses;
 pub mod bundled;
 pub mod deck;
 pub mod instruments;
+pub mod regulators;
 pub mod sanitizer;
 pub mod small_signal;
 pub mod specs;

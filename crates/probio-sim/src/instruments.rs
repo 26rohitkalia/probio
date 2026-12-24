@@ -51,6 +51,12 @@ pub fn extract_real_component_vi<'a, S: std::hash::BuildHasher>(
             trace_for_pin(doc, plot, ordered[0].0 as usize),
             trace_for_pin(doc, plot, ordered[2].0 as usize),
         )
+    } else if let Some((input, output)) = regulator_ends(doc, comp, class) {
+        // What a regulator turns into heat is the voltage it drops, times its load.
+        (
+            trace_for_pin(doc, plot, input),
+            trace_for_pin(doc, plot, output),
+        )
     } else {
         (
             trace_for_pin(doc, plot, ordered[0].0 as usize),
@@ -74,6 +80,27 @@ pub fn extract_real_component_vi<'a, S: std::hash::BuildHasher>(
         .map_or_else(|| Cow::Owned(vec![0.0; n]), |tr| tr.values.as_real());
 
     (v_across, i_vec)
+}
+
+/// Input and output pin of a regulator with a pin for each.
+fn regulator_ends(
+    doc: &SchematicDocument,
+    comp: &SchematicComponent,
+    class: ComponentClass,
+) -> Option<(usize, usize)> {
+    if class != ComponentClass::Regulator {
+        return None;
+    }
+    let pin = |net| {
+        comp.pins
+            .iter()
+            .map(|p| p.0 as usize)
+            .find(|&p| doc.pins.get(p).is_some_and(|p| p.net == Some(net)))
+    };
+    Some((
+        pin(crate::regulators::regulator_input(doc, comp)?)?,
+        pin(crate::regulators::regulator_output(doc, comp)?)?,
+    ))
 }
 
 /// Read exact `libngspice` node voltage waveform for a schematic pin index (returns `0.0` for GND).
