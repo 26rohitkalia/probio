@@ -3,6 +3,7 @@
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
+use probio_app_core::substitute::{self, Substitute, SubstituteReport};
 use probio_kicad::{Battery, PowerMode, ProbioConfig};
 use probio_sim::{AbuseResult, AnalysisConfig, BatteryLife, Bench, PowerUp};
 use serde::{Deserialize, Serialize};
@@ -134,6 +135,24 @@ pub async fn run_abuse(
         })?;
         emit_progress(&app, JOB, results.len(), results.len(), "Done", true);
         Ok(results)
+    })
+    .await
+}
+
+/// Run the board with another part in the place of one, and say what that changes.
+#[tauri::command]
+pub async fn try_substitute(
+    substitute: Substitute,
+    state: State<'_, AppRuntimeState>,
+) -> Result<SubstituteReport, String> {
+    let limits = state
+        .rt
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?
+        .limits
+        .clone();
+    on_bench(&state, None, 1, move |bench| {
+        substitute::try_substitute(bench, &substitute, &limits)
     })
     .await
 }

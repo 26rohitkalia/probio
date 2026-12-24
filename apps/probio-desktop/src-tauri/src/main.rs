@@ -156,6 +156,7 @@ fn build_native_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri:
         .separator()
         .item(&MenuItemBuilder::with_id("inst:curve", "Curve Tracer").build(app)?)
         .item(&MenuItemBuilder::with_id("inst:opt", "Find Values").build(app)?)
+        .item(&MenuItemBuilder::with_id("inst:swap", "Substitute Part").build(app)?)
         .item(&MenuItemBuilder::with_id("inst:bh", "Magnetic Core").build(app)?)
         .item(&MenuItemBuilder::with_id("inst:deck", "Netlist").build(app)?)
         .item(&MenuItemBuilder::with_id("inst:notes", "Notebook").build(app)?)
@@ -286,6 +287,7 @@ fn main() {
             blocks::design_block_libraries,
             blocks::save_design_block,
             sweeps::find_values,
+            supplies::try_substitute,
             supplies::load_battery,
             supplies::run_battery_life,
             supplies::run_power_up,

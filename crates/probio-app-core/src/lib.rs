@@ -5,6 +5,7 @@
 
 pub mod changes;
 pub mod share;
+pub mod substitute;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 

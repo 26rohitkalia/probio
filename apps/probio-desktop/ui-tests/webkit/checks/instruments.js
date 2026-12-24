@@ -177,6 +177,17 @@ await run();
 check('abuse says who is hurt and what it can not know', text('#ab-verdict').includes('1 of 4 hurt') && text('#ab-tests').includes('No solution') && text('#ab-notes').includes('estimates'), text('#ab-verdict'));
 await screenshot('abuse');
 
+await open('swap');
+const partC = [...root.querySelector('#sw-part').options].find((o) => /^C\d/.test(o.value)).value;
+root.querySelector('#sw-part').value = partC;
+root.querySelector('#sw-part').dispatchEvent(new Event('change'));
+check('a capacitor is asked for its voltage', !!root.querySelector('#sw-volts') && !root.querySelector('#sw-watts') && !calls('try_substitute').length);
+await run({ 'sw-value': '47n', 'sw-volts': '10' });
+check('a part that is too weak is refused, and why', text('#sw-verdict').includes('Don’t use') && text('#sw-verdict').includes('takes 10') && text('#sw-findings').includes('C1'), text('#sw-verdict') + text('#sw-findings'));
+await screenshot('substitute');
+await run({ 'sw-volts': '' });
+check('what is not given is not promised', text('#sw-verdict').includes('Fits') && text('#sw-notes').includes('voltage is not given') && text('#sw-changes').includes('vout'), text('#sw-notes'));
+
 window.__power = [{ net: 'vdd', named: true, volts: 12, amps: 0.12, parent: null, from: 'source', part: null, heat: null, limit: null, takes: [], unknown: [] }, { net: 'vout', named: true, volts: 5, amps: 0.1, parent: 0, from: 'passed', part: 'R2', heat: 0.7, limit: null, takes: [], unknown: [] }];
 await window.__t.state.simSummary && (window.__t.state.simSummary.power = window.__power);
 localStorage.removeItem('probio.bringup');

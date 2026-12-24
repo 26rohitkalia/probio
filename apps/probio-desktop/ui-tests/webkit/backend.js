@@ -392,6 +392,15 @@ window.__TAURI__ = {
           if (window.__blocks?.includes(a.name) && !a.replace) return null;
           window.__blocks = [...(window.__blocks || []), a.name];
           return { folder: `${a.library}/${a.name}.kicad_block`, limits: 1, left_behind: window.__leftBehind || [] };
+        case 'try_substitute': {
+          const { volts } = a.substitute;
+          const load = (most) => ({ volts: 11.9, amps: 0.02, watts: 0.1, most_volts: most, most_amps: null, most_watts: null });
+          const over = volts < 11.9;
+          return {
+            changes: { broke: false, limits: [], voltages: over ? [] : [{ what: 'vout', before: '0 V to 11.9 V', after: '0 V to 11.7 V' }], currents: [], gone_findings: [], new_findings: over ? [{ reference: 'C1', severity: 'ERROR', headline: '119% of its voltage limit', fix: 'Use a part for more volts' }] : [] },
+            before: load(50), after: load(volts ?? null), stand_in: null, failed: null,
+          };
+        }
         case 'share_result':
           return '/p/result.html';
         case 'read_lab_notebook':

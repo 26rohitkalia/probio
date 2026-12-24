@@ -2837,6 +2837,10 @@ body.reduced-motion .refused { animation-name: probioValFlash; }
 .block-form { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
 .block-form label { display: grid; grid-template-columns: 110px minmax(0, 1fr); align-items: center; font-size: var(--fs-sm); color: var(--ink-3); }
 .block-path { display: block; margin-top: 8px; user-select: text; overflow-wrap: anywhere; }
+.inst-field .sw-value { width: 170px; }
+.sw-list h4 { margin: 0 0 4px; font-size: var(--fs-sm); font-weight: 500; color: var(--ink-1); }
+.sw-list ul { margin: 0; padding: 0; list-style: none; font-size: var(--fs-sm); color: var(--ink-2); }
+.sw-list li { padding: 5px 0; border-top: 1px solid var(--rule); }
 .bu-group h4 { margin: 0 0 4px; font-size: var(--fs-sm); font-weight: 500; color: var(--ink-1); }
 .bu-group ~ .link-btn { align-self: flex-start; }
 .bu-row { display: grid; grid-template-columns: minmax(0, 1fr) auto 92px 64px; align-items: center; gap: 12px; padding: 7px 0; border-top: 1px solid var(--rule); font-size: var(--fs-sm); color: var(--ink-2); }

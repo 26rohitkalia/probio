@@ -6,6 +6,7 @@ import { renderFindValues } from './find_values.js';
 import { instrumentName } from './instrument_catalog.js';
 import { emptyCard, escapeHtml } from './instrument_kit.js';
 import { renderDcSweep, renderLoopGain, renderNoise } from './small_signal_views.js';
+import { renderSubstitute } from './substitute.js';
 import { renderAbuse, renderBatteryLife, renderBringUp, renderPowerUp } from './supply_views.js';
 import { renderCapture, renderEye, renderXY } from './waveform_views.js';
 import { renderCorners, renderFaultSweep, renderMonteCarlo } from './variation_views.js';
@@ -30,6 +31,7 @@ const VIEWS = {
   soa: renderStress,
   curve: renderCurveTracer,
   opt: renderFindValues,
+  swap: renderSubstitute,
   bh: renderMagneticCore,
   deck: renderNetlist,
   notes: renderNotebook,

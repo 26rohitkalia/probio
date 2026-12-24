@@ -8,6 +8,7 @@ use probio_core::value::format_engineering;
 use probio_core::Unit;
 use probio_kicad::{SchematicComponent, SchematicDocument};
 use probio_sim::{BoardReport, CircuitLintFinding, SpecResult};
+use serde::Serialize;
 
 use crate::share::is_internal_trace_name;
 
@@ -27,14 +28,14 @@ pub struct Run<'a> {
 }
 
 /// Something that had one value and now has another.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Changed {
     pub what: String,
     pub before: String,
     pub after: String,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct Changes {
     /// The older version could be simulated and the newer one can't.
     pub broke: bool,
