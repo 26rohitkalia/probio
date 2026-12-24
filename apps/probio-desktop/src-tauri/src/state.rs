@@ -1056,28 +1056,6 @@ pub fn build_time_frame(
     })
 }
 
-pub fn format_spice_safe_eng(val: f64) -> String {
-    let abs = val.abs();
-    if abs >= 1e9 {
-        format!("{:.3}G", val / 1e9)
-    } else if abs >= 1e6 {
-        format!("{:.3}Meg", val / 1e6)
-    } else if abs >= 1e3 {
-        format!("{:.3}k", val / 1e3)
-    } else if abs >= 1.0 || abs == 0.0 {
-        format!("{val:.3}")
-    } else if abs >= 1e-3 {
-        format!("{:.3}m", val / 1e-3)
-    } else if abs >= 1e-6 {
-        format!("{:.3}u", val / 1e-6)
-    } else if abs >= 1e-9 {
-        format!("{:.3}n", val / 1e-9)
-    } else {
-        format!("{:.3}p", val / 1e-12)
-    }
-    .replace(".000", "")
-}
-
 pub fn downsample_uniform(x: &[f64], y: &[f64], max_pts: usize) -> (Vec<f64>, Vec<f64>) {
     let n = x.len().min(y.len());
     if n <= max_pts {

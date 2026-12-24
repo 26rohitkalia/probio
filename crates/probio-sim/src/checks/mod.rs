@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use probio_core::signal::PlotData;
+use probio_core::value::part_value_text;
 use probio_core::{ComponentId, NetId};
 use probio_kicad::layout::BoardLayout;
 use probio_kicad::{
@@ -25,7 +26,7 @@ use probio_mcu::McuRunSpec;
 use serde::{Deserialize, Serialize};
 
 use crate::analyses::{
-    audit_mcu_pin_stress, audit_soa_stress, CircuitLintFinding, SoaComponentReport,
+    audit_mcu_pin_stress, audit_soa_stress, CircuitLintFinding, SoaComponentReport, ValueChange,
 };
 use crate::copper::heat::{heat_map, HeatMap, Source};
 use crate::copper::{track_ohms, BoardCopper, NetDrop};
@@ -500,15 +501,20 @@ impl<'a> Board<'a> {
     }
 
     fn report(&mut self, d: Draft) {
-        self.add(d, None);
+        self.add(d, None, Vec::new());
+    }
+
+    /// Report something that other values would settle.
+    fn report_with(&mut self, d: Draft, remedy: Vec<ValueChange>) {
+        self.add(d, None, remedy);
     }
 
     /// Report something about one place on the board.
     fn report_at(&mut self, d: Draft, place: [f64; 2]) {
-        self.add(d, Some(place));
+        self.add(d, Some(place), Vec::new());
     }
 
-    fn add(&mut self, d: Draft, place: Option<[f64; 2]>) {
+    fn add(&mut self, d: Draft, place: Option<[f64; 2]>, remedy: Vec<ValueChange>) {
         self.findings.push(CircuitLintFinding {
             reference: d.reference.to_string(),
             severity: d.severity.to_string(),
@@ -518,6 +524,7 @@ impl<'a> Board<'a> {
             basis: d.basis,
             fix: d.fix,
             place,
+            remedy,
         });
     }
 
@@ -731,6 +738,14 @@ fn list(items: &[impl AsRef<str>]) -> String {
         [a, b] => format!("{} and {}", a.as_ref(), b.as_ref()),
         [a, b, c] => format!("{}, {} and {}", a.as_ref(), b.as_ref(), c.as_ref()),
         [a, b, rest @ ..] => format!("{}, {} and {} more", a.as_ref(), b.as_ref(), rest.len()),
+    }
+}
+
+/// A part with another value.
+fn change(part: &str, value: f64) -> ValueChange {
+    ValueChange {
+        part: part.to_string(),
+        value: part_value_text(value),
     }
 }
 

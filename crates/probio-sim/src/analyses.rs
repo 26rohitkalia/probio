@@ -958,6 +958,16 @@ pub struct CircuitLintFinding {
     /// Where on the board it is, in millimetres, if it is about one place.
     #[serde(default)]
     pub place: Option<[f64; 2]>,
+    /// Values that would settle it, if that is all it takes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remedy: Vec<ValueChange>,
+}
+
+/// A part and the value to give it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ValueChange {
+    pub part: String,
+    pub value: String,
 }
 
 /// Real electrical pin-stress linter for AVR microcontrollers (`>40 mA` pin current,
@@ -1010,6 +1020,7 @@ pub fn audit_mcu_pin_stress(
                 fix: "Check the capacitors on its supply and what the regulator can deliver."
                     .to_string(),
                 place: None,
+                remedy: Vec::new(),
             });
         }
 
@@ -1071,6 +1082,7 @@ pub fn audit_mcu_pin_stress(
                     basis: crate::checks::Basis::Simulated,
                     fix: "Add a series resistor, or drive the load with a transistor.".to_string(),
                     place: None,
+                    remedy: Vec::new(),
                 });
             } else if max_i_ma > warn_ma {
                 findings.push(CircuitLintFinding {
@@ -1084,6 +1096,7 @@ pub fn audit_mcu_pin_stress(
                     basis: crate::checks::Basis::Simulated,
                     fix: "Lower the current, or drive the load with a transistor.".to_string(),
                 place: None,
+                remedy: Vec::new(),
                 });
             }
             let far = max_over_v.max(min_under_v) > 1.0;
@@ -1105,6 +1118,7 @@ pub fn audit_mcu_pin_stress(
                     fix: "Lower the voltage with a divider, or limit the current with a series resistor."
                         .to_string(),
                 place: None,
+                remedy: Vec::new(),
                 });
             }
         }
@@ -1120,6 +1134,7 @@ pub fn audit_mcu_pin_stress(
                     fix: "Spread the loads over other ports, or drive them with transistors."
                         .to_string(),
                     place: None,
+                    remedy: Vec::new(),
                 });
             }
         }

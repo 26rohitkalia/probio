@@ -2,10 +2,11 @@
 
 use std::collections::BTreeMap;
 
+use probio_core::value::ESeries;
 use probio_core::NetId;
-use probio_kicad::{ComponentClass, PinKind, PlacedPin};
+use probio_kicad::{ComponentClass, PinKind, PlacedPin, SchematicComponent};
 
-use super::{amps, list, volts, Basis, Board, Draft, Grouped, NOTE, RISK};
+use super::{amps, change, list, volts, Basis, Board, Draft, Grouped, NOTE, RISK};
 use crate::regulators::{is_ground, neighbours, pin_name, pins_of};
 
 pub(super) fn check(board: &mut Board) {
@@ -58,13 +59,14 @@ fn i2c_pull_ups(board: &mut Board) {
             continue; // not used as a bus here
         }
         checked += 1;
-        let pulls: Vec<(f64, f64)> = neighbours(doc, net.id, ComponentClass::Resistor)
-            .filter(|(r, far)| board.fitted[r.id.0 as usize] && !is_ground(doc, *far))
-            .filter_map(|(r, far)| {
-                let ohms = crate::regulators::ohms(r, board.input.edits)?;
-                Some((ohms, board.level(far)?.max))
-            })
-            .collect();
+        let pulls: Vec<(&SchematicComponent, f64, f64)> =
+            neighbours(doc, net.id, ComponentClass::Resistor)
+                .filter(|(r, far)| board.fitted[r.id.0 as usize] && !is_ground(doc, *far))
+                .filter_map(|(r, far)| {
+                    let ohms = crate::regulators::ohms(r, board.input.edits)?;
+                    Some((r, ohms, board.level(far)?.max))
+                })
+                .collect();
         let any_resistor = neighbours(doc, net.id, ComponentClass::Resistor)
             .any(|(r, far)| board.fitted[r.id.0 as usize] && !is_ground(doc, far));
         let leaves = parts
@@ -79,22 +81,29 @@ fn i2c_pull_ups(board: &mut Board) {
             }
             continue;
         }
-        let current: f64 = pulls.iter().map(|(ohms, v)| v / ohms).sum();
+        let current: f64 = pulls.iter().map(|(_, ohms, v)| v / ohms).sum();
         if current > 0.0035 {
             let reference = first_part(board, net.id);
-            board.report(Draft {
-                rule: "i2c-pull-up",
-                severity: RISK,
-                basis: Basis::Calculated,
-                reference,
-                headline: format!("Pull-ups on {} are too strong", net.name),
-                why: format!(
-                    "A chip has to sink {} to pull the line low. Standard I²C chips sink 3 mA.",
-                    amps(current)
-                ),
-                fix: "Use larger resistors, or remove one if there are several on the line."
-                    .to_string(),
-            });
+            let remedy = match pulls[..] {
+                [(r, _, v)] => vec![change(&r.reference, ESeries::E24.at_least(v / 0.003))],
+                _ => Vec::new(),
+            };
+            board.report_with(
+                Draft {
+                    rule: "i2c-pull-up",
+                    severity: RISK,
+                    basis: Basis::Calculated,
+                    reference,
+                    headline: format!("Pull-ups on {} are too strong", net.name),
+                    why: format!(
+                        "A chip has to sink {} to pull the line low. Standard I²C chips sink 3 mA.",
+                        amps(current)
+                    ),
+                    fix: "Use larger resistors, or remove one if there are several on the line."
+                        .to_string(),
+                },
+                remedy,
+            );
         }
     }
     if !missing.is_empty() {

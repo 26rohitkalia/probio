@@ -41,4 +41,24 @@ const hit = items.filter((it) => (it.spot.rects || []).some((r) => {
 }));
 check('no label covers a stress badge', labels && badges.length === 2 && !hit.length, hit.map((h) => h.id).join());
 await screenshot('checks');
+
+// Trying what a finding proposes
+$('[data-dock="linter"]').click();
+const trouble = { rule: 'led-current', severity: 'WARN', reference: 'M1', headline: '90 mA through an LED', explanation: 'Most take 20 mA.', basis: 'assumed', fix: 'Use a larger series resistor.', remedy: [{ part: 'R1', value: '6.2k' }, { part: 'R2', value: '1k' }] };
+window.__findings = [trouble];
+$('#btn-run').click();
+await wait(500);
+const offer = () => tab.querySelector('[data-try]');
+check('a finding offers the values that would settle it', offer().textContent === 'Try R1 at 6.2k, R2 at 1k', offer().textContent);
+await screenshot('checks-fix');
+const undoable = state.undoStack.length;
+window.__findings = [];
+offer().click();
+await wait(600);
+check('they are set and simulated, not written', state.valueOverrides.get(part('R1').id) === '6.2k' && state.valueOverrides.get(part('R2').id) === '1k' && !offer());
+check('and it says if that was enough', $('#toast-stack').innerText.includes('R1 at 6.2k, R2 at 1k settles it'), $('#toast-stack').innerText);
+check('as one step', state.undoStack.length === undoable + 1);
+key('z', { metaKey: true });
+await wait(500);
+check('which undo takes back', !state.valueOverrides.size, [...state.valueOverrides]);
 check('no script errors', !__errs.length, __errs.join('\n'));

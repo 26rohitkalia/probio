@@ -806,6 +806,33 @@ fn trim_trailing_zeros(s: &str) -> &str {
     trimmed.strip_suffix('.').unwrap_or(trimmed)
 }
 
+/// A part's value as one would write it on a schematic: `4.7k`, `18p`, `2.2Meg`. SPICE reads it the
+/// same way, which it would not with `M`.
+#[must_use]
+pub fn part_value_text(value: f64) -> String {
+    const STEPS: [(f64, &str); 8] = [
+        (1e9, "G"),
+        (1e6, "Meg"),
+        (1e3, "k"),
+        (1.0, ""),
+        (1e-3, "m"),
+        (1e-6, "u"),
+        (1e-9, "n"),
+        (1e-12, "p"),
+    ];
+    let size = value.abs();
+    // A value a hair under a step belongs to it: 999.9999 is 1k.
+    let (scale, suffix) = STEPS
+        .into_iter()
+        .find(|(scale, _)| size >= scale * 0.99995)
+        .unwrap_or(if size == 0.0 { STEPS[3] } else { STEPS[7] });
+    let digits = format!("{:.3}", value / scale);
+    format!(
+        "{}{suffix}",
+        digits.trim_end_matches('0').trim_end_matches('.')
+    )
+}
+
 /// Standard IEC 60063 preferred component value series.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ESeries {
@@ -858,6 +885,17 @@ impl ESeries {
             }
         }
         best_val
+    }
+
+    /// The smallest standard value that is not below `value`.
+    #[must_use]
+    pub fn at_least(self, value: f64) -> f64 {
+        let near = self.snap(value);
+        if near >= value * (1.0 - 1e-9) {
+            near
+        } else {
+            self.step(near, 1)
+        }
     }
 
     /// Step a positive value by `delta_steps` standard values (for `⌥+Scroll` E24 tuning).
@@ -1024,5 +1062,29 @@ mod tests {
         assert!((ESeries::step_decade(4700.0, 1) - 47_000.0).abs() < 1e-6);
         let snapped96 = ESeries::E96.snap(10_150.0);
         assert!((snapped96 - 10_200.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn part_values_read_like_a_schematic() {
+        for (value, text) in [
+            (4700.0, "4.7k"),
+            (1e4, "10k"),
+            (999.999_999, "1k"),
+            (2.2e6, "2.2Meg"),
+            (18e-12, "18p"),
+            (1e-7, "100n"),
+            (0.05, "50m"),
+            (0.0, "0"),
+            (3.0, "3"),
+        ] {
+            assert_eq!(part_value_text(value), text);
+        }
+    }
+
+    #[test]
+    fn standard_values_can_be_rounded_up() {
+        assert!((ESeries::E24.at_least(1010.0) - 1100.0).abs() < 1e-6);
+        assert!((ESeries::E24.at_least(1000.0) - 1000.0).abs() < 1e-6);
+        assert!((ESeries::E24.at_least(9500.0) - 10_000.0).abs() < 1e-6);
     }
 }

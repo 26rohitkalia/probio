@@ -17,7 +17,7 @@ import { compareRuns, keepRun, stretches, thumbnail } from './run_compare.js';
 import { INSTRUMENT_CATALOG, instrumentName } from './instrument_catalog.js';
 import { renderInstrumentView } from './instruments.js';
 import { escapeHtml, parseEngNumber, repaintPlots, table } from './instrument_kit.js';
-import { boardVerdict, countToAct, renderChecks } from './checks.js';
+import { boardVerdict, countToAct, describeChanges, renderChecks } from './checks.js';
 import { dropHtml, dropsByPin, loadsHtml, parseAmps, suppliesOf } from './chip_loads.js';
 import { createLimitsPanel, scopeLimitLines, tally } from './limits.js';
 import { workOut } from './value_math.js';
@@ -1954,6 +1954,40 @@ async function applyLocalEdit(comp, newVal, tryWarm, opts = {}) {
   await runSimulation();
 }
 
+/** Give several parts new values in one step that ⌘Z takes back in one. Resolves once it has been simulated. */
+async function applyValues(changes) {
+  const wanted = changes.map(({ part, value }) => ({ comp: partNamed(part), value })).filter((c) => c.comp);
+  const before = wanted.map(({ comp }) => ({ comp, value: state.valueOverrides.get(comp.id) ?? comp.value }));
+  const set = (values) => {
+    for (const { comp, value } of values) {
+      for (const unit of unitsOf(compById(comp.id) || comp)) {
+        if (value === unit.value) state.valueOverrides.delete(unit.id);
+        else state.valueOverrides.set(unit.id, value);
+      }
+    }
+    syncTraceColors();
+    updateUnsyncedBadge();
+    schCanvas.renderStatic();
+    schCanvas.renderOverlay();
+    if (state.selectedComp) renderInspector(state.selectedComp);
+    return state.liveMode && state.liveState === 'running' ? null : runSimulation({ silentHistory: true });
+  };
+  keepBefore(before.map(({ comp, value }) => `${comp.reference} was ${value}`).join(', '));
+  const entry = record({ name: describeChanges(changes), undo: () => set(before), redo: () => set(wanted) });
+  await set(wanted);
+  return entry;
+}
+
+/** Try the values a finding proposes, and say whether it is gone. */
+async function tryFix(finding) {
+  const entry = await applyValues(finding.remedy);
+  const left = state.simSummary?.lint_findings?.some((f) => f.rule === finding.rule && f.reference === finding.reference);
+  const set = describeChanges(finding.remedy);
+  if (left) showToast(`${set} is not enough`, { tone: 'warn', actionLabel: 'Undo', onAction: () => undoIfLast(entry) });
+  else if (state.projectPath) showToast(`${set} settles it`, { tone: 'ok', actionLabel: 'Write to KiCad…', onAction: () => openDiffGate() });
+  else showToast(`${set} settles it`, { tone: 'ok', actionLabel: 'Undo', onAction: () => undoIfLast(entry) });
+}
+
 async function cycleComponentBypass(comp, explicitMode = null, opts = {}) {
   if (!comp) return;
   const prev = state.faults.get(comp.id) || 'NORMAL';
@@ -2490,6 +2524,7 @@ function renderBoardChecks() {
         boardView.showPlace(place);
       } else if (comp) spotlightComponent(comp);
     },
+    fix: tryFix,
     hasBoard: boardView.available,
   });
   const verdict = boardVerdict(sum.verdict);

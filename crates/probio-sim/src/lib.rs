@@ -27,7 +27,7 @@ pub use analyses::{
     run_pvt_corner_matrix, run_tornado_sensitivity, simulate_electro_thermal_tj, BhLoopResult,
     CircuitLintFinding, ConvergenceDiagnosis, DeterministicRng, EnvironmentReport, IbisModel,
     MonteCarloReport, OptimizationResult, PvtCornerResult, SoaComponentReport, ThermalPackageModel,
-    ThermalTrajectory, TolerancedPart, TornadoBar,
+    ThermalTrajectory, TolerancedPart, TornadoBar, ValueChange,
 };
 pub use bench::{Bench, PartEffect, PartsThatMatter};
 pub use bundled::{

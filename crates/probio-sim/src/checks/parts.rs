@@ -3,14 +3,14 @@
 use std::collections::BTreeMap;
 
 use probio_core::value::{
-    format_engineering, parse_engineering_value, parse_kicad_component_value,
+    format_engineering, parse_engineering_value, parse_kicad_component_value, ESeries,
 };
 use probio_core::{NetId, Unit};
 use probio_kicad::part_data::{crystal_load, written_ratings};
 use probio_kicad::{ComponentClass, SchematicComponent};
 
 use super::power::capacitors_on;
-use super::{list, volts, Basis, Board, Draft, Grouped, NOTE, RISK};
+use super::{change, list, volts, Basis, Board, Draft, Grouped, NOTE, RISK};
 use crate::regulators::{is_ground, neighbours, pins_of, regulator_output};
 
 /// What the pins and tracks at a crystal add: from 2 pF on a tight layout to 5 pF.
@@ -145,8 +145,19 @@ fn crystals(board: &mut Board) {
         if most >= low * 0.9 && least <= high * 1.1 {
             continue;
         }
-        let wanted = low + high - 6e-12;
-        board.report(Draft {
+        let wanted = ESeries::E24.snap(low + high - 6e-12);
+        let mut remedy = Vec::new();
+        for end in [a, b] {
+            let mut caps = neighbours(doc, end, ComponentClass::Capacitor)
+                .filter(|(c, far)| board.fitted[c.id.0 as usize] && is_ground(doc, *far));
+            if let (Some((cap, _)), None) = (caps.next(), caps.next()) {
+                remedy.push(change(&cap.reference, wanted));
+            }
+        }
+        if remedy.len() < 2 {
+            remedy.clear(); // several in parallel: which one to change is not ours to say
+        }
+        board.report_with(Draft {
             rule: "crystal-load",
             severity: RISK,
             basis: Basis::Calculated,
@@ -166,7 +177,7 @@ fn crystals(board: &mut Board) {
                 farads(cb)
             ),
             fix: format!("Use about {} on each side.", farads(wanted)),
-        });
+        }, remedy);
     }
     board.cover("Crystal load capacitors", checked, skipped);
 }

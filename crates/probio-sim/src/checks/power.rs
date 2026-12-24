@@ -1,16 +1,17 @@
 //! Supplies, regulators, and what each part is asked to take.
 
+use probio_core::value::ESeries;
 use probio_core::NetId;
 use probio_kicad::model_match::regulator_volts;
 use probio_kicad::part_data::{package_heating, regulator_reference_volts};
 use probio_kicad::{harvest_ratings, ComponentClass, SchematicComponent};
 
-use super::{amps, list, volts, watts, Basis, Board, Draft, NOTE, PROBLEM, RISK};
+use super::{amps, change, list, volts, watts, Basis, Board, Draft, NOTE, PROBLEM, RISK};
 use crate::deck::RailSource;
 use crate::instruments::extract_real_component_vi;
 use crate::regulators::{
-    feedback_design, neighbours, net_of_pin, pins_of, regulator_input, regulator_output,
-    stated_volts, FeedbackDesign, RegulatorShape,
+    feedback_design, is_ground, neighbours, net_of_pin, ohms, pins_of, regulator_input,
+    regulator_output, stated_volts, FeedbackDesign, RegulatorShape,
 };
 
 /// Air inside a closed case, which is what a part really sits in.
@@ -227,36 +228,49 @@ fn wrong_setting(
             )
         },
     );
-    let fix = target.design.as_ref().map_or_else(
-        || "Use the version of the part for this voltage, or rename the net.".to_string(),
+    let (fix, remedy) = target.design.as_ref().map_or_else(
+        || {
+            let fix = "Use the version of the part for this voltage, or rename the net.";
+            (fix.to_string(), Vec::new())
+        },
         |d| {
             let ohms = d.lower.1 * (named / d.reference_volts - 1.0);
             if ohms > 0.0 {
-                format!(
+                // The common values if one of them is close, else the finer ones.
+                let ohms = Some(ESeries::E24.snap(ohms))
+                    .filter(|near| (near / ohms - 1.0).abs() < 0.01)
+                    .unwrap_or_else(|| ESeries::E96.snap(ohms));
+                let gives = d.reference_volts * (1.0 + ohms / d.lower.1);
+                let fix = format!(
                     "{} at {} would give {}.",
                     d.upper.0,
                     probio_core::value::format_engineering(ohms, probio_core::Unit::Ohm),
-                    volts(named)
-                )
+                    volts(gives)
+                );
+                (fix, vec![change(&d.upper.0, ohms)])
             } else {
-                "The name asks for less than this regulator can make.".to_string()
+                let fix = "The name asks for less than this regulator can make.";
+                (fix.to_string(), Vec::new())
             }
         },
     );
-    board.report(Draft {
-        rule: "regulator-setting",
-        // Up to a tenth is often on purpose, to make up for a diode or a cable.
-        severity: match off.abs() {
-            o if o > 0.2 => PROBLEM,
-            o if o > 0.1 => RISK,
-            _ => NOTE,
+    board.report_with(
+        Draft {
+            rule: "regulator-setting",
+            // Up to a tenth is often on purpose, to make up for a diode or a cable.
+            severity: match off.abs() {
+                o if o > 0.2 => PROBLEM,
+                o if o > 0.1 => RISK,
+                _ => NOTE,
+            },
+            basis: Basis::Calculated,
+            reference: &comp.reference,
+            headline: format!("Set to {} on {name}", volts(target.volts)),
+            why,
+            fix,
         },
-        basis: Basis::Calculated,
-        reference: &comp.reference,
-        headline: format!("Set to {} on {name}", volts(target.volts)),
-        why,
-        fix,
-    });
+        remedy,
+    );
     true
 }
 
@@ -472,7 +486,19 @@ fn leds(board: &mut Board) {
         if average < 0.025 {
             continue;
         }
-        board.report(Draft {
+        // The one resistor it shares its current with, if there is just one.
+        let mut series = pins_of(board.doc, comp)
+            .filter_map(|p| p.net)
+            .filter(|n| !is_ground(board.doc, *n) && board.rail(*n).is_none())
+            .flat_map(|n| neighbours(board.doc, n, ComponentClass::Resistor));
+        let remedy = match (series.next(), series.next()) {
+            (Some((r, _)), None) => ohms(r, input.edits)
+                .map(|now| change(&r.reference, ESeries::E24.at_least(now * average / 0.015)))
+                .into_iter()
+                .collect(),
+            _ => Vec::new(),
+        };
+        board.report_with(Draft {
             rule: "led-current",
             severity: if average > 0.1 { PROBLEM } else { RISK },
             basis: Basis::Assumed,
@@ -481,7 +507,7 @@ fn leds(board: &mut Board) {
             why: "Most small LEDs take 20 mA.".to_string(),
             fix: "Use a larger series resistor, or set its Current_Rating field if it takes more."
                 .to_string(),
-        });
+        }, remedy);
     }
     board.cover("LED currents", checked, Vec::new());
 }

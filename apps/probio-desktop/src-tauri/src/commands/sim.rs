@@ -15,7 +15,8 @@ use probio_core::dsp::{
 };
 use probio_core::signal::TraceValues;
 use probio_core::value::{
-    format_engineering, parse_engineering_value, parse_kicad_component_value, ESeries,
+    format_engineering, parse_engineering_value, parse_kicad_component_value, part_value_text,
+    ESeries,
 };
 use probio_core::{ComponentId, Unit};
 use probio_kicad::{ComponentClass, SchematicDocument};
@@ -28,10 +29,10 @@ use serde::{Deserialize, Serialize};
 use tauri::{ipc::Response, AppHandle, State};
 
 use crate::state::{
-    board_facts, build_time_frame, emit_progress, format_spice_safe_eng, infer_default_stop_s,
-    is_internal_trace_name, summarize_plot, summarize_traces, AppRuntimeState,
-    CursorReadoutPayload, DesktopRuntime, PendingTune, RunSetup, SimRunArgs,
-    SimulationSummaryPayload, TimeFramePayload, VirtualStimulusEntry, STOPPED,
+    board_facts, build_time_frame, emit_progress, infer_default_stop_s, is_internal_trace_name,
+    summarize_plot, summarize_traces, AppRuntimeState, CursorReadoutPayload, DesktopRuntime,
+    PendingTune, RunSetup, SimRunArgs, SimulationSummaryPayload, TimeFramePayload,
+    VirtualStimulusEntry, STOPPED,
 };
 use crate::worker_pool::{ensure_primary_worker, project_policy_for_path};
 
@@ -1450,7 +1451,7 @@ pub fn step_e24_value(
         _ => ESeries::E24,
     };
     let next = es.step(parsed.value, steps);
-    Ok(format_spice_safe_eng(next))
+    Ok(part_value_text(next))
 }
 
 /// Attach or update a non-destructive Virtual Bench stimulus (Function Gen, Dynamic Step Load,

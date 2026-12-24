@@ -11,7 +11,9 @@ use probio_core::dsp::{
     FftResult, WindowKind,
 };
 use probio_core::signal::TraceValues;
-use probio_core::value::{parse_engineering_value, parse_kicad_component_value, ESeries};
+use probio_core::value::{
+    parse_engineering_value, parse_kicad_component_value, part_value_text, ESeries,
+};
 use probio_core::ComponentId;
 use probio_kicad::schema::CURATED_MODELS;
 use probio_kicad::ComponentClass;
@@ -27,8 +29,8 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
 use crate::state::{
-    downsample_uniform, emit_progress, extract_waveform_metric, format_spice_safe_eng,
-    infer_default_stop_s, resolve_target_trace_name, AppRuntimeState,
+    downsample_uniform, emit_progress, extract_waveform_metric, infer_default_stop_s,
+    resolve_target_trace_name, AppRuntimeState,
 };
 use crate::worker_pool::{spawn_fresh_worker_for, spawn_worker_pool_for};
 
@@ -1574,7 +1576,7 @@ pub async fn run_goal_seek_spice(
                     "Iter {}/{max_iters}: {} = {} → {cur_v:.3} V",
                     iter + 1,
                     comp.reference,
-                    format_spice_safe_eng(cur)
+                    part_value_text(cur)
                 ),
                 false,
             );
@@ -1680,9 +1682,9 @@ pub async fn run_goal_seek_spice(
             metric_label: format!("V({target_trace}) {}", metric_kind.to_ascii_uppercase()),
             target_v,
             best_value: cur,
-            best_formatted: format_spice_safe_eng(cur),
+            best_formatted: part_value_text(cur),
             snapped_e24: snapped,
-            snapped_formatted: format_spice_safe_eng(snapped),
+            snapped_formatted: part_value_text(snapped),
             achieved_v: snapped_v,
             error_v: (snapped_v - target_v).abs(),
             spice_runs_executed: runs_exec,

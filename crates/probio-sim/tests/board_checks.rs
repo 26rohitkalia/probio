@@ -193,7 +193,8 @@ fn a_regulator_is_simulated_from_its_feedback_resistors() {
     assert_eq!(f[0].severity, "ERROR");
     assert_eq!(f[0].headline, "Set to 2.402 V on +5V");
     assert_eq!(f[0].basis, Basis::Calculated);
-    assert!(f[0].fix.contains("243.8"), "{}", f[0].fix);
+    assert_eq!(f[0].remedy[0].value, "243k");
+    assert!(f[0].fix.contains("4.985"), "{}", f[0].fix);
     // Said once, not again as a wrong supply.
     assert!(found(&report, "supply-voltage").is_empty());
     assert_eq!(report.verdict.headline, "1 problem");
@@ -930,4 +931,62 @@ fn parts_are_ranked_by_how_far_their_tolerance_moves_a_net() {
         assert!((span - expected).abs() < 2e-3, "{spans:?}");
     }
     assert!((found.parts[0].tolerance_pct - 5.0).abs() < 1e-9);
+}
+
+/// What a finding proposes has to make that finding go away.
+#[test]
+fn proposed_values_settle_the_finding() {
+    let cases = [
+        ("regulator-setting", format!("{BUCK}\n R2 Device:R 33k 1=FB 2=GND")),
+        (
+            "led-current",
+            "V1 Simulation_SPICE:VDC 12 1=VIN 2=GND
+            R1 Device:R 100 1=VIN 2=A
+            D1 Device:LED RED K=GND A=A"
+                .to_string(),
+        ),
+        (
+            "i2c-pull-up",
+            format!(
+                "{TWO_CHIPS}\n U2 x:HOST HOST VDD:power_in=+3V3 GND:power_in=GND SDA:bidirectional=SDA SCL:bidirectional=SCL
+                R1 Device:R 470 1=SDA 2=+3V3
+                R2 Device:R 4.7k 1=SCL 2=+3V3"
+            ),
+        ),
+        (
+            "crystal-load",
+            "V1 Simulation_SPICE:VDC 5 1=VIN 2=GND
+            Y1 Device:Crystal 16MHz_18pF 1=XI 2=XO
+            C1 Device:C 10p 1=XI 2=GND
+            C2 Device:C 10p 1=XO 2=GND"
+                .to_string(),
+        ),
+    ];
+    for (rule, lines) in cases {
+        let Some(report) = review(&sheet(&lines)) else {
+            return;
+        };
+        let before = found(&report, rule);
+        assert_eq!(before.len(), 1, "{rule}: {:?}", report.findings);
+        let remedy = &before[0].remedy;
+        assert!(!remedy.is_empty(), "{rule} proposes nothing");
+        let fixed: Vec<String> = lines
+            .lines()
+            .map(|line| {
+                let words: Vec<&str> = line.split_whitespace().collect();
+                match remedy.iter().find(|c| words.first() == Some(&&c.part[..])) {
+                    Some(c) => {
+                        line.replacen(&format!(" {} ", words[2]), &format!(" {} ", c.value), 1)
+                    }
+                    None => line.to_string(),
+                }
+            })
+            .collect();
+        let after = review(&sheet(&fixed.join("\n"))).unwrap();
+        assert!(
+            found(&after, rule).is_empty(),
+            "{rule} with {remedy:?}: {:?}",
+            after.findings
+        );
+    }
 }

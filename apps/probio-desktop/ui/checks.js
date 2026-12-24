@@ -28,7 +28,16 @@ export function boardVerdict(verdict, limits) {
   return { level: 'problem', tone: 'err', headline: missed + rest, detail: verdict.detail };
 }
 
-function findingHtml(f, comp, hasBoard) {
+/** `R1 at 243k`, or `C1 and C2 at 30p`. */
+export function describeChanges(changes) {
+  const [first] = changes;
+  if (changes.length > 1 && changes.every((c) => c.value === first.value)) {
+    return `${changes.slice(0, -1).map((c) => c.part).join(', ')} and ${changes.at(-1).part} at ${first.value}`;
+  }
+  return changes.map((c) => `${c.part} at ${c.value}`).join(', ');
+}
+
+function findingHtml(f, index, comp, hasBoard) {
   const [tone, word] = SEVERITY[f.severity] || SEVERITY.INFO;
   const [basis, meaning] = BASIS[f.basis] || BASIS.simulated;
   return `<div class="linter-row" ${comp ? `data-linter-cid="${comp.id}" ${f.place && hasBoard ? `data-place="${f.place}"` : ''} tabindex="0" role="button"` : ''}>
@@ -41,6 +50,7 @@ function findingHtml(f, comp, hasBoard) {
     </div>
     <div class="linter-row-body">${escapeHtml(f.explanation)}</div>
     ${f.fix ? `<div class="linter-row-body linter-fix">${escapeHtml(f.fix)}</div>` : ''}
+    ${f.remedy?.length ? `<div><button type="button" class="btn-flat btn-small" data-try="${index}" title="Set it here and simulate again. Your KiCad files stay as they are">Try ${escapeHtml(describeChanges(f.remedy))}</button></div>` : ''}
   </div>`;
 }
 
@@ -53,15 +63,15 @@ function coverageHtml(coverage) {
   </details>`;
 }
 
-/** `find` gives the part on the schematic a finding is about; `point` and `go` show it there. */
-export function renderChecks(host, summary, limits, { find, point, go, hasBoard }) {
+/** `find` gives the part on the schematic a finding is about; `point` and `go` show it there; `fix` tries what it proposes. */
+export function renderChecks(host, summary, limits, { find, point, go, fix, hasBoard }) {
   const verdict = boardVerdict(summary.verdict, limits);
   const findings = summary.lint_findings || [];
   const wasOpen = host.querySelector('.check-coverage')?.open;
   host.innerHTML = `<div class="linter-list" id="linter-pre">
     ${verdict ? `<div class="check-verdict ${verdict.tone}" role="status"><strong>${escapeHtml(verdict.headline)}</strong>${
     verdict.detail ? `<span>${escapeHtml(verdict.detail)}</span>` : ''}</div>` : ''}
-    ${findings.map((f) => findingHtml(f, find(f.reference), hasBoard)).join('')}
+    ${findings.map((f, i) => findingHtml(f, i, find(f.reference), hasBoard)).join('')}
     ${summary.coverage?.length ? coverageHtml(summary.coverage) : ''}
   </div>`;
   if (wasOpen) host.querySelector('.check-coverage')?.setAttribute('open', '');
@@ -72,9 +82,13 @@ export function renderChecks(host, summary, limits, { find, point, go, hasBoard 
     row.addEventListener('mouseleave', () => point(null));
     row.addEventListener('click', () => go(id, place));
     row.addEventListener('keydown', (ev) => {
-      if (ev.key !== 'Enter' && ev.key !== ' ') return;
+      if (ev.target !== row || (ev.key !== 'Enter' && ev.key !== ' ')) return;
       ev.preventDefault();
       go(id, place);
     });
   });
+  host.querySelectorAll('[data-try]').forEach((b) => b.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    fix(findings[Number(b.dataset.try)]);
+  }));
 }
