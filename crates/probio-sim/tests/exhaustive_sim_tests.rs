@@ -267,6 +267,14 @@ fn statistical_reliability_thermal_bh_ibis_optimizer_and_linter_suites() {
     // 2. Monte Carlo + Tornado + Yield Cpk on RC cutoff frequency `1/(2*pi*R*C)`
     let parts = harvest_toleranced_parts(&doc.components);
     assert_eq!(parts.len(), 2);
+    // Values are read the way a schematic means them: `1M` is a megohm, `100nF/10V` is 100 nF.
+    let mut marked = doc.components.clone();
+    marked[0].value = "1M".to_string();
+    marked[1].value = "100nF/10V".to_string();
+    let read = harvest_toleranced_parts(&marked);
+    assert!((read[0].nominal - 1e6).abs() < 1e-3);
+    assert!((read[1].nominal - 100e-9).abs() < 1e-15);
+
     let r_id = parts[0].id;
     let c_id = parts[1].id;
     let fc_eval =

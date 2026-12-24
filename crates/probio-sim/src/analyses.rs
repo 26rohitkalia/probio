@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use probio_core::dsp::{compute_yield_cpk, YieldReport};
-use probio_core::value::{parse_engineering_value, ESeries};
+use probio_core::value::{parse_engineering_value, parse_kicad_component_value, ESeries};
 use probio_core::ComponentId;
 use probio_kicad::{harvest_ratings, ComponentClass, SchematicComponent, SchematicDocument};
 use serde::{Deserialize, Serialize};
@@ -251,7 +251,9 @@ pub fn harvest_toleranced_parts(components: &[SchematicComponent]) -> Vec<Tolera
         ) {
             continue;
         }
-        let Ok(parsed) = parse_engineering_value(&c.value) else {
+        // The component parser, not the maths one: `1M` is a megohm here, `100nF/10V` is 100 nF.
+        let Ok(parsed) = parse_kicad_component_value(&c.value, class == ComponentClass::Resistor)
+        else {
             continue;
         };
         let tol = harvest_ratings(c).tolerance_frac.unwrap_or(match class {
