@@ -105,14 +105,14 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
         <h3>
           <span>Bode / AC Small-Signal Analyzer (Real libngspice .ac)</span>
           <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
-            <select id="bode-out-sel" class="pill-select" style="height:24px" title="Output net">${netOpts}</select>
-            <select id="bode-in-sel" class="pill-select" style="height:24px" title="Reference input net for H(jω)=V(out)/V(in)">${inOpts}</select>
-            <input id="bode-f0" class="eng-input mono" style="width:62px;height:24px;padding:0 5px" value="10" title="Start Hz" />
-            <input id="bode-f1" class="eng-input mono" style="width:68px;height:24px;padding:0 5px" value="1Meg" title="Stop Hz" />
+            <select id="bode-out-sel" class="pill-select" style="height:28px" title="Output net">${netOpts}</select>
+            <select id="bode-in-sel" class="pill-select" style="height:28px" title="Reference input net for H(jω)=V(out)/V(in)">${inOpts}</select>
+            <input id="bode-f0" class="eng-input mono" style="width:62px;height:28px;padding:0 8px" value="10" title="Start Hz" />
+            <input id="bode-f1" class="eng-input mono" style="width:68px;height:28px;padding:0 8px" value="1Meg" title="Stop Hz" />
             <span id="bode-meta" class="step-badge ok mono">Ready</span>
-            <button id="btn-bode-pin" class="sc-btn" style="height:24px" title="Pin current Bode curves as Ghost Baseline">Pin Base</button>
-            <button id="btn-bode-ghost" class="sc-btn ${_instBaselines.showGhost.bode ? 'on' : ''}" style="height:24px" title="Toggle Ghost Baseline Overlay (W)">Ghost</button>
-            <button id="btn-run-bode" class="btn-run" style="height:24px">▶ Run .ac</button>
+            <button id="btn-bode-pin" class="sc-btn" style="height:28px" title="Pin current Bode curves as Ghost Baseline">Pin Base</button>
+            <button id="btn-bode-ghost" class="sc-btn ${_instBaselines.showGhost.bode ? 'on' : ''}" style="height:28px" title="Toggle Ghost Baseline Overlay (W)">Ghost</button>
+            <button id="btn-run-bode" class="btn-run" style="height:28px">▶ Run .ac</button>
           </div>
         </h3>
         <div class="inst-grid-2">
@@ -207,17 +207,17 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
         <h3>
           <span>FFT Spectrum &amp; Distortion Analyzer (Real libngspice .tran + 2048-pt FFT)</span>
           <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
-            <select id="fft-net-sel" class="pill-select" style="height:24px" title="Target net">${netOpts}</select>
-            <select id="fft-win-sel" class="pill-select" style="height:24px">
+            <select id="fft-net-sel" class="pill-select" style="height:28px" title="Target net">${netOpts}</select>
+            <select id="fft-win-sel" class="pill-select" style="height:28px">
               <option value="hann" selected>Hann</option>
               <option value="blackman">Blackman-Harris</option>
               <option value="flattop">Flat-Top</option>
               <option value="rect">Rectangular</option>
             </select>
-            <input id="fft-stop" class="eng-input mono" style="width:68px;height:24px;padding:0 5px" value="${escapeHtml(defaultStopStr)}" title="Window stop time (s)" />
-            <button id="btn-fft-pin" class="sc-btn" style="height:24px" title="Pin current FFT spectrum as Ghost Baseline">Pin Base</button>
-            <button id="btn-fft-ghost" class="sc-btn ${_instBaselines.showGhost.fft ? 'on' : ''}" style="height:24px" title="Toggle Ghost Baseline Overlay (W)">Ghost</button>
-            <button id="btn-run-fft" class="btn-run" style="height:24px">▶ Run FFT</button>
+            <input id="fft-stop" class="eng-input mono" style="width:68px;height:28px;padding:0 8px" value="${escapeHtml(defaultStopStr)}" title="Window stop time (s)" />
+            <button id="btn-fft-pin" class="sc-btn" style="height:28px" title="Pin current FFT spectrum as Ghost Baseline">Pin Base</button>
+            <button id="btn-fft-ghost" class="sc-btn ${_instBaselines.showGhost.fft ? 'on' : ''}" style="height:28px" title="Toggle Ghost Baseline Overlay (W)">Ghost</button>
+            <button id="btn-run-fft" class="btn-run" style="height:28px">▶ Run FFT</button>
           </div>
         </h3>
         <canvas id="fft-canvas" class="inst-canvas" style="height:240px"></canvas>
@@ -297,13 +297,13 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
         <h3>
           <span>PDN Target Impedance Z(f) (Real libngspice 1 A AC Injection · Log-Log)</span>
           <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
-            <select id="pdn-rail-sel" class="pill-select" style="height:24px">${netOpts}</select>
-            <input id="pdn-ztarget" class="eng-input mono" style="width:64px;height:24px;padding:0 5px" value="10" title="Z_target (Ω)" />
-            <input id="pdn-f0" class="eng-input mono" style="width:56px;height:24px;padding:0 5px" value="100" title="Start Hz" />
-            <input id="pdn-f1" class="eng-input mono" style="width:72px;height:24px;padding:0 5px" value="100Meg" title="Stop Hz" />
-            <button id="btn-pdn-pin" class="sc-btn" style="height:24px" title="Pin current PDN Z(f) as Ghost Baseline">Pin Base</button>
-            <button id="btn-pdn-ghost" class="sc-btn ${_instBaselines.showGhost.pdn ? 'on' : ''}" style="height:24px" title="Toggle Ghost Baseline Overlay (W)">Ghost</button>
-            <button id="btn-run-pdn" class="btn-run" style="height:24px">▶ Sweep Z(f)</button>
+            <select id="pdn-rail-sel" class="pill-select" style="height:28px">${netOpts}</select>
+            <input id="pdn-ztarget" class="eng-input mono" style="width:64px;height:28px;padding:0 8px" value="10" title="Z_target (Ω)" />
+            <input id="pdn-f0" class="eng-input mono" style="width:56px;height:28px;padding:0 8px" value="100" title="Start Hz" />
+            <input id="pdn-f1" class="eng-input mono" style="width:72px;height:28px;padding:0 8px" value="100Meg" title="Stop Hz" />
+            <button id="btn-pdn-pin" class="sc-btn" style="height:28px" title="Pin current PDN Z(f) as Ghost Baseline">Pin Base</button>
+            <button id="btn-pdn-ghost" class="sc-btn ${_instBaselines.showGhost.pdn ? 'on' : ''}" style="height:28px" title="Toggle Ghost Baseline Overlay (W)">Ghost</button>
+            <button id="btn-run-pdn" class="btn-run" style="height:28px">▶ Sweep Z(f)</button>
           </div>
         </h3>
         <canvas id="pdn-canvas" class="inst-canvas" style="height:260px"></canvas>
@@ -370,15 +370,15 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
         <h3>
           <span>Monte Carlo &amp; Tornado Sensitivity (Real libngspice Trials)</span>
           <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
-            <select id="mc-net-sel" class="pill-select" style="height:24px" title="Target net">${netOpts}</select>
-            <select id="mc-metric-sel" class="pill-select" style="height:24px" title="Measured metric">${metricSelectOptions('rms')}</select>
-            <input id="mc-tol-pct" class="eng-input mono" style="width:52px;height:24px;padding:0 5px" value="10" title="Spec tolerance ±%" />
-            <select id="mc-runs-sel" class="pill-select" style="height:24px">
+            <select id="mc-net-sel" class="pill-select" style="height:28px" title="Target net">${netOpts}</select>
+            <select id="mc-metric-sel" class="pill-select" style="height:28px" title="Measured metric">${metricSelectOptions('rms')}</select>
+            <input id="mc-tol-pct" class="eng-input mono" style="width:52px;height:28px;padding:0 8px" value="10" title="Spec tolerance ±%" />
+            <select id="mc-runs-sel" class="pill-select" style="height:28px">
               <option value="20">20 Runs</option>
               <option value="35" selected>35 Runs</option>
               <option value="60">60 Runs</option>
             </select>
-            <button id="btn-run-mc" class="btn-run" style="height:24px">▶ Run SPICE MC</button>
+            <button id="btn-run-mc" class="btn-run" style="height:28px">▶ Run SPICE MC</button>
           </div>
         </h3>
         <div id="mc-results-host"><div style="color:var(--ink-3);padding:12px">Choose target net, metric, and spec tolerance, then click <strong>▶ Run SPICE MC</strong>.</div></div>
@@ -464,10 +464,10 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
         <h3>
           <span>27-Corner PVT Matrix (Real libngspice Silicon FF/TT/SS × Supply × .temp)</span>
           <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
-            <select id="pvt-net-sel" class="pill-select" style="height:24px">${netOpts}</select>
-            <select id="pvt-metric-sel" class="pill-select" style="height:24px">${metricSelectOptions('rms')}</select>
-            <input id="pvt-tol-pct" class="eng-input mono" style="width:52px;height:24px;padding:0 5px" value="15" title="Spec pass/fail ±%" />
-            <button id="btn-run-pvt" class="btn-run" style="height:24px">▶ Run 27 Corners</button>
+            <select id="pvt-net-sel" class="pill-select" style="height:28px">${netOpts}</select>
+            <select id="pvt-metric-sel" class="pill-select" style="height:28px">${metricSelectOptions('rms')}</select>
+            <input id="pvt-tol-pct" class="eng-input mono" style="width:52px;height:28px;padding:0 8px" value="15" title="Spec pass/fail ±%" />
+            <button id="btn-run-pvt" class="btn-run" style="height:28px">▶ Run 27 Corners</button>
           </div>
         </h3>
         <div id="pvt-host"><div style="color:var(--ink-3);padding:12px">Select target net, metric, and pass/fail tolerance, then click <strong>▶ Run 27 Corners</strong>.</div></div>
@@ -561,9 +561,9 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
         <h3>
           <span>Multi-Device Curve Tracer (Real libngspice .dc Sweep)</span>
           <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
-            <select id="ct-model-sel" class="pill-select" style="height:24px;max-width:290px">${devOpts}</select>
-            <input id="ct-vmax" class="eng-input mono" style="width:58px;height:24px;padding:0 5px" value="12" title="Max sweep voltage (V)" />
-            <button id="btn-run-ct" class="btn-run" style="height:24px">▶ Trace in SPICE</button>
+            <select id="ct-model-sel" class="pill-select" style="height:28px;max-width:290px">${devOpts}</select>
+            <input id="ct-vmax" class="eng-input mono" style="width:58px;height:28px;padding:0 8px" value="12" title="Max sweep voltage (V)" />
+            <button id="btn-run-ct" class="btn-run" style="height:28px">▶ Trace in SPICE</button>
           </div>
         </h3>
         <canvas id="ct-canvas" class="inst-canvas" style="height:300px"></canvas>
@@ -613,9 +613,9 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
         <h3>
           <span>Automated FMEA — OPEN / SHORT Fault Sweep (Real libngspice)</span>
           <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
-            <select id="fmea-net-sel" class="pill-select" style="height:24px">${netOpts}</select>
-            <select id="fmea-metric-sel" class="pill-select" style="height:24px"><option value="auto" selected>Auto (Vpp / DC RMS)</option>${metricSelectOptions('')}</select>
-            <button id="btn-run-fmea" class="btn-run" style="height:24px">▶ Run FMEA Sweep</button>
+            <select id="fmea-net-sel" class="pill-select" style="height:28px">${netOpts}</select>
+            <select id="fmea-metric-sel" class="pill-select" style="height:28px"><option value="auto" selected>Auto (Vpp / DC RMS)</option>${metricSelectOptions('')}</select>
+            <button id="btn-run-fmea" class="btn-run" style="height:28px">▶ Run FMEA Sweep</button>
           </div>
         </h3>
         <div id="fmea-host"><div style="color:var(--ink-3);padding:12px">Click <strong>▶ Run FMEA Sweep</strong> to evaluate OPEN and SHORT faults across all components in libngspice.</div></div>
@@ -675,7 +675,7 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
       <div class="inst-card">
         <h3>
           <span>E24 Goal-Seek Optimizer (Real libngspice in the Loop)</span>
-          <button id="btn-run-opt" class="btn-run" style="height:24px">▶ Optimize in SPICE</button>
+          <button id="btn-run-opt" class="btn-run" style="height:28px">▶ Optimize in SPICE</button>
         </h3>
         <div class="inst-grid-2">
           <div class="field-group">
@@ -772,8 +772,8 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
             <span id="tj-peak-badge" class="step-badge ok mono">—</span>
           </h3>
           <div style="display:flex;gap:6px;flex-wrap:wrap">
-            <select id="tj-comp-sel" class="pill-select" style="height:24px;flex:1">${compOpts || '<option value="">(run TRAN first)</option>'}</select>
-            <select id="tj-pkg-sel" class="pill-select" style="height:24px" title="Auto-detects KiCad Footprint or pick package">
+            <select id="tj-comp-sel" class="pill-select" style="height:28px;flex:1">${compOpts || '<option value="">(run TRAN first)</option>'}</select>
+            <select id="tj-pkg-sel" class="pill-select" style="height:28px" title="Auto-detects KiCad Footprint or pick package">
               <option value="auto" selected>Auto (Footprint)</option>
               <option value="0402">0402 SMD</option>
               <option value="0603">0603 SMD</option>
@@ -785,8 +785,8 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
               <option value="TO-220">TO-220</option>
               <option value="TO-247">TO-247</option>
             </select>
-            <input id="tj-amb-in" class="eng-input mono" style="width:54px;height:24px;padding:0 5px" value="25" title="Ambient °C" />
-            <button id="btn-run-tj" class="btn-run" style="height:24px">▶ Solve Tj(t)</button>
+            <input id="tj-amb-in" class="eng-input mono" style="width:54px;height:28px;padding:0 8px" value="25" title="Ambient °C" />
+            <button id="btn-run-tj" class="btn-run" style="height:28px">▶ Solve Tj(t)</button>
           </div>
           <canvas id="tj-canvas" class="inst-canvas"></canvas>
         </div>
@@ -829,11 +829,11 @@ export async function renderInstrumentView(kind, rootEl, state, api) {
       <div class="inst-card">
         <h3><span>Nonlinear Magnetic Core B–H Hysteresis (Real libngspice .tran)</span><span id="bh-loss-badge" class="step-badge ok mono">—</span></h3>
         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
-          <select id="bh-ind-sel" class="pill-select" style="height:24px">${lOpts}</select>
-          <input id="bh-hpeak" class="eng-input mono" style="width:66px;height:24px;padding:0 5px" value="260" title="H_peak (A/m)" />
-          <input id="bh-freq" class="eng-input mono" style="width:68px;height:24px;padding:0 5px" value="100k" title="Frequency (Hz)" />
-          <input id="bh-bs" class="eng-input mono" style="width:52px;height:24px;padding:0 5px" value="0.42" title="Bs (T)" />
-          <button id="btn-run-bh" class="btn-run" style="height:24px">▶ Solve B–H</button>
+          <select id="bh-ind-sel" class="pill-select" style="height:28px">${lOpts}</select>
+          <input id="bh-hpeak" class="eng-input mono" style="width:66px;height:28px;padding:0 8px" value="260" title="H_peak (A/m)" />
+          <input id="bh-freq" class="eng-input mono" style="width:68px;height:28px;padding:0 8px" value="100k" title="Frequency (Hz)" />
+          <input id="bh-bs" class="eng-input mono" style="width:52px;height:28px;padding:0 8px" value="0.42" title="Bs (T)" />
+          <button id="btn-run-bh" class="btn-run" style="height:28px">▶ Solve B–H</button>
         </div>
         <div class="knob-box">
           <div class="knob-row"><span>Core Air Gap (lg — physical permeability shear)</span><strong id="bh-gap-val" class="mono">0.20 mm</strong></div>
@@ -931,18 +931,27 @@ function setupCanvas(id, defaultH = 220) {
   cv.height = Math.round(h * dpr);
   const ctx = cv.getContext('2d');
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const bg = getComputedStyle(document.documentElement).getPropertyValue('--p0-canvas').trim() || '#070908';
-  ctx.fillStyle = bg;
+  const cs = getComputedStyle(document.documentElement);
+  const tok = (k, fb) => cs.getPropertyValue(k).trim() || fb;
+  const colors = {
+    bg: tok('--scope-bg', '#090C11'),
+    grid: tok('--scope-grid', 'rgba(255,255,255,0.06)'),
+    border: tok('--rule-strong', 'rgba(255,255,255,0.14)'),
+    axis: tok('--ink-3', '#7A8699'),
+    zero: tok('--rule-strong', 'rgba(255,255,255,0.22)'),
+    accent: tok('--accent', '#10E88A'),
+  };
+  ctx.fillStyle = colors.bg;
   ctx.fillRect(0, 0, w, h);
-  return { ctx, w, h };
+  return { ctx, w, h, colors };
 }
 
 function drawLineCanvas(id, xs, ys, color, xUnit, yUnit, opts = {}) {
   if (!xs.length || !ys.length) return;
   const s = setupCanvas(id);
   if (!s) return;
-  const { ctx, w, h } = s;
-  const pad = { l: 58, r: 16, t: 14, b: 24 };
+  const { ctx, w, h, colors } = s;
+  const pad = { l: 62, r: 16, t: 14, b: 26 };
   const pw = w - pad.l - pad.r, ph = h - pad.t - pad.b;
   const [xMin, xMaxRaw] = arrayMinMax(xs);
   const xMax = xMaxRaw > xMin ? xMaxRaw : xMin + 1;
@@ -958,19 +967,25 @@ function drawLineCanvas(id, xs, ys, color, xUnit, yUnit, opts = {}) {
   }
   if (Math.abs(yMax - yMin) < 1e-9) { yMin -= 1; yMax += 1; }
 
-  ctx.strokeStyle = '#18211C';
-  for (let i = 0; i <= 4; i++) {
+  ctx.save();
+  ctx.strokeStyle = colors.grid;
+  ctx.setLineDash([2, 4]);
+  for (let i = 1; i < 4; i++) {
     const py = Math.round(pad.t + (i / 4) * ph) + 0.5;
     ctx.beginPath(); ctx.moveTo(pad.l, py); ctx.lineTo(pad.l + pw, py); ctx.stroke();
   }
-  ctx.strokeStyle = '#24322B';
+  for (let i = 1; i < 5; i++) {
+    const px = Math.round(pad.l + (i / 5) * pw) + 0.5;
+    ctx.beginPath(); ctx.moveTo(px, pad.t); ctx.lineTo(px, pad.t + ph); ctx.stroke();
+  }
+  ctx.restore();
+  ctx.strokeStyle = colors.border;
   ctx.strokeRect(pad.l + 0.5, pad.t + 0.5, pw, ph);
 
-  // Optional dashed target reference line (e.g. PDN Z_target mask)
   if (opts.refLineY != null && Number.isFinite(opts.refLineY)) {
     const ry = pad.t + ph - ((opts.refLineY - yMin) / (yMax - yMin)) * ph;
     ctx.save();
-    ctx.strokeStyle = '#EF4444';
+    ctx.strokeStyle = '#F87171';
     ctx.setLineDash([5, 4]);
     ctx.lineWidth = 1.4;
     ctx.beginPath();
@@ -978,14 +993,13 @@ function drawLineCanvas(id, xs, ys, color, xUnit, yUnit, opts = {}) {
     ctx.lineTo(pad.l + pw, ry);
     ctx.stroke();
     if (opts.refLineLabel) {
-      ctx.fillStyle = '#EF4444';
-      ctx.font = '700 9.5px "SF Mono", monospace';
-      ctx.fillText(opts.refLineLabel, pad.l + 6, ry - 4);
+      ctx.fillStyle = '#F87171';
+      ctx.font = '600 10px "SF Mono", monospace';
+      ctx.fillText(opts.refLineLabel, pad.l + 8, ry - 5);
     }
     ctx.restore();
   }
 
-  // Optional Ghost Baseline (`W`) dashed overlay curve
   if (opts.ghostXs && opts.ghostYs && opts.ghostXs.length && opts.ghostYs.length) {
     ctx.save();
     ctx.strokeStyle = color;
@@ -1003,8 +1017,24 @@ function drawLineCanvas(id, xs, ys, color, xUnit, yUnit, opts = {}) {
     ctx.restore();
   }
 
+  ctx.save();
+  ctx.beginPath();
+  for (let i = 0; i < ys.length; i++) {
+    const px = pad.l + ((xs[i] - xMin) / Math.max(1e-12, xMax - xMin)) * pw;
+    const py = pad.t + ph - ((ys[i] - yMin) / (yMax - yMin)) * ph;
+    if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+  }
+  ctx.lineTo(pad.l + pw, pad.t + ph);
+  ctx.lineTo(pad.l, pad.t + ph);
+  ctx.closePath();
+  ctx.fillStyle = color;
+  ctx.globalAlpha = 0.06;
+  ctx.fill();
+  ctx.restore();
+
   ctx.strokeStyle = color;
-  ctx.lineWidth = 1.9;
+  ctx.lineWidth = 1.85;
+  ctx.lineJoin = 'round';
   ctx.beginPath();
   for (let i = 0; i < ys.length; i++) {
     const px = pad.l + ((xs[i] - xMin) / Math.max(1e-12, xMax - xMin)) * pw;
@@ -1015,13 +1045,14 @@ function drawLineCanvas(id, xs, ys, color, xUnit, yUnit, opts = {}) {
 
   const fmtY = (v) => opts.yLog10 ? formatEngUnit(Math.pow(10, v), yUnit) : `${v.toFixed(1)} ${yUnit}`;
   const fmtX = (v) => opts.xLog10 ? formatEngUnit(Math.pow(10, v), xUnit) : opts.xEng ? formatEngUnit(v, xUnit) : `${v.toFixed(1)} ${xUnit}`;
-  ctx.fillStyle = '#7A8B82';
+  ctx.fillStyle = colors.axis;
   ctx.font = '10px "SF Mono", monospace';
-  ctx.fillText(fmtY(yMax), 4, pad.t + 8);
+  ctx.fillText(fmtY(yMax), 4, pad.t + 9);
+  ctx.fillText(fmtY((yMax + yMin) * 0.5), 4, pad.t + ph * 0.5 + 3);
   ctx.fillText(fmtY(yMin), 4, pad.t + ph);
-  ctx.fillText(fmtX(xMin), pad.l, h - 6);
+  ctx.fillText(fmtX(xMin), pad.l, h - 7);
   ctx.textAlign = 'right';
-  ctx.fillText(fmtX(xMax), w - pad.r, h - 6);
+  ctx.fillText(fmtX(xMax), w - pad.r, h - 7);
   ctx.textAlign = 'left';
 }
 
@@ -1029,8 +1060,8 @@ function drawSpaghettiCanvas(id, xs, runs, color) {
   if (!xs.length || !runs.length) return;
   const s = setupCanvas(id);
   if (!s) return;
-  const { ctx, w, h } = s;
-  const pad = { l: 52, r: 12, t: 12, b: 20 };
+  const { ctx, w, h, colors } = s;
+  const pad = { l: 58, r: 14, t: 14, b: 22 };
   const pw = w - pad.l - pad.r, ph = h - pad.t - pad.b;
   const [xMin, xMaxRaw] = arrayMinMax(xs);
   const xMax = xMaxRaw > xMin ? xMaxRaw : xMin + 1;
@@ -1044,30 +1075,20 @@ function drawSpaghettiCanvas(id, xs, runs, color) {
   }
   if (!Number.isFinite(yMin) || Math.abs(yMax - yMin) < 1e-9) { yMin = 0; yMax = 5; }
 
-  ctx.strokeStyle = '#24322B';
+  ctx.save();
+  ctx.strokeStyle = colors.grid;
+  ctx.setLineDash([2, 4]);
+  for (let i = 1; i < 4; i++) {
+    const py = Math.round(pad.t + (i / 4) * ph) + 0.5;
+    ctx.beginPath(); ctx.moveTo(pad.l, py); ctx.lineTo(pad.l + pw, py); ctx.stroke();
+  }
+  ctx.restore();
+  ctx.strokeStyle = colors.border;
   ctx.strokeRect(pad.l + 0.5, pad.t + 0.5, pw, ph);
 
-  // Optional Ghost Baseline (`W`) dashed overlay curve
-  if (opts.ghostXs && opts.ghostYs && opts.ghostXs.length && opts.ghostYs.length) {
-    ctx.save();
-    ctx.strokeStyle = color;
-    ctx.globalAlpha = 0.42;
-    ctx.setLineDash([5, 4]);
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    const gn = Math.min(opts.ghostXs.length, opts.ghostYs.length);
-    for (let i = 0; i < gn; i++) {
-      const px = pad.l + ((opts.ghostXs[i] - xMin) / Math.max(1e-12, xMax - xMin)) * pw;
-      const py = pad.t + ph - ((opts.ghostYs[i] - yMin) / (yMax - yMin)) * ph;
-      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
-    }
-    ctx.stroke();
-    ctx.restore();
-  }
-
   ctx.strokeStyle = color;
-  ctx.lineWidth = 1.1;
-  ctx.globalAlpha = 0.35;
+  ctx.lineWidth = 1.15;
+  ctx.globalAlpha = 0.36;
   for (const r of runs) {
     ctx.beginPath();
     for (let i = 0; i < r.length; i++) {
@@ -1078,9 +1099,9 @@ function drawSpaghettiCanvas(id, xs, runs, color) {
     ctx.stroke();
   }
   ctx.globalAlpha = 1;
-  ctx.fillStyle = '#7A8B82';
+  ctx.fillStyle = colors.axis;
   ctx.font = '10px "SF Mono", monospace';
-  ctx.fillText(formatEngUnit(yMax, 'V'), 4, pad.t + 8);
+  ctx.fillText(formatEngUnit(yMax, 'V'), 4, pad.t + 9);
   ctx.fillText(formatEngUnit(yMin, 'V'), 4, pad.t + ph);
 }
 
@@ -1088,8 +1109,8 @@ function drawMultiCurveCanvas(id, curves, xLabel, yLabel) {
   if (!curves.length) return;
   const s = setupCanvas(id, 300);
   if (!s) return;
-  const { ctx, w, h } = s;
-  const pad = { l: 58, r: 16, t: 16, b: 28 };
+  const { ctx, w, h, colors } = s;
+  const pad = { l: 62, r: 16, t: 16, b: 28 };
   const pw = w - pad.l - pad.r, ph = h - pad.t - pad.b;
   let xMin = Infinity, xMax = -Infinity, yMin = Infinity, yMax = -Infinity;
   for (const c of curves) {
@@ -1102,12 +1123,15 @@ function drawMultiCurveCanvas(id, curves, xLabel, yLabel) {
     yMin = 0;
   }
 
-  ctx.strokeStyle = '#18211C';
-  for (let i = 0; i <= 5; i++) {
+  ctx.save();
+  ctx.strokeStyle = colors.grid;
+  ctx.setLineDash([2, 4]);
+  for (let i = 1; i < 5; i++) {
     const py = Math.round(pad.t + (i / 5) * ph) + 0.5;
     ctx.beginPath(); ctx.moveTo(pad.l, py); ctx.lineTo(pad.l + pw, py); ctx.stroke();
   }
-  ctx.strokeStyle = '#2F4238';
+  ctx.restore();
+  ctx.strokeStyle = colors.zero;
   if (xMin < 0 && xMax > 0) {
     const zx = Math.round(pad.l + ((0 - xMin) / (xMax - xMin)) * pw) + 0.5;
     ctx.beginPath(); ctx.moveTo(zx, pad.t); ctx.lineTo(zx, pad.t + ph); ctx.stroke();
@@ -1116,12 +1140,13 @@ function drawMultiCurveCanvas(id, curves, xLabel, yLabel) {
     const zy = Math.round(pad.t + ph - ((0 - yMin) / (yMax - yMin)) * ph) + 0.5;
     ctx.beginPath(); ctx.moveTo(pad.l, zy); ctx.lineTo(pad.l + pw, zy); ctx.stroke();
   }
-  ctx.strokeStyle = '#24322B';
+  ctx.strokeStyle = colors.border;
   ctx.strokeRect(pad.l + 0.5, pad.t + 0.5, pw, ph);
 
   for (const c of curves) {
     ctx.strokeStyle = c.color;
     ctx.lineWidth = 2.0;
+    ctx.lineJoin = 'round';
     ctx.beginPath();
     for (let i = 0; i < c.ys.length; i++) {
       const px = pad.l + ((c.xs[i] - xMin) / Math.max(1e-12, xMax - xMin)) * pw;
@@ -1131,19 +1156,21 @@ function drawMultiCurveCanvas(id, curves, xLabel, yLabel) {
     ctx.stroke();
   }
 
-  ctx.fillStyle = '#7A8B82';
+  ctx.fillStyle = colors.axis;
   ctx.font = '10px "SF Mono", monospace';
-  ctx.fillText(`${yMax.toFixed(1)} ${yLabel}`, 4, pad.t + 8);
+  ctx.fillText(`${yMax.toFixed(1)} ${yLabel}`, 4, pad.t + 9);
   ctx.fillText(`${yMin.toFixed(1)}`, 4, pad.t + ph);
   ctx.fillText(`${xMin.toFixed(1)}`, pad.l, h - 8);
-  ctx.fillText(`${xMax.toFixed(1)} ${xLabel}`, w - 82, h - 8);
+  ctx.textAlign = 'right';
+  ctx.fillText(`${xMax.toFixed(1)} ${xLabel}`, w - pad.r, h - 8);
+  ctx.textAlign = 'left';
 }
 
 function drawHistogramCanvas(id, samples, color) {
   if (!samples.length) return;
   const s = setupCanvas(id);
   if (!s) return;
-  const { ctx, w, h } = s;
+  const { ctx, w, h, colors } = s;
   const bins = 20;
   const [lo, hi] = arrayMinMax(samples);
   const counts = new Array(bins).fill(0);
@@ -1153,24 +1180,45 @@ function drawHistogramCanvas(id, samples, color) {
   }
   const [, maxC] = arrayMinMax(counts);
   const denom = Math.max(1, maxC);
-  const pad = 22;
+  const pad = 24;
   const bw = (w - pad * 2) / bins;
+
+  ctx.save();
+  ctx.strokeStyle = colors.grid;
+  ctx.setLineDash([2, 4]);
+  for (let i = 1; i < 4; i++) {
+    const py = Math.round(pad + (i / 4) * (h - pad * 2)) + 0.5;
+    ctx.beginPath(); ctx.moveTo(pad, py); ctx.lineTo(w - pad, py); ctx.stroke();
+  }
+  ctx.restore();
+
   ctx.fillStyle = color;
+  ctx.globalAlpha = 0.85;
   for (let i = 0; i < bins; i++) {
     const bh = (counts[i] / denom) * (h - pad * 2);
-    ctx.fillRect(pad + i * bw + 1, h - pad - bh, Math.max(2, bw - 3), bh);
+    if (bh <= 0.5) continue;
+    ctx.fillRect(pad + i * bw + 1.5, h - pad - bh, Math.max(2, bw - 3), bh);
   }
-  ctx.fillStyle = '#7A8B82';
+  ctx.globalAlpha = 1;
+  ctx.strokeStyle = colors.border;
+  ctx.beginPath();
+  ctx.moveTo(pad, h - pad + 0.5);
+  ctx.lineTo(w - pad, h - pad + 0.5);
+  ctx.stroke();
+
+  ctx.fillStyle = colors.axis;
   ctx.font = '10px "SF Mono", monospace';
   ctx.fillText(lo.toFixed(3), pad, h - 6);
-  ctx.fillText(hi.toFixed(3), w - pad - 38, h - 6);
+  ctx.textAlign = 'right';
+  ctx.fillText(hi.toFixed(3), w - pad, h - 6);
+  ctx.textAlign = 'left';
 }
 
 function drawXYCanvas(id, xs, ys, color, xLabel, yLabel) {
   if (!xs.length || !ys.length) return;
   const s = setupCanvas(id, 270);
   if (!s) return;
-  const { ctx, w, h } = s;
+  const { ctx, w, h, colors } = s;
   const pad = 34;
   const pw = w - pad * 2, ph = h - pad * 2;
   const [xMin, xMax] = arrayMinMax(xs);
@@ -1178,32 +1226,17 @@ function drawXYCanvas(id, xs, ys, color, xLabel, yLabel) {
   const xSpan = Math.max(1e-9, xMax - xMin);
   const ySpan = Math.max(1e-9, yMax - yMin);
 
-  ctx.strokeStyle = '#24322B';
+  ctx.strokeStyle = colors.border;
+  ctx.strokeRect(pad + 0.5, pad + 0.5, pw, ph);
+  ctx.strokeStyle = colors.zero;
   ctx.beginPath();
   ctx.moveTo(pad, pad + ph * 0.5); ctx.lineTo(pad + pw, pad + ph * 0.5);
   ctx.moveTo(pad + pw * 0.5, pad); ctx.lineTo(pad + pw * 0.5, pad + ph);
   ctx.stroke();
 
-  // Optional Ghost Baseline (`W`) dashed overlay curve
-  if (opts.ghostXs && opts.ghostYs && opts.ghostXs.length && opts.ghostYs.length) {
-    ctx.save();
-    ctx.strokeStyle = color;
-    ctx.globalAlpha = 0.42;
-    ctx.setLineDash([5, 4]);
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    const gn = Math.min(opts.ghostXs.length, opts.ghostYs.length);
-    for (let i = 0; i < gn; i++) {
-      const px = pad.l + ((opts.ghostXs[i] - xMin) / Math.max(1e-12, xMax - xMin)) * pw;
-      const py = pad.t + ph - ((opts.ghostYs[i] - yMin) / (yMax - yMin)) * ph;
-      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
-    }
-    ctx.stroke();
-    ctx.restore();
-  }
-
   ctx.strokeStyle = color;
-  ctx.lineWidth = 2.2;
+  ctx.lineWidth = 2.1;
+  ctx.lineJoin = 'round';
   ctx.beginPath();
   for (let i = 0; i <= xs.length; i++) {
     const k = i % xs.length;
@@ -1213,8 +1246,10 @@ function drawXYCanvas(id, xs, ys, color, xLabel, yLabel) {
   }
   ctx.stroke();
 
-  ctx.fillStyle = '#7A8B82';
+  ctx.fillStyle = colors.axis;
   ctx.font = '10px "SF Mono", monospace';
-  ctx.fillText(yLabel, pad + pw * 0.5 + 6, pad + 10);
-  ctx.fillText(xLabel, pad + pw - 42, pad + ph * 0.5 - 6);
+  ctx.fillText(yLabel, pad + pw * 0.5 + 6, pad + 12);
+  ctx.textAlign = 'right';
+  ctx.fillText(xLabel, pad + pw - 6, pad + ph * 0.5 - 6);
+  ctx.textAlign = 'left';
 }
