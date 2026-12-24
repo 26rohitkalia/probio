@@ -179,7 +179,7 @@ pub async fn pick_kicad_file() -> Result<Option<String>, String> {
     .map_err(|e| e.to_string())?
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn load_demo(
     demo_id: String,
     state: State<'_, AppRuntimeState>,
@@ -345,7 +345,7 @@ fn start_schematic_watcher(
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn load_project(
     app: AppHandle,
     path: String,
@@ -434,7 +434,7 @@ pub fn load_project(
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn search_models(
     query: String,
     state: State<'_, AppRuntimeState>,
@@ -511,7 +511,7 @@ pub async fn pick_spice_lib_file() -> Result<Option<String>, String> {
     .map_err(|e| e.to_string())?
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn import_vendor_library(
     path: String,
     state: State<'_, AppRuntimeState>,
@@ -676,7 +676,7 @@ fn to_symbol_patches(patches: Vec<PatchRequest>) -> Vec<SymbolPatch> {
         .collect()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn preview_kicad_diff(
     patches: Vec<PatchRequest>,
     state: State<'_, AppRuntimeState>,
@@ -718,7 +718,7 @@ pub fn preview_kicad_diff(
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn apply_kicad_diff(
     patches: Vec<PatchRequest>,
     state: State<'_, AppRuntimeState>,

@@ -1,6 +1,7 @@
 //! Async non-blocking SPICE simulation commands, lock-free cancellation, latest-wins live-tune
 //! queue (including coalesced fast re-sim for MCU circuits), and zero-copy binary waveform IPC.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -949,7 +950,7 @@ pub async fn step_live_chunk(
     .map_err(|e| e.to_string())?
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn sample_time_frame(
     frac: f64,
     state: State<'_, AppRuntimeState>,
@@ -966,8 +967,14 @@ pub fn sample_time_frame(
     build_time_frame(doc, plot, &rt.ammeter_branches, &rt.switch_states, frac)
 }
 
-/// Zero-copy binary waveform delivery to the WebView (`PRBW` frame format, 8-byte aligned
-/// little-endian `Float64Array` payload — eliminates JSON parsing & JS GC stalls on 100k–1M runs).
+/// Most samples sent to the window at once, over all traces together (64 MB of `f64`). A small
+/// circuit gets every sample; a board with hundreds of nets does not fill the machine's memory.
+const MAX_FRAME_SAMPLES: usize = 8_000_000;
+
+/// Fewest points per trace, however many traces there are: more than any plot is wide in pixels.
+const MIN_FRAME_POINTS: usize = 20_000;
+
+/// Raw waveforms as one `PRBW` binary frame, which the window reads in place as `Float64Array`s.
 ///
 /// Layout:
 /// - `[0..4]`:  `b"PRBW"`
@@ -975,7 +982,10 @@ pub fn sample_time_frame(
 /// - `[8..8+meta_len]`: UTF-8 JSON `BinaryPlotHeader`
 /// - `[padding to 8-byte boundary]`
 /// - `[data_start..]`: contiguous LE `f64` values (`x` at offset `0..x_len`, followed by each trace)
-#[tauri::command]
+///
+/// Runs off the main thread, like every command that may touch a whole waveform or project:
+/// on the main thread the window would freeze until it was done.
+#[tauri::command(async)]
 pub fn get_plot_raw_traces_bin(
     max_points: Option<usize>,
     x_min: Option<f64>,
@@ -1008,89 +1018,103 @@ pub fn get_plot_raw_traces_bin(
         _ => (0, n),
     };
 
-    let slice_len = end_i - start_i;
-    // Allow up to 1,000,000 raw samples over binary IPC cleanly without artificial truncation!
-    let cap = max_points.unwrap_or(1_000_000).clamp(64, 1_000_000);
-    let stride = if slice_len > cap {
-        slice_len.div_ceil(cap)
-    } else {
-        1
-    };
-
-    let x_vec: Vec<f64> = if stride == 1 {
-        plot.x[start_i..end_i].to_vec()
-    } else {
-        let mut indices: Vec<usize> = (start_i..end_i).step_by(stride).collect();
-        if indices.last().copied() != Some(end_i - 1) {
-            indices.push(end_i - 1);
-        }
-        indices.iter().map(|&i| plot.x[i]).collect()
-    };
-
     let is_complex = plot
         .traces
         .first()
         .is_some_and(|t| matches!(t.values, TraceValues::Complex(_)));
-
-    let mut trace_vecs: Vec<(String, Vec<f64>)> = Vec::new();
-    for tr in &plot.traces {
-        if is_internal_trace_name(&tr.name) {
-            continue;
-        }
-        let vals: Vec<f64> = match &tr.values {
-            TraceValues::Real(v) => {
-                if stride == 1 {
+    let traces: Vec<(&str, Cow<'_, [f64]>)> = plot
+        .traces
+        .iter()
+        .filter(|tr| !is_internal_trace_name(&tr.name))
+        .map(|tr| {
+            let vals = match &tr.values {
+                TraceValues::Real(v) => {
                     let e = end_i.min(v.len());
-                    let s = start_i.min(e);
-                    v[s..e].to_vec()
-                } else {
-                    let mut out = Vec::with_capacity(x_vec.len());
-                    let mut i = start_i;
-                    while i < end_i {
-                        out.push(v.get(i).copied().unwrap_or(0.0));
-                        i += stride;
-                    }
-                    if (end_i - 1 - start_i) % stride != 0 {
-                        out.push(v.get(end_i - 1).copied().unwrap_or(0.0));
-                    }
-                    out
+                    Cow::Borrowed(&v[start_i.min(e)..e])
                 }
-            }
-            TraceValues::Complex(_) => {
-                let mag = tr.values.magnitude();
-                let mut out = Vec::with_capacity(x_vec.len());
-                let mut i = start_i;
-                while i < end_i {
-                    let m = mag.get(i).copied().unwrap_or(0.0);
-                    out.push(if m > 1e-15 { 20.0 * m.log10() } else { -140.0 });
-                    i += stride;
+                TraceValues::Complex(v) => {
+                    let e = end_i.min(v.len());
+                    v[start_i.min(e)..e]
+                        .iter()
+                        .map(|(re, im)| {
+                            let m = re.hypot(*im);
+                            if m > 1e-15 {
+                                20.0 * m.log10()
+                            } else {
+                                -140.0
+                            }
+                        })
+                        .collect()
                 }
-                if stride > 1 && (end_i - 1 - start_i) % stride != 0 {
-                    let m = mag.get(end_i - 1).copied().unwrap_or(0.0);
-                    out.push(if m > 1e-15 { 20.0 * m.log10() } else { -140.0 });
-                }
-                out
-            }
-        };
-        trace_vecs.push((tr.name.clone(), vals));
-    }
+            };
+            (tr.name.as_str(), vals)
+        })
+        .collect();
 
-    let bytes = encode_binary_plot_frame(is_complex, &x_vec, &trace_vecs)?;
+    let x = &plot.x[start_i..end_i];
+    let cap = max_points
+        .unwrap_or(1_000_000)
+        .clamp(64, 1_000_000)
+        .min((MAX_FRAME_SAMPLES / (traces.len() + 1)).max(MIN_FRAME_POINTS));
+    let bytes = if x.len() <= cap {
+        encode_binary_plot_frame(is_complex, x, &traces)?
+    } else {
+        let keep = extreme_sample_indices(x.len(), &traces, cap);
+        let pick = |v: &[f64]| -> Vec<f64> {
+            keep.iter()
+                .map(|&i| v.get(i).copied().unwrap_or(0.0))
+                .collect()
+        };
+        let thinned: Vec<(&str, Cow<'_, [f64]>)> = traces
+            .iter()
+            .map(|(name, v)| (*name, Cow::Owned(pick(v))))
+            .collect();
+        encode_binary_plot_frame(is_complex, &pick(x), &thinned)?
+    };
     Ok(Response::new(bytes))
 }
 
-/// Encode `x` and named `f64` traces into an 8-byte-aligned `PRBW` binary buffer for zero-copy
-/// `Float64Array` views in the WebView.
+/// Which samples to keep so that at most about `cap` remain and no trace loses a spike: the lowest
+/// and highest sample of every trace in each of a number of equal stretches, plus both ends.
+fn extreme_sample_indices(len: usize, traces: &[(&str, Cow<'_, [f64]>)], cap: usize) -> Vec<usize> {
+    let stretches = (cap / (2 * traces.len().max(1))).max(1);
+    let size = len.div_ceil(stretches).max(1);
+    let mut keep = Vec::with_capacity(cap + 2);
+    keep.push(0);
+    for start in (0..len).step_by(size) {
+        let first = keep.len();
+        for (_, v) in traces {
+            let end = (start + size).min(v.len());
+            let (mut lo, mut hi) = (start, start);
+            for i in start..end {
+                if v[i] < v[lo] {
+                    lo = i;
+                }
+                if v[i] > v[hi] {
+                    hi = i;
+                }
+            }
+            keep.extend([lo, hi]);
+        }
+        keep[first..].sort_unstable();
+    }
+    keep.push(len - 1);
+    keep.dedup();
+    keep
+}
+
+/// Encode `x` and named `f64` traces into an 8-byte-aligned `PRBW` binary buffer, copying each
+/// sample once.
 pub fn encode_binary_plot_frame(
     is_complex: bool,
     x: &[f64],
-    traces: &[(String, Vec<f64>)],
+    traces: &[(&str, Cow<'_, [f64]>)],
 ) -> Result<Vec<u8>, String> {
     let mut offset_f64 = x.len();
     let mut descriptors = Vec::with_capacity(traces.len());
     for (name, vals) in traces {
         descriptors.push(BinaryTraceDescriptor {
-            name: name.clone(),
+            name: (*name).to_string(),
             offset_f64,
             len: vals.len(),
         });
@@ -1103,28 +1127,25 @@ pub fn encode_binary_plot_frame(
     };
     let meta_bytes = serde_json::to_vec(&header).map_err(|e| e.to_string())?;
     let meta_len = u32::try_from(meta_bytes.len()).map_err(|_| "header too large".to_string())?;
-    let unpadded = 8 + meta_bytes.len();
-    let aligned_data_start = (unpadded + 7) & !7;
-    let total_bytes = aligned_data_start + offset_f64 * 8;
+    let aligned_data_start = (8 + meta_bytes.len() + 7) & !7;
 
-    let mut buf = Vec::with_capacity(total_bytes);
+    let mut buf = Vec::with_capacity(aligned_data_start + offset_f64 * 8);
     buf.extend_from_slice(b"PRBW");
     buf.extend_from_slice(&meta_len.to_le_bytes());
     buf.extend_from_slice(&meta_bytes);
     buf.resize(aligned_data_start, 0);
-    for &v in x {
-        buf.extend_from_slice(&v.to_le_bytes());
-    }
-    for (_, vals) in traces {
-        for &v in vals {
-            buf.extend_from_slice(&v.to_le_bytes());
+    for vals in std::iter::once(x).chain(traces.iter().map(|(_, v)| &**v)) {
+        let at = buf.len();
+        buf.resize(at + vals.len() * 8, 0);
+        for (out, v) in buf[at..].chunks_exact_mut(8).zip(vals) {
+            out.copy_from_slice(&v.to_le_bytes());
         }
     }
     Ok(buf)
 }
 
 /// Legacy JSON raw trace command (kept for compatibility alongside `get_plot_raw_traces_bin`).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_plot_raw_traces(
     max_points: Option<usize>,
     x_min: Option<f64>,
@@ -1210,7 +1231,7 @@ pub fn get_plot_raw_traces(
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 #[allow(clippy::too_many_arguments)]
 pub fn get_trace_vertices_bin(
     trace_name: String,
@@ -1270,7 +1291,7 @@ pub fn get_trace_vertices_bin(
     Ok(Response::new(bytes))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn sample_cursor_readout(
     x: f64,
     state: State<'_, AppRuntimeState>,
@@ -1376,7 +1397,7 @@ pub fn list_virtual_stimuli(
     Ok(rt.virtual_stimuli.clone())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn decode_scope_protocol(
     protocol: String,
     primary_net: String,
@@ -1509,19 +1530,38 @@ pub fn run_design_calculator(
 
 #[cfg(test)]
 mod tests {
-    use super::encode_binary_plot_frame;
+    use super::{encode_binary_plot_frame, extreme_sample_indices};
+    use std::borrow::Cow;
+
+    #[test]
+    fn thinning_a_long_run_keeps_every_spike() {
+        let n = 500_000;
+        let mut a = vec![0.0_f64; n];
+        let mut b = vec![1.0_f64; n];
+        a[123_457] = 9.0;
+        a[400_001] = -9.0;
+        b[250_003] = 42.0;
+        let traces = [("a", Cow::Borrowed(&a[..])), ("b", Cow::Borrowed(&b[..]))];
+        let keep = extreme_sample_indices(n, &traces, 20_000);
+        assert!(keep.len() <= 20_002, "kept {}", keep.len());
+        assert!(keep.windows(2).all(|w| w[0] < w[1]), "in order, no repeats");
+        assert_eq!((keep[0], keep[keep.len() - 1]), (0, n - 1));
+        for i in [123_457, 400_001, 250_003] {
+            assert!(keep.contains(&i), "lost the spike at {i}");
+        }
+    }
 
     #[test]
     fn binary_plot_frame_is_8_byte_aligned_and_lossless() {
-        let x = vec![0.0_f64, 1e-6, 2e-6, 3e-6];
-        let v1 = vec![0.0_f64, 1.25, 3.3, 4.95];
-        let v2 = vec![-1.0_f64, 0.0, 1.0, 2.0];
+        let x = [0.0_f64, 1e-6, 2e-6, 3e-6];
+        let v1 = [0.0_f64, 1.25, 3.3, 4.95];
+        let v2 = [-1.0_f64, 0.0, 1.0, 2.0];
         let buf = encode_binary_plot_frame(
             false,
             &x,
             &[
-                ("vout".to_string(), v1.clone()),
-                ("vin".to_string(), v2.clone()),
+                ("vout", Cow::Borrowed(&v1[..])),
+                ("vin", Cow::Borrowed(&v2[..])),
             ],
         )
         .expect("encode PRBW frame");

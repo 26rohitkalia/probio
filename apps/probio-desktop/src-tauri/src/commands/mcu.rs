@@ -97,7 +97,7 @@ fn load_firmware_file_into_runtime(
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn load_mcu_firmware(
     component_id: u32,
     path: String,
@@ -111,7 +111,7 @@ pub fn load_mcu_firmware(
     load_firmware_file_into_runtime(&mut rt, component_id, &p)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn check_mcu_firmware_reload(state: State<'_, AppRuntimeState>) -> Result<Vec<String>, String> {
     let mut rt = state
         .rt
