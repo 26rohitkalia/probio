@@ -3,6 +3,7 @@
 //! warm-worker supervisor (`ADR-0003`).
 
 pub mod analyses;
+pub mod bench;
 pub mod bundled;
 pub mod checks;
 pub mod copper;
@@ -28,6 +29,7 @@ pub use analyses::{
     MonteCarloReport, OptimizationResult, PvtCornerResult, SoaComponentReport, ThermalPackageModel,
     ThermalTrajectory, TolerancedPart, TornadoBar,
 };
+pub use bench::{Bench, PartEffect, PartsThatMatter};
 pub use bundled::{
     bundled_spice_candidate_dirs, sha256_bytes, sha256_hex_bytes, sha256_hex_file,
     verify_bundled_spice_dir, verify_file_sha256, BundledArtifactEntry, BundledSpiceManifest,

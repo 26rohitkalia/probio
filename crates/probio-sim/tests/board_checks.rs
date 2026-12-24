@@ -3,7 +3,8 @@
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use probio_kicad::{
     layout::read_layout, load_hierarchical_schematic, parse_kicad_sch_str, ChipLoad,
@@ -11,12 +12,12 @@ use probio_kicad::{
 };
 use probio_sim::{
     build_spice_deck, check_board, discover_environment, explain_net, sanitize_node_name,
-    stress_reports, AcSweepKind, AnalysisConfig, Basis, BoardCopper, BoardReport, CheckInput,
-    CircuitLintFinding, DeckOptions, LimitedBy, VerdictLevel, VirtualBenchElement,
-    WarmWorkerClient, Why,
+    stress_reports, AcSweepKind, AnalysisConfig, Basis, Bench, BoardCopper, BoardReport,
+    CheckInput, CircuitLintFinding, DeckOptions, LimitedBy, VerdictLevel, VirtualBenchElement,
+    WarmWorkerClient, WarmWorkerPool, Why,
 };
 
-fn worker() -> Option<WarmWorkerClient> {
+fn worker_files() -> Option<(PathBuf, PathBuf)> {
     let lib = discover_environment().libngspice_path?;
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent()?.parent()?;
     let bin = ["debug", "release"]
@@ -27,6 +28,11 @@ fn worker() -> Option<WarmWorkerClient> {
                 .join(format!("probio-sim-worker{}", std::env::consts::EXE_SUFFIX))
         })
         .find(|p| p.is_file())?;
+    Some((bin, lib))
+}
+
+fn worker() -> Option<WarmWorkerClient> {
+    let (bin, lib) = worker_files()?;
     WarmWorkerClient::spawn(bin, Some(lib)).ok()
 }
 
@@ -888,4 +894,40 @@ fn supplies_are_listed_from_the_input_down() {
     assert!((p[five].heat.unwrap() - 1.0).abs() < 0.1);
     assert_eq!(p[three].takes[0].part, "R2");
     assert_eq!(p[three].unknown, ["U3"]);
+}
+
+#[test]
+fn parts_are_ranked_by_how_far_their_tolerance_moves_a_net() {
+    let doc = sheet(
+        "V1 Simulation_SPICE:VDC 10 1=IN 2=GND
+         R1 Device:R 1k 1=IN 2=OUT
+         R2 Device:R 1k 1=OUT 2=GND field:Tolerance=5%
+         R3 Device:R 1k 1=IN 2=GND",
+    );
+    let Some((bin, lib)) = worker_files() else {
+        return;
+    };
+    let pool = WarmWorkerPool::spawn(&bin, Some(&lib), None, &[], Some(2)).unwrap();
+    let done = AtomicUsize::new(0);
+    let found = Bench {
+        doc: &doc,
+        opts: &DeckOptions::default(),
+        analysis: &over(1e-5, 1e-3),
+        pool: &pool,
+        cancel: &AtomicBool::new(false),
+    }
+    .parts_that_matter("OUT", |_| {
+        done.fetch_add(1, Ordering::Relaxed);
+    })
+    .unwrap();
+    assert_eq!(done.into_inner(), 6, "two runs for each part");
+    assert_eq!(found.measure, "average");
+    assert!((found.nominal - 5.0).abs() < 1e-3, "{}", found.nominal);
+    let order: Vec<_> = found.parts.iter().map(|p| &p.bar.reference[..]).collect();
+    assert_eq!(order, ["R2", "R1", "R3"]);
+    let spans: Vec<_> = found.parts.iter().map(|p| p.bar.span).collect();
+    for (span, expected) in spans.iter().zip([0.2502, 0.05, 0.0]) {
+        assert!((span - expected).abs() < 2e-3, "{spans:?}");
+    }
+    assert!((found.parts[0].tolerance_pct - 5.0).abs() < 1e-9);
 }
