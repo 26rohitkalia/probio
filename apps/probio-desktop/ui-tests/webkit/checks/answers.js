@@ -23,7 +23,7 @@ const inspector = $('#inspector-content') ?? $('#dock-right');
 canvas.showNet('vout');
 canvas.selectNet('vout');
 await wait(300);
-const why = () => $('[data-answer="why"]')?.innerText ?? '';
+const why = () => $('[data-answer="why"]')?.innerText.trim() ?? '';
 check('a net says why it is at its voltage', /^Why .*\?/.test(why()) && why().includes('5.9 V is lost') && why().includes('about its average'), why());
 check('parts in a sentence lead to them', $('[data-answer="why"] [data-answer-part="R2"]') && !$('[data-answer="why"] [data-answer-part="vdd"]'));
 $('[data-answer-part="R2"]').dispatchEvent(new PointerEvent('pointerenter'));
