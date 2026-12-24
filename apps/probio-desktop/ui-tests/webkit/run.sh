@@ -8,7 +8,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../../../.." && pwd)"
 tmp="$(mktemp -d)"
 server=
-trap '[ -z "$server" ] || { kill "$server"; wait "$server"; } 2>/dev/null; rm -rf "$tmp"' EXIT
+trap '[ -z "$server" ] || { kill "$server"; wait "$server"; } 2>/dev/null || true; rm -rf "$tmp"' EXIT
 
 boards="$repo/crates/probio-sim/tests/wild_kicad_corpus"
 cargo build -q -p probio-desktop --example dump_schematic --manifest-path "$repo/Cargo.toml"
