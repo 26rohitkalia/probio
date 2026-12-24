@@ -42,11 +42,22 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libngspice0-dev
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libngspice0-dev ngspice
 
       - name: Install ngspice
         if: runner.os == 'macOS'
         run: brew install libngspice
+
+      # In a folder with a space in its name, as KiCad's is under Program Files.
+      - name: Install ngspice (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          curl -sSfL --retry 3 -o ngspice.7z https://downloads.sourceforge.net/project/ngspice/ng-spice-rework/47/ngspice-47_dll_64.7z
+          echo "5bf5eec7db989f74849cdb32f7df62693f4f149cceeebcbd222eb35c2bb821eb *ngspice.7z" | sha256sum -c
+          7z x -y "-o$RUNNER_TEMP/ng spice" ngspice.7z > /dev/null
+          rm ngspice.7z
+          dll=$(find "$RUNNER_TEMP/ng spice" -name ngspice.dll -path '*dll-vs*' | head -1)
+          test -n "$dll" && echo "PROBIO_LIBNGSPICE=$(cygpath -w "$dll")" >> "$GITHUB_ENV"
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -70,7 +81,7 @@ jobs:
           cargo test --workspace --all-targets --no-fail-fast 2>&1 | tee test.log || {
             # Shown on the run's page, so a failure can be read without opening the log.
             report=$(grep -E "panicked at|FAILED|^error" -A6 test.log | grep -vE "^--$|RUST_BACKTRACE" | head -c 12000)
-            report=${report//'%'/'%25'}; report=${report//$'\r'/}; echo "::error title=Failed tests::${report//$'\n'/'%0A'}"
+            report=${report//'%'/'%25'}; report=${report//$'\r'/}; printf '%s\n' "::error title=Failed tests::${report//$'\n'/'%0A'}"
             exit 1
           }
 
