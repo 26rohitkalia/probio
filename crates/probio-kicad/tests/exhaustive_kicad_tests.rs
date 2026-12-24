@@ -224,7 +224,10 @@ fn spatial_index_2000_components_hit_test_is_sub_tenth_millisecond() {
             sheet_path: "/".to_string(),
             source_file: std::path::PathBuf::from("big.kicad_sch"),
             lib_id: "Device:R".to_string(),
+            symbol: "Device:R".to_string(),
             reference: format!("R{}", i + 1),
+            part: format!("R{}", i + 1),
+            short_value: None,
             value: "10k".to_string(),
             x: col,
             y: row,
@@ -514,6 +517,10 @@ fn every_sub_sheet_keeps_its_drawing_with_nets_shared_across_the_project() {
             (view.name.as_str(), view.parent.as_str()),
             (symbol.name.as_str(), "/")
         );
+        // Every channel's output joins the others at the mixer's input.
+        let out = symbol.pins.iter().find(|p| p.name == "OUT").unwrap();
+        assert_eq!(out.net, doc.sheet_symbols[0].pins[0].net);
+        assert!(out.net.is_some());
         assert!(symbol.w > 0.0 && !symbol.pins.is_empty() && !view.wires.is_empty());
         assert!(doc.components.iter().any(|c| c.sheet_path == view.path));
         assert!(view
@@ -575,4 +582,186 @@ fn nested_copies_of_a_sheet_do_not_share_net_names() {
         (nested[0].path.as_str(), nested[0].parent.as_str()),
         ("/a/f", "/a")
     );
+}
+
+#[test]
+fn units_of_a_chip_have_their_own_names_and_stay_one_part() {
+    use probio_kicad::audit_component_parameters;
+    let corpus = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../probio-sim/tests/wild_kicad_corpus");
+    let mixer = probio_kicad::load_hierarchical_schematic(
+        &corpus.join("04_kicad_multichannel_mixer/multichannel_mixer.kicad_sch"),
+    )
+    .unwrap();
+    let esp = probio_kicad::load_hierarchical_schematic(
+        &corpus.join("06_olimex_esp32_poe/ESP32-PoE_Rev_M2.kicad_sch"),
+    )
+    .unwrap();
+
+    // Every name in a project leads to exactly one symbol.
+    for doc in [&mixer, &esp] {
+        let mut names = std::collections::HashSet::new();
+        for c in doc.components.iter().filter(|c| !c.part.starts_with('#')) {
+            assert!(names.insert(&c.reference), "{} twice", c.reference);
+        }
+    }
+    let named = |doc: &probio_kicad::SchematicDocument, name: &str| {
+        doc.components
+            .iter()
+            .find(|c| c.reference == name)
+            .cloned()
+            .unwrap_or_else(|| panic!("no {name}"))
+    };
+    let (a, b) = (named(&mixer, "IC2A"), named(&mixer, "IC2B"));
+    assert_eq!((a.part.as_str(), a.unit, b.unit), ("IC2", 1, 2));
+    assert_eq!(mixer.units_of(a.id), [a.id, b.id]);
+    assert_eq!(esp.units_of(named(&esp, "RM2C").id).len(), 4);
+
+    // One symbol still carries R45 from another project; this project calls it something else.
+    assert!(!esp.components.iter().any(|c| c.reference == "R45_2"));
+    let issues = audit_component_parameters(&esp.components);
+    assert!(issues.iter().all(|i| i.field != "Reference"));
+    // One chip, one entry per problem.
+    let rm2 = issues
+        .iter()
+        .filter(|i| i.reference.starts_with("RM2") && i.field == "Tolerance");
+    assert_eq!(rm2.count(), 1);
+}
+
+#[test]
+fn copies_of_a_sheet_can_each_hold_another_unit_of_one_chip() {
+    let dir = std::env::temp_dir().join(format!("probio_unit_copies_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("root.kicad_sch"),
+        r#"(kicad_sch (version 20231120) (uuid "root")
+          (sheet (at 10 10) (size 20 20) (uuid "s1")
+            (property "Sheetname" "A") (property "Sheetfile" "ch.kicad_sch"))
+          (sheet (at 50 10) (size 20 20) (uuid "s2")
+            (property "Sheetname" "B") (property "Sheetfile" "ch.kicad_sch")))"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("ch.kicad_sch"),
+        r#"(kicad_sch (version 20231120) (uuid "ch")
+          (lib_symbols (symbol "Dual"
+            (symbol "Dual_1_1" (pin output line (at 0 0 0) (length 1) (name "OUTA") (number "1")))
+            (symbol "Dual_2_1" (pin output line (at 0 0 0) (length 1) (name "OUTB") (number "7")))))
+          (symbol (lib_id "Dual") (at 20 20 0) (unit 1) (uuid "u")
+            (property "Reference" "U1") (property "Value" "X")
+            (instances (project "p"
+              (path "/root/s1" (reference "U1") (unit 1))
+              (path "/root/s2" (reference "U1") (unit 2))))))"#,
+    )
+    .unwrap();
+    let doc = probio_kicad::load_hierarchical_schematic(&dir.join("root.kicad_sch")).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let seen: Vec<_> = doc
+        .components
+        .iter()
+        .map(|c| {
+            let pin = &doc.pins[c.pins[0].0 as usize];
+            (c.reference.as_str(), pin.number.as_str())
+        })
+        .collect();
+    assert_eq!(seen, [("U1A", "1"), ("U1B", "7")]);
+}
+
+#[test]
+fn two_parts_with_one_reference_are_reported_and_kept_apart() {
+    let part = |uuid: &str, reference: &str| {
+        format!(
+            r#"(symbol (lib_id "Device:R") (at 20 20 0) (unit 1) (uuid "{uuid}")
+              (property "Reference" "{reference}") (property "Value" "1k"))"#
+        )
+    };
+    let src = format!(
+        "(kicad_sch (version 20231120) {} {} {} {})",
+        part("a", "R1"),
+        part("b", "R1"),
+        part("c", "R?"),
+        part("d", "R?")
+    );
+    let doc = probio_kicad::parse_kicad_sch_str(&src, std::path::Path::new("x.kicad_sch")).unwrap();
+    let names: Vec<_> = doc
+        .components
+        .iter()
+        .map(|c| c.reference.as_str())
+        .collect();
+    assert_eq!(names, ["R1", "R1_2", "R?", "R?_2"]);
+    assert_eq!(doc.units_of(doc.components[0].id).len(), 1);
+    let issues = probio_kicad::audit_component_parameters(&doc.components);
+    let named: Vec<_> = issues
+        .iter()
+        .filter(|i| i.field == "Reference")
+        .map(|i| i.reference.as_str())
+        .collect();
+    assert_eq!(named, ["R1_2"]);
+}
+
+#[test]
+fn a_value_is_written_to_every_unit_of_the_chip() {
+    use probio_kicad::{load_hierarchical_schematic, plan_project_patches, write_project_patches};
+    let dir = copy_wild_project("06_olimex_esp32_poe", "unit_sync");
+    let path = dir.join("ESP32-PoE_Rev_M2.kicad_sch");
+    let doc = load_hierarchical_schematic(&path).unwrap();
+    let one = doc
+        .components
+        .iter()
+        .find(|c| c.reference == "RM2C")
+        .unwrap();
+    let plan = plan_project_patches(&doc, &[set_value(&one.uuid, "4k7")]).unwrap();
+    write_project_patches(&dir, &plan).unwrap();
+    let again = load_hierarchical_schematic(&path).unwrap();
+    let values: Vec<_> = again
+        .components
+        .iter()
+        .filter(|c| c.part == "RM2")
+        .map(|c| c.value.as_str())
+        .collect();
+    assert_eq!(values, ["4k7"; 4]);
+
+    // KiCad marks an open schematic with a lock file beside it.
+    assert_eq!(probio_kicad::open_in_kicad([path.as_path()]), None);
+    std::fs::write(dir.join("~ESP32-PoE_Rev_M2.kicad_sch.lck"), "{}").unwrap();
+    assert_eq!(
+        probio_kicad::open_in_kicad([path.as_path()]),
+        Some(path.as_path())
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_symbol_altered_on_one_sheet_keeps_its_own_drawing_and_pins() {
+    let corpus = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../probio-sim/tests/wild_kicad_corpus");
+    let doc = probio_kicad::load_hierarchical_schematic(
+        &corpus.join("04_kicad_multichannel_mixer/multichannel_mixer.kicad_sch"),
+    )
+    .unwrap();
+    for c in &doc.components {
+        assert!(
+            doc.lib_symbols.contains_key(&c.symbol),
+            "{} has no drawing",
+            c.reference
+        );
+    }
+    let r4 = doc.components.iter().find(|c| c.reference == "R4").unwrap();
+    assert_eq!(
+        (r4.short_value.as_deref(), r4.value.len() > 10),
+        (Some("10K"), true)
+    );
+    // The output jack is wired to C4; KiCad's own netlist says so.
+    let jack = doc.components.iter().find(|c| c.reference == "J6").unwrap();
+    let tip = jack
+        .pins
+        .iter()
+        .map(|p| &doc.pins[p.0 as usize])
+        .find(|p| p.number == "T")
+        .unwrap();
+    let on_net = &doc.nets[tip.net.unwrap().0 as usize].pins;
+    assert!(on_net.iter().any(|p| {
+        let pin = &doc.pins[p.0 as usize];
+        doc.components[pin.component.0 as usize].reference == "C4" && pin.number == "2"
+    }));
 }

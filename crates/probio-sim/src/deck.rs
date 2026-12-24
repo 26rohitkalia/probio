@@ -1349,6 +1349,20 @@ pub fn build_spice_deck(
     deck.push_str(&analysis_card);
     deck.push_str("\n.end\n");
 
+    // `I(U1)` keeps working for a chip whose only simulated unit is shown as `U1A`.
+    let mut whole: HashMap<&str, Vec<&String>> = HashMap::new();
+    for comp in &doc.components {
+        if let Some(branch) = ammeter_branches.get(&comp.reference) {
+            whole.entry(&comp.part).or_default().push(branch);
+        }
+    }
+    let aliases: Vec<(String, String)> = whole
+        .into_iter()
+        .filter(|(part, units)| units.len() == 1 && !ammeter_branches.contains_key(*part))
+        .map(|(part, units)| (part.to_string(), units[0].clone()))
+        .collect();
+    ammeter_branches.extend(aliases);
+
     let sanitized = sanitize_spice_deck(&deck, &opts.sanitize_policy)?;
     Ok(GeneratedDeck {
         spice_deck: sanitized,
@@ -1523,7 +1537,7 @@ fn merge_opamp_5_nodes(
     // Supply pins may be drawn on any unit of the chip. Signal pins belong to this unit only:
     // every half of a dual op-amp has its own `+`, `-` and output.
     for unit in &doc.components {
-        if unit.reference != comp.reference {
+        if unit.part != comp.part {
             continue;
         }
         let is_this_unit = unit.id == comp.id;

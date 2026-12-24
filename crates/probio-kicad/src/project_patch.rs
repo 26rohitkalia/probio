@@ -29,6 +29,50 @@ impl SymbolPatch {
     }
 }
 
+/// `patches` with each one repeated for the other units of its chip. KiCad stores a value on every unit
+/// and expects them to agree.
+#[must_use]
+pub fn patches_for_whole_parts(
+    doc: &SchematicDocument,
+    patches: &[SymbolPatch],
+) -> Vec<SymbolPatch> {
+    let mut all = patches.to_vec();
+    for patch in patches {
+        let units = doc
+            .components
+            .iter()
+            .filter(|c| c.uuid == patch.symbol_uuid())
+            .flat_map(|c| doc.units_of(c.id));
+        for id in units {
+            let uuid = &doc.components[id.0 as usize].uuid;
+            let mut copy = patch.clone();
+            match &mut copy {
+                SymbolPatch::SetProperty { symbol_uuid, .. }
+                | SymbolPatch::SetExcludeFromSim { symbol_uuid, .. } => {
+                    symbol_uuid.clone_from(uuid);
+                }
+            }
+            if !all.contains(&copy) {
+                all.push(copy);
+            }
+        }
+    }
+    all
+}
+
+/// The first of `sheets` KiCad has open. KiCad keeps a lock file beside a schematic while it is open,
+/// and leaves it behind if it crashes.
+#[must_use]
+pub fn open_in_kicad<'a>(sheets: impl IntoIterator<Item = &'a Path>) -> Option<&'a Path> {
+    sheets.into_iter().find(|sheet| {
+        sheet.file_name().is_some_and(|name| {
+            sheet
+                .with_file_name(format!("~{}.lck", name.to_string_lossy()))
+                .exists()
+        })
+    })
+}
+
 /// Route each patch to the sheet file that holds its symbol and apply it in memory.
 ///
 /// Fails without side effects if any sheet changed on disk since `doc` was loaded, or if copies of
@@ -37,6 +81,7 @@ pub fn plan_project_patches(
     doc: &SchematicDocument,
     patches: &[SymbolPatch],
 ) -> Result<Vec<PlannedFile>, CstError> {
+    let patches = &patches_for_whole_parts(doc, patches);
     let mut by_file: Vec<(PathBuf, Vec<SymbolPatch>)> = Vec::new();
     let mut seen: HashMap<(&str, &str), &str> = HashMap::new();
     for patch in patches {

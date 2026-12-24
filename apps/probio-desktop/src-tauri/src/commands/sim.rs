@@ -435,7 +435,17 @@ pub async fn warm_tune_component(
                     .components
                     .iter()
                     .any(|c| ComponentClass::classify(c) == ComponentClass::Mcu);
-            let p_name = rt.param_bindings.get(&pending.reference).cloned();
+            // A chip drawn in several units has one parameter for each: those need a new deck.
+            let several_units = doc
+                .components
+                .iter()
+                .find(|c| c.reference.eq_ignore_ascii_case(&pending.reference))
+                .is_some_and(|c| doc.units_of(c.id).len() > 1);
+            let p_name = rt
+                .param_bindings
+                .get(&pending.reference)
+                .filter(|_| !several_units)
+                .cloned();
             (
                 doc,
                 rt.current_path.clone(),
@@ -475,10 +485,12 @@ pub async fn warm_tune_component(
             .iter()
             .find(|c| c.reference.eq_ignore_ascii_case(&pending.reference))
         {
-            if pending.new_value == comp.value {
-                value_overrides.remove(&comp.id.0);
-            } else {
-                value_overrides.insert(comp.id.0, pending.new_value.clone());
+            for id in doc.units_of(comp.id) {
+                if pending.new_value == comp.value {
+                    value_overrides.remove(&id.0);
+                } else {
+                    value_overrides.insert(id.0, pending.new_value.clone());
+                }
             }
         }
 

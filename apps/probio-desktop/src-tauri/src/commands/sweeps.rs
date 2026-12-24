@@ -1561,7 +1561,9 @@ pub async fn run_goal_seek_spice(
             for off in offsets {
                 let cand = (cur * (1.0 + off)).clamp(lo, hi);
                 let mut opts = bench.clone();
-                opts.value_overrides.insert(comp.id, format!("{cand:e}"));
+                for id in doc.units_of(comp.id) {
+                    opts.value_overrides.insert(id, format!("{cand:e}"));
+                }
                 if let Ok(gen) = build_spice_deck(&doc, &analysis, &opts) {
                     cands.push((cand, gen.spice_deck));
                 }

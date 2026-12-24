@@ -123,6 +123,19 @@ pub fn parse_kicad_component_value(
     Ok(parsed)
 }
 
+/// The value inside a library part name: `10K` from `R1206_10K_1%_0.25W`. `None` if `raw` is a plain
+/// value already, or holds none.
+#[must_use]
+pub fn value_in_part_name(raw: &str) -> Option<String> {
+    let norm = normalize_engineering_input(raw);
+    if norm.is_empty() || is_placeholder(&norm) || parse_single_literal(&norm).is_ok() {
+        return None;
+    }
+    let token = extract_kicad_primary_token(&norm);
+    let readable = parse_leading_r(&token).is_some() || parse_single_literal(&token).is_ok();
+    (token.len() < norm.len() && readable).then_some(token)
+}
+
 /// RKM code with the decimal point first: `R47` = 0.47 Ω, `R005` = 5 mΩ. Longer digit runs are
 /// package codes (`R0402`, `R1206`), not values.
 fn parse_leading_r(token: &str) -> Option<ParsedValue> {

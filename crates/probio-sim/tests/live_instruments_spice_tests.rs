@@ -1192,3 +1192,58 @@ fn phase4_arm_cortex_m0_and_riscv_rv32imac_live_libngspice_cosim_and_pin_stress(
         );
     }
 }
+
+#[test]
+fn each_unit_of_a_resistor_pack_reports_its_own_current() {
+    let Some(mut worker) = spawn_live_worker() else {
+        return;
+    };
+    // One pack, RN1: unit 1 sits across 10 V, unit 2 across 5 V.
+    let src = r##"(kicad_sch (version 20231120)
+      (lib_symbols
+        (symbol "power:GND" (symbol "GND_0_1" (pin power_in line (at 0 0 90) (length 0) (name "GND") (number "1"))))
+        (symbol "Simulation_SPICE:VSOURCE" (symbol "VSOURCE_1_1"
+          (pin passive line (at 0 3.81 270) (length 1.27) (name "+") (number "1"))
+          (pin passive line (at 0 -3.81 90) (length 1.27) (name "-") (number "2"))))
+        (symbol "Device:R_Pack02_Split"
+          (symbol "R_Pack02_Split_1_1"
+            (pin passive line (at 0 3.81 270) (length 1.27) (name "R1.1") (number "1"))
+            (pin passive line (at 0 -3.81 90) (length 1.27) (name "R1.2") (number "4")))
+          (symbol "R_Pack02_Split_2_1"
+            (pin passive line (at 0 3.81 270) (length 1.27) (name "R2.1") (number "2"))
+            (pin passive line (at 0 -3.81 90) (length 1.27) (name "R2.2") (number "3")))))
+      (symbol (lib_id "Simulation_SPICE:VSOURCE") (at 20 20 0) (uuid "v1") (property "Reference" "V1") (property "Value" "10"))
+      (symbol (lib_id "Simulation_SPICE:VSOURCE") (at 60 20 0) (uuid "v2") (property "Reference" "V2") (property "Value" "5"))
+      (symbol (lib_id "Device:R_Pack02_Split") (at 40 20 0) (unit 1) (uuid "a") (property "Reference" "RN1") (property "Value" "1k"))
+      (symbol (lib_id "Device:R_Pack02_Split") (at 80 20 0) (unit 2) (uuid "b") (property "Reference" "RN1") (property "Value" "1k"))
+      (wire (pts (xy 20 16.19) (xy 40 16.19)))
+      (wire (pts (xy 60 16.19) (xy 80 16.19)))
+      (wire (pts (xy 20 23.81) (xy 80 23.81)))
+      (symbol (lib_id "power:GND") (at 20 23.81 0) (uuid "g") (property "Reference" "#PWR01") (property "Value" "GND")))"##;
+    let doc =
+        probio_kicad::parse_kicad_sch_str(src, std::path::Path::new("pack.kicad_sch")).unwrap();
+    let analysis = AnalysisConfig::Transient {
+        step_s: 1e-5,
+        stop_s: 1e-3,
+        start_s: 0.0,
+        max_step_s: None,
+        uic: false,
+    };
+    let opts = DeckOptions {
+        inject_ammeters: true,
+        ..DeckOptions::default()
+    };
+    let gen = build_spice_deck(&doc, &analysis, &opts).unwrap();
+    let (db, _, _) = worker.run_deck(&gen.spice_deck, "pack").unwrap();
+    let current = |name: &str| {
+        let comp = doc.components.iter().find(|c| c.reference == name).unwrap();
+        let (_, i) = extract_real_component_vi(&doc, comp, &db.plots[0], &gen.ammeter_branches);
+        i.last().unwrap().abs()
+    };
+    assert!(
+        (current("RN1A") - 10e-3).abs() < 1e-6,
+        "{}",
+        current("RN1A")
+    );
+    assert!((current("RN1B") - 5e-3).abs() < 1e-6, "{}", current("RN1B"));
+}

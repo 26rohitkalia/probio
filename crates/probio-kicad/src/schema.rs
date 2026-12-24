@@ -1,6 +1,8 @@
 //! 16-class KiCad component parameter enforcement schema, curated verified SPICE model library
 //! with spec-based fuzzy search, and multi-`.subckt`/`.model` vendor `.lib` importer.
 
+use std::collections::{HashMap, HashSet};
+
 use probio_core::value::{is_placeholder, parse_engineering_value, parse_kicad_component_value};
 use probio_core::ComponentId;
 use serde::{Deserialize, Serialize};
@@ -343,10 +345,32 @@ pub struct ComponentRatings {
 #[must_use]
 pub fn audit_component_parameters(components: &[SchematicComponent]) -> Vec<ParameterIssue> {
     let mut issues = Vec::new();
+    let mut seen: HashMap<&str, (&SchematicComponent, HashSet<u32>)> = HashMap::new();
     for comp in components {
         let class = ComponentClass::classify(comp);
         if class == ComponentClass::DnpMechanical {
             continue;
+        }
+        if !comp.part.starts_with('#') && !comp.part.contains('?') {
+            let (first, units) = seen
+                .entry(&comp.part)
+                .or_insert_with(|| (comp, HashSet::new()));
+            if !units.insert(comp.unit) {
+                issues.push(ParameterIssue {
+                    component: comp.id,
+                    reference: comp.reference.clone(),
+                    class,
+                    field: "Reference".to_string(),
+                    severity: ParameterSeverity::RequiredForMcSoa,
+                    message: format!(
+                        "Two parts are named {}. This one is shown as {}. Annotate the schematic in KiCad to number them",
+                        comp.part, comp.reference
+                    ),
+                    suggested_fix: None,
+                });
+            } else if comp.is_other_unit_of(first) {
+                continue; // the first unit speaks for the whole chip
+            }
         }
 
         // Value / numeric check for passives

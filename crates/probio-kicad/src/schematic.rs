@@ -6,10 +6,12 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use probio_core::value::value_in_part_name;
 use probio_core::{ComponentId, NetId, PinId, WireId};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::schema::ComponentClass;
 use crate::sexpr::{content_hash_fnv64, parse_sexpr, CstError, SexP};
 
 #[derive(Debug, Error)]
@@ -84,6 +86,13 @@ pub struct LibSymbol {
     pub extends: Option<String>,
 }
 
+impl LibSymbol {
+    /// The symbol is drawn in parts, like the two amplifiers of a dual op-amp.
+    fn has_several_units(&self) -> bool {
+        self.pins.iter().any(|p| p.unit > 1) || self.unit_graphics.keys().any(|&u| u > 1)
+    }
+}
+
 const fn default_unit_one() -> u32 {
     1
 }
@@ -110,7 +119,19 @@ pub struct SchematicComponent {
     pub sheet_path: String,
     pub source_file: PathBuf,
     pub lib_id: String,
+    /// Key of its drawing and pins in `SchematicDocument::lib_symbols`. Usually `lib_id`, but a sheet
+    /// can hold its own altered version of a library symbol.
+    #[serde(default)]
+    pub symbol: String,
+    /// Name of this drawn symbol, unique in the project: `R1`, or `IC2A` for unit 1 of a chip that has
+    /// several. Readings, edits and links are all keyed by it.
     pub reference: String,
+    /// Reference KiCad stores: the same `IC2` for every unit of one chip.
+    #[serde(default)]
+    pub part: String,
+    /// The value inside `value` when that is a whole library name: `10K` for `R1206_10K_1%`.
+    #[serde(default)]
+    pub short_value: Option<String>,
     pub value: String,
     pub x: f64,
     pub y: f64,
@@ -129,6 +150,16 @@ pub struct SchematicComponent {
 }
 
 impl SchematicComponent {
+    /// Another unit of the chip `other` belongs to. Parts not numbered yet (`U?`) are never joined,
+    /// nor are two parts that carry one reference by mistake.
+    #[must_use]
+    pub fn is_other_unit_of(&self, other: &Self) -> bool {
+        self.part == other.part
+            && self.unit != other.unit
+            && !self.part.contains('?')
+            && !self.part.starts_with('#')
+    }
+
     #[must_use]
     pub fn prop(&self, key: &str) -> Option<&str> {
         self.properties.get(key).map(String::as_str)
@@ -230,6 +261,9 @@ pub struct SheetPin {
     pub name: String,
     pub x: f64,
     pub y: f64,
+    /// Net it carries, once the sheet behind it has been read.
+    #[serde(default)]
+    pub net: Option<NetId>,
 }
 
 /// What is drawn on one sub-sheet instance. Net ids refer to `SchematicDocument::nets`; parts are in
@@ -393,10 +427,82 @@ pub fn parse_kicad_sch_str(
     src: &str,
     source_path: &Path,
 ) -> Result<SchematicDocument, SchematicError> {
+    let mut doc = parse_sheet(src, source_path, None)?;
+    name_symbols(&mut doc);
+    Ok(doc)
+}
+
+/// `A` for unit 1, as KiCad writes it: `Z` is followed by `AA`.
+fn unit_letters(unit: u32) -> String {
+    let mut n = unit.max(1);
+    let mut out = Vec::new();
+    while n > 0 {
+        n -= 1;
+        out.push(b'A' + u8::try_from(n % 26).unwrap_or(0));
+        n /= 26;
+    }
+    out.iter().rev().map(|&b| char::from(b)).collect()
+}
+
+/// Give every drawn symbol its own name: units of one chip get KiCad's letters, and symbols that
+/// share a name by mistake get a number.
+fn name_symbols(doc: &mut SchematicDocument) {
+    let mut taken: HashSet<String> = HashSet::new();
+    // Names KiCad stores as they are come first, so a lettered unit never takes one of them.
+    let lettered = |doc: &SchematicDocument, c: &SchematicComponent| {
+        doc.lib_symbols
+            .get(&c.symbol)
+            .is_some_and(LibSymbol::has_several_units)
+    };
+    let (units, plain): (Vec<usize>, Vec<usize>) =
+        (0..doc.components.len()).partition(|&i| lettered(doc, &doc.components[i]));
+    for comp in &mut doc.components {
+        if matches!(
+            ComponentClass::classify(comp),
+            ComponentClass::Resistor | ComponentClass::Capacitor | ComponentClass::Inductor
+        ) {
+            comp.short_value = value_in_part_name(&comp.value);
+        }
+    }
+    for (several, list) in [(false, plain), (true, units)] {
+        for i in list {
+            let comp = &mut doc.components[i];
+            if comp.part.starts_with('#') {
+                continue;
+            }
+            let own = if several {
+                format!("{}{}", comp.part, unit_letters(comp.unit))
+            } else {
+                comp.part.clone()
+            };
+            let mut name = own.clone();
+            let mut n = 2;
+            while !taken.insert(name.to_ascii_uppercase()) {
+                name = format!("{own}_{n}");
+                n += 1;
+            }
+            comp.reference = name;
+        }
+    }
+}
+
+/// One sheet on its own, with the references as KiCad stores them.
+///
+/// `copy` is the path of the sheet box it is opened through. A sheet used several times is one file
+/// that stores a reference and a unit for each copy.
+fn parse_sheet(
+    src: &str,
+    source_path: &Path,
+    copy: Option<&str>,
+) -> Result<SchematicDocument, SchematicError> {
     if src.trim_start().starts_with("EESchema Schematic File") {
         return Err(SchematicError::LegacyFormat);
     }
     let root = parse_sexpr(src)?;
+    let instance_paths = match copy {
+        Some(path) => vec![path.to_string()],
+        None => vec![format!("/{}", node_uuid(&root)), "/".to_string()],
+    };
     let version = root
         .find_child("version")
         .and_then(SexP::as_list)
@@ -457,6 +563,13 @@ pub fn parse_kicad_sch_str(
             .and_then(SexP::as_atom)
             .unwrap_or("")
             .to_string();
+        let symbol = sym_node
+            .find_child("lib_name")
+            .and_then(SexP::as_list)
+            .and_then(|items| items.get(1))
+            .and_then(SexP::as_atom)
+            .filter(|name| lib_symbols.contains_key(*name))
+            .map_or_else(|| lib_id.clone(), str::to_string);
         let uuid = sym_node
             .find_child("uuid")
             .and_then(SexP::as_list)
@@ -517,7 +630,10 @@ pub fn parse_kicad_sch_str(
             .get("Reference")
             .cloned()
             .unwrap_or_else(|| format!("U{}", components.len() + 1));
-        if let Some((_, iref, iunit)) = instance_entries.iter().find(|(p, _, _)| p == "/") {
+        if let Some((_, iref, iunit)) = instance_paths
+            .iter()
+            .find_map(|path| instance_entries.iter().find(|(p, _, _)| p == path))
+        {
             if !iref.is_empty() {
                 reference.clone_from(iref);
             }
@@ -534,7 +650,7 @@ pub fn parse_kicad_sch_str(
         let mut min_y = y - 2.54;
         let mut max_y = y + 2.54;
 
-        if let Some(template) = lib_symbols.get(&lib_id) {
+        if let Some(template) = lib_symbols.get(&symbol) {
             let has_multi_unit = template.pins.iter().any(|lp| lp.unit > 1);
             for lp in &template.pins {
                 // Only attach pins belonging to this placed unit (or shared unit 0)!
@@ -573,6 +689,9 @@ pub fn parse_kicad_sch_str(
             sheet_path: "/".to_string(),
             source_file: source_path.to_path_buf(),
             lib_id,
+            symbol,
+            part: reference.clone(),
+            short_value: None,
             reference,
             value,
             x,
@@ -714,6 +833,22 @@ struct CollectedSheet {
 }
 
 impl SchematicDocument {
+    /// `id` and the other units of the same chip. They are one part on the board, with one value.
+    #[must_use]
+    pub fn units_of(&self, id: ComponentId) -> Vec<ComponentId> {
+        let Some(comp) = self.components.get(id.0 as usize) else {
+            return vec![id];
+        };
+        let mut units = vec![id];
+        units.extend(
+            self.components
+                .iter()
+                .filter(|c| c.is_other_unit_of(comp))
+                .map(|c| c.id),
+        );
+        units
+    }
+
     /// True if both documents were read from byte-identical files.
     #[must_use]
     pub fn same_files_as(&self, other: &Self) -> bool {
@@ -741,7 +876,7 @@ pub fn parent_dir(path: &Path) -> &Path {
 pub fn load_hierarchical_schematic(root_sch: &Path) -> Result<SchematicDocument, SchematicError> {
     let canonical_root_dir = parent_dir(root_sch).canonicalize()?;
     let src = fs::read_to_string(root_sch)?;
-    let mut doc = parse_kicad_sch_str(&src, root_sch)?;
+    let mut doc = parse_sheet(&src, root_sch, None)?;
 
     let mut file_counts: HashMap<PathBuf, usize> = HashMap::new();
     let mut stack = HashSet::new();
@@ -750,13 +885,7 @@ pub fn load_hierarchical_schematic(root_sch: &Path) -> Result<SchematicDocument,
     *file_counts.entry(canonical_root_file).or_insert(0) += 1;
 
     let root_sexp = parse_sexpr(&src)?;
-    let root_uuid = root_sexp
-        .find_child("uuid")
-        .and_then(SexP::as_list)
-        .and_then(|items| items.get(1))
-        .and_then(SexP::as_atom)
-        .unwrap_or_default()
-        .to_string();
+    let root_uuid = node_uuid(&root_sexp);
     let mut extra_sheets = Vec::new();
     collect_subsheets(
         &root_sexp,
@@ -819,10 +948,23 @@ pub fn load_hierarchical_schematic(root_sch: &Path) -> Result<SchematicDocument,
             total_file_instances: total,
         });
         let sub_src = fs::read_to_string(&sh.file_path)?;
-        let sub_doc = parse_kicad_sch_str(&sub_src, &sh.file_path)?;
+        // KiCad stores one reference and unit per copy, keyed by `/<root uuid><sheet path>`.
+        let copy = format!("/{root_uuid}{}", sh.uuid_path);
+        let sub_doc = parse_sheet(&sub_src, &sh.file_path, Some(&copy))?;
         doc.file_hashes.extend(sub_doc.file_hashes);
-        for (k, v) in sub_doc.lib_symbols {
-            doc.lib_symbols.entry(k).or_insert(v);
+        // Each file has its own symbols: one name can stand for different drawings.
+        let mut renamed: HashMap<String, String> = HashMap::new();
+        for (name, symbol) in sub_doc.lib_symbols {
+            let mut key = name.clone();
+            let mut n = 2;
+            while doc.lib_symbols.get(&key).is_some_and(|s| *s != symbol) {
+                key = format!("{name}#{n}");
+                n += 1;
+            }
+            if key != name {
+                renamed.insert(name, key.clone());
+            }
+            doc.lib_symbols.insert(key, symbol);
         }
         doc.spice_directives.extend(sub_doc.spice_directives);
 
@@ -971,6 +1113,27 @@ pub fn load_hierarchical_schematic(root_sch: &Path) -> Result<SchematicDocument,
         for s in &mut sheet_symbols {
             s.path = format!("{}{}", sh.uuid_path, s.path);
         }
+        // The box this sheet is opened through shows what its pins carry.
+        let parent_boxes = match doc
+            .sub_sheets
+            .iter_mut()
+            .find(|v| v.path == sh.parent_uuid_path)
+        {
+            Some(view) => &mut view.sheet_symbols,
+            None => &mut doc.sheet_symbols,
+        };
+        for pin in parent_boxes
+            .iter_mut()
+            .filter(|b| b.path == sh.uuid_path)
+            .flat_map(|b| &mut b.pins)
+        {
+            pin.net = labels
+                .iter()
+                .find(|l| {
+                    l.kind == LabelKind::Hierarchical && l.name.eq_ignore_ascii_case(&pin.name)
+                })
+                .and_then(|l| l.net);
+        }
         doc.sub_sheets.push(SheetView {
             path: sh.uuid_path.clone(),
             parent: sh.parent_uuid_path.clone(),
@@ -1004,6 +1167,9 @@ pub fn load_hierarchical_schematic(root_sch: &Path) -> Result<SchematicDocument,
             let cid = ComponentId(u32::try_from(doc.components.len()).unwrap_or(u32::MAX));
             comp.id = cid;
             comp.sheet_path.clone_from(&sh.uuid_path);
+            if let Some(key) = renamed.get(&comp.symbol) {
+                comp.symbol.clone_from(key);
+            }
             comp.shared_instance_count = total;
             // KiCad stores one reference per copy of a sheet, keyed by `/<root uuid><sheet path>`.
             if let Some(inst_ref) = [
@@ -1015,23 +1181,34 @@ pub fn load_hierarchical_schematic(root_sch: &Path) -> Result<SchematicDocument,
             .cloned()
             {
                 if !inst_ref.is_empty() {
-                    comp.reference = inst_ref;
+                    comp.part = inst_ref;
                 }
             } else if total > 1 && !comp.is_power_symbol() && !comp.is_pwr_flag() {
                 // Disambiguate reused sheet components when `(instances ...)` is absent
-                comp.reference = format!("{}_{}", comp.reference, idx);
+                comp.part = format!("{}_{}", comp.part, idx);
             }
             comp.pins = comp
                 .pins
                 .into_iter()
                 .map(|pid| PinId(u32::try_from(pin_base + pid.0 as usize).unwrap_or(u32::MAX)))
                 .collect();
+            comp.reference.clone_from(&comp.part);
             doc.components.push(comp);
         }
     }
+    name_symbols(&mut doc);
     // Update spatial index with merged components
     doc.spatial_index = SpatialIndex::build(&doc.components, &doc.wires);
     Ok(doc)
+}
+
+fn node_uuid(node: &SexP) -> String {
+    node.find_child("uuid")
+        .and_then(SexP::as_list)
+        .and_then(|items| items.get(1))
+        .and_then(SexP::as_atom)
+        .unwrap_or_default()
+        .to_string()
 }
 
 /// Sheet boxes drawn directly on this sheet, with paths relative to it.
@@ -1076,7 +1253,12 @@ fn parse_sheet_symbols(root: &SexP) -> Vec<SheetSymbol> {
                     .children_with_head("pin")
                     .filter_map(|p| {
                         let (px, py, _) = parse_at(p.find_child("at"));
-                        text(p, 1).map(|name| SheetPin { name, x: px, y: py })
+                        text(p, 1).map(|name| SheetPin {
+                            name,
+                            x: px,
+                            y: py,
+                            net: None,
+                        })
                     })
                     .collect(),
             }

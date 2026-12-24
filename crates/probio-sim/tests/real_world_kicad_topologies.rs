@@ -347,7 +347,11 @@ fn rotated_mirrored_multi_unit_dnp_hierarchical_and_vendor_include_in_live_libng
 
     let doc = load_hierarchical_schematic(&root_path).expect("load hierarchical schematic");
     // Verify multi-unit symbol U9 only has 1 pin (Unit 1), not stacked Unit 1 + Unit 2!
-    let u9 = doc.components.iter().find(|c| c.reference == "U9").unwrap();
+    let u9 = doc
+        .components
+        .iter()
+        .find(|c| c.reference == "U9A")
+        .unwrap();
     assert_eq!(u9.pins.len(), 1, "Unit 1 must only attach Unit 1 pins");
     assert!(u9.exclude_from_sim, "`(dnp yes)` must set exclude_from_sim");
 

@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 use notify::{RecursiveMode, Watcher};
 use probio_kicad::{
     apply_symbol_patches_in_memory, audit_component_parameters, compute_contextual_diff,
-    load_hierarchical_schematic, parent_dir, parse_kicad_sch_str, parse_vendor_lib,
-    plan_project_patches, search_curated_models, write_project_patches, DiffLine,
-    ImportedSpiceModel, ParameterIssue, SchematicDocument, SymbolPatch,
+    load_hierarchical_schematic, open_in_kicad, parent_dir, parse_kicad_sch_str, parse_vendor_lib,
+    patches_for_whole_parts, plan_project_patches, search_curated_models, write_project_patches,
+    DiffLine, ImportedSpiceModel, ParameterIssue, SchematicDocument, SymbolPatch,
 };
 use probio_sim::{discover_environment, sanitize_spice_deck, SanitizePolicy};
 use serde::{Deserialize, Serialize};
@@ -53,6 +53,8 @@ pub struct DiffPreviewPayload {
     pub files: Vec<FileDiff>,
     /// Edited parts whose sheet is used more than once, so every copy changes.
     pub shared_parts: Vec<String>,
+    /// KiCad seems to have this schematic open, and would not notice the change.
+    pub open_in_kicad: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -693,7 +695,9 @@ pub fn preview_kicad_diff(
         .filter(|c| patches.iter().any(|p| p.symbol_uuid == c.uuid))
         .map(|c| c.reference.clone())
         .collect();
-    let sym_patches = to_symbol_patches(patches);
+    let sym_patches = patches_for_whole_parts(doc, &to_symbol_patches(patches));
+    let open_in_kicad = rt.current_path.is_some()
+        && open_in_kicad(doc.sheets.iter().map(|s| s.file_path.as_path())).is_some();
 
     let files = if rt.current_path.is_some() {
         plan_project_patches(doc, &sym_patches)
@@ -715,6 +719,7 @@ pub fn preview_kicad_diff(
     Ok(DiffPreviewPayload {
         files,
         shared_parts,
+        open_in_kicad,
     })
 }
 
@@ -744,7 +749,11 @@ pub fn apply_kicad_diff(
             load_hierarchical_schematic(&sch_path).map_err(|e| e.to_string())?,
         )
     } else {
-        rt.current_source = apply_symbol_patches_in_memory(&rt.current_source, &sym_patches)
+        let whole = rt.doc.as_ref().map_or_else(
+            || sym_patches.clone(),
+            |doc| patches_for_whole_parts(doc, &sym_patches),
+        );
+        rt.current_source = apply_symbol_patches_in_memory(&rt.current_source, &whole)
             .map_err(|e| e.to_string())?;
         (
             "Applied to this session. Open a KiCad project to write to disk.".to_string(),
