@@ -6,6 +6,7 @@
 
 import { SchematicCanvas } from './schematic_canvas.js';
 import { ScopeCanvas, activeTracePalette, decodeBinaryPlotBuffer, formatEngUnit } from './scope_canvas.js';
+import { signalInputs, supplyRows } from './circuit_summary.js';
 import { isUnnamedNet, loadPrefs, savePrefs, shortcutFor } from './interaction.js';
 import { forgetProject, loadSession, markOpened, restoreView, saveView } from './session.js';
 import { isOtherUnit, marksInside, netPlaces } from './design_map.js';
@@ -939,7 +940,7 @@ const FAULT_NAMES = { NORMAL: 'in circuit', OPEN: 'open', SHORT: 'shorted' };
 const RAIL_TITLES = {
   probes: 'Nets',
   instruments: 'Instruments',
-  review: 'Checks',
+  review: 'Circuit',
   runs: 'Runs',
   calc: 'Calculators',
 };
@@ -1318,8 +1319,14 @@ async function loadLocalProject(path) {
   if (!isPopout) markOpened(localStorage, { path: key, title: payload.title });
   applyLoadedProject(payload, saved && Object.keys(saved).length ? restoreView(saved, payload.schematic) : null);
   await limitsPanel.load();
+  for (const entry of saved ? restoreView(saved, payload.schematic).added : []) {
+    state.virtualStimuli = await invoke('set_virtual_stimulus', { entry }).catch(() => state.virtualStimuli);
+  }
+  schCanvas.virtualStimuli = state.virtualStimuli;
   if (!state.liveMode) await runSimulation();
   else setStatus(`Loaded ${payload.title} · press F5 to start Live`);
+  // On first sight of a project, say what it lacks before its flat lines puzzle anyone.
+  if (!saved && circuitNeedsAttention()) selectRailPanel('review');
   return true;
 }
 
@@ -1338,6 +1345,7 @@ function rememberProjectView() {
     acStartHz: state.acStartHz,
     acStopHz: state.acStopHz,
     sheet: schCanvas.sheetPath,
+    added: state.virtualStimuli,
     edits,
   });
 }
@@ -1352,8 +1360,9 @@ function applyLoadedProject(payload, saved = null) {
   state.readiness = payload.readiness || null;
   state.analysis = saved?.analysis || payload.default_analysis || 'tran';
   state.stopS = saved?.stopS || payload.default_stop_s || 2e-3;
-  state.acStartHz = saved?.acStartHz || state.acStartHz;
-  state.acStopHz = saved?.acStopHz || state.acStopHz;
+  const asked = payload.schematic.analysis?.kind === 'ac' ? payload.schematic.analysis : null;
+  state.acStartHz = saved?.acStartHz || asked?.start_hz || state.acStartHz;
+  state.acStopHz = saved?.acStopHz || asked?.stop_hz || state.acStopHz;
   state.probedNets = new Set(saved?.probes || payload.default_probes || []);
   state.pinnedCallouts = [];
   state.valueOverrides.clear();
@@ -2065,6 +2074,35 @@ function checkFindings() {
   return [...stressed, ...(state.simSummary?.lint_findings || [])];
 }
 
+/** Something is missing from the circuit that makes its results meaningless, and the user can add it. */
+function circuitNeedsAttention() {
+  const sum = state.simSummary;
+  return !!sum && (sum.has_signal === false && state.analysis === 'tran' || supplyRows(sum.rails, sum.node_dc_voltages).some((r) => r.dead));
+}
+
+/** Where each supply gets its voltage, and whether anything makes the circuit move. */
+function renderCircuitPower() {
+  const el = document.getElementById('circuit-power-list');
+  const sum = state.simSummary;
+  if (!sum) { el.innerHTML = '<div class="t-dim">Run a simulation to check.</div>'; return; }
+  const volts = (v) => escapeHtml(formatEngUnit(v, 'V'));
+  const rows = supplyRows(sum.rails, sum.node_dc_voltages).map((r) => {
+    const how = r.dead ? '<b>0 V.</b> Nothing feeds it'
+      : r.from === 'name' ? `Held at ${volts(r.volts)}, from its name`
+        : r.from === 'added' ? `Held at ${volts(r.volts)}, set by you`
+          : `${volts(r.volts)} from the circuit`;
+    const button = r.from === 'schematic' || (r.from === 'unknown' && !r.dead) ? ''
+      : `<button class="link-btn" data-supply="${escapeHtml(r.net)}">${r.dead ? 'Set…' : 'Change…'}</button>`;
+    return `<div class="hrow model-note"><strong class="mono">${escapeHtml(r.net)}</strong><span class="grow">${how}</span>${button}</div>`;
+  });
+  if (sum.has_signal === false && state.analysis === 'tran') {
+    rows.unshift('<div class="hrow model-note"><strong>Signal</strong><span class="grow"><b>None.</b> Every voltage stays steady</span><button class="link-btn" data-add-signal>Add…</button></div>');
+  }
+  el.innerHTML = rows.join('') || '<div class="t-dim">Powered and driven by sources on the schematic.</div>';
+  el.querySelectorAll('[data-supply]').forEach((b) => b.addEventListener('click', () => openSupplyModal(b.dataset.supply)));
+  el.querySelector('[data-add-signal]')?.addEventListener('click', () => openVirtualFuncGenModal(null));
+}
+
 function renderModelNotes() {
   const rows = [...schCanvas.modelNotes].sort((a, b) => b[1].left_out - a[1].left_out);
   document.getElementById('model-notes-count').textContent = String(rows.length);
@@ -2073,13 +2111,27 @@ function renderModelNotes() {
       const comp = state.schematic?.components.find((c) => c.reference === ref);
       return `<div class="hrow model-note" ${comp ? `data-spot-comp="${comp.id}"` : ''}>
         <strong class="mono">${escapeHtml(ref)}</strong>
-        <span><b>${n.left_out ? 'Left out' : 'Approximated'}</b> ${escapeHtml(n.reason)}</span>
+        <span class="grow"><b>${n.left_out ? 'Left out:' : 'Approximated:'}</b> ${escapeHtml(n.reason)}</span>
+        ${comp && /no model for this part|can't tell|not found/.test(n.reason) ? `<button class="link-btn" data-find-model="${comp.id}">Find…</button>` : ''}
       </div>`;
     }).join('')
     : `<div class="t-dim">${state.simSummary ? 'Every part uses its own model.' : 'Run a simulation to check.'}</div>`;
+  document.querySelectorAll('[data-find-model]').forEach((b) => b.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    const comp = compById(Number(b.dataset.findModel));
+    if (!comp) return;
+    if (!schCanvas._onSheet(comp)) openSheet(comp.sheet_path || '/');
+    schCanvas.focusComponent(comp);
+    selectComponent(comp);
+    const input = document.getElementById('model-search-input');
+    const sec = input?.closest('.insp-sec');
+    if (sec && !sec.classList.contains('open')) sec.querySelector('.insp-sec-head').click();
+    input?.focus();
+  }));
 }
 
 function renderPhysicsReview() {
+  renderCircuitPower();
   renderModelNotes();
   const rText = document.getElementById('readiness-text');
   const rDot = document.getElementById('readiness-dot');
@@ -2105,24 +2157,6 @@ function renderPhysicsReview() {
         .join('')
     : `<div class="t-ok t-sm">Every part has what it needs.</div>`;
 
-  const physEl = document.getElementById('review-physics-list');
-  // Notes, like a transistor that is off at rest, stay in the Checks tab.
-  const physRows = checkFindings().filter((f) => f.severity !== 'INFO').map((f) => ({
-    cid: state.schematic?.components.find((c) => c.reference === f.reference)?.id ?? null,
-    ref: f.reference,
-    tone: f.severity === 'ERROR' ? 't-bad' : 't-warn',
-    detail: f.headline,
-  }));
-  document.getElementById('review-phys-count').textContent = String(physRows.length);
-  physEl.innerHTML = physRows.length
-    ? physRows
-        .map((r) => `<div class="hrow" ${r.cid != null ? `data-spot-comp="${r.cid}"` : ''}>
-          <strong class="mono ${r.tone}">${escapeHtml(r.ref)}</strong>
-          <span class="ellipsis t-soft grow">${escapeHtml(r.detail)}</span>
-        </div>`)
-        .join('')
-    : `<div class="t-dim t-sm">Nothing is overstressed or badly biased.</div>`;
-
   const bypEl = document.getElementById('review-bypass-list');
   const bypEntries = [...state.faults.entries()];
   document.getElementById('review-bypass-count').textContent = String(bypEntries.length);
@@ -2138,9 +2172,8 @@ function renderPhysicsReview() {
         .join('')
     : `<div class="t-dim t-sm">None. ⌘⇧D bypasses the selected part.</div>`;
 
-  const hasErr = blocking > 0 || physRows.some((r) => r.tone === 't-bad');
-  const hasWarn = !hasErr && (state.issues.length > 0 || physRows.length > 0 || bypEntries.length > 0);
-  // The badge speaks for the parts' setup alone; stress and bias are counted in their own section.
+  const hasErr = blocking > 0;
+  const hasWarn = !hasErr && (circuitNeedsAttention() || bypEntries.length > 0);
   badge.textContent = blocking ? `${blocking} to fix` : state.issues.length ? 'Worth a look' : 'Ready';
   badge.className = `tag-flat ${blocking ? 'err' : state.issues.length ? 'warn' : 'ok'}`;
   const railDot = document.getElementById('rail-diag-dot');
@@ -2751,32 +2784,78 @@ function openScopePlotContextMenu(x, y, paneId) {
   });
 }
 
-function openVirtualFuncGenModal(netName) {
-  openModal('vfg', `Function Generator on ${netName}`, `
+/** Keep something added to the simulation, show it on the schematic and run. */
+async function addStimulus(entry, message) {
+  state.virtualStimuli = await invoke('set_virtual_stimulus', { entry }).catch(() => state.virtualStimuli);
+  schCanvas.virtualStimuli = state.virtualStimuli;
+  schCanvas.renderOverlay();
+  closeModal();
+  setStatus(message);
+  await runSimulation();
+}
+
+/** Hold a supply net at a voltage. */
+function openSupplyModal(netName) {
+  const now = state.virtualStimuli.find((s) => s.id === `vsup_${netName}`)?.element.volts
+    ?? state.simSummary?.rails?.find((r) => r.net === netName)?.volts;
+  openModal('vsupply', `Supply on ${netName}`, `
     <div class="t-sm t-soft">Only for simulation. Your schematic is not changed.</div>
     <div class="funcgen-grid">
+      <div class="funcgen-field"><label for="vsup-volts">Voltage (V)</label><input id="vsup-volts" value="${now ?? 5}" /></div>
+    </div>
+    <div class="row-end gap-8 mt-8">
+      <button id="vsup-cancel" class="btn-flat">Cancel</button>
+      <button id="vsup-apply" class="btn-flat accent">Set and Run</button>
+    </div>`);
+  const input = document.getElementById('vsup-volts');
+  input.focus();
+  input.select();
+  const apply = () => {
+    const volts = parseEngNumber(input.value.trim().replace(/v$/i, ''), NaN);
+    if (!Number.isFinite(volts)) { showToast('Type a voltage, such as 5 or 3.3', { tone: 'warn' }); return; }
+    addStimulus({
+      id: `vsup_${netName}`, net_name: netName, label: `${formatEngUnit(volts, 'V')} supply`, element: { kind: 'supply', net_name: netName, volts },
+    }, `${netName} is held at ${formatEngUnit(volts, 'V')}`);
+  };
+  document.getElementById('vsup-cancel').addEventListener('click', closeModal);
+  document.getElementById('vsup-apply').addEventListener('click', apply);
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') apply(); });
+}
+
+/** Add a function generator to a net, or without one, let the user pick where the signal goes in. */
+function openVirtualFuncGenModal(fixedNet) {
+  const choices = fixedNet ? [] : signalInputs(state.schematic, state.simSummary?.rails);
+  if (!fixedNet && !choices.length) { showToast('This circuit has no net to feed a signal into', { tone: 'warn' }); return; }
+  openModal('vfg', fixedNet ? `Function Generator on ${fixedNet}` : 'Add a Signal', `
+    <div class="t-sm t-soft">Only for simulation. Your schematic is not changed.</div>
+    <div class="funcgen-grid">
+      ${fixedNet ? '' : `<div class="funcgen-field"><label for="vfg-net">Feed it into</label><select id="vfg-net" class="ctl-sm select-flat">${choices.map((n) => `<option>${escapeHtml(n)}</option>`).join('')}</select></div>`}
       <div class="funcgen-field"><label>Waveform</label>
         <select id="vfg-wave" class="ctl-sm select-flat">
           <option value="sine">Sine</option>
           <option value="square">Square</option>
           <option value="triangle">Triangle</option>
-          <option value="chirp">Chirp (FM Sweep)</option>
+          <option value="chirp">Frequency sweep</option>
           <option value="step">Step</option>
-          <option value="prbs">PRBS-7</option>
+          <option value="prbs">Random bits (PRBS-7)</option>
         </select>
       </div>
       <div class="funcgen-field"><label>Frequency (Hz)</label><input id="vfg-freq" value="1k" /></div>
       <div class="funcgen-field"><label>Offset (V)</label><input id="vfg-off" value="0" /></div>
-      <div class="funcgen-field"><label>Amplitude (Vpk)</label><input id="vfg-amp" value="1.0" /></div>
-      <div class="funcgen-field"><label>Stop Freq (Chirp)</label><input id="vfg-fstop" value="20k" /></div>
-      <div class="funcgen-field"><label>Source Z (Ω)</label><input id="vfg-rser" value="50" /></div>
+      <div class="funcgen-field"><label>Amplitude (V, peak)</label><input id="vfg-amp" value="1.0" /></div>
+      <div class="funcgen-field hidden" id="vfg-chirp"><label>Sweep up to (Hz)</label><input id="vfg-fstop" value="20k" /></div>
+      <div class="funcgen-field"><label>Source resistance (Ω)</label><input id="vfg-rser" value="50" /></div>
     </div>
     <div class="row-end gap-8 mt-8">
       <button id="vfg-cancel" class="btn-flat">Cancel</button>
       <button id="vfg-apply" class="btn-flat accent">Add and Run</button>
     </div>`);
+  document.getElementById('vfg-wave').addEventListener('change', (e) => document.getElementById('vfg-chirp').classList.toggle('hidden', e.target.value !== 'chirp'));
   document.getElementById('vfg-cancel').addEventListener('click', closeModal);
   document.getElementById('vfg-apply').addEventListener('click', async () => {
+    const netName = fixedNet || document.getElementById('vfg-net').value;
+    state.probedNets.add(netName);
+    syncTraceColors();
     const wave = document.getElementById('vfg-wave').value;
     const freqHz = parseEngNumber(document.getElementById('vfg-freq').value, 1000);
     const vOffset = parseEngNumber(document.getElementById('vfg-off').value, 0);
@@ -2799,12 +2878,7 @@ function openVirtualFuncGenModal(netName) {
         r_series_ohm: rSer,
       },
     };
-    state.virtualStimuli = await invoke('set_virtual_stimulus', { entry }).catch(() => state.virtualStimuli);
-    schCanvas.virtualStimuli = state.virtualStimuli;
-    schCanvas.renderOverlay();
-    closeModal();
-    setStatus(`Added a function generator to ${netName}`);
-    await runSimulation();
+    await addStimulus(entry, `Added a function generator to ${netName}`);
   });
 }
 
@@ -2846,12 +2920,7 @@ function openVirtualStepLoadModal(netName) {
         t_period_s: per,
       },
     };
-    state.virtualStimuli = await invoke('set_virtual_stimulus', { entry }).catch(() => state.virtualStimuli);
-    schCanvas.virtualStimuli = state.virtualStimuli;
-    schCanvas.renderOverlay();
-    closeModal();
-    setStatus(`Added a step load to ${netName}`);
-    await runSimulation();
+    await addStimulus(entry, `Added a step load to ${netName}`);
   });
 }
 

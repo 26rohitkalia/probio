@@ -5,11 +5,11 @@ window.__soa = [
 ];
 $('#btn-run').click();
 await wait(600);
-$('[data-rail="review"]').click();
+$('[data-dock="linter"]').click();
 await wait(300);
-const rows = [...document.querySelectorAll('#review-physics-list .hrow strong')];
-check('an overstressed part is listed first and in red', rows[0].textContent === 'M1' && rows[0].classList.contains('t-bad') && rows[1].classList.contains('t-warn'));
-check('the tab counts what the panel counts', $('#lint-count').textContent === '2' && $('#review-phys-count').textContent === '2');
+const found = $('#dock-body-linter').innerText;
+check('the most stressed part is listed first', found.indexOf('M1') >= 0 && found.indexOf('M1') < found.indexOf('R1'), found);
+check('the tab counts them', $('#lint-count').textContent === '2');
 check('complete parts are not blamed for stress', $('#audit-badge').textContent === 'Ready', $('#audit-badge').textContent);
 $('[data-dock="linter"]').click();
 check('the tab explains each one', $('#dock-body-linter').innerText.includes('130% of its limit') && $('#dock-body-linter').innerText.includes('900 mW'), $('#dock-body-linter').innerText);

@@ -148,7 +148,7 @@ window.__TAURI__ = {
             spice_deck: '* deck',
             console_log: 'ok',
             node_dc_voltages: { vin: 0, vgate: 0, vout: 12, vdd: 12 },
-            mcu_telemetry: [], model_notes: window.__modelNotes || [], limits: judge(),
+            mcu_telemetry: [], model_notes: window.__modelNotes || [], rails: window.__rails || [], has_signal: window.__hasSignal !== false, limits: judge(),
           };
         case 'step_live_chunk': {
           const { dt_s, t_start_s, report } = a.args;
@@ -317,6 +317,9 @@ window.__TAURI__ = {
           return { content: '# Notes\n\npeaks at {{vout.max}}, not {{nothing.max}}\n', backing_path: '/p/probio-notes.md' };
         case 'write_lab_notebook':
           return 'Saved /p/probio-notes.md';
+        case 'set_virtual_stimulus':
+          window.__stimuli = [...(window.__stimuli || []).filter((s) => s.id !== a.entry.id), a.entry];
+          return window.__stimuli;
         case 'search_models':
         case 'list_virtual_stimuli':
           return [];

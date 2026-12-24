@@ -28,8 +28,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `probio-desktop`: select a net to see its voltage and every sheet and pin it reaches, and go to any of them.
 - `probio-desktop`: a Changes tab lists what moved since the circuit was last untouched, biggest first, and marks it on the schematic. Any run can be the one to compare with.
 - `probio-desktop`: sheet boxes show the voltage at their pins and a mark if a part inside is overstressed. Library part names show the value inside them (10K, not R1206_10K_1%).
+- `probio-desktop`: the Circuit panel says what is being simulated: where each supply gets its voltage, whether anything drives the circuit, and which parts are left out or replaced, each with a way to fix it. It opens by itself the first time a project lacks something. Signals and supplies you add are kept with the project.
+- `probio-kicad`: the `.tran`, `.ac` and `.op` commands written on a schematic set the analysis, and `K` lines couple inductors.
+- `probio-sim`: KiCad's voltage-controlled switch, transmission line, formula sources, built-in op-amp, and transistors and diodes described by `Sim.Params`.
 
 ### Changed
+- `probio-desktop`: stress findings are only in the Checks tab. The left panel that repeated them is now Circuit.
 - `probio-desktop`: two-finger scroll pans the schematic; pinch or `⌘`+scroll zooms at the cursor. The previous behaviour is a setting.
 - `probio-desktop`: Select mode highlights a clicked net instead of probing it. Double-click the wire, or press `V` for Probe mode.
 - `probio-desktop`: part values step with `⌥`+scroll only, never plain scroll. Clicking away from the inline editor saves; `Esc` discards.
@@ -46,6 +50,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sweeps run one simulation per physical core and leave room for the app. Release builds are optimised across crates.
 
 ### Fixed
+- `probio-sim`: sources set up in KiCad's own simulation fields were simulated at 0 V or with the wrong shape. A test now compares every kind of KiCad source and part with KiCad's own netlist.
+- `probio-kicad`: a new value for a part that keeps it in `Sim.Params` is written there, where KiCad reads it.
+- `probio-kicad`: a `D_TVS_Filled` surge protector was taken for an LED, and `NJFET` parts were not recognised.
 - `probio-kicad`: a chip drawn in several units is one part with a name for each unit, as KiCad shows it (IC2A, IC2B). Current, power and stress are read per unit; before, every unit reported the last one's current.
 - `probio-kicad`: a reference is read for the project being opened. A schematic copied from another project could show that project's names.
 - `probio-kicad`: a symbol altered on its own sheet uses its own drawing and pins. Such parts had no pins, so they were left out of the circuit. Copies of a sheet can hold different units of one chip.
