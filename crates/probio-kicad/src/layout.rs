@@ -799,4 +799,25 @@ mod tests {
         );
         assert!(set_track_widths(&before, &[(2, 1.0)]).is_err());
     }
+
+    #[test]
+    fn a_board_is_written_with_a_backup_and_never_over_a_newer_one() {
+        let dir = std::env::temp_dir().join(format!("probio-widths-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("b.kicad_pcb");
+        let old = r#"(kicad_pcb (layers (0 "F.Cu" signal))
+  (segment (start 0 0) (end 5 0) (width 0.25) (layer "F.Cu") (net "A")))"#;
+        std::fs::write(&file, old).unwrap();
+        let hash = content_hash_fnv64(old.as_bytes());
+        let backup = write_track_widths(&file, &dir, hash, &[(0, 0.6)]).unwrap();
+        assert_eq!(std::fs::read_to_string(backup).unwrap(), old);
+        let new = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(new, old.replace("0.25", "0.6"));
+        assert!(matches!(
+            write_track_widths(&file, &dir, hash, &[(0, 0.8)]),
+            Err(CstError::StaleFileHash(_))
+        ));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), new);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
