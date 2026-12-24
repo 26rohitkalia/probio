@@ -218,6 +218,19 @@ export class SchematicCanvas {
     this._ensureAnim();
   }
 
+  _compScreenBox(comp) {
+    if (!comp || !comp.bbox_min || !comp.bbox_max || (comp.sheet_path && comp.sheet_path !== '/')) return null;
+    const [x0, y0] = this.worldToScreen(comp.bbox_min[0] - 1.4, comp.bbox_min[1] - 1.4);
+    const [x1, y1] = this.worldToScreen(comp.bbox_max[0] + 1.4, comp.bbox_max[1] + 1.4);
+    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+  }
+
+  _wireNetName(w) {
+    if (!w || w.net == null) return null;
+    const net = this._netById(w.net);
+    return net ? net.name : null;
+  }
+
   _targetSelBox() {
     const cid = this.spotlightCompId != null ? this.spotlightCompId : this.selectedCompId;
     const c = this._compById(cid);
@@ -1103,8 +1116,8 @@ export class SchematicCanvas {
         if (!wn || !hlNets.has(wn)) continue;
         const isExt = this.externalHighlight?.netName === wn;
         const col = this.traceColors.get(wn) || t.accent;
-        const [x1, y1] = this.worldToScreen(w.start[0], w.start[1]);
-        const [x2, y2] = this.worldToScreen(w.end[0], w.end[1]);
+        const [x1, y1] = this.worldToScreen(w.x1, w.y1);
+        const [x2, y2] = this.worldToScreen(w.x2, w.y2);
         ctx.strokeStyle = col;
         ctx.globalAlpha = isExt ? 0.92 : 0.48;
         ctx.lineWidth = isExt ? Math.max(3.6, 0.55 * this.cam.scale) : Math.max(2.6, 0.36 * this.cam.scale);

@@ -288,7 +288,7 @@ function showToast(message, { tone = 'ok', actionLabel = null, onAction = null, 
   function renderTip(el) {
     const raw = el.getAttribute('data-tip') || '';
     if (!raw) return;
-    const m = /^(.*?)\s*\(([^()]{1,12})\)\s*$/.exec(raw);
+    const m = /^(.*?)\s+\(([^()]{1,12})\)\s*$/.exec(raw);
     if (m && /[⌘⌥⇧⌃]|^F\d+$|^Esc$|^[A-Z?\[\]]$/.test(m[2].trim())) {
       tipEl.innerHTML = `<span>${escapeHtml(m[1].trim())}</span><span class="tip-kbd">${escapeHtml(m[2].trim())}</span>`;
     } else {
@@ -358,6 +358,15 @@ function closeTopMenus(immediate = false) {
     elScopeMoreMenu.classList.remove('closing');
     elScopeMoreMenu.classList.add('hidden');
   }, 110);
+}
+
+let _segThumbRaf = null;
+function scheduleSyncSegmentedThumbs(root = document) {
+  if (_segThumbRaf != null) cancelAnimationFrame(_segThumbRaf);
+  _segThumbRaf = requestAnimationFrame(() => {
+    _segThumbRaf = null;
+    syncSegmentedThumbs(root);
+  });
 }
 
 function syncSegmentedThumbs(root = document) {
@@ -2887,6 +2896,17 @@ function renderScopeLegend() {
               renderMathChipList();
               renderScopeLegend();
               setStatus(`Created differential probe ${expr}`);
+              showToast(`Attached differential probe ${expr}`, {
+                actionLabel: 'Undo',
+                onAction: () => {
+                  scopeCanvas.removeMathExpression(res.def.id);
+                  state.diffProbes = state.diffProbes.filter((dp) => dp.id !== res.def.id);
+                  schCanvas.diffProbes = state.diffProbes;
+                  schCanvas.renderOverlay();
+                  renderMathChipList();
+                  renderScopeLegend();
+                },
+              });
             }
           }
           return;
@@ -3419,7 +3439,7 @@ function renderInspector(comp) {
     body.parentNode.insertBefore(wrap, body);
     wrap.appendChild(body);
   });
-  requestAnimationFrame(() => syncSegmentedThumbs(elInspector));
+  scheduleSyncSegmentedThumbs(elInspector);
 
   // Foldable section handlers
   elInspector.querySelectorAll('.insp-sec-head').forEach((btn) => {
@@ -3790,7 +3810,7 @@ async function openSettingsModal() {
     <label class="hrow"><span>Trackpad Pan Mode (Two-finger scroll pans · Pinch zooms)</span><input id="set-tp-pan" type="checkbox" ${schCanvas.trackpadPanMode ? 'checked' : ''} /></label>
     <label class="hrow"><span>Reduced Motion (0 ms transitions)</span><input id="set-rm" type="checkbox" ${document.body.classList.contains('reduced-motion') ? 'checked' : ''} /></label>
     <label class="hrow"><span>High Contrast Rules</span><input id="set-hc" type="checkbox" ${document.body.classList.contains('high-contrast') ? 'checked' : ''} /></label>`);
-  requestAnimationFrame(() => syncSegmentedThumbs(elModalBody));
+  scheduleSyncSegmentedThumbs(elModalBody);
   document.querySelectorAll('[data-set-theme]').forEach((b) => {
     b.addEventListener('click', () => {
       applyTheme(b.dataset.setTheme);
@@ -4734,7 +4754,7 @@ window.addEventListener('resize', () => {
   } catch (_) {}
   renderInstrumentLauncher();
   syncMenuCheckmarks();
-  requestAnimationFrame(() => syncSegmentedThumbs());
+  scheduleSyncSegmentedThumbs();
   const firstDemo = (state.demos[0] && state.demos[0].id) || 'rc-mosfet';
   await loadDemoById(firstDemo);
 })();
