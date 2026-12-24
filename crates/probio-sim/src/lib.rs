@@ -5,6 +5,7 @@
 pub mod analyses;
 pub mod bundled;
 pub mod checks;
+pub mod copper;
 pub mod deck;
 pub mod instruments;
 pub mod regulators;
