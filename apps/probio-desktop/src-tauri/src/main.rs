@@ -18,6 +18,7 @@ mod worker_pool;
 
 use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
 use tauri::Emitter;
+use tauri_plugin_window_state::StateFlags;
 
 use crate::commands::{kicad, mcu, sim, sweeps};
 use crate::state::AppRuntimeState;
@@ -190,6 +191,17 @@ fn build_native_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri:
 fn main() {
     tauri::Builder::default()
         .manage(AppRuntimeState::default())
+        .plugin(
+            tauri_plugin_window_state::Builder::new()
+                .with_state_flags(
+                    StateFlags::SIZE
+                        | StateFlags::POSITION
+                        | StateFlags::MAXIMIZED
+                        | StateFlags::FULLSCREEN,
+                )
+                .with_filter(|label| label == "main")
+                .build(),
+        )
         .setup(|app| {
             let menu = build_native_menu(app)?;
             app.set_menu(menu)?;

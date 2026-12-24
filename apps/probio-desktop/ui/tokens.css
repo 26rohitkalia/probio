@@ -1009,6 +1009,7 @@ button:disabled {
 }
 .center-col.mode-split .scope-dock {
   height: auto !important;
+  max-height: none;
   flex: 1 1 0;
   min-width: 260px;
   border-top: 0;
@@ -1019,6 +1020,7 @@ button:disabled {
 .center-col.mode-analysis .sash-h { display: none; }
 .center-col.mode-analysis .scope-dock {
   height: auto !important;
+  max-height: none;
   flex: 1;
   border-top: 0;
 }
@@ -1155,6 +1157,7 @@ button:disabled {
 .scope-dock {
   height: var(--scope-h);
   min-height: 168px;
+  max-height: calc(100vh - 248px); /* a height saved on a larger window must leave room for the schematic */
   flex-shrink: 0;
   display: flex;
   flex-direction: column;

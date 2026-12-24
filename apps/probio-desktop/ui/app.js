@@ -9,7 +9,7 @@
 
 import { SchematicCanvas } from './schematic_canvas.js';
 import { ScopeCanvas, activeTracePalette, formatEngUnit } from './scope_canvas.js';
-import { shortcutFor } from './interaction.js';
+import { loadPrefs, savePrefs, shortcutFor } from './interaction.js';
 import { renderInstrumentView, escapeHtml, parseEngNumber } from './instruments.js';
 
 const invoke = (cmd, args = {}) => {
@@ -24,6 +24,13 @@ const listenEvent = (name, handler) => {
     window.__TAURI__.event.listen(name, handler);
   }
 };
+
+// Layout and preferences survive a restart. Pop-out windows read them but never write.
+const isPopout = new URLSearchParams(window.location.search).has('popout');
+let layoutRestored = false; // nothing is saved until the saved layout has been applied
+function remember(patch) {
+  if (layoutRestored && !isPopout) savePrefs(localStorage, patch);
+}
 
 const THEMES = ['obsidian', 'graphite', 'light'];
 
@@ -66,6 +73,7 @@ const state = {
   activeInstrument: null,
   activeRail: 'probes',
   inspectorPinned: false,
+  splitFraction: null, // schematic share of Split view, null = 50/50
   channelsCollapsed: false,
   modalKind: null,
   undoStack: [],
@@ -172,6 +180,7 @@ function showContextMenu(x, y, html, wireFn) {
 
 function applyUiScale(scale) {
   state.uiScale = scale;
+  remember({ uiScale: scale });
   document.documentElement.style.zoom = String(scale);
   syncMenuCheckmarks();
 }
@@ -414,6 +423,9 @@ function syncMenuCheckmarks() {
   const ckCh = document.getElementById('ck-channels');
   if (ckCh) ckCh.textContent = state.channelsCollapsed ? '' : '✓';
   document.getElementById('btn-pin-right')?.classList.toggle('on', state.inspectorPinned);
+  remember({
+    leftOpen, activeRail: state.activeRail, inspectorPinned: state.inspectorPinned, channelsCollapsed: state.channelsCollapsed,
+  });
 }
 
 let _themeSwitchTimer = null;
@@ -423,6 +435,7 @@ function applyTheme(name) {
   if (_themeSwitchTimer) clearTimeout(_themeSwitchTimer);
   document.documentElement.classList.add('theme-switching');
   document.documentElement.dataset.theme = THEMES[state.themeIdx];
+  if (state.modalKind !== 'cmdk') remember({ theme: THEMES[state.themeIdx] }); // palette previews are not a choice
   _themeSwitchTimer = setTimeout(() => {
     _themeSwitchTimer = null;
     document.documentElement.classList.remove('theme-switching');
@@ -863,14 +876,18 @@ function syncTraceColors() {
   schCanvas.faults = new Map(state.faults);
 }
 
+function applySplitFraction() {
+  const f = state.viewMode === 'split' ? state.splitFraction : null;
+  elPaneSch.style.flex = f ? `0 0 ${(f * 100).toFixed(1)}%` : '';
+  elPaneScope.style.flex = f ? '1 1 0' : '';
+}
+
 function setViewMode(mode) {
   state.viewMode = mode;
+  remember({ viewMode: mode });
   elCenterCol.classList.toggle('mode-split', mode === 'split');
   elCenterCol.classList.toggle('mode-analysis', mode === 'analysis');
-  if (mode !== 'split') {
-    elPaneSch.style.flex = '';
-    elPaneScope.style.flex = '';
-  }
+  applySplitFraction();
   document.querySelectorAll('#view-switch button').forEach((b) => {
     b.classList.toggle('on', b.dataset.view === mode);
   });
@@ -3892,12 +3909,16 @@ async function openSettingsModal() {
   });
   document.getElementById('set-tp-pan').addEventListener('change', (e) => {
     schCanvas.setTrackpadPanMode(e.target.checked);
-    try { localStorage.setItem('probio.trackpadPan', e.target.checked ? '1' : '0'); } catch (_) {}
+    remember({ trackpadPan: e.target.checked });
     showToast(e.target.checked ? 'Scroll pans · pinch or ⌘+scroll zooms' : 'Scroll zooms the schematic');
   });
-  document.getElementById('set-rm').addEventListener('change', (e) => document.body.classList.toggle('reduced-motion', e.target.checked));
+  document.getElementById('set-rm').addEventListener('change', (e) => {
+    document.body.classList.toggle('reduced-motion', e.target.checked);
+    remember({ reducedMotion: e.target.checked });
+  });
   document.getElementById('set-hc').addEventListener('change', (e) => {
     document.body.classList.toggle('high-contrast', e.target.checked);
+    remember({ highContrast: e.target.checked });
     schCanvas.renderStatic(); schCanvas.renderOverlay();
     scopeCanvas.renderStatic(); scopeCanvas.renderOverlay();
   });
@@ -4515,12 +4536,43 @@ document.getElementById('chk-show-unnamed-nets').addEventListener('change', (e) 
   renderProbePanel();
 });
 
+function rememberPanelSizes() {
+  const px = (name) => parseFloat(document.documentElement.style.getPropertyValue(name)) || undefined;
+  remember({
+    leftWidth: px('--dock-left-w'), rightWidth: px('--dock-right-w'), scopeHeight: px('--scope-h'),
+    splitFraction: state.splitFraction ?? undefined,
+  });
+}
+
+function restoreLayout() {
+  const prefs = loadPrefs(localStorage);
+  const root = document.documentElement;
+  if (prefs.theme) applyTheme(prefs.theme);
+  if (prefs.uiScale) applyUiScale(prefs.uiScale);
+  if (prefs.leftWidth) root.style.setProperty('--dock-left-w', `${prefs.leftWidth}px`);
+  if (prefs.rightWidth) root.style.setProperty('--dock-right-w', `${prefs.rightWidth}px`);
+  if (prefs.scopeHeight) root.style.setProperty('--scope-h', `${prefs.scopeHeight}px`);
+  document.body.classList.toggle('reduced-motion', prefs.reducedMotion ?? matchMedia('(prefers-reduced-motion: reduce)').matches);
+  document.body.classList.toggle('high-contrast', !!prefs.highContrast);
+  schCanvas.setTrackpadPanMode(prefs.trackpadPan ?? true);
+  if (isPopout) return;
+  state.splitFraction = prefs.splitFraction ?? null;
+  state.inspectorPinned = !!prefs.inspectorPinned;
+  if (prefs.inspectorPinned) document.getElementById('dock-right').classList.remove('collapsed');
+  if (prefs.channelsCollapsed) setChannelsCollapsed(true);
+  if (prefs.leftOpen) selectRailPanel(prefs.activeRail || 'probes');
+  else state.activeRail = prefs.activeRail || state.activeRail;
+  setViewMode(prefs.viewMode || 'bench');
+  layoutRestored = true;
+}
+
 function trackDividerDrag(el, onMove) {
   const end = () => {
     el.classList.remove('dragging');
     el.removeEventListener('pointermove', onMove);
     for (const t of ['pointerup', 'pointercancel', 'lostpointercapture']) el.removeEventListener(t, end);
     _cancelPanelDrag = null;
+    rememberPanelSizes();
   };
   el.addEventListener('pointermove', onMove);
   for (const t of ['pointerup', 'pointercancel', 'lostpointercapture']) el.addEventListener(t, end);
@@ -4528,9 +4580,10 @@ function trackDividerDrag(el, onMove) {
 }
 
 elSplitDiv.addEventListener('dblclick', () => {
-  document.documentElement.style.removeProperty('--scope-h');
-  elPaneSch.style.flex = '';
-  elPaneScope.style.flex = '';
+  if (state.viewMode === 'split') state.splitFraction = null;
+  else document.documentElement.style.removeProperty('--scope-h');
+  applySplitFraction();
+  rememberPanelSizes();
 });
 elSplitDiv.addEventListener('pointerdown', (e) => {
   elSplitDiv.classList.add('dragging');
@@ -4538,9 +4591,8 @@ elSplitDiv.addEventListener('pointerdown', (e) => {
   const onMove = (ev) => {
     const rect = elCenterCol.getBoundingClientRect();
     if (state.viewMode === 'split') {
-      const frac = Math.max(0.22, Math.min(0.78, (ev.clientX - rect.left) / Math.max(100, rect.width)));
-      elPaneSch.style.flex = `0 0 ${(frac * 100).toFixed(1)}%`;
-      elPaneScope.style.flex = `1 1 ${((1 - frac) * 100).toFixed(1)}%`;
+      state.splitFraction = Math.max(0.22, Math.min(0.78, (ev.clientX - rect.left) / Math.max(100, rect.width)));
+      applySplitFraction();
     } else {
       const scopeH = Math.max(150, Math.min(rect.height - 160, rect.bottom - ev.clientY));
       document.documentElement.style.setProperty('--scope-h', `${Math.round(scopeH)}px`);
@@ -4626,6 +4678,7 @@ function wireSash(sashId, cssVar, side) {
   const sash = document.getElementById(sashId);
   sash.addEventListener('dblclick', () => {
     document.documentElement.style.removeProperty(cssVar);
+    rememberPanelSizes();
   });
   sash.addEventListener('pointerdown', (e) => {
     sash.classList.add('dragging');
@@ -4817,6 +4870,7 @@ window.addEventListener('resize', () => {
 });
 
 (async function boot() {
+  restoreLayout(); // before anything loads, so the first fit uses the final layout
   try {
     const [env, demos] = await Promise.all([
       invoke('get_environment').catch(() => ({})),
@@ -4846,11 +4900,7 @@ window.addEventListener('resize', () => {
     }
   }
 
-  setViewMode('bench');
   setDockTab('scope');
-  try {
-    if (localStorage.getItem('probio.trackpadPan') === '0') schCanvas.setTrackpadPanMode(false);
-  } catch (_) {}
   renderInstrumentLauncher();
   syncMenuCheckmarks();
   scheduleSyncSegmentedThumbs();
