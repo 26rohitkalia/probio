@@ -480,7 +480,7 @@ pub fn audit_soa_stress(
     let mut peak_p = 0.0_f64;
     let mut max_pct = 0.0_f64;
     let mut peak_t: Option<f64> = None;
-    let mut reason = String::new();
+    let mut worst = "";
 
     for k in 0..n {
         let av = v_across[k].abs();
@@ -516,10 +516,15 @@ pub fn audit_soa_stress(
         if pct > max_pct {
             max_pct = pct;
             peak_t = Some(time_s[k]);
-            reason = format!("{local_reason} {pct:.0}%");
+            worst = local_reason;
         }
     }
 
+    let reason = if peak_t.is_some() {
+        format!("{worst} {max_pct:.0}%")
+    } else {
+        String::new()
+    };
     let status = if max_pct > 100.0 {
         "OVER-STRESS"
     } else if max_pct >= 80.0 {

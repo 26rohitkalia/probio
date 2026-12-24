@@ -2,6 +2,7 @@
 //! multi-plot `.step`/MC), glitch-preserving `< 2 ms` `f64` envelope decimator, uniform `.tran`
 //! resampling, trigger-edge alignment, and safe axis bounds (`NaN`, flat-DC, Log `≤ 0`).
 
+use std::borrow::Cow;
 use std::io::BufRead;
 
 use serde::{Deserialize, Serialize};
@@ -46,6 +47,15 @@ impl TraceValues {
         match self {
             Self::Real(v) => v.clone(),
             Self::Complex(v) => v.iter().map(|(re, im)| re.hypot(*im)).collect(),
+        }
+    }
+
+    /// Like [`Self::magnitude`], but reads real data in place instead of copying it.
+    #[must_use]
+    pub fn as_real(&self) -> Cow<'_, [f64]> {
+        match self {
+            Self::Real(v) => Cow::Borrowed(v),
+            Self::Complex(_) => Cow::Owned(self.magnitude()),
         }
     }
 

@@ -8,6 +8,7 @@
 //! - Real SPICE PDN Output Impedance `Z(f)` (`100 Hz – 100 MHz` `.ac` 1 A injection)
 //! - Real SPICE Multi-Device Curve Tracer (MOSFET `Id–Vds`, BJT `Ic–Vce`, Diode/Zener/LED `I–V`)
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::time::Instant;
@@ -28,16 +29,16 @@ use crate::worker_client::WarmWorkerClient;
 /// using exact KiCad `Sim.Pins` + pin-name mapping!) AND exact `libngspice` Kirchhoff ammeter
 /// branch current (`v_am_<ref>#branch` or `v<ref>#branch`). Zero hardcoded pin indices or proxies!
 #[must_use]
-pub fn extract_real_component_vi<S: std::hash::BuildHasher>(
+pub fn extract_real_component_vi<'a, S: std::hash::BuildHasher>(
     doc: &SchematicDocument,
     comp: &SchematicComponent,
-    plot: &PlotData,
+    plot: &'a PlotData,
     ammeter_branches: &HashMap<String, String, S>,
-) -> (Vec<f64>, Vec<f64>) {
+) -> (Vec<f64>, Cow<'a, [f64]>) {
     let n = plot.x.len();
     let ordered = resolve_ordered_pin_ids(doc, comp);
     if ordered.len() < 2 || n == 0 {
-        return (vec![0.0; n], vec![0.0; n]);
+        return (vec![0.0; n], Cow::Owned(vec![0.0; n]));
     }
     let class = ComponentClass::classify(comp);
     let (v_pos, v_neg) = if matches!(
@@ -56,7 +57,7 @@ pub fn extract_real_component_vi<S: std::hash::BuildHasher>(
             trace_for_pin(doc, plot, ordered[1].0 as usize),
         )
     };
-    let v_across: Vec<f64> = v_pos.iter().zip(&v_neg).map(|(a, b)| a - b).collect();
+    let v_across: Vec<f64> = v_pos.iter().zip(v_neg.iter()).map(|(a, b)| a - b).collect();
 
     // Look up exact `libngspice` Kirchhoff branch current from injected `V_AM_<REF>` or source `<REF>#branch`
     let fallback_key = format!(
@@ -70,44 +71,36 @@ pub fn extract_real_component_vi<S: std::hash::BuildHasher>(
     let i_vec = plot
         .find_trace(branch_key)
         .or_else(|| plot.find_trace(&format!("{}#branch", comp.reference.to_ascii_lowercase())))
-        .map_or_else(
-            || vec![0.0; n],
-            |tr| match &tr.values {
-                TraceValues::Real(v) => v.clone(),
-                TraceValues::Complex(_) => tr.values.magnitude(),
-            },
-        );
+        .map_or_else(|| Cow::Owned(vec![0.0; n]), |tr| tr.values.as_real());
 
     (v_across, i_vec)
 }
 
 /// Read exact `libngspice` node voltage waveform for a schematic pin index (returns `0.0` for GND).
 #[must_use]
-pub fn trace_for_pin(doc: &SchematicDocument, plot: &PlotData, pin_idx: usize) -> Vec<f64> {
-    let n = plot.x.len();
+pub fn trace_for_pin<'a>(
+    doc: &SchematicDocument,
+    plot: &'a PlotData,
+    pin_idx: usize,
+) -> Cow<'a, [f64]> {
+    let zeros = || Cow::Owned(vec![0.0; plot.x.len()]);
     let Some(pin) = doc.pins.get(pin_idx) else {
-        return vec![0.0; n];
+        return zeros();
     };
     let Some(net_id) = pin.net else {
-        return vec![0.0; n];
+        return zeros();
     };
     let Some(net) = doc.nets.get(net_id.0 as usize) else {
-        return vec![0.0; n];
+        return zeros();
     };
     if net.is_ground {
-        return vec![0.0; n];
+        return zeros();
     }
     let sp = sanitize_node_name(&net.name);
     plot.find_trace(&net.name)
         .or_else(|| plot.find_trace(&sp))
         .or_else(|| plot.find_trace(&format!("v({sp})")))
-        .map_or_else(
-            || vec![0.0; n],
-            |t| match &t.values {
-                TraceValues::Real(v) => v.clone(),
-                TraceValues::Complex(_) => t.values.magnitude(),
-            },
-        )
+        .map_or_else(zeros, |t| t.values.as_real())
 }
 
 /// Read exact `libngspice` voltage at one sample index `idx` for a pin.

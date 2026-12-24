@@ -75,7 +75,7 @@ fn kirchhoff_ammeters_match_ohms_law_and_kcl_in_live_libngspice() {
         max_i_r1 > 1e-3,
         "R1 must carry > 1 mA real SPICE current, got {max_i_r1:e}"
     );
-    for (v, i) in v_r1.iter().zip(&i_r1) {
+    for (v, i) in v_r1.iter().zip(i_r1.iter()) {
         let expected_i = v / 1000.0;
         assert!(
             (i.abs() - expected_i.abs()).abs() < 5e-5,
