@@ -9,6 +9,7 @@ pub mod project_patch;
 pub mod schema;
 pub mod schematic;
 pub mod sexpr;
+pub mod sim_fields;
 
 use probio_core::{ComponentId, NetId};
 
@@ -20,8 +21,8 @@ pub use project_patch::{
 };
 pub use schema::{
     audit_component_parameters, find_curated_model, harvest_ratings, parse_vendor_lib,
-    search_curated_models, ComponentClass, ComponentRatings, CuratedModel, ImportedSpiceModel,
-    ParameterIssue, ParameterSeverity,
+    raw_spice_letter, search_curated_models, ComponentClass, ComponentRatings, CuratedModel,
+    ImportedSpiceModel, ParameterIssue, ParameterSeverity,
 };
 pub use schematic::{
     load_hierarchical_schematic, parent_dir, parse_kicad_sch_str, ElectricalNet, LabelKind, LibPin,
@@ -32,6 +33,11 @@ pub use sexpr::{
     apply_symbol_patches_in_memory, compute_contextual_diff, content_hash_fnv64, parse_sexpr,
     write_symbol_patches_atomic, ByteSpan, CstError, DiffLine, DiffLineKind, SexP, SymbolPatch,
     WriteBackOutcome, ALLOWED_WRITEBACK_PROPERTIES,
+};
+
+pub use sim_fields::{
+    model_from_params, params_with_value, sim_params, source_settings, source_wave,
+    value_in_params, wave_period, SheetAnalysis, SourceSettings,
 };
 
 /// Hexagonal port for optional live KiCad 9+ Protobuf IPC synchronization (`ADR-0004`).

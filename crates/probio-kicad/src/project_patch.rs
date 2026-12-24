@@ -9,6 +9,7 @@ use crate::sexpr::{
     apply_symbol_patches_in_memory, compute_contextual_diff, content_hash_fnv64,
     replace_with_backup, CstError, DiffLine, SymbolPatch, WriteBackOutcome,
 };
+use crate::sim_fields::params_with_value;
 
 /// One sheet file with its edits applied in memory. Nothing is on disk yet.
 #[derive(Debug, Clone)]
@@ -36,8 +37,27 @@ pub fn patches_for_whole_parts(
     doc: &SchematicDocument,
     patches: &[SymbolPatch],
 ) -> Vec<SymbolPatch> {
-    let mut all = patches.to_vec();
-    for patch in patches {
+    let mut patches = patches.to_vec();
+    for patch in &mut patches {
+        let SymbolPatch::SetProperty {
+            symbol_uuid,
+            property_name,
+            new_value,
+        } = patch
+        else {
+            continue;
+        };
+        // KiCad simulates `Sim.Params` when a part keeps its value there, whatever its value field says.
+        if property_name == "Value" {
+            let comp = doc.components.iter().find(|c| c.uuid == *symbol_uuid);
+            if let Some(params) = comp.and_then(|c| params_with_value(c, new_value)) {
+                *property_name = "Sim.Params".to_string();
+                *new_value = params;
+            }
+        }
+    }
+    let mut all = patches.clone();
+    for patch in &patches {
         let units = doc
             .components
             .iter()

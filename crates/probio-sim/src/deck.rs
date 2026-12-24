@@ -8,8 +8,9 @@ use std::fmt::Write as _;
 use probio_core::value::{parse_engineering_value, parse_kicad_component_value};
 use probio_core::{ComponentId, PinId};
 use probio_kicad::{
-    harvest_ratings, match_model, ComponentClass, ModelMatch, NetPcbParasitics, SchematicComponent,
-    SchematicDocument,
+    harvest_ratings, match_model, model_from_params, raw_spice_letter, sim_params, source_settings,
+    source_wave, value_in_params, ComponentClass, ModelMatch, NetPcbParasitics, SchematicComponent,
+    SchematicDocument, SourceSettings,
 };
 use probio_mcu::{
     builtin_firmware_hex_for_variant, canonical_mcu_pin, is_mcu_gpio_pin, ElfSymbol, McuRunSpec,
@@ -56,6 +57,33 @@ pub enum AcSweepKind {
     Octave,
     Linear,
 }
+
+/// The ideal parts in KiCad's `Simulation_SPICE.sp` that fit on one sheet symbol each. The op-amp is by
+/// Holger Vogt, public domain.
+const KICAD_BUILT_IN: [(&str, &str); 2] = [
+    (
+        "kicad_builtin_opamp",
+        ".subckt kicad_builtin_opamp in+ in- vcc vee out params: POLE=20 GAIN=20k VOFF=10m ROUT=10
+Voff in+ inoff dc {VOFF}
+G10 0 int inoff in- 100u
+R1 int 0 {GAIN/100u}
+C1 int 0 {1/(6.28*(GAIN/100u)*POLE)}
+Eout 2 0 int 0 1
+Rout 2 out {ROUT}
+Elow lee 0 vee 0 1
+Ehigh lcc 0 vcc 0 1
+Dlow lee int Dlimit
+Dhigh int lcc Dlimit
+.model Dlimit D N=0.01
+.ends",
+    ),
+    (
+        "kicad_builtin_vdiff",
+        ".subckt kicad_builtin_vdiff in+ in- out
+Emeas out 0 in+ in- 1
+.ends",
+    ),
+];
 
 /// Complete typed SPICE analysis directive (`FR-SIM-03`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -268,6 +296,8 @@ pub enum VirtualBenchElement {
         t_width_s: f64,
         t_period_s: f64,
     },
+    /// Ideal supply that holds a net at a voltage.
+    Supply { net_name: String, volts: f64 },
     /// Non-destructive node fault switch (Short-to-GND or Open-Series).
     NodeFaultSwitch {
         net_name: String,
@@ -335,6 +365,31 @@ pub struct GeneratedDeck {
     pub resistor_elements: HashMap<String, String>,
     /// Parts that are not simulated as themselves. Show these next to any result.
     pub model_notes: Vec<ModelNote>,
+    /// Supply nets named by a power symbol, and where each gets its voltage.
+    pub rails: Vec<Rail>,
+    /// Something in the circuit changes with time. Without it every voltage is steady.
+    pub has_signal: bool,
+}
+
+/// A supply net named by a power symbol such as `+5V` or `VCC`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Rail {
+    pub net: String,
+    pub volts: Option<f64>,
+    pub from: RailSource,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RailSource {
+    /// A source drawn on the schematic.
+    Schematic,
+    /// A supply the user added to the simulation.
+    Added,
+    /// Probio read the voltage from the name.
+    Name,
+    /// Nothing says what it should be. A part of the circuit may still feed it.
+    Unknown,
 }
 
 /// One part whose behaviour in the simulation differs from the real part.
@@ -505,11 +560,12 @@ pub fn build_spice_deck(
             continue;
         }
 
-        let raw_val = opts
-            .value_overrides
-            .get(&comp.id)
-            .map_or(comp.value.as_str(), String::as_str);
-        let safe_val = sanitize_spice_token(raw_val)?;
+        let edited = opts.value_overrides.get(&comp.id);
+        let raw_val = edited
+            .cloned()
+            .or_else(|| value_in_params(comp))
+            .unwrap_or_else(|| comp.value.clone());
+        let safe_val = sanitize_spice_token(&raw_val)?;
         let base_ref = sanitize_node_name(&comp.reference);
         let safe_ref = if used_elem_refs.insert(base_ref.to_ascii_lowercase()) {
             base_ref
@@ -663,6 +719,13 @@ pub fn build_spice_deck(
                         .get(&comp.id)
                         .copied()
                         .or_else(|| {
+                            sim_params(comp.prop("Sim.Params").unwrap_or(""))
+                                .iter()
+                                .find(|(k, _)| k == "pos")
+                                .and_then(|(_, v)| v.parse::<f64>().ok())
+                                .map(|pos| 1.0 - pos)
+                        })
+                        .or_else(|| {
                             comp.prop("Sim.Wiper").and_then(|s| {
                                 let clean = s.trim().trim_end_matches('%');
                                 let v = clean.parse::<f64>().ok()?;
@@ -760,13 +823,19 @@ pub fn build_spice_deck(
                         format!("{}#branch", elem.to_ascii_lowercase()),
                     );
                 }
-                let sim_params = comp.prop("Sim.Params").unwrap_or("");
-                let mut spec = build_source_spec(
-                    &safe_val,
-                    sim_params,
-                    comp.prop("Sim.Type"),
-                    chosen_ac_source == Some(comp.id),
-                );
+                let is_ac_source = chosen_ac_source == Some(comp.id);
+                let mut spec = if edited.is_some() {
+                    build_source_spec(&safe_val, "", None, is_ac_source)
+                } else if let Some(settings) = source_settings(comp) {
+                    sanitize_spice_token(&kicad_source_spec(&settings, is_ac_source))?
+                } else {
+                    build_source_spec(
+                        &safe_val,
+                        comp.prop("Sim.Params").unwrap_or(""),
+                        comp.prop("Sim.Type"),
+                        is_ac_source,
+                    )
+                };
                 source_elements.insert(comp.reference.clone(), elem.clone());
                 if single_stimulus && chosen_ac_source != Some(comp.id) {
                     spec = strip_source_ac_stimulus(&spec);
@@ -792,6 +861,14 @@ pub fn build_spice_deck(
             | ComponentClass::Comparator
             | ComponentClass::Regulator
             | ComponentClass::Subcircuit => {
+                match kicad_device(comp, &nodes, &safe_ref, &net_map, &mut models_needed)? {
+                    KicadDevice::Line(line) => {
+                        body_lines.push_str(&line);
+                        body_lines.push('\n');
+                        continue;
+                    }
+                    KicadDevice::NotDescribed => {}
+                }
                 let resolved = resolve_model(
                     comp,
                     class,
@@ -1019,14 +1096,19 @@ pub fn build_spice_deck(
 
     // Auto-drive standard KiCad named voltage power symbols (e.g. `power:+3V3`, `power:+5V`,
     // `power:+12V`, `power:-12V`) ONLY when no explicit `VSOURCE` already drives that rail!
-    let mut auto_rails_emitted: BTreeSet<String> = BTreeSet::new();
+    let added: HashMap<&str, f64> = opts
+        .virtual_bench
+        .iter()
+        .filter_map(|vb| match vb {
+            VirtualBenchElement::Supply { net_name, volts } => Some((net_name.as_str(), *volts)),
+            _ => None,
+        })
+        .collect();
+    let mut rails: Vec<Rail> = Vec::new();
     for comp in &doc.components {
         if !comp.is_power_symbol() || comp.value.is_empty() {
             continue;
         }
-        let Some(v_rail) = parse_power_rail_voltage(&comp.value) else {
-            continue;
-        };
         if let Some(&pid) = comp.pins.first() {
             if let Some(net_name) = doc
                 .pins
@@ -1036,13 +1118,30 @@ pub fn build_spice_deck(
                 .filter(|n| !n.is_ground)
                 .map(|n| n.name.clone())
             {
-                if let Some(sp_node) = net_map.get(&net_name) {
-                    if !driven_power_nets.contains(sp_node)
-                        && auto_rails_emitted.insert(sp_node.clone())
-                    {
-                        let _ = writeln!(body_lines, "V_PWR_{sp_node} {sp_node} 0 dc {v_rail:e}");
-                    }
+                let Some(sp_node) = net_map.get(&net_name) else {
+                    continue;
+                };
+                if rails.iter().any(|r| r.net == net_name) {
+                    continue;
                 }
+                let by_name = parse_power_rail_voltage(&comp.value);
+                let (volts, from) = if driven_power_nets.contains(sp_node) {
+                    (None, RailSource::Schematic)
+                } else if let Some(v) = added.get(net_name.as_str()) {
+                    (Some(*v), RailSource::Added)
+                } else if by_name.is_some() {
+                    (by_name, RailSource::Name)
+                } else {
+                    (None, RailSource::Unknown)
+                };
+                if let (Some(v), RailSource::Name) = (volts, from) {
+                    let _ = writeln!(body_lines, "V_PWR_{sp_node} {sp_node} 0 dc {v:e}");
+                }
+                rails.push(Rail {
+                    net: net_name,
+                    volts,
+                    from,
+                });
             }
         }
     }
@@ -1089,6 +1188,15 @@ pub fn build_spice_deck(
                 let _ = writeln!(body_lines, "R_VJUMP_{i} {na} {nb} 1m");
             }
             VirtualBenchElement::Fault { .. } => {}
+            VirtualBenchElement::Supply { net_name, volts } => {
+                let sp = net_map
+                    .get(net_name)
+                    .cloned()
+                    .unwrap_or_else(|| sanitize_node_name(net_name));
+                if sp != "0" && volts.is_finite() && !driven_power_nets.contains(&sp) {
+                    let _ = writeln!(body_lines, "V_SUPPLY_{i} {sp} 0 dc {volts:e}");
+                }
+            }
             VirtualBenchElement::VirtualFunctionGen {
                 net_name,
                 waveform,
@@ -1363,6 +1471,17 @@ pub fn build_spice_deck(
         .collect();
     ammeter_branches.extend(aliases);
 
+    let has_signal = !mcu_specs.is_empty()
+        || opts.virtual_bench.iter().any(|vb| {
+            matches!(
+                vb,
+                VirtualBenchElement::VirtualFunctionGen { .. }
+                    | VirtualBenchElement::DynamicStepLoad { .. }
+            )
+        })
+        || doc.components.iter().any(|c| {
+            ComponentClass::classify(c) == ComponentClass::Source && source_wave(c).is_some()
+        });
     let sanitized = sanitize_spice_deck(&deck, &opts.sanitize_policy)?;
     Ok(GeneratedDeck {
         spice_deck: sanitized,
@@ -1373,6 +1492,8 @@ pub fn build_spice_deck(
         source_elements,
         resistor_elements,
         model_notes,
+        rails,
+        has_signal,
     })
 }
 
@@ -1603,6 +1724,25 @@ fn resolve_model(
     models_needed: &mut BTreeSet<String>,
     includes_needed: &mut BTreeSet<String>,
 ) -> Result<ResolvedModel, DeckError> {
+    // KiCad's own library of ideal parts, which its symbols name by a path on the user's computer.
+    if let Some(name) = comp.prop("Sim.Name").map(str::trim) {
+        if let Some((_, card)) = KICAD_BUILT_IN
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+        {
+            models_needed.insert((*card).to_string());
+            let mut call = name.to_string();
+            for (k, v) in sim_params(comp.prop("Sim.Params").unwrap_or("")) {
+                let _ = write!(call, " {k}={v}");
+            }
+            return Ok(ResolvedModel {
+                name: Ok(sanitize_spice_token(&call)?),
+                pins: None,
+                stand_in: None,
+            });
+        }
+    }
+
     // Emit `.include` for KiCad `Sim.Library` ONLY when the referenced file actually exists inside
     // authorized roots; otherwise gracefully fall back to curated/behavioral models!
     let mut external_lib_found = false;
@@ -1968,6 +2108,154 @@ fn component_pin_nodes(
         .collect()
 }
 
+/// A source with KiCad's own settings, as KiCad writes it in its netlist.
+fn kicad_source_spec(s: &SourceSettings, is_ac_source: bool) -> String {
+    let mut parts = Vec::new();
+    if let Some(dc) = &s.dc {
+        parts.push(format!("dc {dc}"));
+    } else if s.wave.is_none() {
+        parts.push("dc 0".to_string());
+    }
+    if let Some((size, phase)) = &s.ac {
+        parts.push(format!("ac {size} {}", phase.as_deref().unwrap_or("0")));
+    } else if is_ac_source {
+        parts.push("ac 1".to_string());
+    }
+    parts.extend(s.wave.clone());
+    parts.join(" ")
+}
+
+enum KicadDevice {
+    Line(String),
+    /// KiCad's fields don't fully describe it: look for a model instead.
+    NotDescribed,
+}
+
+/// A part that KiCad's fields describe completely, without a model file.
+fn kicad_device(
+    comp: &SchematicComponent,
+    nodes: &[String],
+    safe_ref: &str,
+    net_map: &HashMap<String, String>,
+    models_needed: &mut BTreeSet<String>,
+) -> Result<KicadDevice, DeckError> {
+    let device = comp
+        .prop("Sim.Device")
+        .unwrap_or("")
+        .trim()
+        .to_ascii_uppercase();
+    let kind = comp
+        .prop("Sim.Type")
+        .unwrap_or("")
+        .trim()
+        .to_ascii_uppercase();
+    let params = sim_params(comp.prop("Sim.Params").unwrap_or(""));
+    let get = |key: &str| params.iter().find(|(k, _)| k == key).map(|(_, v)| v);
+    let model = format!("KC_{safe_ref}");
+
+    if let Some(letter) = raw_spice_letter(comp) {
+        let Some(text) = get("model").filter(|t| !t.is_empty()) else {
+            return Ok(KicadDevice::NotDescribed);
+        };
+        let elem = ensure_prefix(safe_ref, letter);
+        let text = sanitize_spice_token(&rename_voltages(text, net_map))?;
+        return Ok(KicadDevice::Line(format!(
+            "{elem} {} {text}",
+            nodes.join(" ")
+        )));
+    }
+    if device == "SW" && kind == "V" && nodes.len() == 4 {
+        let list: Vec<String> = [
+            ("vt", "thr"),
+            ("vh", "his"),
+            ("ron", "ron"),
+            ("roff", "roff"),
+        ]
+        .iter()
+        .filter_map(|(spice, kicad)| Some(format!("{spice}={}", get(kicad)?)))
+        .collect();
+        let card = format!(".model {model} SW({})", list.join(" "));
+        models_needed.insert(sanitize_spice_token(&card)?);
+        let elem = ensure_prefix(safe_ref, 'S');
+        return Ok(KicadDevice::Line(format!(
+            "{elem} {} {model}",
+            nodes.join(" ")
+        )));
+    }
+    if device == "TLINE" && nodes.len() == 4 {
+        let num = |key: &str| get(key).and_then(|v| parse_engineering_value(v).ok());
+        let line = if let (Some(z0), Some(td)) = (num("z0"), num("td")) {
+            let (l, c) = (z0.value * td.value, td.value / z0.value);
+            format!("r=0 g=0 l={l:e} c={c:e} len=1")
+        } else {
+            params
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let card = format!(".model {model} LTRA({line})");
+        models_needed.insert(sanitize_spice_token(&card)?);
+        let elem = ensure_prefix(safe_ref, 'O');
+        return Ok(KicadDevice::Line(format!(
+            "{elem} {} {model}",
+            nodes.join(" ")
+        )));
+    }
+    let needs = if device == "D" { 2 } else { 3 };
+    if let Some(card) = model_from_params(comp, &model).filter(|_| nodes.len() >= needs) {
+        models_needed.insert(sanitize_spice_token(&card)?);
+        let letter = match device.as_str() {
+            "D" => 'D',
+            "NPN" | "PNP" => 'Q',
+            "NJFET" | "PJFET" => 'J',
+            _ => 'M',
+        };
+        let elem = ensure_prefix(safe_ref, letter);
+        let mut pins = nodes[..needs].to_vec();
+        if letter == 'M' && kind != "VDMOS" {
+            // The body, tied to the source unless it has a pin of its own.
+            pins.push(nodes.get(3).unwrap_or(&nodes[2]).clone());
+        }
+        return Ok(KicadDevice::Line(format!(
+            "{elem} {} {model}",
+            pins.join(" ")
+        )));
+    }
+    Ok(KicadDevice::NotDescribed)
+}
+
+/// Point `v(net)` in a formula at the names the nets have in the netlist.
+fn rename_voltages(text: &str, net_map: &HashMap<String, String>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.to_ascii_lowercase().find("v(") {
+        let (before, call) = rest.split_at(at + 2);
+        out.push_str(before);
+        let Some((args, after)) = call.split_once(')') else {
+            rest = call;
+            break;
+        };
+        let names: Vec<String> = args
+            .split(',')
+            .map(|arg| {
+                let name = arg.trim();
+                net_map
+                    .get(name)
+                    .or_else(|| net_map.get(name.trim_start_matches('/')))
+                    .or_else(|| net_map.get(&format!("/{name}")))
+                    .cloned()
+                    .unwrap_or_else(|| name.to_string())
+            })
+            .collect();
+        out.push_str(&names.join(","));
+        out.push(')');
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
 fn build_source_spec(
     val: &str,
     sim_params: &str,
@@ -2098,8 +2386,14 @@ fn shift_transient_function(spec: &str, t_off: f64, chunk_stop_s: f64) -> String
             .unwrap_or(1e12)
             .max(tr + pw + tf + 1e-12);
 
+        let count = nums
+            .get(7)
+            .copied()
+            .filter(|n| *n > 0.0)
+            .unwrap_or(f64::INFINITY);
+
         let eval_pulse = |t: f64| -> f64 {
-            if t < td {
+            if t < td || (t - td) / per >= count {
                 return v1;
             }
             let u = (t - td).rem_euclid(per);

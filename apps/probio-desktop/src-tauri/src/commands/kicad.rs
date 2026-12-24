@@ -13,7 +13,7 @@ use probio_kicad::{
     apply_symbol_patches_in_memory, audit_component_parameters, compute_contextual_diff,
     load_hierarchical_schematic, open_in_kicad, parent_dir, parse_kicad_sch_str, parse_vendor_lib,
     patches_for_whole_parts, plan_project_patches, search_curated_models, write_project_patches,
-    DiffLine, ImportedSpiceModel, ParameterIssue, SchematicDocument, SymbolPatch,
+    DiffLine, ImportedSpiceModel, ParameterIssue, SchematicDocument, SheetAnalysis, SymbolPatch,
 };
 use probio_sim::{discover_environment, sanitize_spice_deck, SanitizePolicy};
 use serde::{Deserialize, Serialize};
@@ -347,6 +347,15 @@ fn start_schematic_watcher(
     }
 }
 
+/// The analysis written on the sheet, else a time simulation.
+fn asked_analysis(doc: &SchematicDocument) -> &'static str {
+    match doc.analysis {
+        Some(SheetAnalysis::Ac { .. }) => "ac",
+        Some(SheetAnalysis::Op) => "op",
+        _ => "tran",
+    }
+}
+
 #[tauri::command(async)]
 pub fn load_project(
     app: AppHandle,
@@ -390,6 +399,7 @@ pub fn load_project(
             .collect();
     }
     let inferred_stop = infer_default_stop_s(&doc);
+    let default_analysis = asked_analysis(&doc).to_string();
 
     let sub_paths: Vec<PathBuf> = doc.sheets.iter().map(|s| s.file_path.clone()).collect();
     {
@@ -402,7 +412,7 @@ pub fn load_project(
         rt.current_path = Some(sch_path.clone());
         rt.current_source = raw_src;
         rt.doc = Some(doc.clone());
-        rt.default_analysis = "tran".to_string();
+        rt.default_analysis = asked_analysis(&doc).to_string();
         rt.default_stop_s = inferred_stop;
         rt.last_stop_s = inferred_stop;
         rt.default_probes.clone_from(&default_probes);
@@ -430,7 +440,7 @@ pub fn load_project(
         schematic: doc,
         issues,
         readiness,
-        default_analysis: "tran".to_string(),
+        default_analysis,
         default_stop_s: inferred_stop,
         default_probes,
     })

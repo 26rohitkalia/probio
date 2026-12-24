@@ -13,6 +13,9 @@ use thiserror::Error;
 
 use crate::schema::ComponentClass;
 use crate::sexpr::{content_hash_fnv64, parse_sexpr, CstError, SexP};
+use crate::sim_fields::{
+    params_with_value, read_sheet_text, shown_value, source_settings, SheetAnalysis,
+};
 
 #[derive(Debug, Error)]
 pub enum SchematicError {
@@ -163,6 +166,18 @@ impl SchematicComponent {
     #[must_use]
     pub fn prop(&self, key: &str) -> Option<&str> {
         self.properties.get(key).map(String::as_str)
+    }
+
+    /// Change the value, also where KiCad simulates it from.
+    pub fn set_value(&mut self, value: &str) {
+        if let Some(params) = params_with_value(self, value) {
+            self.properties.insert("Sim.Params".to_string(), params);
+        } else if source_settings(self).is_some() {
+            // A kind of source its settings can't express: the value alone describes it.
+            self.properties.remove("Sim.Params");
+            self.properties.remove("Sim.Type");
+        }
+        self.value = value.to_string();
     }
 
     /// True for KiCad ERC `power:PWR_FLAG` annotations (`#FLG*`). These are NEVER electrical power
@@ -418,6 +433,9 @@ pub struct SchematicDocument {
     /// SPICE directives extracted from schematic `(text "...")` boxes (`.model`, `.subckt`, `.param`, `.include`, `.lib`, `.ic`).
     #[serde(default)]
     pub spice_directives: Vec<String>,
+    /// Analysis written on the sheet, such as `.tran 1u 10m`.
+    #[serde(default)]
+    pub analysis: Option<SheetAnalysis>,
     #[serde(skip)]
     pub spatial_index: SpatialIndex,
 }
@@ -462,6 +480,9 @@ fn name_symbols(doc: &mut SchematicDocument) {
             ComponentClass::Resistor | ComponentClass::Capacitor | ComponentClass::Inductor
         ) {
             comp.short_value = value_in_part_name(&comp.value);
+        }
+        if let Some(shown) = shown_value(comp) {
+            comp.short_value = Some(shown);
         }
     }
     for (several, list) in [(false, plain), (true, units)] {
@@ -762,24 +783,19 @@ fn parse_sheet(
 
     // Harvest embedded SPICE directives from schematic `(text "...")` boxes
     let mut spice_directives = Vec::new();
-    for txt in root.children_with_head("text") {
+    let mut analysis = None;
+    for txt in root
+        .children_with_head("text")
+        .chain(root.children_with_head("text_box"))
+    {
         if let Some(body) = txt
             .as_list()
             .and_then(|items| items.get(1))
             .and_then(SexP::as_atom)
         {
-            let trimmed = body.trim();
-            let low = trimmed.to_ascii_lowercase();
-            if low.starts_with(".model ")
-                || low.starts_with(".subckt ")
-                || low.starts_with(".param ")
-                || low.starts_with(".include ")
-                || low.starts_with(".lib ")
-                || low.starts_with(".ic ")
-                || low.starts_with(".options ")
-            {
-                spice_directives.push(trimmed.to_string());
-            }
+            let (statements, asked) = read_sheet_text(body);
+            spice_directives.extend(statements);
+            analysis = analysis.or(asked);
         }
     }
 
@@ -818,6 +834,7 @@ fn parse_sheet(
         nets,
         sheets,
         spice_directives,
+        analysis,
         spatial_index,
     })
 }
@@ -967,6 +984,7 @@ pub fn load_hierarchical_schematic(root_sch: &Path) -> Result<SchematicDocument,
             doc.lib_symbols.insert(key, symbol);
         }
         doc.spice_directives.extend(sub_doc.spice_directives);
+        doc.analysis = doc.analysis.or(sub_doc.analysis);
 
         // Map each local `sub_doc.nets` index -> unified `doc.nets` index
         let mut sub_net_map: HashMap<usize, usize> = HashMap::new();

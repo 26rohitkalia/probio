@@ -260,6 +260,8 @@ pub async fn run_simulation(
             &gen.mcu_specs,
         );
         summary.model_notes.clone_from(&gen.model_notes);
+        summary.rails.clone_from(&gen.rails);
+        summary.has_signal = gen.has_signal;
 
         {
             let mut rt = rt_arc
@@ -274,6 +276,8 @@ pub async fn run_simulation(
             rt.last_log = log;
             rt.last_mcu_telemetry = mcu_telemetry;
             rt.last_model_notes = gen.model_notes;
+            rt.last_rails = gen.rails;
+            rt.last_has_signal = gen.has_signal;
             summary.limits = rt
                 .last_plot
                 .as_ref()
@@ -542,6 +546,8 @@ pub async fn warm_tune_component(
                         .map_err(|_| "state lock poisoned".to_string())?;
                     ensure_same_project(&rt, &doc)?;
                     summary.model_notes.clone_from(&rt.last_model_notes);
+                    summary.rails.clone_from(&rt.last_rails);
+                    summary.has_signal = rt.last_has_signal;
                     rt.last_plot = Some(plot);
                     rt.last_log = log;
                     rt.last_value_overrides = value_overrides;
@@ -652,6 +658,8 @@ pub async fn warm_tune_component(
             &gen.mcu_specs,
         );
         summary.model_notes.clone_from(&gen.model_notes);
+        summary.rails.clone_from(&gen.rails);
+        summary.has_signal = gen.has_signal;
         {
             let mut rt = rt_arc
                 .lock()
@@ -664,6 +672,8 @@ pub async fn warm_tune_component(
             rt.last_log = log;
             rt.last_mcu_telemetry = mcu_telemetry;
             rt.last_model_notes = gen.model_notes;
+            rt.last_rails = gen.rails;
+            rt.last_has_signal = gen.has_signal;
             summary.limits = rt
                 .last_plot
                 .as_ref()
@@ -930,6 +940,8 @@ pub async fn step_live_chunk(
             summarize_traces(&merged_plot, elapsed_ms, mcu_telemetry.clone())
         };
         summary.model_notes.clone_from(&gen.model_notes);
+        summary.rails.clone_from(&gen.rails);
+        summary.has_signal = gen.has_signal;
 
         {
             let mut rt = rt_arc
@@ -943,6 +955,8 @@ pub async fn step_live_chunk(
             rt.last_log = log;
             rt.last_mcu_telemetry = mcu_telemetry;
             rt.last_model_notes = gen.model_notes;
+            rt.last_rails = gen.rails;
+            rt.last_has_signal = gen.has_signal;
             summary.limits = rt
                 .last_plot
                 .as_ref()

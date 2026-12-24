@@ -11,20 +11,18 @@ use probio_core::dsp::{
     WaveformMeasurements, WindowKind,
 };
 use probio_core::signal::{PlotData, TraceValues};
-use probio_core::value::{
-    format_engineering, parse_engineering_value, parse_kicad_component_value,
-};
+use probio_core::value::{format_engineering, parse_kicad_component_value};
 use probio_core::ComponentId;
 use probio_kicad::{
-    find_curated_model, harvest_ratings, ComponentClass, ImportedSpiceModel, ParameterIssue,
-    SchematicDocument, SpecAssertion,
+    find_curated_model, harvest_ratings, source_wave, wave_period, ComponentClass,
+    ImportedSpiceModel, ParameterIssue, SchematicDocument, SheetAnalysis, SpecAssertion,
 };
 use probio_mcu::{ElfSymbol, McuRunSpec, McuTelemetry};
 use probio_sim::{
     applies_to, audit_mcu_pin_stress, audit_soa_stress, check_spec, extract_real_component_vi,
     lint_circuit_operating_point, pin_voltage_at_idx, resolve_ordered_pin_ids, sanitize_node_name,
-    CircuitLintFinding, DeckOptions, EnvironmentReport, FaultMode, ModelNote, SoaComponentReport,
-    SpecResult, VirtualBenchElement, WarmWorkerClient,
+    CircuitLintFinding, DeckOptions, EnvironmentReport, FaultMode, ModelNote, Rail,
+    SoaComponentReport, SpecResult, VirtualBenchElement, WarmWorkerClient,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
@@ -69,6 +67,8 @@ pub struct DesktopRuntime {
     pub switch_states: HashMap<u32, bool>,
     pub last_mcu_telemetry: Vec<McuTelemetry>,
     pub last_model_notes: Vec<ModelNote>,
+    pub last_rails: Vec<Rail>,
+    pub last_has_signal: bool,
     /// Pass/fail limits of the open project, from `probio.toml` beside it.
     pub limits: Vec<SpecAssertion>,
     /// Last full simulation arguments snapshot so live-tuning MCU circuits can perform a fast
@@ -95,7 +95,7 @@ impl DesktopRuntime {
             .ok_or_else(|| "no schematic loaded".to_string())?;
         for comp in &mut doc.components {
             if let Some(value) = self.last_value_overrides.get(&comp.id.0) {
-                comp.value.clone_from(value);
+                comp.set_value(value);
             }
         }
         let faults = self.last_faults.iter().filter_map(|(&id, mode)| {
@@ -265,6 +265,8 @@ pub struct SimulationSummaryPayload {
     pub mcu_telemetry: Vec<McuTelemetry>,
     /// Filled in by the caller, which knows the deck that was run.
     pub model_notes: Vec<ModelNote>,
+    pub rails: Vec<Rail>,
+    pub has_signal: bool,
     /// One entry per limit, in order. `None` if the limit is about another analysis.
     pub limits: Vec<Option<SpecResult>>,
 }
@@ -332,46 +334,18 @@ pub fn emit_progress(
     );
 }
 
+/// How long to simulate: what the schematic asks for, else a few periods of its slowest source.
 pub fn infer_default_stop_s(doc: &SchematicDocument) -> f64 {
+    if let Some(SheetAnalysis::Tran { stop_s }) = doc.analysis {
+        return stop_s;
+    }
     let mut best_period: Option<f64> = None;
     for comp in &doc.components {
         if ComponentClass::classify(comp) != ComponentClass::Source {
             continue;
         }
-        let v_up = comp.value.to_ascii_uppercase();
-        if v_up.starts_with("PULSE") {
-            if let Some(inner) = comp
-                .value
-                .split('(')
-                .nth(1)
-                .and_then(|s| s.split(')').next())
-            {
-                let toks: Vec<&str> = inner.split_whitespace().collect();
-                if let Some(per_s) = toks.get(6) {
-                    if let Ok(p) = parse_engineering_value(per_s) {
-                        if p.value > 0.0 {
-                            best_period = Some(best_period.map_or(p.value, |cur| cur.max(p.value)));
-                        }
-                    }
-                }
-            }
-        } else if v_up.starts_with("SIN") {
-            if let Some(inner) = comp
-                .value
-                .split('(')
-                .nth(1)
-                .and_then(|s| s.split(')').next())
-            {
-                let toks: Vec<&str> = inner.split_whitespace().collect();
-                if let Some(freq_s) = toks.get(2) {
-                    if let Ok(p) = parse_engineering_value(freq_s) {
-                        if p.value > 0.0 {
-                            let per = 1.0 / p.value;
-                            best_period = Some(best_period.map_or(per, |cur| cur.max(per)));
-                        }
-                    }
-                }
-            }
+        if let Some(per) = source_wave(comp).as_deref().and_then(wave_period) {
+            best_period = Some(best_period.map_or(per, |cur| cur.max(per)));
         }
     }
     if let Some(per) = best_period {
@@ -604,6 +578,8 @@ pub fn summarize_traces(
         report: None,
         mcu_telemetry,
         model_notes: Vec::new(),
+        rails: Vec::new(),
+        has_signal: true,
         limits: Vec::new(),
     }
 }

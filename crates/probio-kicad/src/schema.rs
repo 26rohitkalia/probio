@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::model_match::{curated_model_for_part, is_78xx, match_model, ModelMatch};
 use crate::schematic::SchematicComponent;
+use crate::sim_fields::{model_from_params, sim_params, value_in_params};
 
 /// Severity level for declarative component parameter enforcement rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,7 +91,7 @@ impl ComponentClass {
                 "C" | "CAP" => Self::Capacitor,
                 "L" | "IND" => Self::Inductor,
                 "D" | "DIODE" => {
-                    if lib.contains("LED") || val.contains("LED") {
+                    if says_led(&lib) || says_led(&val) {
                         Self::Led
                     } else if lib.contains("ZENER")
                         || val.starts_with("BZX")
@@ -103,10 +104,15 @@ impl ComponentClass {
                 }
                 "NPN" | "PNP" | "BJT" | "Q" => Self::Bjt,
                 "NMOS" | "PMOS" | "MOS" | "M" => Self::Mosfet,
-                "NJF" | "PJF" | "JFET" | "J" => Self::Jfet,
+                "NJF" | "PJF" | "NJFET" | "PJFET" | "JFET" | "J" => Self::Jfet,
                 "V" | "VSOURCE" | "VDC" | "VPULSE" | "VSIN" | "I" | "ISOURCE" | "IDC" => {
                     Self::Source
                 }
+                "SPICE" if raw_spice_letter(comp).is_some_and(|c| matches!(c, 'V' | 'I')) => {
+                    Self::Source
+                }
+                // Four pins: a switch worked by a voltage, not by hand.
+                "SW" if comp.prop("Sim.Type").is_some() => Self::Subcircuit,
                 "S" | "SW" | "SWITCH" => Self::Switch,
                 "K" | "XFMR" | "TRANSFORMER" => Self::Transformer,
                 "MCU" | "AVR" | "ARM" | "RISCV" | "RV32" => Self::Mcu,
@@ -196,7 +202,7 @@ impl ComponentClass {
         {
             return Self::Source;
         }
-        if lib.contains("LED") || rf.starts_with("LED") || rf.starts_with("LD") {
+        if says_led(&lib) || rf.starts_with("LED") || rf.starts_with("LD") {
             return Self::Led;
         }
         if lib.contains("ZENER") || lib.contains("D_ZENER") {
@@ -276,7 +282,7 @@ impl ComponentClass {
             return Self::Inductor;
         }
         if rf.starts_with('D') {
-            if val.contains("LED") {
+            if says_led(&val) {
                 return Self::Led;
             }
             if val.starts_with("BZX") || val.starts_with("1N47") || val.starts_with("BZV") {
@@ -315,6 +321,29 @@ impl ComponentClass {
         }
         Self::Subcircuit
     }
+}
+
+/// `LED` as a word of its own: `D_TVS_Filled` is not one.
+fn says_led(upper: &str) -> bool {
+    upper.match_indices("LED").any(|(at, _)| {
+        !upper[..at].ends_with(|c: char| c.is_ascii_alphabetic()) || upper[..at].ends_with("RGB")
+    })
+}
+
+/// First letter of a part that KiCad passes to SPICE as written: `B` for a formula source.
+#[must_use]
+pub fn raw_spice_letter(comp: &SchematicComponent) -> Option<char> {
+    if !comp
+        .prop("Sim.Device")
+        .is_some_and(|d| d.trim().eq_ignore_ascii_case("SPICE"))
+    {
+        return None;
+    }
+    sim_params(comp.prop("Sim.Params")?)
+        .into_iter()
+        .find(|(k, _)| k == "type")
+        .and_then(|(_, v)| v.chars().next())
+        .map(|c| c.to_ascii_uppercase())
 }
 
 /// One diagnostic violation found by `audit_component_parameters`.
@@ -395,7 +424,10 @@ pub fn audit_component_parameters(components: &[SchematicComponent]) -> Vec<Para
                     suggested_fix: Some(default_fix.to_string()),
                 });
             } else {
-                match parse_kicad_component_value(&comp.value, false) {
+                match parse_kicad_component_value(
+                    value_in_params(comp).as_ref().unwrap_or(&comp.value),
+                    false,
+                ) {
                     Ok(p) if p.spice_milli_mega_hazard => {
                         issues.push(ParameterIssue {
                             component: comp.id,
@@ -476,8 +508,9 @@ pub fn audit_component_parameters(components: &[SchematicComponent]) -> Vec<Para
                 | ComponentClass::Comparator
                 | ComponentClass::Regulator
         ) {
-            let has_explicit_model =
-                comp.prop("Sim.Name").is_some() || comp.prop("Sim.Library").is_some();
+            let has_explicit_model = comp.prop("Sim.Name").is_some()
+                || comp.prop("Sim.Library").is_some()
+                || model_from_params(comp, "M").is_some();
             let has_curated = find_curated_model(&comp.value).is_some();
             if !has_explicit_model && !has_curated {
                 let sim_device = comp.prop("Sim.Device").unwrap_or("");
