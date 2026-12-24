@@ -770,7 +770,7 @@ export class SchematicCanvas {
   /** Everything besides the camera that changes what is written or coloured on the sheet. */
   _contentKey() {
     const pairs = (m) => [...m].map(([k, v]) => `${k}=${v}`).join();
-    return `${[...this.modelNotes.keys()]}|${pairs(this.valueOverrides)}|${pairs(this.faults)}|${[...this.probedNets].map((n) => `${n}=${this.traceColors.get(n)}`).join()}`;
+    return `${[...this.modelNotes.keys()]}|${this.stressBadges.map((b) => b.compId)}|${pairs(this.valueOverrides)}|${pairs(this.faults)}|${[...this.probedNets].map((n) => `${n}=${this.traceColors.get(n)}`).join()}`;
   }
 
   /** Line weight that thins out with the drawing instead of clogging it when zoomed out. */
@@ -863,6 +863,11 @@ export class SchematicCanvas {
     if (!L || L.key !== key || (L.scale !== s && (!moving || s / L.scale > 1.3 || s / L.scale < 0.77))) {
       const obstacles = this.view.components
         .map((c) => ({ id: c.id, rect: this._bodyRect(c) }));
+      for (const badge of this.stressBadges) {
+        const comp = this._compById(badge.compId);
+        const w = textWidth(ctx, FONT_MONO_STRONG, `! ${badge.label}`) + 14;
+        if (comp) obstacles.push({ id: 'badge', rect: { x: comp.bbox_max[0] * s - 4, y: comp.bbox_min[1] * s - 17, w, h: 18 } }); // where section 4.8 draws it
+      }
       for (const b of this.view.symbols) {
         obstacles.push({ id: b.path, rect: { x: b.x * s, y: b.y * s - 18, w: b.w * s, h: b.h * s + 18 } }); // name sits on top
       }

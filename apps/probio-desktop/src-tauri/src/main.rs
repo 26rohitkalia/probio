@@ -33,25 +33,25 @@ fn build_native_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri:
 
     let file_menu = SubmenuBuilder::new(app, "File")
         .item(
-            &MenuItemBuilder::with_id("open-kicad", "Open KiCad Project…")
+            &MenuItemBuilder::with_id("open-kicad", "Open Project…")
                 .accelerator("CmdOrCtrl+O")
                 .build(app)?,
         )
-        .item(&MenuItemBuilder::with_id("import-lib", "Import SPICE Library (.lib)…").build(app)?)
+        .item(&MenuItemBuilder::with_id("import-lib", "Import Model Library…").build(app)?)
         .item(
-            &MenuItemBuilder::with_id("diff-sync", "Review && Sync KiCad CST…")
+            &MenuItemBuilder::with_id("diff-sync", "Write Changes to KiCad…")
                 .accelerator("Alt+Enter")
                 .build(app)?,
         )
         .item(
-            &MenuItemBuilder::with_id("save-snap", "Save Design Snapshot")
+            &MenuItemBuilder::with_id("save-snap", "Keep the Latest Run")
                 .accelerator("CmdOrCtrl+Shift+S")
                 .build(app)?,
         )
         .separator()
-        .item(&MenuItemBuilder::with_id("export-svg", "Export Schematic SVG…").build(app)?)
-        .item(&MenuItemBuilder::with_id("export-csv", "Export Scope CSV…").build(app)?)
-        .item(&MenuItemBuilder::with_id("export-png", "Export Scope PNG…").build(app)?)
+        .item(&MenuItemBuilder::with_id("export-svg", "Export Schematic as SVG…").build(app)?)
+        .item(&MenuItemBuilder::with_id("export-csv", "Export Waveforms as CSV…").build(app)?)
+        .item(&MenuItemBuilder::with_id("export-png", "Export Scope as PNG…").build(app)?)
         .separator()
         .item(&demos_menu)
         .build()?;
@@ -67,34 +67,34 @@ fn build_native_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri:
         .build()?;
 
     let theme_menu = SubmenuBuilder::new(app, "Theme")
-        .item(&MenuItemBuilder::with_id("theme:obsidian", "Obsidian (Slate Dark)").build(app)?)
-        .item(&MenuItemBuilder::with_id("theme:graphite", "Graphite (Studio Dark)").build(app)?)
-        .item(&MenuItemBuilder::with_id("theme:light", "Light (Paper Studio)").build(app)?)
+        .item(&MenuItemBuilder::with_id("theme:obsidian", "Obsidian").build(app)?)
+        .item(&MenuItemBuilder::with_id("theme:graphite", "Graphite").build(app)?)
+        .item(&MenuItemBuilder::with_id("theme:light", "Light").build(app)?)
         .build()?;
 
     let scale_menu = SubmenuBuilder::new(app, "Interface Scale")
-        .item(&MenuItemBuilder::with_id("scale:0.9", "90% Compact").build(app)?)
-        .item(&MenuItemBuilder::with_id("scale:1", "100% Standard").build(app)?)
-        .item(&MenuItemBuilder::with_id("scale:1.15", "115% Large").build(app)?)
+        .item(&MenuItemBuilder::with_id("scale:0.9", "90%").build(app)?)
+        .item(&MenuItemBuilder::with_id("scale:1", "100%").build(app)?)
+        .item(&MenuItemBuilder::with_id("scale:1.15", "115%").build(app)?)
         .build()?;
 
     let view_menu = SubmenuBuilder::new(app, "View")
         .item(&theme_menu)
         .item(&scale_menu)
         .separator()
-        .item(&MenuItemBuilder::with_id("toggle-bias", "DC Bias Voltage Flags").build(app)?)
-        .item(&MenuItemBuilder::with_id("toggle-flow", "Current-Flow Beads").build(app)?)
-        .item(&MenuItemBuilder::with_id("toggle-legend", "Voltage Color Legend").build(app)?)
-        .item(&MenuItemBuilder::with_id("toggle-energy", "Energy && Power Loss Ledger").build(app)?)
-        .item(&MenuItemBuilder::with_id("toggle-minimap", "Sheet Minimap (Always On)").build(app)?)
+        .item(&MenuItemBuilder::with_id("toggle-bias", "Net Voltages").build(app)?)
+        .item(&MenuItemBuilder::with_id("toggle-flow", "Current Flow").build(app)?)
+        .item(&MenuItemBuilder::with_id("toggle-legend", "Voltage Colors").build(app)?)
+        .item(&MenuItemBuilder::with_id("toggle-energy", "Energy").build(app)?)
+        .item(&MenuItemBuilder::with_id("toggle-minimap", "Minimap").build(app)?)
         .separator()
         .item(
-            &MenuItemBuilder::with_id("toggle-left", "Toggle Activity Drawer")
+            &MenuItemBuilder::with_id("toggle-left", "Left Panel")
                 .accelerator("CmdOrCtrl+B")
                 .build(app)?,
         )
         .item(
-            &MenuItemBuilder::with_id("toggle-right", "Toggle Properties Inspector")
+            &MenuItemBuilder::with_id("toggle-right", "Inspector")
                 .accelerator("CmdOrCtrl+I")
                 .build(app)?,
         )
@@ -110,24 +110,24 @@ fn build_native_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri:
 
     let sim_menu = SubmenuBuilder::new(app, "Simulate")
         .item(
-            &MenuItemBuilder::with_id("run", "Run Simulation")
+            &MenuItemBuilder::with_id("run", "Run")
                 .accelerator("CmdOrCtrl+Enter")
                 .build(app)?,
         )
         .item(
-            &MenuItemBuilder::with_id("stop", "Stop Active Run")
+            &MenuItemBuilder::with_id("stop", "Stop")
                 .accelerator("CmdOrCtrl+.")
                 .build(app)?,
         )
-        .item(&MenuItemBuilder::with_id("toggle-live", "Toggle Live Oscilloscope").build(app)?)
-        .item(&MenuItemBuilder::with_id("toggle-play", "Play / Freeze States").build(app)?)
+        .item(&MenuItemBuilder::with_id("toggle-live", "Live").build(app)?)
+        .item(&MenuItemBuilder::with_id("toggle-play", "Play or Pause").build(app)?)
         .separator()
         .item(
-            &MenuItemBuilder::with_id("bypass-sel", "Cycle Component Bypass")
+            &MenuItemBuilder::with_id("bypass-sel", "Bypass Selected Part")
                 .accelerator("CmdOrCtrl+Shift+D")
                 .build(app)?,
         )
-        .item(&MenuItemBuilder::with_id("pin-base", "Pin Wipe Curtain Baseline").build(app)?)
+        .item(&MenuItemBuilder::with_id("pin-base", "Keep Waveforms as Baseline").build(app)?)
         .build()?;
 
     let inst_menu = SubmenuBuilder::new(app, "Instruments")

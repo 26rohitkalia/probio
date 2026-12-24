@@ -345,8 +345,8 @@ pub fn stop_simulation(app: AppHandle, state: State<'_, AppRuntimeState>) -> Str
             w.kill_and_reset();
         }
     }
-    emit_progress(&app, "Stopped", 1, 1, "Halted by user (0% CPU)", true);
-    "Simulation halted cleanly (0% CPU)".to_string()
+    emit_progress(&app, "Simulation", 1, 1, "Stopped", true);
+    "Simulation stopped".to_string()
 }
 
 /// Async **latest-wins debounced live-tune** command (`warm_tune_component`):

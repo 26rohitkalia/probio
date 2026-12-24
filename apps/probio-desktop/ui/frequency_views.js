@@ -23,7 +23,7 @@ export async function renderFrequencyResponse(root, state, api, { title, net }) 
     const s = r.stability;
     root.querySelector('#bode-facts').innerHTML = facts([
       ['Bandwidth, −3 dB', s.cutoff_minus_3db_hz && formatEngUnit(s.cutoff_minus_3db_hz, 'Hz')],
-      ['Low-frequency gain', `${r.mag_db[0].toFixed(1)} dB`],
+      ['Low-frequency gain', `${(Math.round(r.mag_db[0] * 10) / 10 || 0).toFixed(1)} dB`],
       ['Gain falls to 0 dB at', s.gain_crossover_hz && formatEngUnit(s.gain_crossover_hz, 'Hz')],
     ]);
     const curves = { mag: { xs: r.freqs_hz, ys: r.mag_db }, phase: { xs: r.freqs_hz, ys: r.phase_deg } };

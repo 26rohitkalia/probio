@@ -509,7 +509,7 @@ listenEvent('kicad-schematic-reloaded', async (ev) => {
   const savedUserZoom = scopeCanvas.userZoomedX;
   const savedPlayFrac = state.playFrac;
   adoptSchematic(payload);
-  setStatus(`Live KiCad reload (${payload.title}) · preserving probes, zoom & stimuli…`);
+  setStatus(`${payload.title} changed in KiCad. Reloading…`);
   await runSimulation({ silentHistory: true });
   if (savedUserZoom && savedXMax > savedXMin) {
     scopeCanvas.xMin = savedXMin;
@@ -527,8 +527,9 @@ listenEvent('sim-progress', (ev) => {
   const frac = p.total > 0 ? Math.min(1, p.current / p.total) : 0.5;
   const pct = Math.round(frac * 100);
   if (state.simRunning) elRunProgFill.style.transform = `scaleX(${Math.max(0.15, frac)})`;
-  setStatus(`${p.task || 'SPICE'}: ${p.detail || ''}`);
-  setActivity(p.done ? 'Idle (0% CPU)' : `Solving (${pct}%)`, !p.done);
+  setStatus(p.done ? `${p.task} done` : p.total > 2 ? `${p.task}: ${p.current} of ${p.total}` : `${p.task}…`);
+  elStatusMsg.title = p.detail || '';
+  setActivity(p.done ? 'Idle' : `Solving (${pct}%)`, !p.done);
   const instTabBtn = document.getElementById('active-instrument-tab');
   if (instTabBtn && p.task && !/^Simulation$/i.test(p.task)) {
     instTabBtn.classList.toggle('tab-running', !p.done);
@@ -695,7 +696,7 @@ const schCanvas = new SchematicCanvas(
     },
     onClickStimulusBadge: (stim, clientX, clientY) => {
       showContextMenu(clientX, clientY, `
-        <div class="ctx-head">Virtual Stimulus on ${escapeHtml(stim.net_name)}</div>
+        <div class="ctx-head">Added to ${escapeHtml(stim.net_name)}</div>
         <button class="t-bad ctx-item" data-cx="rem"><span>Remove ${escapeHtml(stim.label)}</span></button>`, (menu) => {
         menu.querySelector('[data-cx="rem"]').addEventListener('click', async () => {
           hideContextMenu();
@@ -921,11 +922,14 @@ function setDockTab(tab) {
   document.getElementById('scope-math-bar')?.classList.toggle('hidden', tab !== 'scope' || !mathOn);
 }
 
+/** What each bypass state is called, after the part's name. */
+const FAULT_NAMES = { NORMAL: 'in circuit', OPEN: 'open', SHORT: 'shorted' };
+
 const RAIL_TITLES = {
-  probes: 'Probes & Nets',
+  probes: 'Nets',
   instruments: 'Instruments',
-  review: 'Diagnostics & SOA',
-  runs: 'Runs & Snapshots',
+  review: 'Checks',
+  runs: 'Runs',
   calc: 'Calculators',
 };
 
@@ -1069,7 +1073,7 @@ function stopPlayback() {
   schCanvas.setFlowActive(state.liveState === 'running');
   elPlayBtn.textContent = '▶';
   elPlayBtn.classList.remove('on');
-  if (state.liveState !== 'running' && !state.simRunning) setActivity('Idle (0% CPU)', false);
+  if (state.liveState !== 'running' && !state.simRunning) setActivity('Idle', false);
 }
 
 function togglePlayback() {
@@ -1163,7 +1167,7 @@ async function requestNextLiveChunk() {
     scopeCanvas.endLiveSession();
     schCanvas.setFlowActive(false);
     syncRunBeacon(0);
-    setActivity('Idle (0% CPU)', false);
+    setActivity('Idle', false);
     showSpiceErrorBanner(err);
   } finally {
     _liveChunkInFlight = false;
@@ -1194,7 +1198,7 @@ async function startLiveBench(resumeFromFrozen = false) {
   schCanvas.setFlowActive(true);
   syncRunBeacon(0.35);
   setActivity('Live Scope', true);
-  setStatus('Live Oscilloscope running (Trig/Roll in Scope bar · Space Pause · ⌘. Stop)');
+  setStatus('Live. Space pauses, ⌘. stops');
   if (state.liveLoopToken === token) requestNextLiveChunk();
 }
 
@@ -1208,8 +1212,8 @@ function toggleLiveFreeze() {
     scopeCanvas.pauseLiveClock();
     schCanvas.setFlowActive(false);
     syncRunBeacon(0);
-    setActivity('Paused (0% CPU)', false);
-    setStatus(`Live Scope paused at t = ${formatEngUnit(state.liveSimTimeS, 's')} (0% CPU) · Pan/Zoom freely or Space to resume`);
+    setActivity('Paused', false);
+    setStatus(`Live paused at ${formatEngUnit(state.liveSimTimeS, 's')}. Space resumes`);
   } else if (state.liveState === 'frozen') {
     startLiveBench(true);
   }
@@ -1231,8 +1235,8 @@ async function stopActiveSimOrLive() {
   if (wasRunning || wasLive) await invoke('stop_simulation').catch(() => {});
   state.simRunning = false;
   syncRunBeacon(0);
-  setActivity('Idle (0% CPU)', false);
-  setStatus(wasLive ? 'Live Scope stopped (0% CPU)' : 'Simulation halted (0% CPU)');
+  setActivity('Idle', false);
+  setStatus(wasLive ? 'Live stopped' : 'Simulation stopped');
 }
 
 elPlayBtn.addEventListener('click', () => { elPlayBtn.blur(); togglePlayback(); });
@@ -1413,7 +1417,7 @@ async function runSimulation(opts = {}) {
   state.simRunning = true;
   syncRunBeacon(0.25);
   setActivity('Solving…', true);
-  setStatus('Simulating in isolated libngspice worker…');
+  setStatus('Simulating…');
 
   const overridesObj = {};
   for (const [id, v] of state.valueOverrides.entries()) overridesObj[id] = v;
@@ -1452,7 +1456,7 @@ async function runSimulation(opts = {}) {
     if (state.runToken === token) {
       state.simRunning = false;
       syncRunBeacon(0);
-      if (state.liveState !== 'running') setActivity('Idle (0% CPU)', false);
+      if (state.liveState !== 'running') setActivity('Idle', false);
     }
   }
 }
@@ -1476,13 +1480,13 @@ async function applySimulationSummary(summary, isWarm) {
   // Build inline schematic "Smoke & Stress" badges from real SOA + MCU pin-stress lint!
   const badges = [];
   for (const s of summary.soa || []) {
-    if (s.status !== 'SAFE' && s.status !== 'PASS') {
+    if (s.status !== 'SAFE') {
       const comp = state.schematic && state.schematic.components.find((c) => c.reference === s.reference);
       if (comp) {
         badges.push({
           compId: comp.id,
           reference: s.reference,
-          severity: s.status === 'OVER-STRESS' || s.status === 'FAIL' ? 'err' : 'warn',
+          severity: s.status === 'OVER-STRESS' ? 'err' : 'warn',
           label: `${s.max_stress_pct.toFixed(0)}%`,
           reason: s.stress_reason || s.status,
           violationTimeS: s.violation_time_s ?? null,
@@ -1526,14 +1530,14 @@ async function applySimulationSummary(summary, isWarm) {
     renderInspector(state.selectedComp);
   }
 
-  document.getElementById('lint-count').textContent = String(summary.lint_findings.length);
+  document.getElementById('lint-count').textContent = String(checkFindings().length);
   elReadSolveVal.textContent = `${summary.elapsed_ms.toFixed(1)} ms`;
   elStatusStats.textContent = `${summary.point_count} pts · ${summary.elapsed_ms.toFixed(1)} ms`;
-  setStatus(isWarm ? `Warm re-sim (${summary.elapsed_ms.toFixed(1)} ms)` : `Solved ${summary.plot_name} in ${summary.elapsed_ms.toFixed(1)} ms`);
+  setStatus(isWarm ? `Updated in ${summary.elapsed_ms.toFixed(1)} ms` : `Solved ${summary.plot_name} in ${summary.elapsed_ms.toFixed(1)} ms`);
 
   if (!isWarm) {
     const maxSoa = (summary.soa || []).reduce((m, r) => Math.max(m, r.max_stress_pct || 0), 0);
-    const hasSoaFail = (summary.soa || []).some((r) => r.status === 'FAIL');
+    const hasSoaFail = (summary.soa || []).some((r) => r.status === 'OVER-STRESS');
     const primary = scopeCanvas.visibleTraces[0];
     const cand = {
       id: Date.now(),
@@ -1626,9 +1630,9 @@ async function cycleComponentBypass(comp, explicitMode = null, opts = {}) {
   schCanvas.renderOverlay();
   renderPhysicsReview();
   if (state.selectedComp && state.selectedComp.id === comp.id) renderInspector(comp);
-  setStatus(`Bypass ${comp.reference} → ${next} (non-destructive, ⌘Z to undo)`);
+  setStatus(`${comp.reference} ${FAULT_NAMES[next]}. ⌘Z undoes it`);
   if (!opts.skipHistory) {
-    showToast(`${comp.reference} bypassed → ${next}`, {
+    showToast(`${comp.reference} ${FAULT_NAMES[next]}`, {
       tone: next === 'NORMAL' ? 'ok' : 'warn',
       actionLabel: 'Undo',
       onAction: () => cycleComponentBypass(comp, prev, { skipHistory: true }),
@@ -1647,11 +1651,11 @@ function togglePinCallout(comp) {
   const idx = state.pinnedCallouts.indexOf(comp.id);
   if (idx >= 0) {
     state.pinnedCallouts.splice(idx, 1);
-    setStatus(`Unpinned tag for ${comp.reference}`);
+    setStatus(`Unpinned ${comp.reference}`);
   } else {
     if (state.pinnedCallouts.length >= 6) state.pinnedCallouts.shift();
     state.pinnedCallouts.push(comp.id);
-    setStatus(`Pinned live tag for ${comp.reference} (${state.pinnedCallouts.length}/6)`);
+    setStatus(`Pinned ${comp.reference} (${state.pinnedCallouts.length}/6)`);
   }
   syncTraceColors();
   schCanvas.renderOverlay();
@@ -1896,6 +1900,17 @@ function openLimits(signal = null) {
 // Limits can be edited in another window or in an editor meanwhile.
 window.addEventListener('focus', () => { if (state.schematic) limitsPanel.load({ quiet: true }); });
 
+/** Overstressed parts, then what the circuit check found. */
+function checkFindings() {
+  const stressed = (state.simSummary?.soa || []).filter((s) => s.status !== 'SAFE').sort((a, b) => b.max_stress_pct - a.max_stress_pct).map((s) => ({
+    severity: s.status === 'OVER-STRESS' ? 'ERROR' : 'WARN',
+    reference: s.reference,
+    headline: `${s.max_stress_pct.toFixed(0)}% of its limit`,
+    explanation: `It reaches ${formatEngUnit(s.peak_v, 'V')}, ${formatEngUnit(s.peak_i, 'A')} and ${formatEngUnit(s.peak_p_w, 'W')} during the run.`,
+  }));
+  return [...stressed, ...(state.simSummary?.lint_findings || [])];
+}
+
 function renderModelNotes() {
   const rows = [...schCanvas.modelNotes].sort((a, b) => b[1].left_out - a[1].left_out);
   document.getElementById('model-notes-count').textContent = String(rows.length);
@@ -1926,52 +1941,33 @@ function renderPhysicsReview() {
   }
 
   const auditEl = document.getElementById('step-audit-list');
-  document.getElementById('review-param-count').textContent = `${state.issues.length} item${state.issues.length === 1 ? '' : 's'}`;
+  document.getElementById('review-param-count').textContent = state.issues.length ? `${state.issues.length} item${state.issues.length === 1 ? '' : 's'}` : '';
   auditEl.innerHTML = state.issues.length
     ? state.issues
         .map((iss) => `<div class="hrow" data-spot-comp="${iss.component}" title="${escapeHtml(iss.message)}">
-          <strong class="mono" style="color:${iss.severity === 'RequiredBeforeRun' ? 'var(--crimson)' : 'var(--amber)'}">${escapeHtml(iss.reference)}</strong>
+          <strong class="mono ${iss.severity === 'RequiredBeforeRun' ? 't-bad' : 't-warn'}">${escapeHtml(iss.reference)}</strong>
           <span class="ellipsis t-soft grow">${escapeHtml(iss.field)}</span>
         </div>`)
         .join('')
-    : `<div class="t-ok t-sm">✓ All components satisfy 16-class SPICE schema</div>`;
+    : `<div class="t-ok t-sm">Every part has what it needs.</div>`;
 
   const physEl = document.getElementById('review-physics-list');
-  const physRows = [];
-  if (state.simSummary) {
-    for (const s of state.simSummary.soa || []) {
-      // Only flag genuine warnings/failures — NEVER list SAFE components as advisories!
-      if (s.status !== 'PASS' && s.status !== 'SAFE') {
-        const comp = state.schematic && state.schematic.components.find((c) => c.reference === s.reference);
-        physRows.push({
-          cid: comp ? comp.id : null,
-          ref: s.reference,
-          color: s.status === 'FAIL' ? 'var(--crimson)' : 'var(--amber)',
-          detail: `SOA ${s.max_stress_pct.toFixed(0)}% (${s.status})`,
-        });
-      }
-    }
-    for (const f of state.simSummary.lint_findings || []) {
-      // Keep pure INFO notes (like DC cutoff on a pulsed switch) in the Linter tab; only escalate WARN/ERROR here!
-      if (f.severity === 'INFO') continue;
-      const comp = state.schematic && state.schematic.components.find((c) => c.reference === f.reference);
-      physRows.push({
-        cid: comp ? comp.id : null,
-        ref: f.reference,
-        color: f.severity === 'ERROR' ? 'var(--crimson)' : 'var(--amber)',
-        detail: f.headline,
-      });
-    }
-  }
+  // Notes, like a transistor that is off at rest, stay in the Checks tab.
+  const physRows = checkFindings().filter((f) => f.severity !== 'INFO').map((f) => ({
+    cid: state.schematic?.components.find((c) => c.reference === f.reference)?.id ?? null,
+    ref: f.reference,
+    tone: f.severity === 'ERROR' ? 't-bad' : 't-warn',
+    detail: f.headline,
+  }));
   document.getElementById('review-phys-count').textContent = String(physRows.length);
   physEl.innerHTML = physRows.length
     ? physRows
         .map((r) => `<div class="hrow" ${r.cid != null ? `data-spot-comp="${r.cid}"` : ''}>
-          <strong class="mono" style="color:${r.color}">${escapeHtml(r.ref)}</strong>
+          <strong class="mono ${r.tone}">${escapeHtml(r.ref)}</strong>
           <span class="ellipsis t-soft grow">${escapeHtml(r.detail)}</span>
         </div>`)
         .join('')
-    : `<div class="t-dim t-sm">No SOA over-stress or DC anomalies.</div>`;
+    : `<div class="t-dim t-sm">Nothing is overstressed or badly biased.</div>`;
 
   const bypEl = document.getElementById('review-bypass-list');
   const bypEntries = [...state.faults.entries()];
@@ -1982,16 +1978,17 @@ function renderPhysicsReview() {
           const c = compById(cid);
           return `<div class="hrow" data-spot-comp="${cid}">
             <strong class="mono">${escapeHtml(c ? c.reference : `#${cid}`)}</strong>
-            <span class="tag-flat ${mode === 'OPEN' ? 'warn' : 'err'}">${escapeHtml(mode)}</span>
+            <span class="tag-flat ${mode === 'OPEN' ? 'warn' : 'err'}">${FAULT_NAMES[mode] || escapeHtml(mode)}</span>
           </div>`;
         })
         .join('')
-    : `<div class="t-dim t-sm">None active (⌘⇧D to bypass selected).</div>`;
+    : `<div class="t-dim t-sm">None. ⌘⇧D bypasses the selected part.</div>`;
 
-  const hasErr = blocking > 0 || physRows.some((r) => r.color === 'var(--crimson)');
+  const hasErr = blocking > 0 || physRows.some((r) => r.tone === 't-bad');
   const hasWarn = !hasErr && (state.issues.length > 0 || physRows.length > 0 || bypEntries.length > 0);
-  badge.textContent = hasErr ? `${blocking || physRows.length} Critical` : hasWarn ? 'Advisory' : 'Ready';
-  badge.className = `tag-flat ${hasErr ? 'err' : hasWarn ? 'warn' : 'ok'}`;
+  // The badge speaks for the parts' setup alone; stress and bias are counted in their own section.
+  badge.textContent = blocking ? `${blocking} to fix` : state.issues.length ? 'Worth a look' : 'Ready';
+  badge.className = `tag-flat ${blocking ? 'err' : state.issues.length ? 'warn' : 'ok'}`;
   const railDot = document.getElementById('rail-diag-dot');
   if (railDot) {
     railDot.classList.toggle('hidden', !hasErr && !hasWarn);
@@ -2038,7 +2035,7 @@ function renderProbePanel() {
         <span class="mono" style="font-size:var(--fs-xs);color:${active ? 'var(--accent-text)' : 'var(--ink-4)'}">${active ? 'ON' : 'OFF'}</span>
       </div>`;
     })
-    .join('') || '<div class="t-dim t-sm">No non-ground nets found.</div>';
+    .join('') || '<div class="t-dim t-sm">This circuit has no nets besides ground.</div>';
   el.querySelectorAll('[data-probe-net]').forEach((row) => {
     const netName = row.dataset.probeNet;
     row.addEventListener('click', () => toggleProbe(netName));
@@ -2076,7 +2073,7 @@ function renderPinnedCalloutsPanel() {
           </div>`;
         })
         .join('')
-    : `<div class="t-dim t-sm">Click any component → [Pin] to anchor live tags.</div>`;
+    : `<div class="t-dim t-sm">Select a part and press Pin to keep its readings in view.</div>`;
   el.querySelectorAll('[data-unpin]').forEach((row) => {
     row.addEventListener('click', () => {
       const c = compById(Number(row.dataset.unpin));
@@ -2090,7 +2087,7 @@ function renderCandidateList() {
   const el = document.getElementById('step-history-list');
   document.getElementById('history-badge').textContent = String(state.history.length);
   if (!state.history.length) {
-    el.innerHTML = `<div class="t-dim t-sm">Run a simulation to collect candidates.</div>`;
+    el.innerHTML = `<div class="t-dim t-sm">Every run is kept here to compare with.</div>`;
     return;
   }
   el.innerHTML = state.history
@@ -2108,7 +2105,7 @@ function renderCandidateList() {
         </div>
         <div class="cand-sub mono">
           <span>${escapeHtml(h.primarySummary)}</span>
-          <span>SOA ${h.maxSoaPct.toFixed(0)}%</span>
+          <span>stress ${h.maxSoaPct.toFixed(0)}%</span>
         </div>
         <div class="cand-bar"><div class="cand-bar-fill ${barClass}" style="width:${barPct}%"></div></div>
       </div>`;
@@ -2139,7 +2136,7 @@ function renderCandidateList() {
         scopeCanvas.renderStatic();
         scopeCanvas.renderOverlay();
         renderCandidateList();
-        setStatus(`Pinned ${item.title} as Wipe Curtain baseline`);
+        setStatus(`Comparing with ${item.title}`);
       }
     });
   });
@@ -2151,34 +2148,34 @@ function saveDesignSnapshot() {
   top.starred = true;
   top.title = `Snapshot ${top.time}`;
   renderCandidateList();
-  setStatus(`Saved Design Snapshot (${top.time})`);
+  setStatus(`Kept the run from ${top.time}`);
 }
 
 const CALC_SCHEMAS = {
   rc_filter: [
-    { key: 'r_ohm', label: 'R (Ω, 0=solve)', def: '10k' },
-    { key: 'c_farad', label: 'C (F, 0=solve)', def: '10n' },
-    { key: 'target_fc_hz', label: 'Target fc (Hz, opt)', def: '' },
+    { key: 'r_ohm', label: 'R, Ω (0 to find it)', def: '10k' },
+    { key: 'c_farad', label: 'C, F (0 to find it)', def: '10n' },
+    { key: 'target_fc_hz', label: 'Cutoff, Hz', def: '' },
   ],
   voltage_divider: [
-    { key: 'v_in', label: 'Vin (V)', def: '12' },
-    { key: 'v_out', label: 'Vout target (V)', def: '3.3' },
-    { key: 'r_total', label: 'Rtotal approx (Ω)', def: '20k' },
+    { key: 'v_in', label: 'Input, V', def: '12' },
+    { key: 'v_out', label: 'Output, V', def: '3.3' },
+    { key: 'r_total', label: 'Total resistance, Ω', def: '20k' },
   ],
   buck_converter: [
-    { key: 'v_in', label: 'Vin (V)', def: '12' },
-    { key: 'v_out', label: 'Vout (V)', def: '3.3' },
-    { key: 'i_out', label: 'Iout (A)', def: '2' },
-    { key: 'f_sw_hz', label: 'f_sw (Hz)', def: '500k' },
+    { key: 'v_in', label: 'Input, V', def: '12' },
+    { key: 'v_out', label: 'Output, V', def: '3.3' },
+    { key: 'i_out', label: 'Load, A', def: '2' },
+    { key: 'f_sw_hz', label: 'Switching frequency, Hz', def: '500k' },
   ],
   opamp_gain: [
-    { key: 'target_gain', label: 'Target Gain (V/V)', def: '10' },
-    { key: 'r_in', label: 'Rin anchor (Ω)', def: '10k' },
+    { key: 'target_gain', label: 'Gain', def: '10' },
+    { key: 'r_in', label: 'Input resistor, Ω', def: '10k' },
   ],
   pcb_trace: [
-    { key: 'current_a', label: 'Current (A)', def: '2' },
-    { key: 'temp_rise_c', label: 'Temp Rise (°C)', def: '10' },
-    { key: 'copper_oz', label: 'Copper (oz)', def: '1' },
+    { key: 'current_a', label: 'Current, A', def: '2' },
+    { key: 'temp_rise_c', label: 'Temperature rise, °C', def: '10' },
+    { key: 'copper_oz', label: 'Copper, oz', def: '1' },
   ],
 };
 
@@ -2324,9 +2321,9 @@ function renderEnergyLedger() {
       <strong class="mono" style="width:36px">${escapeHtml(r.ref)}</strong>
       <span class="t-dim t-xs grow">${escapeHtml(r.role)}</span>
       <span class="mono">${escapeHtml(formatEngUnit(r.p, 'W'))}</span>
-      ${r.canLoad ? `<button class="el-load-btn ${r.isLoad ? 'on' : ''}" data-toggle-load="${escapeHtml(r.ref)}" title="Toggle whether this resistor counts as Output Load vs Heat Loss">Load</button>` : ''}
+      ${r.canLoad ? `<button class="el-load-btn ${r.isLoad ? 'on' : ''}" data-toggle-load="${escapeHtml(r.ref)}" title="Count this resistor as the load, not a loss">Load</button>` : ''}
     </div>`)
-    .join('') || '<div style="color:var(--ink-3);padding:4px">Run simulation to inspect power flow.</div>';
+    .join('') || '<div style="color:var(--ink-3);padding:4px">Run the simulation to see where power goes.</div>';
 
   document.querySelectorAll('#el-parts [data-el-cid]').forEach((row) => {
     row.addEventListener('click', (e) => {
@@ -2405,7 +2402,7 @@ function showSpiceErrorBanner(err) {
   }
   const raw = String(err || 'Unknown simulation error');
   const low = raw.toLowerCase();
-  let title = 'SPICE Solver Error';
+  let title = 'The simulation failed';
   let cause = raw;
   const actions = [];
 
@@ -2420,7 +2417,7 @@ function showSpiceErrorBanner(err) {
     actions.push({ label: 'Retry + Gshunt (1e-9)', run: () => { state.gshunt = 1e-9; runSimulation({ gshunt: 1e-9 }); } });
   } else if (low.includes('ground')) {
     title = 'Missing Ground Reference (0 / GND)';
-    cause = 'Every SPICE circuit needs a GND / 0 reference symbol so nodal voltages are defined.';
+    cause = 'The circuit has no ground. Add a GND symbol so voltages have something to be measured against.';
   }
   actions.push({ label: 'Open Console', run: () => { hideSpiceErrorBanner(); setDockTab('console'); } });
   actions.push({ label: 'Dismiss', run: () => hideSpiceErrorBanner() });
@@ -2442,9 +2439,9 @@ function openSchematicContextMenu(comp, netName, x, y) {
     const val = state.valueOverrides.get(comp.id) ?? comp.value;
     showContextMenu(x, y, `
       <div class="ctx-head">${escapeHtml(comp.reference)} · ${escapeHtml(val)}</div>
-      <button class="ctx-item" data-cx="inline"><span>Edit Value Inline…</span><span class="kbd">DblClick</span></button>
+      <button class="ctx-item" data-cx="inline"><span>Edit Value…</span><span class="kbd">DblClick</span></button>
       <button class="ctx-item" data-cx="pin"><span>${isPinned ? 'Unpin Live Card' : 'Pin Live Telemetry Card'}</span></button>
-      <button class="ctx-item" data-cx="bypass"><span>Cycle Bypass (${escapeHtml(fault)})</span><span class="kbd">⌘⇧D</span></button>
+      <button class="ctx-item" data-cx="bypass"><span>Bypass: ${FAULT_NAMES[fault]}</span><span class="kbd">⌘⇧D</span></button>
       <button class="ctx-item" data-cx="zoom"><span>Zoom to Selection</span><span class="kbd">Z</span></button>
       <hr class="ctx-hr" />
       <button class="ctx-item" data-cx="copy"><span>Copy Value (${escapeHtml(val)})</span></button>`, (menu) => {
@@ -2463,11 +2460,11 @@ function openSchematicContextMenu(comp, netName, x, y) {
       <button class="ctx-item" data-cx="probe"><span>${isProbed ? 'Remove Voltage Probe' : 'Probe Voltage V(' + escapeHtml(netName) + ')'}</span></button>
       <button class="ctx-item" data-cx="math"><span>Add V(${escapeHtml(netName)}) to Scope Math…</span></button>
       <hr class="ctx-hr" />
-      <button class="ctx-item" data-cx="vfg"><span>Attach Virtual Function Gen…</span></button>
-      <button class="ctx-item" data-cx="vload"><span>Attach Dynamic Step Load…</span></button>
-      <button class="ctx-item" data-cx="vshort"><span>Attach Fault Switch (Short to GND)</span></button>
+      <button class="ctx-item" data-cx="vfg"><span>Add Function Generator…</span></button>
+      <button class="ctx-item" data-cx="vload"><span>Add Step Load…</span></button>
+      <button class="ctx-item" data-cx="vshort"><span>Short to Ground</span></button>
       <hr class="ctx-hr" />
-      <button class="ctx-item" data-cx="fit"><span>Fit Whole Schematic</span><span class="kbd">F</span></button>`, (menu) => {
+      <button class="ctx-item" data-cx="fit"><span>Fit Schematic</span><span class="kbd">F</span></button>`, (menu) => {
       menu.querySelector('[data-cx="probe"]').addEventListener('click', () => { hideContextMenu(); toggleProbe(netName); });
       menu.querySelector('[data-cx="math"]').addEventListener('click', () => {
         hideContextMenu();
@@ -2490,7 +2487,7 @@ function openSchematicContextMenu(comp, netName, x, y) {
         state.virtualStimuli = await invoke('set_virtual_stimulus', { entry }).catch(() => state.virtualStimuli);
         schCanvas.virtualStimuli = state.virtualStimuli;
         schCanvas.renderOverlay();
-        setStatus(`Attached non-destructive Short-to-GND fault switch on ${netName}`);
+        setStatus(`${netName} shorted to ground`);
         await runSimulation();
       });
       menu.querySelector('[data-cx="fit"]').addEventListener('click', () => { hideContextMenu(); schCanvas.fitToView(false); });
@@ -2499,9 +2496,9 @@ function openSchematicContextMenu(comp, netName, x, y) {
   }
   showContextMenu(x, y, `
     <div class="ctx-head">Schematic Canvas</div>
-    <button class="ctx-item" data-cx="fit"><span>Auto-Fit Schematic</span><span class="kbd">F</span></button>
-    <button class="ctx-item" data-cx="energy"><span>${state.energyLedgerOpen ? 'Hide' : 'Show'} Energy Ledger</span><span class="kbd">⌥E</span></button>
-    <button class="ctx-item" data-cx="svg"><span>Export Schematic SVG…</span></button>`, (menu) => {
+    <button class="ctx-item" data-cx="fit"><span>Fit Schematic</span><span class="kbd">F</span></button>
+    <button class="ctx-item" data-cx="energy"><span>${state.energyLedgerOpen ? 'Hide' : 'Show'} Energy</span><span class="kbd">⌥E</span></button>
+    <button class="ctx-item" data-cx="svg"><span>Export SVG…</span></button>`, (menu) => {
     menu.querySelector('[data-cx="fit"]').addEventListener('click', () => { hideContextMenu(); schCanvas.fitToView(false); });
     menu.querySelector('[data-cx="energy"]').addEventListener('click', () => { hideContextMenu(); toggleEnergyLedger(); });
     menu.querySelector('[data-cx="svg"]').addEventListener('click', () => { hideContextMenu(); exportSchematicSvg(); });
@@ -2556,28 +2553,28 @@ function openTraceChipContextMenu(traceName, x, y, isMath = false) {
 function openScopePlotContextMenu(x, y, paneId) {
   const yr = scopeCanvas._paneYRange(paneId);
   showContextMenu(x, y, `
-    <div class="ctx-head">Scope Pane ${paneId + 1} · Wheel=X · Shift+Wheel=Y</div>
-    <button class="ctx-item" data-cx="fit"><span>Auto-Fit X &amp; Y</span><span class="kbd">DblClick</span></button>
-    <button class="ctx-item" data-cx="autoy"><span>Auto-Scale Pane ${paneId + 1} Y</span></button>
-    <button class="ctx-item" data-cx="many"><span>Set Manual Y Limits…</span></button>
+    <div class="ctx-head">Pane ${paneId + 1}</div>
+    <button class="ctx-item" data-cx="fit"><span>Fit</span><span class="kbd">DblClick</span></button>
+    <button class="ctx-item" data-cx="autoy"><span>Fit Height</span></button>
+    <button class="ctx-item" data-cx="many"><span>Set Height Range…</span></button>
     <hr class="ctx-hr" />
     <button class="ctx-item" data-cx="stats"><span>${scopeCanvas.showStatsStrip ? '✓ ' : ''}Show Min/Max/Vpp/RMS Strip</span></button>
-    <button class="ctx-item" data-cx="dig"><span>Readout Precision (${scopeCanvas.sigDigits} digits) → Cycle</span></button>
+    <button class="ctx-item" data-cx="dig"><span>Readout: ${scopeCanvas.sigDigits} digits</span></button>
     <hr class="ctx-hr" />
-    <button class="ctx-item" data-cx="csv"><span>Export Waveforms CSV…</span></button>
-    <button class="ctx-item" data-cx="png"><span>Export Scope PNG…</span></button>`, (menu) => {
+    <button class="ctx-item" data-cx="csv"><span>Export CSV…</span></button>
+    <button class="ctx-item" data-cx="png"><span>Export PNG…</span></button>`, (menu) => {
     menu.querySelector('[data-cx="fit"]').addEventListener('click', () => { hideContextMenu(); scopeCanvas.resetZoomAll(); });
     menu.querySelector('[data-cx="autoy"]').addEventListener('click', () => { hideContextMenu(); scopeCanvas.resetPaneYRange(paneId); });
     menu.querySelector('[data-cx="many"]').addEventListener('click', () => {
       hideContextMenu();
-      openModal('manual-y', `Manual Y Limits — Scope Pane ${paneId + 1}`, `
+      openModal('manual-y', `Height of Pane ${paneId + 1}`, `
         <div class="funcgen-grid">
           <div class="funcgen-field"><label>Y Min</label><input id="my-min" value="${yr.yMin.toPrecision(4)}" /></div>
           <div class="funcgen-field"><label>Y Max</label><input id="my-max" value="${yr.yMax.toPrecision(4)}" /></div>
         </div>
         <div class="row-end gap-8 mt-6">
           <button id="my-auto" class="btn-flat">Auto</button>
-          <button id="my-ok" class="btn-flat accent">Apply Y Range</button>
+          <button id="my-ok" class="btn-flat accent">Apply</button>
         </div>`);
       document.getElementById('my-auto').addEventListener('click', () => { scopeCanvas.resetPaneYRange(paneId); closeModal(); });
       document.getElementById('my-ok').addEventListener('click', () => {
@@ -2601,8 +2598,8 @@ function openScopePlotContextMenu(x, y, paneId) {
 }
 
 function openVirtualFuncGenModal(netName) {
-  openModal('vfg', `Virtual Function Generator on ${netName} (Non-Destructive)`, `
-    <div class="t-sm t-soft">Overlaid directly into SPICE memory — never mutates <span class="mono">.kicad_sch</span>.</div>
+  openModal('vfg', `Function Generator on ${netName}`, `
+    <div class="t-sm t-soft">Only for simulation. Your schematic is not changed.</div>
     <div class="funcgen-grid">
       <div class="funcgen-field"><label>Waveform</label>
         <select id="vfg-wave" class="ctl-sm select-flat">
@@ -2622,7 +2619,7 @@ function openVirtualFuncGenModal(netName) {
     </div>
     <div class="row-end gap-8 mt-8">
       <button id="vfg-cancel" class="btn-flat">Cancel</button>
-      <button id="vfg-apply" class="btn-flat accent">Attach &amp; Simulate</button>
+      <button id="vfg-apply" class="btn-flat accent">Add and Run</button>
     </div>`);
   document.getElementById('vfg-cancel').addEventListener('click', closeModal);
   document.getElementById('vfg-apply').addEventListener('click', async () => {
@@ -2652,14 +2649,14 @@ function openVirtualFuncGenModal(netName) {
     schCanvas.virtualStimuli = state.virtualStimuli;
     schCanvas.renderOverlay();
     closeModal();
-    setStatus(`Attached Virtual Function Generator (${entry.label}) on ${netName}`);
+    setStatus(`Added a function generator to ${netName}`);
     await runSimulation();
   });
 }
 
 function openVirtualStepLoadModal(netName) {
-  openModal('vload', `Dynamic Step Load on ${netName} (Non-Destructive)`, `
-    <div class="t-sm t-soft">Pulsed current sink for regulator load-step transient testing without editing KiCad.</div>
+  openModal('vload', `Step Load on ${netName}`, `
+    <div class="t-sm t-soft">Draws current in pulses, to see how a supply reacts. Your schematic is not changed.</div>
     <div class="funcgen-grid">
       <div class="funcgen-field"><label>I_low (A)</label><input id="vl-ilo" value="10m" /></div>
       <div class="funcgen-field"><label>I_high (A)</label><input id="vl-ihi" value="500m" /></div>
@@ -2670,7 +2667,7 @@ function openVirtualStepLoadModal(netName) {
     </div>
     <div class="row-end gap-8 mt-8">
       <button id="vl-cancel" class="btn-flat">Cancel</button>
-      <button id="vl-apply" class="btn-flat accent">Attach &amp; Simulate</button>
+      <button id="vl-apply" class="btn-flat accent">Add and Run</button>
     </div>`);
   document.getElementById('vl-cancel').addEventListener('click', closeModal);
   document.getElementById('vl-apply').addEventListener('click', async () => {
@@ -2699,7 +2696,7 @@ function openVirtualStepLoadModal(netName) {
     schCanvas.virtualStimuli = state.virtualStimuli;
     schCanvas.renderOverlay();
     closeModal();
-    setStatus(`Attached Dynamic Step Load (${entry.label}) on ${netName}`);
+    setStatus(`Added a step load to ${netName}`);
     await runSimulation();
   });
 }
@@ -2714,7 +2711,7 @@ function renderSuggestedProbes() {
   const nets = (state.schematic.nets || []).filter((n) => !n.is_ground && !isUnnamedNet(n.name)).slice(0, 5);
   if (!nets.length) { bar.classList.add('hidden'); return; }
   bar.classList.remove('hidden');
-  bar.innerHTML = `<span class="eyebrow">Suggested Probes</span>` + nets
+  bar.innerHTML = `<span class="eyebrow">Suggested</span>` + nets
     .map((n) => `<button class="sc-btn" data-sug-net="${escapeHtml(n.name)}">+ V(${escapeHtml(n.name)})</button>`)
     .join('');
   bar.querySelectorAll('[data-sug-net]').forEach((b) => {
@@ -2878,7 +2875,7 @@ function handleSchematicExternalDragDrop(payload) {
   if (hit.type === 'scope') {
     if (kind === 'net' && netName) {
       if (!state.probedNets.has(netName)) toggleProbe(netName);
-      setStatus(`Probed V(${netName}) via drag-and-drop`);
+      setStatus(`Probing V(${netName})`);
     } else if (kind === 'comp' && comp) {
       const expr = `I(${comp.reference})`;
       const res = scopeCanvas.addMathExpression(expr, 0);
@@ -3076,7 +3073,7 @@ function renderScopeLegend() {
           card.classList.add('ch-dragging');
           ghostEl = document.createElement('div');
           ghostEl.className = 'ch-drag-ghost';
-          ghostEl.innerHTML = `<strong>${escapeHtml(displayName)}</strong><span class="ch-drag-ghost-hint">Drag to reorder lanes</span>`;
+          ghostEl.innerHTML = `<strong>${escapeHtml(displayName)}</strong><span class="ch-drag-ghost-hint">Drag to reorder</span>`;
           document.body.appendChild(ghostEl);
         }
         if (!dragging || !ghostEl) return;
@@ -3115,7 +3112,7 @@ function renderScopeLegend() {
         }
         if (!targetCard) {
           const hint = ghostEl.querySelector('.ch-drag-ghost-hint');
-          if (hint) hint.textContent = 'Drag to reorder lanes';
+          if (hint) hint.textContent = 'Drag to reorder';
         }
       };
 
@@ -3219,19 +3216,19 @@ function renderCursorHud(ro) {
 function renderConsoleAndLinter() {
   if (!state.simSummary) return;
   document.getElementById('console-pre').textContent =
-    state.simSummary.console_log || 'libngspice completed cleanly with zero warnings.';
-  const f = state.simSummary.lint_findings || [];
+    state.simSummary.console_log || 'The simulation finished without warnings.';
+  const f = checkFindings();
   const linterHost = document.getElementById('dock-body-linter');
   if (linterHost) {
     if (!f.length) {
-      linterHost.innerHTML = `<pre class="console-pre" id="linter-pre">✓ Plain-English Circuit Linter: zero DC anomalies detected.</pre>`;
+      linterHost.innerHTML = `<pre class="console-pre" id="linter-pre">Nothing to report.</pre>`;
     } else {
       linterHost.innerHTML = `<div class="linter-list" id="linter-pre">${f.map((x) => {
         const comp = state.schematic && state.schematic.components.find((c) => c.reference === x.reference);
         const sevCls = x.severity === 'ERROR' ? 'err' : x.severity === 'WARN' ? 'warn' : 'ok';
         return `<div class="linter-row" ${comp ? `data-linter-cid="${comp.id}"` : ''}>
           <div class="linter-row-head">
-            <span class="tag-flat ${sevCls}">${escapeHtml(x.severity)}</span>
+            <span class="tag-flat ${sevCls}">${{ ERROR: 'Problem', WARN: 'Warning' }[x.severity] || 'Note'}</span>
             <strong class="mono">${escapeHtml(x.reference)}</strong>
             <span class="t-strong t-medium">${escapeHtml(x.headline)}</span>
           </div>
@@ -3461,7 +3458,7 @@ async function runScopeProtocolDecode() {
 
 function renderInspector(comp) {
   if (!comp) {
-    elInspector.innerHTML = `<div class="t-dim insp-pad">Click any component on the schematic to inspect live voltage, current, power, tune parameters, and control bypass state.</div>`;
+    elInspector.innerHTML = `<div class="t-dim insp-pad">Select a part to see its readings and change its value.</div>`;
     return;
   }
   const curVal = state.valueOverrides.get(comp.id) ?? comp.value;
@@ -3494,23 +3491,23 @@ function renderInspector(comp) {
     const wiperPct = Math.round(getPotWiper(comp) * 100);
     return `
     <section class="insp-sec open" data-sec="pot">
-      <button class="insp-sec-head" type="button">${CHEV_SVG}<span>Potentiometer Wiper</span><span class="insp-aside mono" id="insp-pot-pct">${wiperPct}%</span></button>
+      <button class="insp-sec-head" type="button">${CHEV_SVG}<span>Potentiometer</span><span class="insp-aside mono" id="insp-pot-pct">${wiperPct}%</span></button>
       <div class="insp-sec-body">
-        <input id="insp-pot-slider" class="studio-range" type="range" min="1" max="99" value="${wiperPct}" title="Drag to adjust real SPICE voltage divider wiper position" />
-        <div class="t-xs t-dim kv-row"><span>1% (GND)</span><span>Wiper Position</span><span>99% (VCC)</span></div>
+        <input id="insp-pot-slider" class="studio-range" type="range" min="1" max="99" value="${wiperPct}" title="Drag to turn it" />
+        <div class="t-xs t-dim kv-row"><span>1%</span><span>Position</span><span>99%</span></div>
       </div>
     </section>`;
   })() : isSwitch ? (() => {
     const closed = getSwitchClosed(comp);
     return `
     <section class="insp-sec open" data-sec="switch">
-      <button class="insp-sec-head" type="button">${CHEV_SVG}<span>Interactive Pushbutton</span><span class="insp-aside mono">${closed ? '10 mΩ' : '1 GΩ'}</span></button>
+      <button class="insp-sec-head" type="button">${CHEV_SVG}<span>Switch</span><span class="insp-aside mono">${closed ? '10 mΩ' : '1 GΩ'}</span></button>
       <div class="insp-sec-body">
         <div class="wide seg">
-          <button class="grow ${!closed ? 'on' : ''}" data-sw-state="0">OPEN</button>
-          <button class="grow ${closed ? 'on' : ''}" data-sw-state="1">CLOSED</button>
+          <button class="grow ${!closed ? 'on' : ''}" data-sw-state="0">Open</button>
+          <button class="grow ${closed ? 'on' : ''}" data-sw-state="1">Closed</button>
         </div>
-        <div class="t-xs t-dim">Tip: Double-click ${escapeHtml(comp.reference)} on the schematic to toggle live.</div>
+        <div class="t-xs t-dim">Double-clicking ${escapeHtml(comp.reference)} on the schematic does the same.</div>
       </div>
     </section>`;
   })() : '';
@@ -3531,11 +3528,11 @@ function renderInspector(comp) {
           const cls = isHigh ? 'ok' : isOut ? 'warn' : '';
           return `<span class="t-xs tag-flat ${cls} mono">${escapeHtml(pin)}: ${escapeHtml(mode)}</span>`;
         }).join('')
-      : `<span class="t-dim t-xs">Run simulation to capture live GPIO states</span>`;
+      : `<span class="t-dim t-xs">Run the simulation to see the pins</span>`;
     const regEntries = mcuTel && mcuTel.registers ? Object.entries(mcuTel.registers).sort(([a], [b]) => a.localeCompare(b)) : [];
     const regHtml = regEntries.length
       ? `<div class="stack gap-4 mt-2">
-          <span class="t-dim t-xs">Live CPU Registers</span>
+          <span class="t-dim t-xs">Registers</span>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:3px 8px;padding:5px 7px;background:var(--ground);border:1px solid var(--rule);border-radius:var(--r-xs);font-size:var(--fs-xs)" class="mono">
             ${regEntries.map(([k, v]) => `<div class="row-apart gap-4"><span class="t-dim">${escapeHtml(k)}</span><span>0x${Number(v >>> 0).toString(16).toUpperCase()}</span></div>`).join('')}
           </div>
@@ -3558,12 +3555,12 @@ function renderInspector(comp) {
           <div class="cand-bar"><div class="cand-bar-fill" style="width:${adcPct.toFixed(1)}%"></div></div>
         </div>
         <div class="stack gap-4 mt-2">
-          <span class="t-dim t-xs">Live GPIO Pins</span>
+          <span class="t-dim t-xs">Pins</span>
           <div style="display:flex;flex-wrap:wrap;gap:5px">${pinPills}</div>
         </div>
         ${regHtml}
         <div class="stack gap-4 mt-2">
-          <span class="t-dim t-xs">UART Serial Monitor (TX / RX)</span>
+          <span class="t-dim t-xs">Serial monitor</span>
           <pre class="mono" style="margin:0;padding:6px 8px;background:var(--ground);border:1px solid var(--rule);border-radius:var(--r-xs);font-size:var(--fs-xs);color:var(--accent-text);max-height:76px;overflow:auto;white-space:pre-wrap">${escapeHtml(uartText)}</pre>
           <div class="row gap-5">
             <input id="insp-uart-rx-inp" class="grow ctl-sm t-xs eng-input mono" placeholder="Send UART RX text…" />
@@ -3612,17 +3609,17 @@ function renderInspector(comp) {
         <div class="shrinkable grow">
           <div class="insp-title">
             <span>${escapeHtml(comp.reference)}</span>
-            ${isUnsynced ? '<span class="unsynced-dot" title="Unsynced — press ⌥↵ to Diff & Sync"></span>' : ''}
+            ${isUnsynced ? '<span class="unsynced-dot" title="Not in KiCad yet. ⌥↵ writes it"></span>' : ''}
           </div>
           <div class="insp-type">${escapeHtml(comp.lib_id)}</div>
         </div>
-        <button id="insp-pin-btn" class="btn-flat ${isPinned ? 'accent' : ''}" style="height:var(--ctl-h-sm);padding:0 10px;font-size:var(--fs-sm);flex:none" title="Pin live V/I/P card on schematic">${isPinned ? 'Pinned' : 'Pin'}</button>
+        <button id="insp-pin-btn" class="btn-flat ${isPinned ? 'accent' : ''}" style="height:var(--ctl-h-sm);padding:0 10px;font-size:var(--fs-sm);flex:none" title="Keep its readings on the schematic">${isPinned ? 'Pinned' : 'Pin'}</button>
       </div>
     </div>
 
     ${modelNote ? `<div class="insp-note">
       <div><b>${modelNote.left_out ? 'Not simulated' : 'Approximated'}</b> ${escapeHtml(modelNote.reason)}.</div>
-      <button class="link-btn" id="insp-import-model">Import a SPICE model…</button>
+      <button class="link-btn" id="insp-import-model">Import a model…</button>
     </div>` : ''}
     <div class="insp-stats">
       <div class="insp-stat">
@@ -3651,22 +3648,22 @@ function renderInspector(comp) {
         </div>
         ${tunable ? `
         <div class="stack gap-2">
-          <input id="insp-live-slider" class="studio-range" type="range" min="-100" max="100" value="0" title="Drag for warm live ngspice tuning (0.1× – 10×)" />
-          <div class="t-xs t-dim kv-row"><span>0.1×</span><span>Live Tune</span><span>10×</span></div>
+          <input id="insp-live-slider" class="studio-range" type="range" min="-100" max="100" value="0" title="Drag to try values from a tenth to ten times this one" />
+          <div class="t-xs t-dim kv-row"><span>0.1×</span><span>Tune</span><span>10×</span></div>
         </div>
         <div class="row gap-6">
           <button id="insp-e24-dn" class="grow btn-flat mono">− E24</button>
           <button id="insp-e24-up" class="grow btn-flat mono">+ E24</button>
-          <button id="insp-reset" class="btn-flat" title="Revert to KiCad baseline">↺</button>
+          <button id="insp-reset" class="btn-flat" title="Back to the value in KiCad">↺</button>
         </div>` : `
         <div class="row-end">
-          <button id="insp-reset" class="btn-flat" title="Revert to KiCad baseline">↺ Revert to KiCad</button>
+          <button id="insp-reset" class="btn-flat" title="Back to the value in KiCad">↺ Revert to KiCad</button>
         </div>`}
       </div>
     </section>
 
     <section class="insp-sec ${state.inspOpen.bypass ? 'open' : ''}" data-sec="bypass">
-      <button class="insp-sec-head" type="button">${CHEV_SVG}<span>Simulation Bypass</span><span class="insp-aside">⌘⇧D</span></button>
+      <button class="insp-sec-head" type="button">${CHEV_SVG}<span>Bypass</span><span class="insp-aside">⌘⇧D</span></button>
       <div class="insp-sec-body">
         <div class="wide seg">
           <button class="grow ${fault === 'NORMAL' ? 'on' : ''}" data-fault="NORMAL">In Circuit</button>
@@ -3677,7 +3674,7 @@ function renderInspector(comp) {
     </section>
 
     <section class="insp-sec ${state.inspOpen.meta ? 'open' : ''}" data-sec="meta">
-      <button class="insp-sec-head" type="button">${CHEV_SVG}<span>KiCad Metadata</span><span class="insp-aside">${escapeHtml(comp.uuid.slice(0, 8))}</span></button>
+      <button class="insp-sec-head" type="button">${CHEV_SVG}<span>In KiCad</span><span class="insp-aside">${escapeHtml(comp.uuid.slice(0, 8))}</span></button>
       <div class="insp-sec-body">
         <div class="kv-row"><span class="t-dim">Tolerance</span><strong class="mono">${escapeHtml(tol)}</strong></div>
         <div class="kv-row"><span class="t-dim">Power Rating</span><strong class="mono">${escapeHtml(pwr)}</strong></div>
@@ -3687,7 +3684,7 @@ function renderInspector(comp) {
 
     ${isActiveSemi ? `
     <section class="insp-sec ${modelOpen ? 'open' : ''}" data-sec="model">
-      <button class="insp-sec-head" type="button">${CHEV_SVG}<span>SPICE Model</span><span class="insp-aside" id="model-count-badge">Library</span></button>
+      <button class="insp-sec-head" type="button">${CHEV_SVG}<span>Model</span><span class="insp-aside" id="model-count-badge">Library</span></button>
       <div class="insp-sec-body">
         <input id="model-search-input" class="eng-input" value="${escapeHtml(modelQuery)}" placeholder="Search models (nmos, pmos, diode, ldo…)" />
         <div id="model-search-results" class="hlist" style="max-height:190px;overflow-y:auto"></div>
@@ -3951,8 +3948,8 @@ async function openDiffGate() {
     }
   }
   if (!patches.length) {
-    openModal('diff', 'KiCad Lossless CST Diff & Sync Gate', `
-      <p class="t-soft">No un-synced local value overrides pending. Tune any component with <strong>⌥+Scroll</strong> or the <strong>Inspector</strong> first.</p>`);
+    openModal('diff', 'Changes for KiCad', `
+      <p class="t-soft">Nothing to write. Values you change here can be written back to KiCad.</p>`);
     return;
   }
   let preview;
@@ -3974,7 +3971,7 @@ async function openDiffGate() {
     ? `<div class="t-warn">${escapeHtml(preview.shared_parts.join(', '))}: this sheet is used more than once, so every copy changes.</div>`
     : '';
 
-  openModal('diff', 'Review KiCad Changes', `
+  openModal('diff', 'Changes for KiCad', `
     ${filesHtml}
     ${shared}
     <div class="t-sm t-dim">A backup of each file is kept in <span class="mono">.probio/backups</span>.</div>
@@ -4027,29 +4024,29 @@ function openCommandPalette({ partsOnly = false } = {}) {
 
   const items = partsOnly ? partItems : [
     ...recentItems,
-    { label: 'Run Simulation / Start Live', hint: 'F5 / ⌘↵', run: () => handleRunBeaconClick() },
-    { label: 'Stop Active Simulation or Live Bench', hint: '⌘.', run: () => stopActiveSimOrLive() },
-    { label: 'Toggle Manual-Armed Live Bench Mode', hint: 'Live', run: () => elBtnLiveMode.click() },
-    { label: 'Cycle Component Bypass (OPEN / SHORT)', hint: '⌘⇧D', run: () => cycleComponentBypass(state.selectedComp) },
-    { label: 'Save Design Snapshot', hint: '⌘⇧S', run: () => saveDesignSnapshot() },
-    { label: 'Theme: Obsidian (Matte Dark)', hint: 'View', preview: () => applyTheme('obsidian'), run: () => applyTheme('obsidian') },
-    { label: 'Theme: Graphite (Studio Dark)', hint: 'View', preview: () => applyTheme('graphite'), run: () => applyTheme('graphite') },
-    { label: 'Theme: Light (Paper Studio)', hint: 'View', preview: () => applyTheme('light'), run: () => applyTheme('light') },
-    { label: 'Layout: Bench (Schematic over Scope)', hint: '⌘1', run: () => setViewMode('bench') },
-    { label: 'Layout: Split (50/50 Side-by-Side)', hint: '⌘\\', run: () => setViewMode('split') },
-    { label: 'Layout: Analysis (Full-Height Dock)', hint: '⌘3', run: () => setViewMode('analysis') },
-    { label: 'Open Design Calculators', hint: 'Calc', run: () => selectRailPanel('calc') },
-    { label: 'Open KiCad Project…', hint: '⌘O', run: () => pickAndOpenKicad() },
-    { label: 'Review & Sync KiCad Diff…', hint: '⌥↵', run: () => openDiffGate() },
+    { label: 'Run', hint: 'F5 / ⌘↵', run: () => handleRunBeaconClick() },
+    { label: 'Stop', hint: '⌘.', run: () => stopActiveSimOrLive() },
+    { label: 'Live', hint: 'Live', run: () => elBtnLiveMode.click() },
+    { label: 'Bypass Selected Part', hint: '⌘⇧D', run: () => cycleComponentBypass(state.selectedComp) },
+    { label: 'Keep the Latest Run', hint: '⌘⇧S', run: () => saveDesignSnapshot() },
+    { label: 'Theme: Obsidian', hint: 'View', preview: () => applyTheme('obsidian'), run: () => applyTheme('obsidian') },
+    { label: 'Theme: Graphite', hint: 'View', preview: () => applyTheme('graphite'), run: () => applyTheme('graphite') },
+    { label: 'Theme: Light', hint: 'View', preview: () => applyTheme('light'), run: () => applyTheme('light') },
+    { label: 'Layout: Bench', hint: '⌘1', run: () => setViewMode('bench') },
+    { label: 'Layout: Split', hint: '⌘\\', run: () => setViewMode('split') },
+    { label: 'Layout: Analysis', hint: '⌘3', run: () => setViewMode('analysis') },
+    { label: 'Calculators', hint: 'Calc', run: () => selectRailPanel('calc') },
+    { label: 'Open Project…', hint: '⌘O', run: () => pickAndOpenKicad() },
+    { label: 'Write Changes to KiCad…', hint: '⌥↵', run: () => openDiffGate() },
     ...INSTRUMENT_CATALOG.map((it) => ({ label: `Instrument: ${it.name}`, hint: it.tag, words: it.desc, run: () => openInstrument(it.kind) })),
-    { label: 'Pass/Fail Limits', hint: 'Limits', run: () => openLimits() },
-    ...state.demos.map((d) => ({ label: `Load Demo: ${d.name}`, hint: 'Demo', run: () => loadDemoById(d.id) })),
+    { label: 'Limits', hint: 'Pass/fail', run: () => openLimits() },
+    ...state.demos.map((d) => ({ label: `Open Demo: ${d.name}`, hint: 'Demo', run: () => loadDemoById(d.id) })),
     ...sheetItems,
     ...partItems,
   ];
 
-  openModal('cmdk', partsOnly ? 'Find Part (⌘F)' : 'Command Palette (⌘K)', `
-    <input id="cmdk-input" class="eng-input" placeholder="${partsOnly ? 'Reference or value, e.g. R1 or 100n' : 'Type command, theme, part, instrument, or circuit… (↑/↓ preview, ↵ run)'}" />
+  openModal('cmdk', partsOnly ? 'Find Part' : 'Command Palette', `
+    <input id="cmdk-input" class="eng-input" placeholder="${partsOnly ? 'Reference or value, e.g. R1 or 100n' : 'Search commands, instruments, parts and circuits'}" />
     <div id="cmdk-list" class="hlist" style="max-height:320px;overflow-y:auto"></div>`);
   const inp = document.getElementById('cmdk-input');
   const listEl = document.getElementById('cmdk-list');
@@ -4103,9 +4100,9 @@ function openCommandPalette({ partsOnly = false } = {}) {
 async function openSettingsModal() {
   const env = await invoke('get_environment').catch(() => ({}));
   const curTheme = THEMES[state.themeIdx];
-  openModal('settings', 'Preferences & Toolchain Doctor (⌘,)', `
+  openModal('settings', 'Settings', `
     <div class="field">
-      <span class="eyebrow">Studio Theme</span>
+      <span class="eyebrow">Theme</span>
       <div class="wide seg">
         <button class="grow ${curTheme === 'obsidian' ? 'on' : ''}" data-set-theme="obsidian">Obsidian</button>
         <button class="grow ${curTheme === 'graphite' ? 'on' : ''}" data-set-theme="graphite">Graphite</button>
@@ -4113,14 +4110,14 @@ async function openSettingsModal() {
       </div>
     </div>
     <div style="border-top:1px solid var(--rule);padding-top:10px;display:flex;flex-direction:column;gap:6px" class="mono">
-      <div class="kv-row"><span class="t-dim">Engine Version</span><strong class="t-ok">${escapeHtml((env.engine_version || 'unavailable').replace(/^\*+\s*/, ''))}</strong></div>
-      <div class="kv-row"><span class="t-dim">libngspice</span><span class="t-xs">${escapeHtml(env.libngspice_path || 'Not found')}</span></div>
-      <div class="kv-row"><span class="t-dim">kicad-cli</span><span class="t-xs">${escapeHtml(env.kicad_cli_path || 'Native parser')}</span></div>
-      <div class="kv-row"><span class="t-dim">sim-worker</span><span class="t-xs">${escapeHtml(env.worker_bin_path || 'Auto')}</span></div>
+      <div class="kv-row"><span class="t-dim">Simulator</span><strong class="t-ok">${escapeHtml((env.engine_version || 'unavailable').replace(/^\*+\s*/, ''))}</strong></div>
+      <div class="kv-row"><span class="t-dim">Library</span><span class="t-xs">${escapeHtml(env.libngspice_path || 'Not found')}</span></div>
+      <div class="kv-row"><span class="t-dim">KiCad tools</span><span class="t-xs">${escapeHtml(env.kicad_cli_path || 'Built in')}</span></div>
+      <div class="kv-row"><span class="t-dim">Worker</span><span class="t-xs">${escapeHtml(env.worker_bin_path || 'Auto')}</span></div>
     </div>
     <label class="hrow"><span>Scroll pans the schematic (pinch or ⌘+scroll zooms)</span><input id="set-tp-pan" type="checkbox" ${schCanvas.trackpadPanMode ? 'checked' : ''} /></label>
-    <label class="hrow"><span>Reduced Motion (0 ms transitions)</span><input id="set-rm" type="checkbox" ${document.body.classList.contains('reduced-motion') ? 'checked' : ''} /></label>
-    <label class="hrow"><span>High Contrast Rules</span><input id="set-hc" type="checkbox" ${document.body.classList.contains('high-contrast') ? 'checked' : ''} /></label>`);
+    <label class="hrow"><span>Reduce motion</span><input id="set-rm" type="checkbox" ${document.body.classList.contains('reduced-motion') ? 'checked' : ''} /></label>
+    <label class="hrow"><span>More contrast</span><input id="set-hc" type="checkbox" ${document.body.classList.contains('high-contrast') ? 'checked' : ''} /></label>`);
   scheduleSyncSegmentedThumbs(elModalBody);
   document.querySelectorAll('[data-set-theme]').forEach((b) => {
     b.addEventListener('click', () => {
@@ -4165,13 +4162,13 @@ function openShortcutsModal() {
         <tr><td>Esc</td><td>Cancel a drag, close a menu, or clear the selection</td></tr>
         <tr><td>⌘Z / ⌘⇧Z</td><td>Undo / redo</td></tr>
         <tr><td>⌘⇧D</td><td>Cycle bypass (open, short, normal)</td></tr>
-        <tr><td>⌘⇧S / ⌥↵</td><td>Save a snapshot / review the KiCad diff</td></tr>
+        <tr><td>⌘⇧S / ⌥↵</td><td>Keep the latest run / write changes to KiCad</td></tr>
         <tr><td>⌘1 / ⌘\\ / ⌘3</td><td>Bench, Split, Analysis layout</td></tr>
         <tr><td>⌘B / ⌘I / ⌘O</td><td>Left panel / inspector / open KiCad project</td></tr>
-        <tr><td>B / L / ⌥E</td><td>Bias flags / current flow / energy ledger</td></tr>
+        <tr><td>B / L / ⌥E</td><td>Net voltages / current flow / energy</td></tr>
         <tr><td>Scope scroll</td><td>Zoom time. Shift zooms volts, ⌘ zooms both</td></tr>
         <tr><td>Scope drag</td><td>Pan. Shift+drag box-zooms, dragging an axis scales it, double-click fits</td></tr>
-        <tr><td>W / [</td><td>Baseline wipe / previous zoom</td></tr>
+        <tr><td>W / [</td><td>Compare with baseline / previous zoom</td></tr>
         <tr><td>?</td><td>This list</td></tr>
       </tbody>
     </table>`);
@@ -4301,7 +4298,7 @@ async function importVendorLibPath(path) {
   }
 }
 
-/** Visual KiCad Symbol Pin <-> `.SUBCKT` Node Mapper Modal (prevents silent GDS/DGS pinout swaps!). */
+/** Visual Symbol pin <-> `.SUBCKT` Node Mapper Modal (prevents silent GDS/DGS pinout swaps!). */
 function openLibPinMapperModal(models) {
   const comps = (state.schematic?.components || []).filter(
     (c) => !c.reference.startsWith('#') && !c.exclude_from_sim && (c.pins || []).length >= 2
@@ -4318,20 +4315,20 @@ function openLibPinMapperModal(models) {
     .map((m, idx) => `<option value="${idx}">${escapeHtml(m.name)} (${m.is_subckt ? '.SUBCKT' : '.MODEL'}${m.pins?.length ? ': ' + escapeHtml(m.pins.join(' ')) : ''})</option>`)
     .join('');
 
-  openModal('pinmap', 'Visual SPICE .lib Pin-Mapper (KiCad Symbol ↔ .SUBCKT)', `
-    <div class="t-sm t-soft">Auto-matched by electrical role. Use <strong>↑ / ↓</strong> or <strong>Swap</strong> so MOSFET <span class="mono">D/G/S</span> or op-amp pinouts never wire backward.</div>
+  openModal('pinmap', 'Match Pins', `
+    <div class="t-sm t-soft">Pins are matched by what they do. Use the arrows to correct any that are wrong.</div>
     <div class="funcgen-grid">
-      <div class="funcgen-field"><label>KiCad Component</label><select id="pm-comp-sel" class="ctl-sm select-flat">${compOpts}</select></div>
-      <div class="funcgen-field"><label>Imported .lib Model</label><select id="pm-mod-sel" class="ctl-sm select-flat">${modelOpts}</select></div>
+      <div class="funcgen-field"><label>Part</label><select id="pm-comp-sel" class="ctl-sm select-flat">${compOpts}</select></div>
+      <div class="funcgen-field"><label>Model</label><select id="pm-mod-sel" class="ctl-sm select-flat">${modelOpts}</select></div>
     </div>
     <div id="pm-table-host" class="mt-6"></div>
     <div class="kv-row mono" style="margin-top:8px;padding:6px 8px;background:var(--ground);border:1px solid var(--rule)">
-      <span class="t-dim">KiCad Sim.Pins Preview</span>
+      <span class="t-dim">Written to KiCad as Sim.Pins</span>
       <strong id="pm-sim-pins-preview" class="t-ok">—</strong>
     </div>
     <div class="row-end gap-8 mt-8">
       <button id="pm-cancel" class="btn-flat">Cancel</button>
-      <button id="pm-apply" class="btn-flat accent">Bind Model &amp; Re-Simulate</button>
+      <button id="pm-apply" class="btn-flat accent">Use Model and Run</button>
     </div>`);
 
   let currentOrder = []; // array of KiCad pin numbers aligned to .subckt node index 0..N-1
@@ -4394,7 +4391,7 @@ function openLibPinMapperModal(models) {
         </td>
       </tr>`;
     }).join('');
-    host.innerHTML = `<table class="data-table"><thead><tr><th>.SUBCKT Node</th><th></th><th>KiCad Symbol Pin</th><th class="t-right">Order</th></tr></thead><tbody>${rows}</tbody></table>`;
+    host.innerHTML = `<table class="data-table"><thead><tr><th>Model pin</th><th></th><th>Symbol pin</th><th class="t-right">Order</th></tr></thead><tbody>${rows}</tbody></table>`;
 
     const simPinsStr = currentOrder
       .map((kp, i) => (kp ? `${i + 1}=${kp.number}` : null))
@@ -4483,7 +4480,7 @@ document.getElementById('scope-lanes-btn')?.addEventListener('click', (e) => {
   const next = !scopeCanvas.stackedLanes;
   scopeCanvas.setStackedLanes(next);
   e.currentTarget.classList.toggle('on', next);
-  setStatus(next ? 'Scope Y-Lanes: Stacked (independent per-channel scales)' : 'Scope Y-Lanes: Overlaid');
+  setStatus(next ? 'Each channel has its own lane' : 'Channels share one scale');
 });
 document.getElementById('scope-math-btn').addEventListener('click', (e) => {
   const bar = document.getElementById('scope-math-bar');
@@ -4557,7 +4554,7 @@ function showContextualDropOverlay(paths = []) {
       });
       if (card) {
         card.innerHTML = `<strong>Drop Firmware onto ${escapeHtml(mcus[0].reference)} (${escapeHtml(mcus[0].value || 'MCU')})</strong>
-          <span class="t-dim t-sm">Live lockstep co-simulation auto-reloads .hex / .elf</span>`;
+          <span class="t-dim t-sm">It reloads by itself when the file changes</span>`;
       }
       elDropScrim.classList.remove('hidden');
       return;
@@ -4567,20 +4564,20 @@ function showContextualDropOverlay(paths = []) {
     if (semis.length) {
       schCanvas.setFileDropTarget({
         compIds: semis.map((s) => s.id),
-        label: 'Import SPICE .lib / Pin Mapper',
+        label: 'Import a model library',
       });
     }
     if (card) {
-      card.innerHTML = `<strong>Import SPICE Subcircuit Library (.lib / .mod)</strong>
-        <span class="t-dim t-sm">Opens visual KiCad Pin ↔ .SUBCKT Node Mapper</span>`;
+      card.innerHTML = `<strong>Import a model library</strong>
+        <span class="t-dim t-sm">You can match its pins to the symbol next</span>`;
     }
     elDropScrim.classList.remove('hidden');
     return;
   } else if (isKicad && card) {
-    card.innerHTML = `<strong>Open KiCad Schematic / Project</strong>
-      <span class="t-dim t-sm">Lossless CST parser with live ⌘S file watcher</span>`;
+    card.innerHTML = `<strong>Open this project</strong>
+      <span class="t-dim t-sm">It updates when you save in KiCad</span>`;
   } else if (card) {
-    card.innerHTML = `<strong>Drop KiCad Schematic, SPICE Library, or MCU Firmware</strong>
+    card.innerHTML = `<strong>Drop a schematic, model library or firmware</strong>
       <span class="t-dim t-sm">Accepts .kicad_sch · .kicad_pro · .lib · .mod · .hex · .elf</span>`;
   }
   elDropScrim.classList.remove('hidden');
@@ -4891,7 +4888,7 @@ document.getElementById('scope-cursor-btn').addEventListener('click', (e) => {
 });
 document.getElementById('scope-pin-base').addEventListener('click', () => {
   closeTopMenus();
-  if (scopeCanvas.pinBaseline()) setStatus('Pinned current waveforms as Wipe Curtain baseline');
+  if (scopeCanvas.pinBaseline()) setStatus('Kept these waveforms as the baseline');
 });
 document.getElementById('scope-wipe-btn').addEventListener('click', () => {
   closeTopMenus();
@@ -5114,7 +5111,7 @@ window.addEventListener('resize', () => {
       invoke('list_demos').catch(() => []),
     ]);
     state.demos = demos;
-    const rawVer = env.engine_version || (env.libngspice_path ? 'libngspice' : 'degraded');
+    const rawVer = env.engine_version || (env.libngspice_path ? 'ngspice' : 'no simulator');
     document.getElementById('status-engine').textContent = rawVer.replace(/^\*+\s*/, '').trim();
   } catch (_) {}
 

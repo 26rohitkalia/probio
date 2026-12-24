@@ -255,7 +255,7 @@ pub async fn run_bode_spice(
         let t0 = Instant::now();
         emit_progress(
             &app,
-            "AC Bode SPICE",
+            "Frequency Response",
             0,
             2,
             &format!("Running libngspice .ac dec {pts} {f0:.1} {f1:.1}…"),
@@ -345,7 +345,7 @@ pub async fn run_bode_spice(
         let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
         emit_progress(
             &app,
-            "AC Bode SPICE",
+            "Frequency Response",
             2,
             2,
             &format!("libngspice .ac done ({elapsed_ms:.0} ms)"),
@@ -394,7 +394,7 @@ pub async fn run_fft_spice(
         let t0 = Instant::now();
         emit_progress(
             &app,
-            "FFT SPICE",
+            "Spectrum",
             0,
             2,
             "Running fine-step libngspice .tran for FFT…",
@@ -442,7 +442,7 @@ pub async fn run_fft_spice(
         let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
         emit_progress(
             &app,
-            "FFT SPICE",
+            "Spectrum",
             2,
             2,
             &format!("2048-pt FFT done ({elapsed_ms:.0} ms)"),
@@ -502,7 +502,7 @@ pub async fn run_monte_carlo_suite(
         let total_steps = n_runs + parts.len() * 2;
         emit_progress(
             &app,
-            "Monte Carlo SPICE",
+            "Monte Carlo",
             0,
             total_steps,
             "Spawning parallel WarmWorkerPool…",
@@ -588,7 +588,7 @@ pub async fn run_monte_carlo_suite(
                     if done_n % 2 == 0 || done_n == n_runs {
                         emit_progress(
                             &app,
-                            "Monte Carlo SPICE",
+                            "Monte Carlo",
                             done_n,
                             total_steps,
                             &format!(
@@ -652,7 +652,7 @@ pub async fn run_monte_carlo_suite(
                 |_, done_n, _| {
                     emit_progress(
                         &app,
-                        "Monte Carlo SPICE",
+                        "Monte Carlo",
                         n_runs + done_n,
                         total_steps,
                         &format!("Parallel Tornado sensitivity ({done_n}/{})", parts.len() * 2),
@@ -684,7 +684,7 @@ pub async fn run_monte_carlo_suite(
         let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
         emit_progress(
             &app,
-            "Monte Carlo SPICE",
+            "Monte Carlo",
             total_steps,
             total_steps,
             &format!(
@@ -924,7 +924,7 @@ pub async fn run_pvt_suite(
                     let _ = app.emit("pvt-corner-progress", corner);
                     emit_progress(
                         &app,
-                        "PVT Corner SPICE",
+                        "Corners",
                         done_n,
                         total,
                         &format!(
@@ -947,7 +947,7 @@ pub async fn run_pvt_suite(
         let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
         emit_progress(
             &app,
-            "PVT Corner SPICE",
+            "Corners",
             total,
             total,
             &format!("{total} parallel libngspice corners ({pool_size} workers) finished in {elapsed_ms:.0} ms"),
@@ -1000,7 +1000,7 @@ pub async fn run_curve_tracer_spice(
     tauri::async_runtime::spawn_blocking(move || {
         emit_progress(
             &app,
-            "Curve Tracer SPICE",
+            "Curve Tracer",
             0,
             2,
             &format!("Sweeping {model_name} .dc in libngspice…"),
@@ -1015,7 +1015,7 @@ pub async fn run_curve_tracer_spice(
         )?;
         emit_progress(
             &app,
-            "Curve Tracer SPICE",
+            "Curve Tracer",
             2,
             2,
             &format!(
@@ -1082,7 +1082,7 @@ pub async fn run_electro_thermal_cmd(
     tauri::async_runtime::spawn_blocking(move || {
         emit_progress(
             &app,
-            "Electro-Thermal SPICE",
+            "Temperature",
             0,
             2,
             &format!(
@@ -1096,7 +1096,7 @@ pub async fn run_electro_thermal_cmd(
             run_electro_thermal_spice(&mut worker, &time_s, &power_w, t_ambient_c, pkg)?;
         emit_progress(
             &app,
-            "Electro-Thermal SPICE",
+            "Temperature",
             2,
             2,
             &format!(
@@ -1180,7 +1180,7 @@ pub async fn compute_bh_loop(
     tauri::async_runtime::spawn_blocking(move || {
         emit_progress(
             &app,
-            "Magnetic B-H SPICE",
+            "Magnetic Core",
             0,
             2,
             "Solving nonlinear hysteretic core .tran in libngspice…",
@@ -1190,7 +1190,7 @@ pub async fn compute_bh_loop(
         let (loop_data, elapsed_ms) = run_bh_core_spice_with_config(&mut worker, cfg)?;
         emit_progress(
             &app,
-            "Magnetic B-H SPICE",
+            "Magnetic Core",
             2,
             2,
             &format!(
@@ -1235,7 +1235,7 @@ pub async fn run_pdn_cmd(
     tauri::async_runtime::spawn_blocking(move || {
         emit_progress(
             &app,
-            "PDN Z(f) SPICE",
+            "Supply Impedance",
             0,
             2,
             &format!("Injecting 1 A AC into `{rail_net}` ({f0:.1} Hz – {f1:.1} Hz)…"),
@@ -1253,7 +1253,7 @@ pub async fn run_pdn_cmd(
         )?;
         emit_progress(
             &app,
-            "PDN Z(f) SPICE",
+            "Supply Impedance",
             2,
             2,
             &format!(
@@ -1421,7 +1421,7 @@ pub async fn run_fmea_spice(
                     let _ = app.emit("fmea-row-progress", row);
                     emit_progress(
                         &app,
-                        "FMEA Fault SPICE",
+                        "Fault Sweep",
                         done_n,
                         total,
                         &format!(
@@ -1438,7 +1438,7 @@ pub async fn run_fmea_spice(
         let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
         emit_progress(
             &app,
-            "FMEA Fault SPICE",
+            "Fault Sweep",
             total,
             total,
             &format!("FMEA complete ({total} parallel libngspice runs in {elapsed_ms:.0} ms)"),
@@ -1542,7 +1542,7 @@ pub async fn run_goal_seek_spice(
             }
             emit_progress(
                 &app,
-                "E24 Goal-Seek SPICE",
+                "Find a Value",
                 iter + 1,
                 max_iters,
                 &format!(
@@ -1640,7 +1640,7 @@ pub async fn run_goal_seek_spice(
         let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
         emit_progress(
             &app,
-            "E24 Goal-Seek SPICE",
+            "Find a Value",
             max_iters,
             max_iters,
             &format!("Converged ({runs_exec} parallel libngspice runs in {elapsed_ms:.0} ms)"),

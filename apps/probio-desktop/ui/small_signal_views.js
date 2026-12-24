@@ -61,7 +61,7 @@ export async function renderLoopGain(root, state, api, { title }) {
       ['Crossover', s.gain_crossover_hz != null && formatEngUnit(s.gain_crossover_hz, 'Hz')],
       ['Phase margin', s.phase_margin_deg != null && `${s.phase_margin_deg.toFixed(1)}°`],
       ['Gain margin', s.gain_margin_db != null && `${s.gain_margin_db.toFixed(1)} dB`],
-      ['Low-frequency gain', `${r.mag_db[0].toFixed(1)} dB`],
+      ['Low-frequency gain', `${(Math.round(r.mag_db[0] * 10) / 10 || 0).toFixed(1)} dB`],
     ]);
     const marks = [{ x: s.gain_crossover_hz, label: 'crossover' }];
     drawPlot('loop-mag', { series: [{ name: 'Gain', color: 0, xs: r.freqs_hz, ys: r.mag_db }], xLog: true, xUnit: 'Hz', yUnit: 'dB', marks, levels: [{ y: 0, label: '0 dB' }] });
