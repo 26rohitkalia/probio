@@ -31,7 +31,7 @@ use crate::state::{
     build_time_frame, emit_progress, format_spice_safe_eng, infer_default_stop_s,
     is_internal_trace_name, summarize_plot, summarize_traces, AppRuntimeState,
     CursorReadoutPayload, DesktopRuntime, PendingTune, SimRunArgs, SimulationSummaryPayload,
-    TimeFramePayload, VirtualStimulusEntry,
+    TimeFramePayload, VirtualStimulusEntry, STOPPED,
 };
 use crate::worker_pool::{ensure_primary_worker, project_policy_for_path};
 
@@ -238,6 +238,8 @@ pub async fn run_simulation(
                     Some(cancel_arc.as_ref()),
                 )
                 .map_err(|e| {
+                    let stopped = cancel_arc.load(Ordering::SeqCst);
+                    crate::jobs::end(&app, "Simulation", (!stopped).then_some("failed"));
                     let diag: ConvergenceDiagnosis =
                         pinpoint_convergence_root_cause(&doc, &e.to_string());
                     format!("{e} | Rescue: {}", diag.rescue_hint)
@@ -347,7 +349,7 @@ pub fn stop_simulation(app: AppHandle, state: State<'_, AppRuntimeState>) -> Str
             w.kill_and_reset();
         }
     }
-    emit_progress(&app, "Simulation", 1, 1, "Stopped", true);
+    emit_progress(&app, "Simulation", 1, 1, STOPPED, true);
     "Simulation stopped".to_string()
 }
 

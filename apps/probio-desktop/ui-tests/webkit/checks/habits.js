@@ -152,15 +152,4 @@ if (changed) {
   check('and leaves nothing behind', !canvas.externalHighlight && $('#change-preview').classList.contains('hidden'));
 } else check('a change is listed', false, $('#changes-panel').innerText);
 
-// Long jobs
-const progress = (done, detail = '') => __listeners['sim-progress']({ payload: { task: 'Monte Carlo', current: 1, total: 9, detail, done } });
-const clock = performance.now.bind(performance);
-progress(false);
-performance.now = () => clock() + 6000;
-progress(true);
-check('a long job says when it is done', __notified?.length === 1 && __notified[0].title.includes('Monte Carlo'), window.__notified);
-performance.now = clock;
-progress(false);
-progress(true);
-check('a short one does not', __notified.length === 1);
 check('no script errors', !__errs.length, __errs.join('\n'));

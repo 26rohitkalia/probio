@@ -580,27 +580,8 @@ listenEvent('kicad-schematic-reloaded', async (ev) => {
   if (Number.isFinite(savedPlayFrac)) applyTimeFrame(savedPlayFrac, true);
 });
 
-/** After a long job, a system notification if the user has gone to another app meanwhile. */
-const LONG_JOB_MS = 5000;
-const _jobs = new Map(); // task -> { began, step }
-function trackJob(task, done, outcome = 'Finished', step = 0) {
-  const job = _jobs.get(task);
-  if (!done) {
-    // Back at the first step: a new job, after one that failed without a word.
-    const isNew = !job || step === 0 || (step === 1 && job.step > 1);
-    _jobs.set(task, { began: isNew ? performance.now() : job.began, step });
-    return;
-  }
-  _jobs.delete(task);
-  const took = performance.now() - (job?.began ?? Infinity);
-  if (outcome && took >= LONG_JOB_MS) {
-    invoke('notify_if_away', { title: `${task}: ${outcome.toLowerCase()}`, body: `${state.projectTitle} · ${formatEngUnit(took / 1000, 's', 3)}` }).catch(() => {});
-  }
-}
-
 listenEvent('sim-progress', (ev) => {
   const p = ev.payload || {};
-  if (p.task) trackJob(p.task, p.done, p.detail === 'Stopped' ? null : 'Finished', p.current);
   const frac = p.total > 0 ? Math.min(1, p.current / p.total) : 0.5;
   const pct = Math.round(frac * 100);
   if (state.simRunning) elRunProgFill.style.transform = `scaleX(${Math.max(0.15, frac)})`;
@@ -1569,7 +1550,6 @@ async function runSimulation(opts = {}) {
     if (state.runToken !== token) return;
     await applySimulationSummary(summary, !!opts.silentHistory, setup);
   } catch (err) {
-    trackJob('Simulation', true, state.runToken === token ? 'Failed' : null);
     if (state.runToken !== token) return; // stopped or replaced by the user, not a failure
     setStatus(`Simulation error: ${err}`);
     document.getElementById('console-pre').textContent = `SIMULATION ERROR:\n${err}`;

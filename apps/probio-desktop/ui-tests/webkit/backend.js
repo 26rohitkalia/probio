@@ -323,9 +323,6 @@ window.__TAURI__ = {
         case 'remove_virtual_stimulus':
           window.__stimuli = (window.__stimuli || []).filter((s) => s.id !== a.id);
           return window.__stimuli;
-        case 'notify_if_away':
-          (window.__notified ||= []).push(a);
-          return null;
         case 'search_models':
         case 'list_virtual_stimuli':
           return [];

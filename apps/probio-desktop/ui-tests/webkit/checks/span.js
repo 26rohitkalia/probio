@@ -37,13 +37,4 @@ check('without a separate run', !__calls.some(([c, a]) => c === 'run_simulation'
 key('.', { metaKey: true });
 await wait(200);
 
-// A sweep that failed must not lend its start time to the next one.
-const progress = (current, done) => __listeners['sim-progress']({ payload: { task: 'Corners', current, total: 9, detail: '', done } });
-progress(3, false);
-const clock = performance.now.bind(performance);
-performance.now = () => clock() + 60000;
-progress(1, false);
-progress(9, true);
-performance.now = clock;
-check('a failed job does not make the next look long', !window.__notified?.length, window.__notified);
 check('no script errors', !__errs.length, __errs.join('\n'));

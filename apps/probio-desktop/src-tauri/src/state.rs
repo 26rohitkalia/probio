@@ -314,6 +314,9 @@ pub struct CursorReadoutPayload {
     pub values: Vec<(String, f64, String)>,
 }
 
+/// What a job says when the user stops it.
+pub const STOPPED: &str = "Stopped";
+
 pub fn emit_progress(
     app: &AppHandle,
     task: &str,
@@ -322,6 +325,11 @@ pub fn emit_progress(
     detail: &str,
     done: bool,
 ) {
+    if done {
+        crate::jobs::end(app, task, (detail != STOPPED).then_some("finished"));
+    } else {
+        crate::jobs::step(task, current);
+    }
     let _ = app.emit(
         "sim-progress",
         SimProgressEvent {
