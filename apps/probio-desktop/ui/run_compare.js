@@ -1,3 +1,5 @@
+import { columnStarts } from './waveform_envelope.js';
+
 /** What moved between two runs of the same circuit, biggest first. */
 
 /** A net has to move by this share of its own size, and by this many volts, to be listed. */
@@ -46,19 +48,30 @@ export function compareRuns(before, now) {
 
 const COLUMNS = 200;
 
-/** Lowest and highest value in each of 200 stretches of a waveform: enough to draw it small. Null without one. */
-export function thumbnail(x, y) {
-  const n = Math.min(x?.length ?? 0, y?.length ?? 0);
+/** Where each of 200 equal stretches of time begins. Waveforms of one run share it. Null without a stretch to divide. */
+export function stretches(x) {
+  const n = x?.length ?? 0;
   if (n < 2 || !(x[n - 1] > x[0])) return null;
+  const width = (x[n - 1] - x[0]) / COLUMNS;
+  const starts = columnStarts(x, 0, n, COLUMNS, (c) => x[0] + c * width);
+  starts[COLUMNS] = n;
+  return starts;
+}
+
+/** Lowest and highest value in each stretch of a waveform: enough to draw it small. */
+export function thumbnail(starts, y) {
+  if (!starts || !y) return null;
   const lo = new Float32Array(COLUMNS).fill(NaN);
   const hi = new Float32Array(COLUMNS).fill(NaN);
-  const perColumn = COLUMNS / (x[n - 1] - x[0]);
-  for (let i = 0; i < n; i++) {
-    const v = y[i];
-    if (v - v !== 0) continue; // NaN or infinite
-    const c = Math.min(COLUMNS - 1, Math.floor((x[i] - x[0]) * perColumn));
-    if (!(lo[c] <= v)) lo[c] = v;
-    if (!(hi[c] >= v)) hi[c] = v;
+  for (let c = 0; c < COLUMNS; c++) {
+    let least = Infinity;
+    let most = -Infinity;
+    for (let i = starts[c], end = Math.min(starts[c + 1], y.length); i < end; i++) {
+      const v = y[i];
+      if (v < least) least = v;
+      if (v > most) most = v;
+    }
+    if (Number.isFinite(least) && Number.isFinite(most)) { lo[c] = least; hi[c] = most; }
   }
   return { lo, hi };
 }

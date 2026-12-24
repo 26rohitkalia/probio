@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { isOtherUnit, isWithin, marksInside, netPlaces, partAfter, partToward } from '../ui/design_map.js';
-import { compareRuns, keepRun, thumbnail } from '../ui/run_compare.js';
+import { compareRuns, keepRun, stretches, thumbnail } from '../ui/run_compare.js';
 
 const part = (id, reference, extra = {}) => ({ id, reference, part: reference, unit: 1, sheet_path: '/', ...extra });
 
@@ -74,8 +74,8 @@ test('arrow keys go to the nearest part that way, Tab goes by name', () => {
 test('a small copy of a waveform keeps its spikes', () => {
   const x = Float64Array.from({ length: 5000 }, (_, i) => i * 1e-6);
   const y = Float64Array.from(x, (_, i) => (i === 2510 ? 9 : 1));
-  const { lo, hi } = thumbnail(x, y);
+  const { lo, hi } = thumbnail(stretches(x), y);
   assert.equal(Math.max(...hi), 9);
   assert.equal(Math.min(...lo), 1);
-  assert.equal(thumbnail([0], [1]), null);
+  assert.equal(thumbnail(stretches([0]), [1]), null);
 });

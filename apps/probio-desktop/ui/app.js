@@ -10,7 +10,7 @@ import { signalInputs, supplyRows } from './circuit_summary.js';
 import { isUnnamedNet, loadPrefs, savePrefs, shortcutFor } from './interaction.js';
 import { forgetProject, loadSession, markOpened, restoreView, saveView } from './session.js';
 import { isOtherUnit, marksInside, netPlaces, partAfter, partToward } from './design_map.js';
-import { compareRuns, keepRun, thumbnail } from './run_compare.js';
+import { compareRuns, keepRun, stretches, thumbnail } from './run_compare.js';
 import { INSTRUMENT_CATALOG, instrumentName } from './instrument_catalog.js';
 import { renderInstrumentView } from './instruments.js';
 import { escapeHtml, parseEngNumber, repaintPlots, table } from './instrument_kit.js';
@@ -1604,14 +1604,15 @@ function keepReferenceWaves() {
   const { referenceRun } = state;
   const { rawPlot } = scopeCanvas;
   if (!referenceRun || referenceRun.waves || !rawPlot || scopeCanvas.liveActive) return;
-  referenceRun.waves = new Map([...referenceRun.nets.keys()].map((net) => [net, thumbnail(rawPlot.x, rawPlot.traces.get(net))]));
+  const starts = stretches(rawPlot.x);
+  referenceRun.waves = new Map([...referenceRun.nets.keys()].map((net) => [net, thumbnail(starts, rawPlot.traces.get(net))]));
 }
 
 /** Pointing at a change lights the place up on the schematic, and draws its old waveform behind the new one. */
 function previewChange(row, button) {
   const comp = row.kind === 'part' && state.schematic.components.find((c) => c.reference === row.name);
   schCanvas.setExternalHighlight(comp ? { compId: comp.id } : { netName: row.name });
-  const now = row.kind === 'net' && thumbnail(scopeCanvas.rawPlot?.x, scopeCanvas.rawPlot?.traces.get(row.name));
+  const now = row.kind === 'net' && thumbnail(stretches(scopeCanvas.rawPlot?.x), scopeCanvas.rawPlot?.traces.get(row.name));
   const before = now && state.referenceRun.waves?.get(row.name);
   if (!before) return;
   const card = document.getElementById('change-preview');
