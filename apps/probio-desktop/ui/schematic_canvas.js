@@ -1650,6 +1650,7 @@ export class SchematicCanvas {
   }
 
   _renderVoltageLegend(ctx, t) {
+    if (this.width < 320 || this.height < 180) return;
     let minV = 0, maxV = 0;
     for (const [k, v] of this.nodeVoltages.entries()) {
       if (k.endsWith('#branch') || !Number.isFinite(v)) continue;
@@ -1666,7 +1667,8 @@ export class SchematicCanvas {
     const boxW = 64;
     const boxH = barH + 18;
     const bx = Math.round(this.width - boxW - 10) + 0.5;
-    const by = Math.round(this.height - boxH - 10) + 0.5;
+    const bottomClear = this.width < 580 ? 64 : 14;
+    const by = Math.round(this.height - boxH - bottomClear) + 0.5;
     const barX = bx + boxW - barW - 8;
     const barY = by + 9;
 

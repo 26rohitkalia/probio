@@ -2431,8 +2431,9 @@ export function formatEngUnit(v, unit, sigDigits = 3) {
     [1e12, 'T'], [1e9, 'G'], [1e6, 'M'], [1e3, 'k'], [1, ''],
     [1e-3, 'm'], [1e-6, 'µ'], [1e-9, 'n'], [1e-12, 'p'], [1e-15, 'f'],
   ];
+  const threshold = 1 - 0.5 * Math.pow(10, -sigDigits);
   for (const [scale, pfx] of table) {
-    if (abs >= scale) {
+    if (abs >= scale * threshold) {
       return `${Number((v / scale).toPrecision(sigDigits))} ${pfx}${unit}`.trim();
     }
   }

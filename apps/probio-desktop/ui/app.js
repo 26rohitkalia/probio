@@ -538,7 +538,7 @@ const scopeCanvas = new ScopeCanvas(
         elCursorHud.textContent = ro.hoverText;
         elCursorHud.style.color = 'var(--ink-1)';
       } else {
-        elCursorHud.textContent = 'Drag: Pan · Wheel: Zoom X · ⇧+Wheel: Zoom Y · ⇧+Drag: Box';
+        elCursorHud.textContent = 'Drag axes · Wheel zoom';
         elCursorHud.style.color = 'var(--ink-3)';
       }
     },
@@ -670,6 +670,7 @@ function setDockTab(tab) {
   document.getElementById('dock-body-console').classList.toggle('hidden', tab !== 'console');
   elScopeLegend.classList.toggle('hidden', tab !== 'scope');
   elScopeControls.classList.toggle('hidden', tab !== 'scope');
+  document.getElementById('decode-bar')?.classList.toggle('hidden', tab !== 'scope' || !state.decodeActive);
   queueMicrotask(() => {
     schCanvas.resize();
     scopeCanvas.resize();
@@ -999,6 +1000,13 @@ elPlaySlider.addEventListener('input', (e) => {
 // ============================================================================
 // Project Loading & Real Simulation
 // ============================================================================
+function syncProjLabel(fallback = null) {
+  const lbl = document.getElementById('proj-label');
+  if (!lbl) return;
+  const opt = elDemoSelect && elDemoSelect.selectedOptions && elDemoSelect.selectedOptions[0];
+  lbl.textContent = (opt && opt.textContent) || fallback || state.projectTitle || 'Probio';
+}
+
 function populateProjectSelector(localLabel = null) {
   let html = state.demos
     .map((d) => `<option value="${escapeHtml(d.id)}">${escapeHtml(d.name)}</option>`)
@@ -1007,6 +1015,7 @@ function populateProjectSelector(localLabel = null) {
     html = `<option value="__local__" selected>📁 ${escapeHtml(localLabel)}</option>` + html;
   }
   elDemoSelect.innerHTML = html;
+  syncProjLabel(localLabel);
 
   const menuDemos = document.getElementById('menu-demos-list');
   if (menuDemos) {
@@ -1048,6 +1057,7 @@ function applyLoadedProject(payload) {
   state.projectTitle = payload.title;
   state.projectPath = payload.path;
   state.isDemo = payload.is_demo;
+  syncProjLabel(payload.title);
   state.schematic = payload.schematic;
   state.issues = payload.issues || [];
   state.readiness = payload.readiness || null;
@@ -2831,7 +2841,7 @@ function renderInspector(comp) {
           </div>
           <div class="insp-type">${escapeHtml(comp.lib_id)}</div>
         </div>
-        <button id="insp-pin-btn" class="mbtn outlined ${isPinned ? 'warn-btn' : ''}" title="Pin live V/I/P card on schematic">${isPinned ? 'Pinned' : 'Pin'}</button>
+        <button id="insp-pin-btn" class="btn-flat ${isPinned ? 'accent' : ''}" style="height:26px;padding:0 10px;font-size:11.5px;flex:none" title="Pin live V/I/P card on schematic">${isPinned ? 'Pinned' : 'Pin'}</button>
       </div>
     </div>
 
