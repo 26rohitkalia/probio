@@ -148,7 +148,7 @@ fn build_native_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri:
         .item(&MenuItemBuilder::with_id("inst:soa", "Stress && Heat").build(app)?)
         .separator()
         .item(&MenuItemBuilder::with_id("inst:curve", "Curve Tracer").build(app)?)
-        .item(&MenuItemBuilder::with_id("inst:opt", "Find a Value").build(app)?)
+        .item(&MenuItemBuilder::with_id("inst:opt", "Find Values").build(app)?)
         .item(&MenuItemBuilder::with_id("inst:bh", "Magnetic Core").build(app)?)
         .item(&MenuItemBuilder::with_id("inst:deck", "Netlist").build(app)?)
         .item(&MenuItemBuilder::with_id("inst:notes", "Notebook").build(app)?)
@@ -275,7 +275,7 @@ fn main() {
             sweeps::run_electro_thermal_cmd,
             sweeps::run_pdn_cmd,
             sweeps::run_fmea_spice,
-            sweeps::run_goal_seek_spice,
+            sweeps::find_values,
             sweeps::compute_bh_loop,
             kicad::read_lab_notebook,
             kicad::write_lab_notebook,

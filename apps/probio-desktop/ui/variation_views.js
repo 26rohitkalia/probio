@@ -1,7 +1,7 @@
-/** What changes when parts do: Monte Carlo, corners, faults, and finding a value. */
+/** What changes when parts do: Monte Carlo, corners and faults. */
 
 import {
-  badge, card, defaultTargetNet, describeMetric, drawPlot, emptyCard, escapeHtml, facts, field, figure, linkParts, metricOptions,
+  badge, card, defaultTargetNet, describeMetric, drawPlot, escapeHtml, facts, field, figure, linkParts, metricOptions,
   netSelectOptions, number, option, partLink, readNumber, select, table, verdict, wire, withProgress,
 } from './instrument_kit.js';
 import { formatEngUnit } from './scope_canvas.js';
@@ -143,44 +143,4 @@ export async function renderFaultSweep(root, state, api, { title, net }) {
     linkParts(host, api);
     host.querySelectorAll('[data-inject]').forEach((b) => b.addEventListener('click', () => api.injectFaultAndView(Number(b.dataset.inject), b.dataset.fault)));
   }, waits(state, net, 14, 'This solves the circuit twice for every part, once with it open and once with it shorted. Press Run to start.'));
-}
-
-export async function renderFindValue(root, state, api, { title, net, part }) {
-  const parts = (state.schematic?.components || []).filter((c) => !c.exclude_from_sim && /^(R|C|L(?!ED|D))/i.test(c.reference));
-  if (!parts.length) {
-    root.innerHTML = emptyCard(title, 'This circuit has no resistor, capacitor or inductor to change.');
-    return;
-  }
-  const valueOf = (c) => state.valueOverrides?.get(c.id) ?? c.value;
-  root.innerHTML = card(title,
-    field('Change', select('opt-comp-sel', parts.map((c) => option(c.reference, `${c.reference}, now ${valueOf(c)}`, c.reference === part)).join('')))
-      + field('Until', select('opt-metric-sel', metricOptions()))
-      + field('Of', select('opt-net-sel', netSelectOptions(state, defaultTargetNet(state, net))))
-      + field('Is', number('opt-target-v', '2.5 V', 'Target voltage')),
-    `<div class="inst-verdict" id="opt-verdict"></div>
-     <div class="inst-facts" id="opt-facts"></div>
-     ${figure('opt-plot', 'Result after each try')}
-     <div class="inst-actions"><button type="button" class="btn-ghost" id="btn-apply-e24"></button></div>`);
-
-  await wire(root, () => api.runGoalSeek({
-    reference: root.querySelector('#opt-comp-sel').value,
-    targetNet: root.querySelector('#opt-net-sel').value || null,
-    metric: root.querySelector('#opt-metric-sel').value,
-    targetV: readNumber(root, 'opt-target-v', 'The target'),
-    stopS: state.stopS,
-  }), (r) => {
-    const near = Math.abs(r.achieved_v - r.target_v) <= Math.max(Math.abs(r.target_v) * 0.05, 1e-3);
-    root.querySelector('#opt-verdict').innerHTML = verdict(near ? 'ok' : 'warn', near ? 'Found' : 'Closest',
-      `${r.reference} = ${r.snapped_formatted} gives ${volts(r.achieved_v)}${near ? '' : `, not ${volts(r.target_v)}`}`);
-    root.querySelector('#opt-facts').innerHTML = facts([
-      ['Exact value', r.best_formatted],
-      ['Nearest standard value', r.snapped_formatted],
-      [describeMetric(r.metric_label), volts(r.achieved_v)],
-      ['Off by', volts(r.error_v)],
-    ]);
-    drawPlot('opt-plot', { series: [{ name: 'Result', color: 0, xs: r.history.map((_, i) => i + 1), ys: r.history.map(([, v]) => v) }], xUnit: '', yUnit: 'V', levels: [{ y: r.target_v, label: 'target' }] });
-    const apply = root.querySelector('#btn-apply-e24');
-    apply.textContent = `Set ${r.reference} to ${r.snapped_formatted}`;
-    apply.onclick = () => api.applyOptimizedValue(r.reference, r.snapped_formatted);
-  }, { hint: 'Pick a part and the voltage you want. Press Run to find the standard value that comes closest.' });
 }

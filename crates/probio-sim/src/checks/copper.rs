@@ -47,7 +47,7 @@ fn ripple_of(time: &[f64], ys: &[f64], mean: f64) -> Vec<f64> {
 }
 
 /// Average over time, however uneven the steps are.
-pub(super) fn average(time: &[f64], ys: &[f64]) -> f64 {
+pub(crate) fn average(time: &[f64], ys: &[f64]) -> f64 {
     let n = time.len().min(ys.len());
     if n < 2 || time[n - 1] <= time[0] {
         return ys.first().copied().unwrap_or(0.0);

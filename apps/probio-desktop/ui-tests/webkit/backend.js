@@ -341,9 +341,14 @@ window.__TAURI__ = {
           const id = (r) => window.__t.state.schematic.components.find((c) => c.reference === r).id;
           return { target_trace: a.targetNet, metric_label: `V(${a.targetNet}) VPP`, rows: [row(id('R1'), 'R1', 'OPEN', 0, 100, 'CRITICAL'), row(id('R1'), 'R1', 'SHORT', 0, 100, 'CRITICAL', false), row(id('M1'), 'M1', 'OPEN', 9.9, 16.8, 'MAJOR'), row(id('M1'), 'M1', 'SHORT', 11.8, 0.8, 'MINOR')], spice_runs_executed: 5, elapsed_ms: 40, worker_pool_size: 4 };
         }
-        case 'run_goal_seek_spice': {
-          const achieved_v = window.__missed ? a.targetV / 2 : a.targetV * 1.01;
-          return { reference: a.reference, target_trace: a.targetNet, metric_label: `V(${a.targetNet}) ${a.metric.toUpperCase()}`, target_v: a.targetV, best_value: 1234, best_formatted: '1.23k', snapped_e24: 1200, snapped_formatted: '1.2k', achieved_v, error_v: Math.abs(achieved_v - a.targetV), spice_runs_executed: 6, history: [[1000, 1], [2000, 4], [1500, 3], [1234, achieved_v]], elapsed_ms: 30 };
+        case 'find_values': {
+          const does = (v, pass) => a.goals.map((g) => ({ name: g.name, expression: g.expression, measured: { min: v, max: v, unit: 'Volt' }, min: g.min, max: g.max, pass, diagnostic: null }));
+          const one = (changes, v, watts, off = 0.01) => ({ changes, results: does(v, !window.__missed), meets: !window.__missed, off, watts });
+          return {
+            now: { changes: [], results: does(6.1, false), meets: false, off: 0.8, watts: 0.012 }, runs: 60,
+            choices: window.__missed ? [one([{ part: a.parts[0], value: '100' }], 2, 0.02, 0.4)]
+              : [one([{ part: a.parts[0], value: '1.2k' }], 3.35, 0.02, 0.015), one([{ part: 'R1', value: '10k' }, { part: 'R2', value: '4.7k' }], 3.3, 0.001, 0.001)],
+          };
         }
         case 'run_electro_thermal_cmd':
           return { reference: a.reference, package: '0603', t_ambient_c: a.tAmbientC, time_s: X, elapsed_ms: 4, trajectory: { tj_c: X.map((t) => a.tAmbientC + 30 * (1 - Math.exp(-t / 5e-4))), peak_tj_c: a.tAmbientC + 29.5, thermal_runaway: false } };

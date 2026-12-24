@@ -1,7 +1,8 @@
 //! Async parallelized SPICE verification & instrument sweeps powered by `WarmWorkerPool`
-//! (Monte Carlo + Tornado, 27-corner PVT, Automated FMEA, E24 Goal-Seek, AC Bode, FFT,
+//! (Monte Carlo + Tornado, 27-corner PVT, Automated FMEA, value search, AC Bode, FFT,
 //! Curve Tracer, Foster RC Electro-Thermal, Magnetic B–H, and PDN Z(f)).
 
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Instant;
@@ -11,19 +12,18 @@ use probio_core::dsp::{
     FftResult, WindowKind,
 };
 use probio_core::signal::TraceValues;
-use probio_core::value::{
-    parse_engineering_value, parse_kicad_component_value, part_value_text, ESeries,
-};
+use probio_core::value::parse_engineering_value;
 use probio_core::ComponentId;
 use probio_kicad::schema::CURATED_MODELS;
-use probio_kicad::ComponentClass;
+use probio_kicad::{ComponentClass, SchematicDocument, SpecAssertion};
 use probio_sim::{
     build_spice_deck, extract_real_component_vi, harvest_toleranced_parts,
     run_bh_core_spice_with_config, run_device_curve_tracer_with_card, run_electro_thermal_spice,
     run_pdn_impedance_spice_range, sanitize_node_name, suggest_tran_step, AcSweepKind,
     AnalysisConfig, Bench, BhCoreConfig, BhLoopResult, DeckOptions, DeterministicRng, FaultMode,
-    MonteCarloReport, MultiDeviceCurveResult, PartsThatMatter, PdnSpiceResult, PvtCornerResult,
-    ThermalPackageModel, ThermalTrajectory, TornadoBar, VirtualBenchElement, WorkerError,
+    FindValues, FoundValues, MonteCarloReport, MultiDeviceCurveResult, PartsThatMatter,
+    PdnSpiceResult, PvtCornerResult, ThermalPackageModel, ThermalTrajectory, TornadoBar,
+    VirtualBenchElement, WorkerError,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
@@ -114,23 +114,6 @@ pub struct FmeaBundle {
     pub spice_runs_executed: usize,
     pub elapsed_ms: f64,
     pub worker_pool_size: usize,
-}
-
-#[derive(Debug, Serialize)]
-pub struct GoalSeekPayload {
-    pub reference: String,
-    pub target_trace: String,
-    pub metric_label: String,
-    pub target_v: f64,
-    pub best_value: f64,
-    pub best_formatted: String,
-    pub snapped_e24: f64,
-    pub snapped_formatted: String,
-    pub achieved_v: f64,
-    pub error_v: f64,
-    pub spice_runs_executed: usize,
-    pub history: Vec<(f64, f64)>,
-    pub elapsed_ms: f64,
 }
 
 struct CornerJob {
@@ -463,6 +446,23 @@ pub async fn run_fft_spice(
     .map_err(|e| e.to_string())?
 }
 
+/// The circuit on the bench, its project and how long to simulate it.
+type OnBench = (SchematicDocument, DeckOptions, Option<PathBuf>, f64);
+
+fn bench_of(state: &AppRuntimeState) -> Result<OnBench, String> {
+    let rt = state
+        .rt
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?;
+    let (doc, opts) = rt.bench()?;
+    let stop = if rt.last_stop_s > 0.0 {
+        rt.last_stop_s
+    } else {
+        infer_default_stop_s(&doc)
+    };
+    Ok((doc, opts, rt.current_path.clone(), stop))
+}
+
 fn over_time(stop_s: f64) -> AnalysisConfig {
     AnalysisConfig::Transient {
         step_s: suggest_tran_step(stop_s, None),
@@ -483,19 +483,7 @@ pub async fn find_parts_that_matter(
     const JOB: &str = "Parts That Matter";
     state.cancel_flag.store(false, Ordering::SeqCst);
     let cancel = Arc::clone(&state.cancel_flag);
-    let (doc, opts, path, stop) = {
-        let rt = state
-            .rt
-            .lock()
-            .map_err(|_| "state lock poisoned".to_string())?;
-        let (doc, opts) = rt.bench()?;
-        let stop = if rt.last_stop_s > 0.0 {
-            rt.last_stop_s
-        } else {
-            infer_default_stop_s(&doc)
-        };
-        (doc, opts, rt.current_path.clone(), stop)
-    };
+    let (doc, opts, path, stop) = bench_of(&state)?;
     tauri::async_runtime::spawn_blocking(move || {
         let total = harvest_toleranced_parts(&doc.components).len() * 2;
         emit_progress(&app, JOB, 0, total, "Starting", false);
@@ -1484,213 +1472,45 @@ pub async fn run_fmea_spice(
     .map_err(|e| e.to_string())?
 }
 
-/// Parallelized REAL SPICE E24 Goal-Seek Optimizer across `WarmWorkerPool`!
+/// Standard values for a few parts with which the circuit does what is asked of it.
 #[tauri::command]
-#[allow(clippy::too_many_arguments)]
-pub async fn run_goal_seek_spice(
+pub async fn find_values(
     app: AppHandle,
-    reference: String,
-    target_net: Option<String>,
-    metric: Option<String>,
-    target_v: f64,
-    stop_s: Option<f64>,
-    min_mult: Option<f64>,
-    max_mult: Option<f64>,
+    parts: Vec<String>,
+    goals: Vec<SpecAssertion>,
+    fine_resistors: bool,
     state: State<'_, AppRuntimeState>,
-) -> Result<GoalSeekPayload, String> {
+) -> Result<FoundValues, String> {
+    const JOB: &str = "Find Values";
     state.cancel_flag.store(false, Ordering::SeqCst);
-    let cancel_arc = Arc::clone(&state.cancel_flag);
-    let (doc, bench, current_path, active_stop) = {
-        let rt = state
-            .rt
-            .lock()
-            .map_err(|_| "state lock poisoned".to_string())?;
-        let (d, bench) = rt.bench()?;
-        let s = if rt.last_stop_s > 0.0 {
-            rt.last_stop_s
-        } else {
-            infer_default_stop_s(&d)
-        };
-        (d, bench, rt.current_path.clone(), s)
-    };
-
+    let cancel = Arc::clone(&state.cancel_flag);
+    let (doc, opts, path, stop) = bench_of(&state)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let t0 = Instant::now();
-        let metric_kind = metric.unwrap_or_else(|| "rms".to_string());
-        let stop = stop_s.unwrap_or(active_stop).max(1e-7);
-        let comp = doc
-            .components
-            .iter()
-            .find(|c| c.reference.eq_ignore_ascii_case(&reference))
-            .cloned()
-            .ok_or_else(|| format!("component `{reference}` not found"))?;
-        let is_res = ComponentClass::classify(&comp) == ComponentClass::Resistor;
-        let nom = parse_kicad_component_value(&comp.value, is_res)
-            .map_err(|e| format!("cannot optimize non-numeric `{}`: {e}", comp.value))?
-            .value;
-
-        let analysis = AnalysisConfig::Transient {
-            step_s: suggest_tran_step(stop, None),
-            stop_s: stop,
-            start_s: 0.0,
-            max_step_s: None,
-            uic: false,
+        let ask = FindValues {
+            parts: &parts,
+            goals: &goals,
+            fine_resistors,
+            ac: &AnalysisConfig::AcSmallSignal {
+                sweep: AcSweepKind::Decade,
+                points: 40,
+                f_start_hz: 1.0,
+                f_stop_hz: 1e8,
+            },
         };
-        let pool = spawn_worker_pool_for(current_path.as_deref(), 4)?;
-        let base_opts = bench.clone();
-        let base_gen = build_spice_deck(&doc, &analysis, &base_opts).map_err(|e| e.to_string())?;
-        let base_res = pool
-            .execute_batch(
-                &[base_gen.spice_deck],
-                cancel_arc.as_ref(),
-                |w, _, deck, c| w.run_deck_with_mcus_cancellable(deck, &[], "opt_base", Some(c)),
-                |_, _, _| {},
-            )
-            .map_err(|e| e.to_string())?;
-        let base_plot = &base_res[0].0.plots[0];
-        let target_trace = resolve_target_trace_name(base_plot, target_net.as_deref());
-        let base_ys = base_plot
-            .find_trace(&target_trace)
-            .map_or_else(Vec::new, |t| t.values.magnitude());
-        let mut cur = nom;
-        let mut cur_v = extract_waveform_metric(&base_plot.x, &base_ys, &metric_kind)?;
-        let mut cur_err = (cur_v - target_v).abs();
-        let mut runs_exec = 1_usize;
-
-        let lo = nom * min_mult.unwrap_or(0.1).clamp(0.001, 0.99);
-        let hi = nom * max_mult.unwrap_or(10.0).clamp(1.01, 1000.0);
-        let mut step_frac = 0.55_f64;
-        let mut history = vec![(cur, cur_v)];
-        let max_iters = 10_usize;
-
-        for iter in 0..max_iters {
-            if cancel_arc.load(Ordering::Relaxed) {
-                return Err("Goal-Seek cancelled by user".to_string());
-            }
-            emit_progress(
-                &app,
-                "Find a Value",
-                iter + 1,
-                max_iters,
-                &format!(
-                    "Iter {}/{max_iters}: {} = {} → {cur_v:.3} V",
-                    iter + 1,
-                    comp.reference,
-                    part_value_text(cur)
-                ),
-                false,
-            );
-            // Evaluate 4 symmetric bracket points simultaneously across the WarmWorkerPool!
-            let offsets = [-step_frac, -step_frac * 0.45, step_frac * 0.45, step_frac];
-            let mut cands: Vec<(f64, String)> = Vec::with_capacity(4);
-            for off in offsets {
-                let cand = (cur * (1.0 + off)).clamp(lo, hi);
-                let mut opts = bench.clone();
-                for id in doc.units_of(comp.id) {
-                    opts.value_overrides.insert(id, format!("{cand:e}"));
-                }
-                if let Ok(gen) = build_spice_deck(&doc, &analysis, &opts) {
-                    cands.push((cand, gen.spice_deck));
-                }
-            }
-            let evals = pool
-                .execute_batch(
-                    &cands,
-                    cancel_arc.as_ref(),
-                    |w, _, (cand, deck), c| match w.run_deck_with_mcus_cancellable(
-                        deck,
-                        &[],
-                        "opt_step",
-                        Some(c),
-                    ) {
-                        Ok((db, _, _, _)) => {
-                            let pl = &db.plots[0];
-                            let ys = pl
-                                .find_trace(&target_trace)
-                                .map_or_else(Vec::new, |t| t.values.magnitude());
-                            let v = extract_waveform_metric(&pl.x, &ys, &metric_kind).ok();
-                            Ok((*cand, v))
-                        }
-                        Err(WorkerError::Cancelled) => Err(WorkerError::Cancelled),
-                        Err(_) => Ok((*cand, None)),
-                    },
-                    |_, _, _| {},
-                )
-                .map_err(|e| e.to_string())?;
-            runs_exec += evals.len();
-
-            let mut improved = false;
-            for (cand, v_opt) in evals {
-                if let Some(v) = v_opt {
-                    let err = (v - target_v).abs();
-                    if err < cur_err {
-                        cur = cand;
-                        cur_v = v;
-                        cur_err = err;
-                        improved = true;
-                    }
-                }
-            }
-            history.push((cur, cur_v));
-            if !improved {
-                step_frac *= 0.45;
-                if step_frac < 0.008 {
-                    break;
-                }
-            }
+        let found = Bench {
+            doc: &doc,
+            opts: &opts,
+            analysis: &over_time(stop),
+            pool: &spawn_worker_pool_for(path.as_deref(), 16)?,
+            cancel: cancel.as_ref(),
         }
-
-        let snapped = ESeries::E24.snap(cur);
-        let mut snap_opts = bench.clone();
-        snap_opts
-            .value_overrides
-            .insert(comp.id, format!("{snapped:e}"));
-        let snapped_v = if let Ok(gen) = build_spice_deck(&doc, &analysis, &snap_opts) {
-            runs_exec += 1;
-            pool.execute_batch(
-                &[gen.spice_deck],
-                cancel_arc.as_ref(),
-                |w, _, deck, c| w.run_deck_with_mcus_cancellable(deck, &[], "opt_snap", Some(c)),
-                |_, _, _| {},
-            )
-            .ok()
-            .and_then(|res| {
-                let pl = &res[0].0.plots[0];
-                let ys = pl
-                    .find_trace(&target_trace)
-                    .map_or_else(Vec::new, |t| t.values.magnitude());
-                extract_waveform_metric(&pl.x, &ys, &metric_kind).ok()
-            })
-            .unwrap_or(cur_v)
-        } else {
-            cur_v
-        };
-
-        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        emit_progress(
-            &app,
-            "Find a Value",
-            max_iters,
-            max_iters,
-            &format!("Converged ({runs_exec} parallel libngspice runs in {elapsed_ms:.0} ms)"),
-            true,
-        );
-
-        Ok(GoalSeekPayload {
-            reference: comp.reference,
-            target_trace: target_trace.clone(),
-            metric_label: format!("V({target_trace}) {}", metric_kind.to_ascii_uppercase()),
-            target_v,
-            best_value: cur,
-            best_formatted: part_value_text(cur),
-            snapped_e24: snapped,
-            snapped_formatted: part_value_text(snapped),
-            achieved_v: snapped_v,
-            error_v: (snapped_v - target_v).abs(),
-            spice_runs_executed: runs_exec,
-            history,
-            elapsed_ms,
-        })
+        .find_values(&ask, |share| {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let percent = (share * 100.0) as usize;
+            let doing = format!("{percent}% done");
+            emit_progress(&app, JOB, percent, 100, &doing, percent >= 100);
+        })?;
+        Ok(found)
     })
     .await
     .map_err(|e| e.to_string())?

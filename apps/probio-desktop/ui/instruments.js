@@ -2,11 +2,12 @@
 
 import { renderCurveTracer, renderMagneticCore, renderStress } from './device_views.js';
 import { renderFrequencyResponse, renderSpectrum, renderSupplyImpedance } from './frequency_views.js';
+import { renderFindValues } from './find_values.js';
 import { instrumentName } from './instrument_catalog.js';
 import { emptyCard, escapeHtml } from './instrument_kit.js';
 import { renderDcSweep, renderLoopGain, renderNoise } from './small_signal_views.js';
 import { renderEye, renderXY } from './waveform_views.js';
-import { renderCorners, renderFaultSweep, renderFindValue, renderMonteCarlo } from './variation_views.js';
+import { renderCorners, renderFaultSweep, renderMonteCarlo } from './variation_views.js';
 
 const VIEWS = {
   bode: renderFrequencyResponse,
@@ -22,7 +23,7 @@ const VIEWS = {
   fmea: renderFaultSweep,
   soa: renderStress,
   curve: renderCurveTracer,
-  opt: renderFindValue,
+  opt: renderFindValues,
   bh: renderMagneticCore,
   deck: renderNetlist,
   notes: renderNotebook,

@@ -8,6 +8,7 @@ test('only whole names of parts become links', () => {
   assert.equal((html.match(/data-answer-part="R1"/g) || []).length, 2);
   assert.equal((html.match(/data-answer-part="R10"/g) || []).length, 1);
   assert.ok(html.includes('&lt;') && !html.includes('<R1>'));
+  assert.ok(sentence('It ends at R1.', ['R1']).includes('data-answer-part="R1"'));
   assert.ok(!sentence('XR1 and R1_2', ['R1']).includes('button'));
 });
 

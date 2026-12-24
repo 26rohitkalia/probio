@@ -6,13 +6,13 @@
 import { UNIT_SYMBOL, escapeHtml, parseEngNumber } from './instrument_kit.js';
 import { formatEngUnit } from './scope_canvas.js';
 
-const MEASURES = [
+export const MEASURES = [
   ['', 'At all times'], ['max', 'Maximum'], ['min', 'Minimum'], ['avg', 'Average'],
   ['rms', 'RMS'], ['vpp', 'Peak to peak'], ['freq', 'Frequency'], ['duty', 'Duty'],
   ['rise', 'Rise time'], ['fall', 'Fall time'], ['overshoot', 'Overshoot'], ['bw', 'Bandwidth, −3 dB'],
 ];
 const IN_PERCENT = /^(duty|overshoot)\(/i;
-const show = (value, unit, digits) => (unit === '%' ? `${Number(value.toPrecision(digits))} %` : formatEngUnit(value, unit, digits));
+export const show = (value, unit, digits) => (unit === '%' ? `${Number(value.toPrecision(digits))} %` : formatEngUnit(value, unit, digits));
 const ALIASES = { vmax: 'max', vmin: 'min', vavg: 'avg', vrms: 'rms', irms: 'rms', pp: 'vpp' };
 
 /** Expression for a plotted signal. Nets are plotted by bare name, currents as `I(R1)`. */
@@ -75,7 +75,7 @@ export function scopeLimitLines(limits, results) {
   return lines;
 }
 
-const describe = (l) => {
+export const describe = (l) => {
   const p = parseExpression(l.expression);
   if (!p) return l.expression;
   const signal = buildExpression('', p.signal);
@@ -286,6 +286,8 @@ export function createLimitsPanel(env) {
   return {
     load,
     add,
+    /** The limits as they are saved. */
+    saved: () => limits.map(({ id, now, ...limit }) => limit),
     /** Verdicts of a new run. */
     setResults(next) {
       results = next || [];

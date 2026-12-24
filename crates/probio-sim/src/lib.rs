@@ -8,6 +8,7 @@ pub mod bundled;
 pub mod checks;
 pub mod copper;
 pub mod deck;
+pub mod find_values;
 pub mod instruments;
 pub mod regulators;
 pub mod sanitizer;
@@ -23,11 +24,11 @@ use serde::{Deserialize, Serialize};
 pub use analyses::{
     audit_mcu_pin_stress, audit_soa_stress, compute_bh_hysteresis_loop, discover_environment,
     discover_environment_with_bundle_dir, harvest_toleranced_parts, parse_ibis_file,
-    pinpoint_convergence_root_cause, run_goal_seek_optimizer, run_monte_carlo,
-    run_pvt_corner_matrix, run_tornado_sensitivity, simulate_electro_thermal_tj, BhLoopResult,
-    CircuitLintFinding, ConvergenceDiagnosis, DeterministicRng, EnvironmentReport, IbisModel,
-    MonteCarloReport, OptimizationResult, PvtCornerResult, SoaComponentReport, ThermalPackageModel,
-    ThermalTrajectory, TolerancedPart, TornadoBar, ValueChange,
+    pinpoint_convergence_root_cause, run_monte_carlo, run_pvt_corner_matrix,
+    run_tornado_sensitivity, simulate_electro_thermal_tj, BhLoopResult, CircuitLintFinding,
+    ConvergenceDiagnosis, DeterministicRng, EnvironmentReport, IbisModel, MonteCarloReport,
+    PvtCornerResult, SoaComponentReport, ThermalPackageModel, ThermalTrajectory, TolerancedPart,
+    TornadoBar, ValueChange,
 };
 pub use bench::{Bench, PartEffect, PartsThatMatter};
 pub use bundled::{
@@ -46,6 +47,7 @@ pub use deck::{
     AnalysisConfig, DeckError, DeckOptions, FunctionGenWaveform, GeneratedDeck, ModelNote,
     NodeFaultMode, Rail, RailSource, VirtualBenchElement,
 };
+pub use find_values::{FindValues, FoundValues, ValueChoice, MOST_PARTS};
 pub use instruments::{
     extract_real_component_vi, pin_voltage_at_idx, run_bh_core_spice,
     run_bh_core_spice_with_config, run_device_curve_tracer_with_card, run_electro_thermal_spice,

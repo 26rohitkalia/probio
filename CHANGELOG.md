@@ -52,6 +52,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Power.** The Energy panel is now Power. It lists every supply under the one it is made from, with its current, the heat of the part that makes it, and how much more that part could give. `probio review` prints the same.
 - Opening or shorting a part colours what that changes on the schematic and sums it up in the inspector.
 - A finding for a regulator that gives nearly all or more than the current it is made for. An `Imax` field on the symbol sets the limit.
+- Findings about a regulator's setting, an LED, a pull-up or a crystal offer the standard values that would settle them. One click tries them and says whether that was enough.
+- **Find Values** replaces Find a Value: up to four parts may change, for as many goals as you like, or for your limits. It compares the ways there are by number of changes, accuracy and power.
 
 ### Changed
 - `probio-desktop`: undo also covers probes, plotted expressions, and signals and supplies you added. A value that can't be used is refused where it was typed. Clicking away from a changed span runs it.

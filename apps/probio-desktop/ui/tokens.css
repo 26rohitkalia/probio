@@ -2811,3 +2811,14 @@ body.reduced-motion .refused { animation-name: probioValFlash; }
 .pt-bar i { background: var(--ink-3); }
 .pt-bar.warn i { background: var(--amber); }
 .pt-bar.bad i { background: var(--crimson); }
+
+/* Find Values: a sentence with gaps */
+.fv-rows { flex: 1 1 100%; display: flex; flex-direction: column; gap: 6px; font-size: var(--fs-sm); }
+.fv-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: var(--ctl-h); }
+.fv-row + .fv-row, #fv-goals > .fv-row { margin-top: 6px; }
+.inst-table .btn-small { margin: 0; }
+.fv-label { width: 52px; color: var(--ink-3); }
+.fv-row .eng-input { width: 92px; }
+.fv-row .link-btn { margin-right: 10px; }
+.fv-parts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.fv-part { display: inline-flex; align-items: center; gap: 6px; height: var(--ctl-h); padding: 0 4px 0 10px; border: 1px solid var(--rule-strong); border-radius: var(--r-sm); background: var(--raised); }

@@ -5012,7 +5012,8 @@ const instApi = {
   runCurveTracer: (p) => invoke('run_curve_tracer_spice', p),
   runElectroThermal: (p) => invoke('run_electro_thermal_cmd', p),
   runFmea: (p) => invoke('run_fmea_spice', p),
-  runGoalSeek: (p) => invoke('run_goal_seek_spice', p),
+  findValues: (p) => invoke('find_values', p),
+  savedLimits: () => limitsPanel.saved(),
   computeBhLoop: (p) => invoke('compute_bh_loop', p),
   /** The last run over time: { x, signals: [{ name, unit, y }] }, probed signals first. */
   waveforms: () => {
@@ -5030,12 +5031,12 @@ const instApi = {
     setDockTab('scope');
     if (comp) await cycleComponentBypass(comp, mode);
   },
-  applyOptimizedValue: async (reference, newVal) => {
-    const comp = state.schematic && state.schematic.components.find((c) => c.reference === reference);
-    if (!comp) return;
+  /** Set values an instrument found and look at the circuit with them. */
+  useValues: async (changes) => {
     setViewMode('bench');
     setDockTab('scope');
-    await applyLocalEdit(comp, newVal, false);
+    const entry = await applyValues(changes);
+    showToast(describeChanges(changes), { tone: 'ok', ...(state.projectPath ? { actionLabel: 'Write to KiCad…', onAction: () => openDiffGate() } : { actionLabel: 'Undo', onAction: () => undoIfLast(entry) }) });
   },
 };
 

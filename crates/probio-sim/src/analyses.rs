@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use probio_core::dsp::{compute_yield_cpk, YieldReport};
-use probio_core::value::{parse_engineering_value, parse_kicad_component_value, ESeries};
+use probio_core::value::{parse_engineering_value, parse_kicad_component_value};
 use probio_core::ComponentId;
 use probio_kicad::{harvest_ratings, ComponentClass, SchematicComponent, SchematicDocument};
 use serde::{Deserialize, Serialize};
@@ -733,69 +733,6 @@ pub fn simulate_electro_thermal_tj(
         tj_c,
         peak_tj_c: peak,
         thermal_runaway: peak > pkg.tj_max_c,
-    }
-}
-
-/// Derivative-free E-Series Goal-Seek Optimizer (`FR-SIM-07`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OptimizationResult {
-    pub best_values: Vec<f64>,
-    pub snapped_e_series_values: Vec<f64>,
-    pub best_error: f64,
-    pub snapped_error: f64,
-    pub history: Vec<f64>,
-}
-
-/// Coordinate pattern-search optimizer over `initial_values` within `(min, max)` bounds,
-/// returning both continuous optimum and `ESeries` snapped manufacturable values.
-pub fn run_goal_seek_optimizer<F>(
-    initial_values: &[f64],
-    bounds: &[(f64, f64)],
-    series: ESeries,
-    max_iters: usize,
-    mut objective: F,
-) -> OptimizationResult
-where
-    F: FnMut(&[f64]) -> f64,
-{
-    let mut cur = initial_values.to_vec();
-    let mut cur_err = objective(&cur);
-    let mut step_frac = 0.25_f64;
-    let mut history = vec![cur_err];
-
-    for _ in 0..max_iters {
-        let mut improved = false;
-        for i in 0..cur.len() {
-            let (lo, hi) = bounds[i];
-            for dir in [-1.0_f64, 1.0_f64] {
-                let mut cand = cur.clone();
-                cand[i] = (cur[i] * (1.0 + dir * step_frac)).clamp(lo, hi);
-                let err = objective(&cand);
-                if err < cur_err {
-                    cur = cand;
-                    cur_err = err;
-                    improved = true;
-                }
-            }
-        }
-        history.push(cur_err);
-        if !improved {
-            step_frac *= 0.5;
-            if step_frac < 1e-4 {
-                break;
-            }
-        }
-    }
-
-    let snapped: Vec<f64> = cur.iter().map(|&v| series.snap(v)).collect();
-    let snapped_err = objective(&snapped);
-
-    OptimizationResult {
-        best_values: cur,
-        snapped_e_series_values: snapped,
-        best_error: cur_err,
-        snapped_error: snapped_err,
-        history,
     }
 }
 

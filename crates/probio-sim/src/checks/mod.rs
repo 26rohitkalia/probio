@@ -32,6 +32,7 @@ use crate::copper::heat::{heat_map, HeatMap, Source};
 use crate::copper::{track_ohms, BoardCopper, NetDrop};
 use crate::deck::{sanitize_node_name, ModelNote, Rail, RailSource};
 use crate::instruments::extract_real_component_vi;
+pub(crate) use copper::average;
 pub use tree::{LimitedBy, Supply, SupplyFrom, Taker};
 pub use why::{explain_net, Why, WhyStep};
 

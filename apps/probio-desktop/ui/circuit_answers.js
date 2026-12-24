@@ -10,8 +10,10 @@ const net = (name) => (/^(.*_)?Net_\d+$/.test(name) ? 'Unnamed net' : name);
 export function sentence(text, parts) {
   const names = [...new Set(parts)].sort((a, b) => b.length - a.length).map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
   if (!names.length) return escapeHtml(text);
-  return text.split(new RegExp(`(?<![\\w.])(${names.join('|')})(?!\\w)`)).map((piece, i) => (
-    i % 2 ? `<button type="button" class="link-btn mono" data-answer-part="${escapeHtml(piece)}">${escapeHtml(piece)}</button>` : escapeHtml(piece))).join('');
+  // Words that are a whole name. (No lookbehind: WebKit on older systems doesn't know it.)
+  const isName = new RegExp(`^(${names.join('|')})$`);
+  return text.split(/([\w.]*\w)/).map((word) => (
+    isName.test(word) ? `<button type="button" class="link-btn mono" data-answer-part="${escapeHtml(word)}">${escapeHtml(word)}</button>` : escapeHtml(word))).join('');
 }
 
 export function whyHtml(why) {

@@ -9,7 +9,9 @@ use probio_kicad::SchematicDocument;
 use serde::Serialize;
 
 use crate::analyses::{harvest_toleranced_parts, TolerancedPart, TornadoBar};
-use crate::deck::{build_spice_deck, sanitize_node_name, AnalysisConfig, DeckOptions};
+use crate::deck::{
+    build_spice_deck, sanitize_node_name, AnalysisConfig, DeckOptions, GeneratedDeck,
+};
 use crate::worker_client::WorkerError;
 use crate::worker_pool::WarmWorkerPool;
 
@@ -42,13 +44,14 @@ pub struct PartEffect {
 }
 
 impl Bench<'_> {
-    /// Solve once for each set of values and measure each result. `progress` gets the number done.
-    pub fn run_each<T: Send>(
+    /// Solve once for each set of values. What goes wrong with one try is that try's answer; only
+    /// being cancelled ends them all.
+    pub fn try_each<T: Send>(
         &self,
         tries: &[Vec<(ComponentId, f64)>],
-        measure: impl Fn(&PlotData) -> Result<T, String> + Sync,
+        measure: impl Fn(&PlotData, &GeneratedDeck) -> Result<T, String> + Sync,
         progress: impl Fn(usize) + Sync,
-    ) -> Result<Vec<T>, String> {
+    ) -> Result<Vec<Result<T, String>>, String> {
         let decks = tries
             .iter()
             .map(|values| {
@@ -58,28 +61,44 @@ impl Bench<'_> {
                         opts.value_overrides.insert(unit, format!("{value:e}"));
                     }
                 }
-                build_spice_deck(self.doc, self.analysis, &opts)
-                    .map(|gen| gen.spice_deck)
-                    .map_err(|e| e.to_string())
+                build_spice_deck(self.doc, self.analysis, &opts).map_err(|e| e.to_string())
             })
             .collect::<Result<Vec<_>, _>>()?;
         self.pool
             .execute_batch(
                 &decks,
                 self.cancel,
-                |worker, _, deck, cancel| {
-                    let (db, ..) =
-                        worker.run_deck_with_mcus_cancellable(deck, &[], "bench", Some(cancel))?;
-                    let failed = |message: String| WorkerError::Engine {
-                        message,
-                        console_log: String::new(),
-                    };
-                    let plot = db.plots.first().ok_or_else(|| failed("no result".into()))?;
-                    measure(plot).map_err(failed)
+                |worker, _, gen, cancel| {
+                    let ran = worker.run_deck_with_mcus_cancellable(
+                        &gen.spice_deck,
+                        &gen.mcu_specs,
+                        "bench",
+                        Some(cancel),
+                    );
+                    Ok(match ran {
+                        Err(WorkerError::Cancelled) => return Err(WorkerError::Cancelled),
+                        Err(e) => Err(e.to_string()),
+                        Ok((db, ..)) => match db.plots.first() {
+                            Some(plot) => measure(plot, gen),
+                            None => Err("no result".to_string()),
+                        },
+                    })
                 },
                 |_, done, _| progress(done),
             )
             .map_err(|e| e.to_string())
+    }
+
+    /// As [`Self::try_each`], where every try has to work.
+    pub fn run_each<T: Send>(
+        &self,
+        tries: &[Vec<(ComponentId, f64)>],
+        measure: impl Fn(&PlotData) -> Result<T, String> + Sync,
+        progress: impl Fn(usize) + Sync,
+    ) -> Result<Vec<T>, String> {
+        self.try_each(tries, |plot, _| measure(plot), progress)?
+            .into_iter()
+            .collect()
     }
 
     /// Move each part to both ends of its tolerance, the others staying where they are. Biggest

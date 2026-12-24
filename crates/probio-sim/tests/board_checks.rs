@@ -8,13 +8,13 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use probio_kicad::{
     layout::read_layout, load_hierarchical_schematic, parse_kicad_sch_str, ChipLoad,
-    SchematicDocument,
+    SchematicDocument, SpecAssertion,
 };
 use probio_sim::{
     build_spice_deck, check_board, discover_environment, explain_net, sanitize_node_name,
     stress_reports, AcSweepKind, AnalysisConfig, Basis, Bench, BoardCopper, BoardReport,
-    CheckInput, CircuitLintFinding, DeckOptions, LimitedBy, VerdictLevel, VirtualBenchElement,
-    WarmWorkerClient, WarmWorkerPool, Why,
+    CheckInput, CircuitLintFinding, DeckOptions, FindValues, FoundValues, LimitedBy, VerdictLevel,
+    VirtualBenchElement, WarmWorkerClient, WarmWorkerPool, Why,
 };
 
 fn worker_files() -> Option<(PathBuf, PathBuf)> {
@@ -989,4 +989,116 @@ fn proposed_values_settle_the_finding() {
             after.findings
         );
     }
+}
+
+fn goal(expression: &str, min: f64, max: f64) -> SpecAssertion {
+    SpecAssertion {
+        name: expression.to_string(),
+        expression: expression.to_string(),
+        min: Some(min),
+        max: Some(max),
+        unit: None,
+        analysis: None,
+    }
+}
+
+fn find(lines: &str, parts: &[&str], goals: &[SpecAssertion], fine: bool) -> Option<FoundValues> {
+    let (bin, lib) = worker_files()?;
+    let pool = WarmWorkerPool::spawn(&bin, Some(&lib), None, &[], Some(3)).unwrap();
+    let parts: Vec<String> = parts.iter().map(ToString::to_string).collect();
+    let found = Bench {
+        doc: &sheet(lines),
+        opts: &DeckOptions::default(),
+        analysis: &over(1e-5, 1e-3),
+        pool: &pool,
+        cancel: &AtomicBool::new(false),
+    }
+    .find_values(
+        &FindValues {
+            parts: &parts,
+            goals,
+            fine_resistors: fine,
+            ac: &AnalysisConfig::AcSmallSignal {
+                sweep: AcSweepKind::Decade,
+                points: 40,
+                f_start_hz: 1.0,
+                f_stop_hz: 1e7,
+            },
+        },
+        |_| {},
+    )
+    .unwrap();
+    Some(found)
+}
+
+const DIVIDER: &str = "V1 Simulation_SPICE:VDC 10 1=IN 2=GND
+    R1 Device:R 10k 1=IN 2=OUT
+    R2 Device:R 10k 1=OUT 2=GND
+    C1 Device:C 1n 1=OUT 2=GND";
+
+#[test]
+fn values_are_found_for_one_part_and_for_several() {
+    let Some(found) = find(
+        DIVIDER,
+        &["R1", "R2"],
+        &[goal("avg(V(OUT))", 3.2, 3.4)],
+        false,
+    ) else {
+        return;
+    };
+    let now = found.now.as_ref().unwrap();
+    assert!(!now.meets && now.changes.is_empty(), "{now:?}");
+    let watts = now.watts.unwrap();
+    assert!((watts - 0.005).abs() < 1e-4, "{watts}");
+    assert!(found.choices.iter().all(|c| c.meets), "{found:#?}");
+    // One part is enough, and each of them could be it: 20k above, or 5.1k below.
+    let single: Vec<_> = found
+        .choices
+        .iter()
+        .take(2)
+        .map(|c| format!("{} {}", c.changes[0].part, c.changes[0].value))
+        .collect();
+    assert!(single.contains(&"R1 20k".to_string()), "{single:?}");
+    assert!(
+        single.iter().any(|s| s == "R2 5.1k" || s == "R2 4.7k"),
+        "{single:?}"
+    );
+    // Changing both leaves the current free, so there is something to choose from.
+    let both: Vec<f64> = found
+        .choices
+        .iter()
+        .filter(|c| c.changes.len() == 2)
+        .filter_map(|c| c.watts)
+        .collect();
+    let (least, most) = both.iter().fold((f64::MAX, 0.0), |(a, b), w| {
+        (f64::min(a, *w), f64::max(b, *w))
+    });
+    assert!(both.len() >= 2 && most > 3.0 * least, "{both:?}");
+}
+
+#[test]
+fn several_goals_are_met_together() {
+    // 2.5 V from 10 V, and a corner at 10 kHz.
+    let goals = [
+        goal("avg(V(OUT))", 2.45, 2.55),
+        goal("bw(V(OUT))", 9_500.0, 10_500.0),
+    ];
+    let Some(found) = find(DIVIDER, &["R1", "R2", "C1"], &goals, true) else {
+        return;
+    };
+    let best = &found.choices[0];
+    assert!(best.meets, "{found:#?}");
+    assert_eq!(best.results.len(), 2);
+    assert!(found.runs < 400, "{} runs", found.runs);
+}
+
+#[test]
+fn a_goal_out_of_reach_gives_the_closest_and_says_so() {
+    let Some(found) = find(DIVIDER, &["R2"], &[goal("avg(V(OUT))", 11.0, 12.0)], false) else {
+        return;
+    };
+    let best = &found.choices[0];
+    assert!(!best.meets);
+    let reached = best.results[0].measured.unwrap().max;
+    assert!(reached > 9.8 && reached < 10.0, "{reached}");
 }

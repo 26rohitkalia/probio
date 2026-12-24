@@ -8,16 +8,15 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use probio_core::signal::TraceValues;
-use probio_core::value::ESeries;
 use probio_core::ComponentId;
 use probio_kicad::{load_hierarchical_schematic, parse_kicad_sch_str};
 use probio_sim::{
     audit_soa_stress, build_spice_deck, compute_bh_hysteresis_loop, discover_environment,
-    harvest_toleranced_parts, parse_ibis_file, pinpoint_convergence_root_cause,
-    run_goal_seek_optimizer, run_monte_carlo, run_pvt_corner_matrix, run_tornado_sensitivity,
-    sanitize_spice_deck, sanitize_spice_token, simulate_electro_thermal_tj, suggest_tran_step,
-    AnalysisConfig, DeckOptions, FaultMode, SanitizeError, SanitizePolicy, ThermalPackageModel,
-    VirtualBenchElement, WarmWorkerClient, WorkerCommand, WorkerError, WorkerResponse,
+    harvest_toleranced_parts, parse_ibis_file, pinpoint_convergence_root_cause, run_monte_carlo,
+    run_pvt_corner_matrix, run_tornado_sensitivity, sanitize_spice_deck, sanitize_spice_token,
+    simulate_electro_thermal_tj, suggest_tran_step, AnalysisConfig, DeckOptions, FaultMode,
+    SanitizeError, SanitizePolicy, ThermalPackageModel, VirtualBenchElement, WarmWorkerClient,
+    WorkerCommand, WorkerError, WorkerResponse,
 };
 
 fn locate_built_worker() -> Option<PathBuf> {
@@ -319,21 +318,7 @@ fn statistical_reliability_thermal_bh_ibis_optimizer_and_linter_suites() {
     let tj = simulate_electro_thermal_tj(&t_therm, &p_step, 25.0, ThermalPackageModel::sot23());
     assert!(tj.peak_tj_c > 150.0 && tj.thermal_runaway);
 
-    // 5. E-Series Goal-Seek Optimizer (target voltage divider ratio = 0.3333)
-    let opt = run_goal_seek_optimizer(
-        &[10_000.0, 10_000.0],
-        &[(100.0, 1e6), (100.0, 1e6)],
-        ESeries::E24,
-        120,
-        |vals| {
-            let ratio = vals[1] / (vals[0] + vals[1]);
-            (ratio - (1.0 / 3.0)).abs()
-        },
-    );
-    assert!(opt.best_error < 1e-3);
-    assert!(opt.snapped_error < 0.02);
-
-    // 6. Chan Magnetic B-H Loop + IBIS `.ibs` parser + Convergence Pinpointer + Linter
+    // 5. Chan Magnetic B-H Loop + IBIS `.ibs` parser + Convergence Pinpointer + Linter
     let bh = compute_bh_hysteresis_loop(250.0, 0.42, 0.15, 22.0, 100e3, 2e-6, 128);
     assert_eq!(bh.h_a_per_m.len(), 128);
     assert!(bh.core_loss_w > 0.0);
