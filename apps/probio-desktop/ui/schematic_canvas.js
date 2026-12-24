@@ -226,20 +226,26 @@ export class SchematicCanvas {
     const isLight = document.documentElement.dataset.theme === 'light';
     return {
       isLight,
-      bg: cs.getPropertyValue('--sch-bg').trim() || '#0D0D0D',
-      grid: cs.getPropertyValue('--sch-grid').trim() || '#222222',
-      wireZero: cs.getPropertyValue('--sch-wire-zero').trim() || '#707070',
-      symbol: cs.getPropertyValue('--sch-body').trim() || '#D6D6D6',
-      pin: cs.getPropertyValue('--sch-pin').trim() || '#787878',
-      surface: cs.getPropertyValue('--surface').trim() || '#161616',
-      rule: cs.getPropertyValue('--rule-strong').trim() || '#3D3D3D',
-      ref: cs.getPropertyValue('--ink-1').trim() || '#F5F5F5',
-      ink2: cs.getPropertyValue('--ink-2').trim() || '#B3B3B3',
-      ink3: cs.getPropertyValue('--ink-3').trim() || '#808080',
-      accent: cs.getPropertyValue('--accent').trim() || '#00E676',
-      accentText: cs.getPropertyValue('--accent-text').trim() || '#00E676',
+      bg: cs.getPropertyValue('--sch-bg').trim() || '#0C0F14',
+      grid: cs.getPropertyValue('--sch-grid').trim() || 'rgba(148, 163, 184, 0.18)',
+      wireZero: cs.getPropertyValue('--sch-wire-zero').trim() || '#6B7C93',
+      symbol: cs.getPropertyValue('--sch-body').trim() || '#DCE6F2',
+      icStroke: cs.getPropertyValue('--sch-ic-stroke').trim() || '#EAB308',
+      icFill: cs.getPropertyValue('--sch-ic-fill').trim() || 'rgba(234, 179, 8, 0.065)',
+      pwrPos: cs.getPropertyValue('--sch-pwr-pos').trim() || '#FB7185',
+      pwrGnd: cs.getPropertyValue('--sch-pwr-gnd').trim() || '#64748B',
+      pin: cs.getPropertyValue('--sch-pin').trim() || '#8B9BB2',
+      surface: cs.getPropertyValue('--surface').trim() || '#12161E',
+      hudGlass: cs.getPropertyValue('--hud-glass').trim() || 'rgba(18, 22, 30, 0.84)',
+      rule: cs.getPropertyValue('--rule-strong').trim() || 'rgba(255, 255, 255, 0.14)',
+      ref: cs.getPropertyValue('--ink-1').trim() || '#F1F5F9',
+      ink2: cs.getPropertyValue('--ink-2').trim() || '#B6C2D2',
+      ink3: cs.getPropertyValue('--ink-3').trim() || '#7D8BA0',
+      accent: cs.getPropertyValue('--accent').trim() || '#10E88A',
+      accentText: cs.getPropertyValue('--accent-text').trim() || '#10E88A',
       amber: cs.getPropertyValue('--amber').trim() || '#F59E0B',
-      crimson: cs.getPropertyValue('--crimson').trim() || '#EF4444',
+      crimson: cs.getPropertyValue('--crimson').trim() || '#F43F5E',
+      info: cs.getPropertyValue('--info').trim() || '#38BDF8',
     };
   }
 
@@ -551,18 +557,19 @@ export class SchematicCanvas {
     ctx.fillStyle = t.bg;
     ctx.fillRect(0, 0, this.width, this.height);
 
-    // Subtle crisp dot grid (2.54 mm KiCad pitch, zoom-adaptive)
-    const gridMm = this.cam.scale < 1.2 ? 25.4 : this.cam.scale < 3.2 ? 10.16 : 2.54;
+    // Calm zoom-adaptive studio dot grid (2.54 mm KiCad pitch, soft visual rhythm)
+    const gridMm = this.cam.scale < 1.1 ? 25.4 : this.cam.scale < 2.2 ? 10.16 : this.cam.scale < 4.0 ? 5.08 : 2.54;
     const [wx0, wy0] = this.screenToWorld(0, 0);
     const [wx1, wy1] = this.screenToWorld(this.width, this.height);
     const gx0 = Math.floor(wx0 / gridMm) * gridMm;
     const gy0 = Math.floor(wy0 / gridMm) * gridMm;
+    const dotSize = this.cam.scale >= 5.5 ? 1.5 : 1.15;
     ctx.fillStyle = t.grid;
     for (let x = gx0; x <= wx1; x += gridMm) {
       const sx = Math.round((x - this.cam.x) * this.cam.scale + this.width * 0.5);
       for (let y = gy0; y <= wy1; y += gridMm) {
         const sy = Math.round((y - this.cam.y) * this.cam.scale + this.height * 0.5);
-        ctx.fillRect(sx, sy, 1, 1);
+        ctx.fillRect(sx, sy, dotSize, dotSize);
       }
     }
 
@@ -584,8 +591,8 @@ export class SchematicCanvas {
       ctx.globalAlpha = isSpotNet ? 1.0 : this.dimAlpha;
       ctx.strokeStyle = !this.biasMap && isProbed
         ? (this.traceColors.get(net.name) || t.wireZero)
-        : t.wireZero;
-      ctx.lineWidth = isProbed ? 2.4 : 1.9;
+        : (net && net.is_ground ? t.pwrGnd : t.wireZero);
+      ctx.lineWidth = isProbed ? 2.4 : 1.85;
       ctx.beginPath();
       ctx.moveTo(x1, y1);
       ctx.lineTo(x2, y2);
@@ -605,12 +612,25 @@ export class SchematicCanvas {
     }
     ctx.restore();
 
-    // 3. Embedded KiCad `(lib_symbols ...)` vector geometry (`2.0px` studio crisp ink)
+    // 3. Embedded KiCad `(lib_symbols ...)` vector geometry with Purposeful EDA Color Grammar
     for (const comp of this.doc.components) {
       if (comp.sheet_path && comp.sheet_path !== '/') continue;
       const lib = this.doc.lib_symbols[comp.lib_id];
       const fault = this.faults.get(comp.id);
-      const isPower = comp.reference.startsWith('#') || comp.lib_id.startsWith('power:');
+      const refUp = String(comp.reference || '').toUpperCase();
+      const libUp = String(comp.lib_id || '').toUpperCase();
+      const valUp = String(comp.value || '').toUpperCase();
+      const isPower = comp.reference.startsWith('#') || libUp.startsWith('POWER:') || libUp === 'SIMULATION_SPICE:0';
+      const isGndSym = isPower && (valUp === '0' || valUp.includes('GND') || valUp.includes('VSS'));
+      const isSource = !isPower && (/^[VI]\d|^VIN|^VSW|^VCC|^VDD/i.test(refUp) || libUp.includes('SIMULATION_SPICE:V') || libUp.includes('SIMULATION_SPICE:I'));
+      const isIc = !isPower && !isSource && (
+        /^U\d|^IC\d/.test(refUp) ||
+        libUp.includes('MCU_') ||
+        libUp.includes('AMPLIFIER') ||
+        libUp.includes('REGULATOR') ||
+        libUp.includes('COMPARATOR') ||
+        ((comp.pins || []).length >= 4 && !libUp.includes('TRANSF'))
+      );
       const isSpotComp = !hasSpotlight || comp.id === this.spotlightCompId;
 
       ctx.save();
@@ -626,9 +646,13 @@ export class SchematicCanvas {
         : fault === 'SHORT'
           ? t.crimson
           : isPower
-            ? t.ink3
-            : t.symbol;
-      ctx.lineWidth = 1.9;
+            ? (isGndSym ? t.pwrGnd : t.pwrPos)
+            : isIc
+              ? t.icStroke
+              : isSource
+                ? t.info
+                : t.symbol;
+      ctx.lineWidth = isIc ? 2.0 : 1.85;
 
       const graphics = this._graphicsForComponent(lib, comp);
       for (const g of graphics) {
@@ -644,7 +668,9 @@ export class SchematicCanvas {
             });
             if (g.Polyline.fill) {
               ctx.closePath();
-              ctx.fillStyle = t.isLight ? 'rgba(36, 36, 36, 0.14)' : 'rgba(214, 214, 214, 0.18)';
+              ctx.fillStyle = isIc
+                ? t.icFill
+                : (t.isLight ? 'rgba(30, 41, 59, 0.10)' : 'rgba(220, 230, 242, 0.12)');
               ctx.fill();
             }
             ctx.stroke();
@@ -658,7 +684,9 @@ export class SchematicCanvas {
           ctx.moveTo(corners[0][0], corners[0][1]);
           for (let i = 1; i < 4; i++) ctx.lineTo(corners[i][0], corners[i][1]);
           ctx.closePath();
-          ctx.fillStyle = t.isLight ? 'rgba(240, 240, 240, 0.9)' : 'rgba(22, 22, 22, 0.85)';
+          ctx.fillStyle = isIc
+            ? t.icFill
+            : (t.isLight ? 'rgba(255, 255, 255, 0.85)' : 'rgba(18, 22, 30, 0.82)');
           ctx.fill();
           ctx.stroke();
         } else if (g.Circle) {
@@ -667,8 +695,12 @@ export class SchematicCanvas {
           const [sx, sy] = this.worldToScreen(wx, wy);
           ctx.beginPath();
           ctx.arc(sx, sy, Math.max(1.5, c.radius * this.cam.scale), 0, Math.PI * 2);
-          ctx.fillStyle = c.fill ? (t.isLight ? 'rgba(36, 36, 36, 0.18)' : 'rgba(214, 214, 214, 0.18)') : 'transparent';
-          if (c.fill) ctx.fill();
+          if (c.fill || isSource) {
+            ctx.fillStyle = isSource
+              ? (t.isLight ? 'rgba(2, 132, 199, 0.08)' : 'rgba(56, 189, 248, 0.08)')
+              : (t.isLight ? 'rgba(30, 41, 59, 0.14)' : 'rgba(220, 230, 242, 0.14)');
+            ctx.fill();
+          }
           ctx.stroke();
         } else if (g.Arc) {
           const a = g.Arc;
@@ -747,7 +779,7 @@ export class SchematicCanvas {
       ctx.restore();
     }
 
-    // 4. Crisp Flat Net Labels (2px hairline tag, zero blurry dark box)
+    // 4. Clean Studio Net Labels (rounded 4px pill tag)
     for (const lbl of this.doc.labels || []) {
       const [sx, sy] = this.worldToScreen(lbl.x, lbl.y);
       const col = this.traceColors.get(lbl.name) || t.ink2;
@@ -756,16 +788,19 @@ export class SchematicCanvas {
       ctx.globalAlpha = isSpot ? 1.0 : this.dimAlpha;
       ctx.font = '600 11px "SF Mono", Menlo, monospace';
       const tw = ctx.measureText(lbl.name).width;
-      const offX = -4;
-      const offY = -24;
-      ctx.fillStyle = t.surface;
+      const rx = Math.round(sx - 4) + 0.5;
+      const ry = Math.round(sy - 25) + 0.5;
+      const rw = Math.ceil(tw + 12);
+      const rh = 18;
+      ctx.fillStyle = t.hudGlass;
       ctx.strokeStyle = this.traceColors.has(lbl.name) ? col : t.rule;
       ctx.lineWidth = 1;
-      ctx.fillRect(Math.round(sx + offX) + 0.5, Math.round(sy + offY) + 0.5, Math.ceil(tw + 10), 16);
-      ctx.strokeRect(Math.round(sx + offX) + 0.5, Math.round(sy + offY) + 0.5, Math.ceil(tw + 10), 16);
+      drawRoundRect(ctx, rx, ry, rw, rh, 4);
+      ctx.fill();
+      ctx.stroke();
       ctx.textAlign = 'left';
       ctx.fillStyle = col;
-      ctx.fillText(lbl.name, sx + offX + 5, sy + offY + 11.5);
+      ctx.fillText(lbl.name, rx + 6, ry + 12.5);
       ctx.restore();
     }
   }
@@ -882,13 +917,16 @@ export class SchematicCanvas {
     if (this._selBox) {
       ctx.save();
       ctx.strokeStyle = t.accent;
-      ctx.lineWidth = 1.5;
-      ctx.strokeRect(
+      ctx.lineWidth = 1.6;
+      drawRoundRect(
+        ctx,
         Math.round(this._selBox.x) + 0.5,
         Math.round(this._selBox.y) + 0.5,
         Math.round(this._selBox.w),
-        Math.round(this._selBox.h)
+        Math.round(this._selBox.h),
+        6
       );
+      ctx.stroke();
       ctx.restore();
     }
     if (this.hoveredCompId != null && this.hoveredCompId !== this.selectedCompId && this.hoveredCompId !== this.spotlightCompId) {
@@ -1049,16 +1087,17 @@ export class SchematicCanvas {
         ctx.font = '600 10px "SF Mono", Menlo, monospace';
         const pw = Math.ceil(ctx.measureText(body).width + 14);
         const px = Math.max(8, Math.min(this.width - pw - 8, Math.round(this._pointerScreen.sx + 14))) + 0.5;
-        const py = Math.max(8, Math.min(this.height - 26, Math.round(this._pointerScreen.sy - 26))) + 0.5;
-        ctx.fillStyle = t.surface;
+        const py = Math.max(8, Math.min(this.height - 28, Math.round(this._pointerScreen.sy - 28))) + 0.5;
+        ctx.fillStyle = t.hudGlass;
         ctx.strokeStyle = isProbed ? (this.traceColors.get(this.hoveredNetName) || t.rule) : t.accent;
         ctx.lineWidth = 1;
-        ctx.fillRect(px, py, pw, 19);
-        ctx.strokeRect(px, py, pw, 19);
+        drawRoundRect(ctx, px, py, pw, 22, 6);
+        ctx.fill();
+        ctx.stroke();
         ctx.fillStyle = t.ref;
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
-        ctx.fillText(body, px + 7, py + 10);
+        ctx.fillText(body, px + 7, py + 11.5);
         ctx.restore();
       }
     }
@@ -1073,20 +1112,21 @@ export class SchematicCanvas {
       const accent = isErr ? t.crimson : t.amber;
       const text = `${isErr ? '!' : '▲'} ${badge.label}`;
       ctx.save();
-      ctx.font = '700 9.5px "SF Mono", Menlo, monospace';
-      const bw = Math.ceil(ctx.measureText(text).width + 12);
-      const bh = 16;
+      ctx.font = '700 10px "SF Mono", Menlo, monospace';
+      const bw = Math.ceil(ctx.measureText(text).width + 14);
+      const bh = 18;
       const rx = Math.round(bx1 - 4) + 0.5;
-      const ry = Math.round(by0 - 15) + 0.5;
-      ctx.fillStyle = isErr ? 'rgba(239, 68, 68, 0.16)' : 'rgba(245, 158, 11, 0.16)';
-      ctx.fillRect(rx, ry, bw, bh);
+      const ry = Math.round(by0 - 17) + 0.5;
+      ctx.fillStyle = isErr ? 'rgba(244, 63, 94, 0.18)' : 'rgba(245, 158, 11, 0.18)';
       ctx.strokeStyle = accent;
       ctx.lineWidth = 1.25;
-      ctx.strokeRect(rx, ry, bw, bh);
+      drawRoundRect(ctx, rx, ry, bw, bh, 9);
+      ctx.fill();
+      ctx.stroke();
       ctx.fillStyle = accent;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillText(text, rx + 6, ry + bh * 0.5 + 0.5);
+      ctx.fillText(text, rx + 7, ry + bh * 0.5 + 0.5);
       ctx.restore();
       this._stressBadgeRects.push({ badge, x: rx, y: ry, w: bw, h: bh });
     }
@@ -1147,11 +1187,15 @@ export class SchematicCanvas {
       ctx.restore();
     }
 
-    // 6. Clean Flat DC Bias Flags (`B`) — zero glowing wire blobs!
+    // 6. Zoom-Aware LOD DC Bias Flags (`B`) — auto-fade when zoomed far out, crisp rounded tags on zoom/hover!
     if (this.biasMap && this.nodeVoltages.size > 0) {
+      const baseLodAlpha = Math.max(0, Math.min(1, (this.cam.scale - 2.2) / 1.4));
       const pillNets = new Set((this.doc.labels || []).map((l) => l.name));
       for (const p of this.probedNets) pillNets.add(p);
       for (const netName of pillNets) {
+        const isHovered = this.hoveredNetName === netName;
+        const alpha = isHovered ? 1.0 : baseLodAlpha;
+        if (alpha < 0.05) continue;
         const v = this._lookupNetVoltage(netName);
         if (v == null) continue;
         const anchor = this._netAnchorScreen(netName);
@@ -1159,18 +1203,22 @@ export class SchematicCanvas {
         const [sx, sy] = anchor;
         const text = formatEngShort(v, 'V');
         ctx.save();
-        ctx.font = '600 10px "SF Mono", Menlo, monospace';
+        ctx.globalAlpha = alpha;
+        ctx.font = '600 10.5px "SF Mono", Menlo, monospace';
         const tw = ctx.measureText(text).width;
         const rx = Math.round(sx - 4) + 0.5;
         const ry = Math.round(sy + 9) + 0.5;
-        ctx.fillStyle = t.surface;
-        ctx.strokeStyle = t.rule;
+        const rw = Math.ceil(tw + 12);
+        const rh = 18;
+        ctx.fillStyle = t.hudGlass;
+        ctx.strokeStyle = isHovered ? t.accent : t.rule;
         ctx.lineWidth = 1;
-        ctx.fillRect(rx, ry, Math.ceil(tw + 10), 16);
-        ctx.strokeRect(rx, ry, Math.ceil(tw + 10), 16);
+        drawRoundRect(ctx, rx, ry, rw, rh, 4);
+        ctx.fill();
+        ctx.stroke();
         ctx.fillStyle = t.ref;
         ctx.textAlign = 'left';
-        ctx.fillText(text, rx + 5, ry + 11.5);
+        ctx.fillText(text, rx + 6, ry + 12.5);
         ctx.restore();
       }
     }
@@ -1623,11 +1671,12 @@ export class SchematicCanvas {
     const barY = by + 9;
 
     ctx.save();
-    ctx.fillStyle = t.surface;
+    ctx.fillStyle = t.hudGlass;
     ctx.strokeStyle = t.rule;
     ctx.lineWidth = 1;
-    ctx.fillRect(bx, by, boxW, boxH);
-    ctx.strokeRect(bx, by, boxW, boxH);
+    drawRoundRect(ctx, bx, by, boxW, boxH, 6);
+    ctx.fill();
+    ctx.stroke();
 
     // Smooth continuous CanvasGradient matching wire voltage mapping (zero blocky bands!)
     const grad = ctx.createLinearGradient(0, barY, 0, barY + barH);
@@ -2228,6 +2277,21 @@ function drawCircularArc3Pt(ctx, p0, pm, p1) {
   ctx.beginPath();
   ctx.arc(ux, uy, r, a0, a1, cross < 0);
   ctx.stroke();
+}
+
+function drawRoundRect(ctx, x, y, w, h, r) {
+  const rad = Math.min(r, w * 0.5, h * 0.5);
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.lineTo(x + w - rad, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+  ctx.lineTo(x + w, y + h - rad);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+  ctx.lineTo(x + rad, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+  ctx.lineTo(x, y + rad);
+  ctx.quadraticCurveTo(x, y, x + rad, y);
+  ctx.closePath();
 }
 
 function pointSegDist(px, py, x1, y1, x2, y2) {
