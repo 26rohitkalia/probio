@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { effects, sentence } from '../ui/circuit_answers.js';
-import { inOrder } from '../ui/power_tree.js';
+import { inOrder, powerTreeHtml } from '../ui/power_tree.js';
 
 test('only whole names of parts become links', () => {
   const html = sentence('R1 and R10 divide +5V<R1>', ['R1', 'R10']);
@@ -22,4 +22,10 @@ test('parts without a noticeable effect are left out', () => {
 test('a supply is followed by those made from it', () => {
   const s = (net, parent) => ({ net, parent });
   assert.deepEqual(inOrder([s('a', null), s('b', null), s('c', 0), s('d', 2)]).map((x) => `${x.net}${x.depth}`), ['a0', 'c1', 'd2', 'b0']);
+});
+
+test('a supply that nothing feeds shows no made-up voltage', () => {
+  const supply = (net, volts, from) => ({ net, volts, from, named: true, amps: 0, takes: [], unknown: [], parent: null });
+  const html = powerTreeHtml([supply('+12V', 12, 'name'), supply('-VAA', 28000, 'unknown'), supply('AUX', 2.6, 'unknown')]);
+  assert.ok(!html.includes('kV') && html.includes('—') && html.includes('2.6'));
 });

@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
+pub use probio_app_core::share::is_internal_trace_name;
 use probio_core::dsp::{
     analyze_bode_stability, compute_fft, measure_waveform, BodeStability, FftResult,
     WaveformMeasurements, WindowKind,
@@ -471,18 +472,6 @@ pub fn extract_waveform_metric(x: &[f64], ys: &[f64], metric: &str) -> Result<f6
         "avg" | "mean" | "dc" => m.mean,
         _ => m.rms,
     })
-}
-
-pub fn is_internal_trace_name(name: &str) -> bool {
-    let low = name.to_ascii_lowercase();
-    low.starts_with("am_")
-        || low.starts_with("int_")
-        || low.starts_with("pcb_")
-        || low.starts_with("mcu_v_")
-        || low.starts_with("mcu_vr_")
-        || low.starts_with("mcu_g_")
-        || low.starts_with("mcu_gr_")
-        || low.starts_with("v_mcu_")
 }
 
 /// What is known about the board beyond its schematic.

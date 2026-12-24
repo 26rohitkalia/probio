@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en" data-theme="obsidian">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{{title}} · Probio</title>
+  <style>{{style}}</style>
+  <style>
+    .share { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) 400px; height: 100%; }
+    .share-head { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 8px 16px; border-bottom: 1px solid var(--rule); background: var(--surface); }
+    .share-head h1 { font-size: var(--fs-md); font-weight: 600; color: var(--ink-1); }
+    .share-head .grow { flex: 1; }
+    .share-main { display: grid; grid-template-rows: minmax(0, 3fr) auto minmax(0, 2fr); min-width: 0; }
+    .share-main.no-plot { grid-template-rows: minmax(0, 1fr) auto; }
+    .share-stage { position: relative; min-height: 0; }
+    .share-stage select { position: absolute; top: 10px; left: 10px; z-index: 2; }
+    .share-bar { display: flex; align-items: center; gap: 12px; min-height: 40px; padding: 6px 16px; border: solid var(--rule); border-width: 1px 0; background: var(--surface); font-size: var(--fs-sm); color: var(--ink-3); }
+    .share-bar input { flex: 0 1 220px; }
+    .share-bar .grow { flex: 1; min-width: 0; }
+    .share-side { overflow-y: auto; border-left: 1px solid var(--rule); background: var(--surface); padding: 14px 16px 24px; }
+    .share-side section + section { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--rule); }
+    .share-side h2 { margin-bottom: 8px; font-size: var(--fs-sm); font-weight: 600; color: var(--ink-1); }
+    .share-side p, .share-side li { font-size: var(--fs-sm); color: var(--ink-3); line-height: 1.5; }
+    .share-side ul { list-style: none; }
+    .share-side pre { white-space: pre-wrap; font-size: var(--fs-sm); color: var(--ink-2); user-select: text; -webkit-user-select: text; }
+    .share-side .linter-list { height: auto; padding: 0; overflow: visible; }
+    .share-side .pt-row { width: 100%; }
+    .share-limit { display: flex; gap: 8px; align-items: baseline; padding: 3px 0; font-size: var(--fs-sm); color: var(--ink-2); }
+    .share-limit .grow { flex: 1; min-width: 0; }
+    @media (max-width: 900px) {
+      html, body { overflow: auto; }
+      .share { display: block; height: auto; }
+      .share-main { height: 85vh; }
+      .share-side { border-left: 0; overflow: visible; }
+    }
+    @media print { .share-bar input, .share-head button { display: none; } }
+  </style>
+</head>
+<body>
+  <div class="share">
+    <header class="share-head">
+      <h1 id="title"></h1><span class="step-badge" id="verdict"></span>
+      <span class="grow"></span>
+      <span class="t-dim t-sm" id="made"></span>
+      <button type="button" class="btn-flat btn-small" id="theme">Light</button>
+    </header>
+    <main class="share-main" id="main">
+      <div class="share-stage" id="sheet-stage">
+        <select class="pill-select hidden" id="sheets" aria-label="Sheet"></select>
+        <div class="canvas-stack" id="sheet"><canvas class="canvas-layer"></canvas><canvas class="canvas-layer overlay"></canvas></div>
+      </div>
+      <div class="share-bar">
+        <span class="grow ellipsis" id="about" role="status"></span>
+        <span id="signals"></span>
+        <span class="mono" id="time"></span><input type="range" class="studio-range" id="at" min="0" max="1" step="0.001" value="1" aria-label="Moment shown on the schematic" />
+      </div>
+      <div class="share-stage" id="scope-stage">
+        <div class="canvas-stack" id="scope"><canvas class="canvas-layer"></canvas><canvas class="canvas-layer overlay"></canvas></div>
+      </div>
+    </main>
+    <aside class="share-side" id="side"></aside>
+  </div>
+  <noscript>This file needs JavaScript to draw the schematic.</noscript>
+  <script>{{compat}}</script>
+  <script type="application/json" id="modules">{{modules}}</script>
+  <script type="application/json" id="data">{{data}}</script>
+  <script>
+    // Browsers don't let a file import others from inside itself, so each module becomes one of its own first.
+    (() => {
+      const files = JSON.parse(document.getElementById('modules').textContent);
+      const urls = {};
+      const load = (name) => urls[name] ??= URL.createObjectURL(new Blob(
+        [files[name].replace(/from '\.\/([\w.]+)'/g, (_, wanted) => `from '${load(wanted)}'`)], { type: 'text/javascript' }));
+      import(load('share_view.js')).catch((e) => { document.getElementById('about').textContent = `Could not be shown: ${e.message}`; });
+    })();
+  </script>
+</body>
+</html>

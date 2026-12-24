@@ -15,7 +15,7 @@ import { forgetProject, loadSession, markOpened, restoreView, saveView } from '.
 import { isOtherUnit, marksInside, netPlaces, partAfter, partToward } from './design_map.js';
 import { compareRuns, keepRun, stretches, thumbnail } from './run_compare.js';
 import { INSTRUMENT_CATALOG, instrumentName } from './instrument_catalog.js';
-import { renderInstrumentView } from './instruments.js';
+import { renderInstrumentView, withReadings } from './instruments.js';
 import { escapeHtml, parseEngNumber, repaintPlots, table } from './instrument_kit.js';
 import { boardVerdict, countToAct, describeChanges, renderChecks } from './checks.js';
 import { dropHtml, dropsByPin, loadsHtml, parseAmps, suppliesOf } from './chip_loads.js';
@@ -3560,6 +3560,27 @@ async function exportScopePng() {
   }
 }
 
+/** One file with the schematic, the waveforms and what the checks found, for someone without Probio. */
+async function shareResult() {
+  const run = state.simSummary;
+  if (!run || state.liveMode) { setStatus(state.liveMode ? 'Stop Live and run once to share the result' : 'Run a simulation before sharing its result'); return; }
+  const notes = await invoke('read_lab_notebook').catch(() => null);
+  try {
+    const saved = await invoke('share_result', { args: {
+      title: state.projectTitle || 'Circuit',
+      checks: { verdict: run.verdict, findings: run.lint_findings, coverage: run.coverage, power: run.power },
+      limits: limitsPanel.withResults(),
+      probes: [...state.probedNets],
+      changes: [...state.valueOverrides].flatMap(([id, value]) => (compById(id) ? [{ part: compById(id).reference, value }] : [])),
+      stand_ins: (run.model_notes || []).map((n) => `${n.reference}: ${n.reason}`),
+      notes: notes?.written ? withReadings(notes.content, run.traces || []) : '',
+    } });
+    if (saved) { setStatus(`Saved the result → ${saved}`); showToast('Saved. It opens in any browser', { tone: 'ok' }); }
+  } catch (err) {
+    setStatus(`Could not save the result: ${err}`);
+  }
+}
+
 // ============================================================================
 // Direct Drag from Schematic -> Scope / Math Bar / Instrument Launcher Tile
 // ============================================================================
@@ -4857,6 +4878,7 @@ function openCommandPalette({ partsOnly = false } = {}) {
       ...[['volts', 'Voltage Lost'], ['amps', 'Current'], ['heat', 'Heat']].map(([mode, name]) => ({ label: `Board: ${name}`, hint: 'Board', run: () => { boardView.show(true); boardView.setMode(mode); } })),
     ] : []),
     { label: 'Limits', hint: 'Pass/fail', run: () => openLimits() },
+    { label: 'Share Result…', hint: 'File', words: 'export html report browser send', run: () => shareResult() },
     ...state.demos.map((d) => ({ label: `Open Demo: ${d.name}`, hint: 'Demo', run: () => loadDemoById(d.id) })),
     ...sheetItems,
     ...partItems,
@@ -5298,6 +5320,7 @@ const MENU_ACTIONS = {
   'import-lib': () => pickAndImportVendorLib(),
   'diff-sync': () => openDiffGate(),
   'save-snap': () => saveDesignSnapshot(),
+  'share': () => shareResult(),
   'export-svg': () => exportSchematicSvg(),
   'export-csv': () => exportScopeCsv(),
   'export-png': () => exportScopePng(),

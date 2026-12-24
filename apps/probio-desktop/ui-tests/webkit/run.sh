@@ -11,7 +11,7 @@ server=
 trap '[ -z "$server" ] || { kill "$server"; wait "$server"; } 2>/dev/null || true; rm -rf "$tmp"' EXIT
 
 boards="$repo/crates/probio-sim/tests/wild_kicad_corpus"
-cargo build -q -p probio-desktop --example dump_schematic --manifest-path "$repo/Cargo.toml"
+cargo build -q -p probio-desktop --example dump_schematic --example share_page --manifest-path "$repo/Cargo.toml"
 dump="${CARGO_TARGET_DIR:-$repo/target}/debug/examples/dump_schematic"
 while read -r name source; do "$dump" "$source" > "$tmp/doc_$name.json"; done <<LIST
 rc rc-mosfet
@@ -22,6 +22,8 @@ amp $boards/03_kicad_complex_hierarchy/ampli_ht.kicad_sch
 hier $boards/03_kicad_complex_hierarchy/complex_hierarchy.kicad_sch
 mixer $boards/04_kicad_multichannel_mixer/multichannel_mixer.kicad_sch
 LIST
+
+"$(dirname "$dump")/share_page" "$boards/03_kicad_complex_hierarchy/complex_hierarchy.kicad_sch" > "$tmp/doc_shared.html"
 
 swiftc -O "$here/harness.swift" -o "$tmp/harness"
 python3 "$here/serve.py" "$here/../../ui" "$tmp" "$tmp/port" & server=$!

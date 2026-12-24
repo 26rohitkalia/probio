@@ -70,6 +70,8 @@ pub struct SyncPayload {
 
 #[derive(Debug, Serialize)]
 pub struct NotebookPayload {
+    /// False while `content` is only a suggestion to start from.
+    pub written: bool,
     pub content: String,
     pub backing_path: Option<String>,
 }
@@ -649,16 +651,18 @@ pub fn read_lab_notebook(state: State<'_, AppRuntimeState>) -> Result<NotebookPa
             .parent()
             .unwrap_or_else(|| Path::new("."))
             .join("probio-notes.md");
-        let content = fs::read_to_string(&notes_path).unwrap_or(default_md);
+        let written = fs::read_to_string(&notes_path).ok();
         return Ok(NotebookPayload {
-            content,
+            written: written.is_some(),
+            content: written.unwrap_or(default_md),
             backing_path: Some(notes_path.display().to_string()),
         });
     }
     let key = rt.project_title.clone();
-    let content = rt.demo_notes.get(&key).cloned().unwrap_or(default_md);
+    let written = rt.demo_notes.get(&key).cloned();
     Ok(NotebookPayload {
-        content,
+        written: written.is_some(),
+        content: written.unwrap_or(default_md),
         backing_path: None,
     })
 }

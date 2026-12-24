@@ -21,7 +21,7 @@ use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuild
 use tauri::Emitter;
 use tauri_plugin_window_state::StateFlags;
 
-use crate::commands::{analyses, board, kicad, mcu, sim, supplies, sweeps};
+use crate::commands::{analyses, board, kicad, mcu, share, sim, supplies, sweeps};
 use crate::state::AppRuntimeState;
 
 fn build_native_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
@@ -50,6 +50,7 @@ fn build_native_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri:
                 .build(app)?,
         )
         .separator()
+        .item(&MenuItemBuilder::with_id("share", "Share Result…").build(app)?)
         .item(&MenuItemBuilder::with_id("export-svg", "Export Schematic as SVG…").build(app)?)
         .item(&MenuItemBuilder::with_id("export-csv", "Export Waveforms as CSV…").build(app)?)
         .item(&MenuItemBuilder::with_id("export-png", "Export Scope as PNG…").build(app)?)
@@ -278,6 +279,7 @@ fn main() {
             sweeps::run_electro_thermal_cmd,
             sweeps::run_pdn_cmd,
             sweeps::run_fmea_spice,
+            share::share_result,
             sweeps::find_values,
             supplies::load_battery,
             supplies::run_battery_life,

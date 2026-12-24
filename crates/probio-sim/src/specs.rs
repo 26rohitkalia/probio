@@ -11,20 +11,20 @@ use probio_core::signal::{PlotData, Trace, TraceValues};
 use probio_core::value::{format_engineering, parse_engineering_value};
 use probio_core::Unit;
 use probio_kicad::SpecAssertion;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::deck::sanitize_node_name;
 
 /// What an expression measured. Scalars have `min == max`; a waveform keeps both extremes so a
 /// lower limit is checked against its lowest point, not its peak.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Measured {
     pub min: f64,
     pub max: f64,
     pub unit: Unit,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SpecResult {
     pub name: String,
     pub expression: String,

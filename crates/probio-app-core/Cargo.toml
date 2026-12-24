@@ -13,6 +13,7 @@ probio-core = { path = "../probio-core" }
 probio-kicad = { path = "../probio-kicad" }
 probio-sim = { path = "../probio-sim" }
 serde = { workspace = true }
+serde_json = { workspace = true }
 
 [lints]
 workspace = true

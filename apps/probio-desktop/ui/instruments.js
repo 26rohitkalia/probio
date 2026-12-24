@@ -46,7 +46,7 @@ function renderNetlist(root, state, api, { title }) {
 }
 
 /** Fill in `{{net.max}}`, `{{net.min}}`, `{{net.rms}}` and `{{net.vpp}}` from the last run. */
-function withReadings(text, traces) {
+export function withReadings(text, traces) {
   return text.replace(/\{\{([^}]+)\.(max|min|rms|vpp)\}\}/g, (asWritten, net, stat) => {
     const trace = traces.find((t) => t.name.toLowerCase() === net.trim().toLowerCase());
     return trace?.[`${stat}_formatted`] || asWritten;

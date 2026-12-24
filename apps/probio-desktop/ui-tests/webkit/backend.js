@@ -386,8 +386,10 @@ window.__TAURI__ = {
           const turn = Array.from({ length: 200 }, (_, i) => i * Math.PI / 100);
           return { loop_data: { h_a_per_m: turn.map((p) => h * Math.cos(p)), b_tesla: turn.map((p) => a.bsTesla * Math.tanh(2 * Math.cos(p - 0.3))), core_loss_w: 0.012 }, derived_from_inductor: a.inductorRef, h_peak_used: h, freq_hz_used: a.freqHz ?? 1e5, elapsed_ms: 6 };
         }
+        case 'share_result':
+          return '/p/result.html';
         case 'read_lab_notebook':
-          return { content: '# Notes\n\npeaks at {{vout.max}}, not {{nothing.max}}\n', backing_path: '/p/probio-notes.md' };
+          return { written: true, content: '# Notes\n\npeaks at {{vout.max}}, not {{nothing.max}}\n', backing_path: '/p/probio-notes.md' };
         case 'write_lab_notebook':
           return 'Saved /p/probio-notes.md';
         case 'set_virtual_stimulus':

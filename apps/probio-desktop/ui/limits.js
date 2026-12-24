@@ -288,6 +288,8 @@ export function createLimitsPanel(env) {
     add,
     /** The limits as they are saved. */
     saved: () => limits.map(({ id, now, ...limit }) => limit),
+    /** Each saved limit with its verdict, null for those the last run didn't check. */
+    withResults: () => limits.map(({ id, now, ...limit }, i) => [limit, results[i] ?? null]),
     /** Verdicts of a new run. */
     setResults(next) {
       results = next || [];

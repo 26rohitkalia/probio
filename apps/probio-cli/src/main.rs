@@ -8,8 +8,10 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand, ValueEnum};
+use probio_app_core::share::{checks_of, page, Shared};
 use probio_core::dsp::{analyze_bode_stability, measure_waveform};
 use probio_core::signal::{PlotData, TraceValues};
 use probio_core::value::{format_engineering, parse_engineering_value};
@@ -19,10 +21,10 @@ use probio_kicad::{
     ProbioConfig, SchematicDocument, SpecAssertion,
 };
 use probio_sim::{
-    audit_soa_stress, build_spice_deck, check_board, check_spec, discover_environment, explain_net,
-    extract_real_component_vi, required_analysis, stress_reports, suggest_tran_step, AcSweepKind,
-    AnalysisConfig, Basis, BoardCopper, BoardReport, CheckInput, DeckOptions, LimitedBy, ModelNote,
-    Rail, SanitizePolicy, Supply, VerdictLevel, VirtualBenchElement, WarmWorkerClient, Why,
+    build_spice_deck, check_board, check_spec, discover_environment, explain_net,
+    required_analysis, stress_reports, suggest_tran_step, AcSweepKind, AnalysisConfig, Basis,
+    BoardCopper, BoardReport, CheckInput, DeckOptions, LimitedBy, ModelNote, Rail, SanitizePolicy,
+    Supply, VerdictLevel, VirtualBenchElement, WarmWorkerClient, Why,
 };
 
 #[derive(Debug, Parser)]
@@ -170,7 +172,7 @@ enum SubCmd {
         #[arg(long)]
         require_models: bool,
     },
-    /// Simulate and export a self-contained offline HTML Design Review Bundle (waveforms, SOA, lint, BOM).
+    /// Simulate and write one HTML file with the schematic, waveforms, checks and limits, for any browser.
     ExportHtml {
         project: PathBuf,
         #[arg(long)]
@@ -439,39 +441,6 @@ fn print_checks(checks: &BoardReport) {
     }
 }
 
-fn checks_as_html(checks: &BoardReport) -> String {
-    let mut out = format!(
-        "<h2>{}</h2><p>{}</p>",
-        escape_html(&checks.verdict.headline),
-        escape_html(&checks.verdict.detail)
-    );
-    if !checks.findings.is_empty() {
-        out.push_str("<table><thead><tr><th></th><th>Part</th><th>Finding</th><th>What to do</th><th>Known from</th></tr></thead><tbody>");
-        for f in &checks.findings {
-            let _ = writeln!(
-                out,
-                "<tr><td>{}</td><td>{}</td><td><strong>{}</strong><br>{}</td><td>{}</td><td>{}</td></tr>",
-                severity_word(&f.severity),
-                escape_html(&f.reference),
-                escape_html(&f.headline),
-                escape_html(&f.explanation),
-                escape_html(&f.fix),
-                basis_word(f.basis),
-            );
-        }
-        out.push_str("</tbody></table>");
-    }
-    let skipped: Vec<&String> = checks.coverage.iter().flat_map(|c| &c.skipped).collect();
-    if !skipped.is_empty() {
-        out.push_str("<p>Not checked:</p><ul>");
-        for s in skipped {
-            let _ = writeln!(out, "<li>{}</li>", escape_html(s));
-        }
-        out.push_str("</ul>");
-    }
-    out
-}
-
 /// Goes to stderr, so `--json` and `--csv` output stays clean.
 fn warn_about_models(notes: &[ModelNote]) {
     if notes.is_empty() {
@@ -570,123 +539,6 @@ fn run_sim_for_doc(
         elapsed_ms,
         model_notes: gen.model_notes,
     })
-}
-
-fn escape_html(raw: &str) -> String {
-    raw.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
-}
-
-fn render_svg_waveforms(plot: &PlotData) -> String {
-    let palette = ["#00E676", "#38BDF8", "#F59E0B", "#A78BFA", "#FB7185"];
-    let traces: Vec<_> = plot
-        .traces
-        .iter()
-        .filter(|t| {
-            !t.name.starts_with("am_")
-                && !t.name.starts_with("int_")
-                && !t.name.ends_with("#branch")
-        })
-        .take(5)
-        .collect();
-    if traces.is_empty() || plot.x.len() < 2 {
-        return "<p style='color:#7A8B82'>Single-point operating point (no time/frequency sweep SVG).</p>"
-            .to_string();
-    }
-    let w = 860.0_f64;
-    let h = 240.0_f64;
-    let pad_l = 52.0_f64;
-    let pad_r = 18.0_f64;
-    let pad_t = 18.0_f64;
-    let pad_b = 26.0_f64;
-    let pw = w - pad_l - pad_r;
-    let ph = h - pad_t - pad_b;
-
-    let xs: Vec<f64> = if plot.is_complex {
-        plot.x.iter().map(|v| v.max(1e-12).log10()).collect()
-    } else {
-        plot.x.clone()
-    };
-    let x_min = xs.iter().copied().fold(f64::INFINITY, f64::min);
-    let x_max = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let x_span = (x_max - x_min).max(1e-15);
-
-    let y_series: Vec<Vec<f64>> = traces
-        .iter()
-        .map(|tr| {
-            if plot.is_complex {
-                tr.values.magnitude_db()
-            } else {
-                tr.values.magnitude()
-            }
-        })
-        .collect();
-    let mut y_min = f64::INFINITY;
-    let mut y_max = f64::NEG_INFINITY;
-    for ys in &y_series {
-        for &v in ys {
-            if v.is_finite() {
-                y_min = y_min.min(v);
-                y_max = y_max.max(v);
-            }
-        }
-    }
-    if !y_min.is_finite() || (y_max - y_min).abs() < 1e-9 {
-        y_min = 0.0;
-        y_max = 1.0;
-    }
-    let y_span = (y_max - y_min).max(1e-12);
-
-    let mut svg = format!(
-        "<svg viewBox='0 0 {w} {h}' style='width:100%;max-width:920px;background:#0D110F;border:1px solid #1E2823;border-radius:8px;display:block'>\n"
-    );
-    for i in 0..=4 {
-        let py = pad_t + (f64::from(i) / 4.0) * ph;
-        let _ = writeln!(
-            svg,
-            "  <line x1='{pad_l}' y1='{py:.1}' x2='{:.1}' y2='{py:.1}' stroke='#18211C' stroke-width='1'/>",
-            pad_l + pw
-        );
-    }
-    let step = (xs.len() / 240).max(1);
-    for (ti, ys) in y_series.iter().enumerate() {
-        let col = palette[ti % palette.len()];
-        let mut pts = String::new();
-        for i in (0..xs.len().min(ys.len())).step_by(step) {
-            let px = pad_l + ((xs[i] - x_min) / x_span) * pw;
-            let py = pad_t + ph - ((ys[i] - y_min) / y_span) * ph;
-            let _ = write!(pts, "{px:.1},{py:.1} ");
-        }
-        let _ = writeln!(
-            svg,
-            "  <polyline fill='none' stroke='{col}' stroke-width='1.8' points='{pts}'/>"
-        );
-    }
-    let y_unit = if plot.is_complex { "dB" } else { "V" };
-    let _ = writeln!(
-        svg,
-        "  <text x='6' y='{:.1}' fill='#7A8B82' font-size='10' font-family='monospace'>{y_max:.2} {y_unit}</text>",
-        pad_t + 9.0
-    );
-    let _ = writeln!(
-        svg,
-        "  <text x='6' y='{:.1}' fill='#7A8B82' font-size='10' font-family='monospace'>{y_min:.2} {y_unit}</text>",
-        pad_t + ph
-    );
-    svg.push_str("</svg>\n<div style='display:flex;gap:14px;flex-wrap:wrap;margin-top:8px;font-family:monospace;font-size:12px'>");
-    for (ti, tr) in traces.iter().enumerate() {
-        let col = palette[ti % palette.len()];
-        let _ = write!(
-            svg,
-            "<span style='color:{col}'>● {}</span>",
-            escape_html(&tr.name)
-        );
-    }
-    svg.push_str("</div>");
-    svg
 }
 
 fn main() -> ExitCode {
@@ -1223,136 +1075,58 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
-            let sim_res = run_sim_for_doc(&sch, &doc, &cfg, None);
-
-            let mut sim_section = String::new();
-            match sim_res {
-                Ok(SimRun {
-                    plot,
-                    ammeters,
-                    elapsed_ms,
-                    model_notes,
-                    checks,
-                    ..
-                }) => {
-                    warn_about_models(&model_notes);
-                    sim_section.push_str(&checks_as_html(&checks));
-                    if !model_notes.is_empty() {
-                        sim_section.push_str("<h2>Parts Not Simulated as Themselves</h2><ul>");
-                        for line in describe_notes(&model_notes) {
-                            let _ = writeln!(sim_section, "<li>{}</li>", escape_html(&line));
-                        }
-                        sim_section.push_str("</ul>");
-                    }
-                    let svg = render_svg_waveforms(&plot);
-                    let _ = writeln!(
-                        sim_section,
-                        "<h2>Simulated Waveforms ({:.1} ms · {} pts)</h2>\n{svg}",
-                        elapsed_ms,
-                        plot.x.len()
-                    );
-
-                    // Measurements table
-                    sim_section.push_str("<h2>Signal Measurements</h2><table><thead><tr><th>Trace</th><th>Min</th><th>Max</th><th>RMS</th><th>Vpp</th></tr></thead><tbody>");
-                    for tr in &plot.traces {
-                        if tr.name.starts_with("am_") || tr.name.starts_with("int_") {
-                            continue;
-                        }
-                        let ys = tr.values.magnitude();
-                        if let Ok(m) = measure_waveform(&plot.x, &ys) {
-                            let _ = writeln!(
-                                sim_section,
-                                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
-                                escape_html(&tr.name),
-                                escape_html(&format_engineering(m.min, tr.unit)),
-                                escape_html(&format_engineering(m.max, tr.unit)),
-                                escape_html(&format_engineering(m.rms, tr.unit)),
-                                escape_html(&format_engineering(m.vpp, tr.unit)),
-                            );
-                        }
-                    }
-                    sim_section.push_str("</tbody></table>");
-
-                    // SOA Stress table
-                    if !plot.is_complex && plot.x.len() >= 4 {
-                        sim_section.push_str("<h2>SOA Stress Audit (Real Kirchhoff Branch Currents)</h2><table><thead><tr><th>RefDes</th><th>Vpeak</th><th>Ipeak</th><th>Ppeak</th><th>Stress</th><th>Status</th></tr></thead><tbody>");
-                        for comp in &doc.components {
-                            if comp.is_power_symbol() || comp.is_pwr_flag() {
-                                continue;
-                            }
-                            let (v, i) = extract_real_component_vi(&doc, comp, &plot, &ammeters);
-                            let rep = audit_soa_stress(comp, &plot.x, &v, &i);
-                            let _ = writeln!(
-                                sim_section,
-                                "<tr><td>{}</td><td>{:.2} V</td><td>{:.2} mA</td><td>{:.1} mW</td><td>{:.1}%</td><td>{}</td></tr>",
-                                escape_html(&rep.reference),
-                                rep.peak_v,
-                                rep.peak_i * 1000.0,
-                                rep.peak_p_w * 1000.0,
-                                rep.max_stress_pct,
-                                escape_html(&rep.status),
-                            );
-                        }
-                        sim_section.push_str("</tbody></table>");
-                    }
-                }
+            let run = match run_sim_for_doc(&sch, &doc, &cfg, None) {
+                Ok(r) => r,
                 Err(e) => {
-                    let _ = writeln!(
-                        sim_section,
-                        "<h2>Simulation Diagnostics</h2><p style='color:#F59E0B'>{}</p>",
-                        escape_html(&e)
-                    );
+                    eprintln!("error: {e}");
+                    return ExitCode::from(1);
                 }
-            }
-
-            let mut rows_html = String::new();
-            for comp in &doc.components {
-                if comp.is_power_symbol() || comp.is_pwr_flag() {
-                    continue;
+            };
+            warn_about_models(&run.model_notes);
+            let file = sch
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join("probio.toml");
+            let project = if file.is_file() {
+                match ProbioConfig::load(&file) {
+                    Ok(c) => Some(c),
+                    Err(e) => {
+                        eprintln!("error parsing `{}`: {e}", file.display());
+                        return ExitCode::from(2);
+                    }
                 }
-                let _ = writeln!(
-                    rows_html,
-                    "<tr><td>{}</td><td>{}</td><td>{}</td></tr>",
-                    escape_html(&comp.reference),
-                    escape_html(&comp.value),
-                    escape_html(&comp.lib_id),
-                );
-            }
-            let html = format!(
-                r#"<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8" />
-<title>Probio Design Review — {title}</title>
-<style>
-  body {{ background: #070908; color: #F7F4EC; font-family: -apple-system, BlinkMacSystemFont, sans-serif; margin: 2rem; line-height: 1.5; }}
-  h1 {{ color: #00E676; margin-bottom: 0.25rem; }}
-  h2 {{ color: #2CF296; margin-top: 1.6rem; font-size: 1.05rem; }}
-  table {{ border-collapse: collapse; width: 100%; max-width: 920px; margin-top: 0.75rem; }}
-  th, td {{ border: 1px solid #1E2823; padding: 8px 12px; text-align: left; font-family: monospace; font-size: 0.85rem; }}
-  th {{ background: #121815; color: #2CF296; }}
-</style>
-</head>
-<body>
-<h1>Probio Engineering Design Review</h1>
-<p>Schematic: <code>{title}</code> · {comp_count} components · {net_count} electrical nets</p>
-{sim_section}
-<h2>Bill of Materials</h2>
-<table><thead><tr><th>RefDes</th><th>Value</th><th>Library Symbol</th></tr></thead>
-<tbody>{rows_html}</tbody></table>
-</body>
-</html>
-"#,
-                title = escape_html(&sch.display().to_string()),
-                comp_count = doc.components.len(),
-                net_count = doc.nets.len(),
-            );
+            } else {
+                None
+            };
+            let (specs, probes) = project.map_or_else(Default::default, |c| (c.specs, c.probes));
+            let limits = specs
+                .into_iter()
+                .map(|spec| {
+                    let here = CliAnalysis::for_spec(&spec, analysis).is_ok_and(|k| k == analysis);
+                    let result = here.then(|| check_spec(&spec, &run.plot, &run.ammeters));
+                    (spec, result)
+                })
+                .collect();
+            let shared = Shared {
+                title: sch
+                    .file_stem()
+                    .map_or_else(String::new, |s| s.to_string_lossy().into_owned()),
+                made: SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(0)),
+                checks: checks_of(&run.checks),
+                limits,
+                probes,
+                stand_ins: describe_notes(&run.model_notes),
+                ..Shared::default()
+            };
+            let html = page(&shared, &doc, Some(&run.plot));
             if let Err(e) = fs::write(&out, html) {
                 eprintln!("error writing `{}`: {e}", out.display());
                 return ExitCode::from(2);
             }
             println!(
-                "Exported full HTML Design Review Bundle to {}",
+                "Wrote {}. It opens in any browser, with nothing to install.",
                 out.display()
             );
             ExitCode::SUCCESS

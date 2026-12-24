@@ -127,7 +127,7 @@ max = 15.0
     let md_text = fs::read_to_string(&md_out).unwrap();
     assert!(md_text.contains("PASS"));
 
-    // `probio export-html` must actually simulate and embed SVG waveforms + SOA audit!
+    // `probio export-html` writes one file with the schematic and the run in it.
     let html_out = std::env::temp_dir().join("probio_review.html");
     let exp = Command::new(probio_bin())
         .args([
@@ -140,11 +140,13 @@ max = 15.0
         .expect("run export-html");
     assert!(exp.status.success());
     let html_txt = fs::read_to_string(&html_out).unwrap();
-    assert!(html_txt.contains("#070908"));
+    assert!(html_txt.contains("\"plot\":{"), "no waveforms in the file");
     assert!(
-        html_txt.contains("<svg"),
-        "probio export-html must embed real simulated SVG waveforms, not just a BOM table"
+        html_txt.contains("\"reference\":\"R1\""),
+        "no schematic in the file"
     );
+    let folder = sch_copy.parent().unwrap().to_str().unwrap();
+    assert!(!html_txt.contains(folder), "a folder is in the file");
 
     // Strict Hardware CI Gate: missing `--spec` MUST fail (never silent PASS!)
     let missing_spec = Command::new(probio_bin())
