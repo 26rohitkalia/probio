@@ -784,7 +784,8 @@ mod ngspice_ffi {
             let mut plots = Vec::with_capacity(plot_names.len());
             for plot_name in plot_names {
                 // A failed analysis leaves an empty plot behind; that is not a result.
-                if let Ok(p) = self.extract_named_plot(&plot_name) {
+                if let Ok(mut p) = self.extract_named_plot(&plot_name) {
+                    p.drop_end_sliver();
                     if !p.x.is_empty() {
                         plots.push(p);
                     }

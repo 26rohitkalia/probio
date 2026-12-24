@@ -118,6 +118,31 @@ pub struct PlotData {
 }
 
 impl PlotData {
+    /// Drop the last points of a run over time if they are almost at the same moment.
+    ///
+    /// The solver can close in on the stop time in ever smaller steps. Below about a billionth of the
+    /// run, what a capacitor does in one step is lost in rounding, and the voltages are noise.
+    pub fn drop_end_sliver(&mut self) {
+        let (Some(&start), Some(&stop)) = (self.x.first(), self.x.last()) else {
+            return;
+        };
+        if self.is_complex || !self.x_name.eq_ignore_ascii_case("time") {
+            return;
+        }
+        let close = stop - (stop - start) * 1e-9;
+        let keep = self.x.partition_point(|&t| t < close) + 1;
+        if keep < 2 || keep >= self.x.len() {
+            return;
+        }
+        self.x.truncate(keep);
+        self.x[keep - 1] = stop;
+        for trace in &mut self.traces {
+            if let TraceValues::Real(values) = &mut trace.values {
+                values.truncate(keep);
+            }
+        }
+    }
+
     /// Look up a trace by case-insensitive name (e.g. `v(/vout)` or `V(/VOUT)`).
     #[must_use]
     pub fn find_trace(&self, name: &str) -> Option<&Trace> {
@@ -640,6 +665,36 @@ pub fn parse_raw_reader<R: BufRead>(reader: &mut R) -> Result<SignalDatabase, Si
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn noise_from_tiny_last_steps_is_dropped() {
+        let run = |x: &[f64], y: &[f64]| PlotData {
+            title: String::new(),
+            plot_name: "tran1".into(),
+            is_complex: false,
+            x_name: "time".into(),
+            x_unit: Unit::Second,
+            x: x.to_vec(),
+            traces: vec![Trace {
+                id: TraceId(0),
+                name: "v(a)".into(),
+                unit: Unit::Volt,
+                values: TraceValues::Real(y.to_vec()),
+            }],
+        };
+        let stop = 2e-3;
+        let mut p = run(
+            &[0.0, 1e-3, stop - 1e-12, stop - 1e-14, stop],
+            &[5.0, 5.0, 5.0, 7.0, -40.0],
+        );
+        p.drop_end_sliver();
+        assert_eq!(p.x, [0.0, 1e-3, stop]);
+        assert_eq!(p.traces[0].values, TraceValues::Real(vec![5.0; 3]));
+
+        let mut good = run(&[0.0, 1e-3, stop], &[1.0, 2.0, 3.0]);
+        good.drop_end_sliver();
+        assert_eq!(good.x.len(), 3);
+    }
 
     #[test]
     fn parses_multi_plot_ascii_and_binary_complex_rawfiles() {
