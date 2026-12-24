@@ -74,6 +74,52 @@ pub struct LibPin {
     /// KiCad symbol unit (`0` = shared across all units, `1..=N` = unit-specific).
     #[serde(default)]
     pub unit: u32,
+    #[serde(default)]
+    pub kind: PinKind,
+}
+
+/// What the symbol says a pin does (KiCad's electrical type).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PinKind {
+    Input,
+    Output,
+    Bidirectional,
+    TriState,
+    Passive,
+    Free,
+    #[default]
+    Unspecified,
+    PowerIn,
+    PowerOut,
+    OpenCollector,
+    OpenEmitter,
+    NoConnect,
+}
+
+impl PinKind {
+    fn from_kicad(word: &str) -> Self {
+        match word {
+            "input" => Self::Input,
+            "output" => Self::Output,
+            "bidirectional" => Self::Bidirectional,
+            "tri_state" => Self::TriState,
+            "passive" => Self::Passive,
+            "free" => Self::Free,
+            "power_in" => Self::PowerIn,
+            "power_out" => Self::PowerOut,
+            "open_collector" => Self::OpenCollector,
+            "open_emitter" => Self::OpenEmitter,
+            "no_connect" => Self::NoConnect,
+            _ => Self::Unspecified,
+        }
+    }
+
+    /// The pin only listens: it never sets the voltage of its net.
+    #[must_use]
+    pub const fn only_listens(self) -> bool {
+        matches!(self, Self::Input | Self::PowerIn | Self::NoConnect)
+    }
 }
 
 /// Parsed embedded symbol template from `(lib_symbols ...)`.
@@ -112,6 +158,11 @@ pub struct PlacedPin {
     pub body_x: f64,
     pub body_y: f64,
     pub net: Option<NetId>,
+    #[serde(default)]
+    pub kind: PinKind,
+    /// The sheet has a no-connect cross on this pin: it is open on purpose.
+    #[serde(default)]
+    pub no_connect: bool,
 }
 
 /// Placed schematic component in DOD arena storage.
@@ -144,6 +195,9 @@ pub struct SchematicComponent {
     #[serde(default = "default_unit_one")]
     pub unit: u32,
     pub exclude_from_sim: bool,
+    /// Marked "do not populate" in KiCad: the part is not on the board.
+    #[serde(default)]
+    pub dnp: bool,
     pub properties: HashMap<String, String>,
     pub pins: Vec<PinId>,
     /// Number of hierarchical instances sharing the same underlying symbol UUID in a reused sub-sheet.
@@ -573,6 +627,11 @@ fn parse_sheet(
         }
     }
 
+    let crosses: Vec<(f64, f64)> = root
+        .children_with_head("no_connect")
+        .map(|n| parse_at(n.find_child("at")))
+        .map(|(x, y, _)| (x, y))
+        .collect();
     let mut components = Vec::new();
     let mut pins = Vec::new();
 
@@ -699,6 +758,10 @@ fn parse_sheet(
                     body_x: bx,
                     body_y: by,
                     net: None,
+                    kind: lp.kind,
+                    no_connect: crosses
+                        .iter()
+                        .any(|&(cx, cy)| (cx - wx).hypot(cy - wy) < 0.1),
                 });
                 comp_pins.push(pid);
             }
@@ -722,6 +785,7 @@ fn parse_sheet(
             mirror_y,
             unit,
             exclude_from_sim,
+            dnp,
             properties,
             pins: comp_pins,
             shared_instance_count: 1,
@@ -1583,6 +1647,11 @@ fn collect_lib_graphics_and_pins(
             angle_deg: ang,
             length,
             unit: current_unit,
+            kind: pin
+                .as_list()
+                .and_then(|items| items.get(1))
+                .and_then(SexP::as_atom)
+                .map_or(PinKind::Unspecified, PinKind::from_kicad),
         });
     }
 }

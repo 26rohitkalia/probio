@@ -4,6 +4,7 @@
 //! and hexagonal IPC sync ports.
 
 pub mod model_match;
+pub mod part_data;
 pub mod pcb_and_config;
 pub mod project_patch;
 pub mod schema;
@@ -20,13 +21,13 @@ pub use project_patch::{
     PlannedFile,
 };
 pub use schema::{
-    audit_component_parameters, find_curated_model, harvest_ratings, parse_vendor_lib,
+    audit_component_parameters, find_curated_model, harvest_ratings, is_fitted, parse_vendor_lib,
     raw_spice_letter, search_curated_models, ComponentClass, ComponentRatings, CuratedModel,
     ImportedSpiceModel, ParameterIssue, ParameterSeverity,
 };
 pub use schematic::{
     load_hierarchical_schematic, parent_dir, parse_kicad_sch_str, ElectricalNet, LabelKind, LibPin,
-    LibSymbol, NetLabel, PlacedPin, SchematicComponent, SchematicDocument, SchematicError,
+    LibSymbol, NetLabel, PinKind, PlacedPin, SchematicComponent, SchematicDocument, SchematicError,
     SchematicWire, SheetInstance, SheetPin, SheetSymbol, SheetView, SpatialIndex, SymbolGraphic,
 };
 pub use sexpr::{

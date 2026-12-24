@@ -236,6 +236,7 @@ fn spatial_index_2000_components_hit_test_is_sub_tenth_millisecond() {
             mirror_y: false,
             unit: 1,
             exclude_from_sim: false,
+            dnp: false,
             properties: std::collections::HashMap::new(),
             pins: Vec::new(),
             shared_instance_count: 1,

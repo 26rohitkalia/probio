@@ -131,7 +131,7 @@ pub fn match_model(
             |(v, dropout)| {
                 let name = format!("REG_{}", volts_code(v));
                 ModelMatch::StandIn {
-                    card: format!(".subckt {name} in gnd out\nIq in gnd dc 5m\nBout n_reg gnd V=min({v}, max(0, v(in,gnd)-{dropout}))\nRout n_reg out 0.02\n.ends {name}"),
+                    card: format!(".subckt {name} in gnd out\nBin in gnd I=5m*min(1,max(0,v(in,gnd)))+max(0,i(Vs))\nBout n_reg gnd V=min({v}, max(0, v(in,gnd)-{dropout}))\nVs n_reg n_out dc 0\nRout n_out out 0.02\n.ends {name}"),
                     name,
                     pins: 3,
                     reason: format!("generic {v} V linear regulator"),
@@ -305,8 +305,9 @@ pub(crate) fn is_78xx(part: &str) -> bool {
     volts_78xx(part).is_some()
 }
 
-/// Output voltage and dropout of a positive fixed regulator.
-fn regulator_volts(part: &str) -> Option<(f64, f64)> {
+/// Output voltage and dropout of a positive fixed regulator, from its part number in capitals.
+#[must_use]
+pub fn regulator_volts(part: &str) -> Option<(f64, f64)> {
     if let Some(v) = volts_78xx(part) {
         return Some((v, 2.0));
     }

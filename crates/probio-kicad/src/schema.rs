@@ -8,6 +8,7 @@ use probio_core::ComponentId;
 use serde::{Deserialize, Serialize};
 
 use crate::model_match::{curated_model_for_part, is_78xx, match_model, ModelMatch};
+use crate::part_data::{is_known_regulator, resistor_watts, written_ratings};
 use crate::schematic::SchematicComponent;
 use crate::sim_fields::{model_from_params, sim_params, value_in_params};
 
@@ -42,6 +43,26 @@ pub enum ComponentClass {
     DnpMechanical,
 }
 
+/// A value such as `DNP` or `NA(10k/R0402)`: the footprint is there, the part is not.
+fn value_says_not_fitted(value: &str) -> bool {
+    if value.trim().eq_ignore_ascii_case("DO NOT POPULATE") {
+        return true;
+    }
+    ["DNP", "NM", "NF", "NC", "NA"].iter().any(|word| {
+        value
+            .get(..word.len())
+            .is_some_and(|v| v.eq_ignore_ascii_case(word))
+            && (value.len() == word.len()
+                || (value[word.len()..].starts_with(['(', '/', ' ']) && *word != "NF"))
+    })
+}
+
+/// The part is on the finished board, whether or not it is simulated.
+#[must_use]
+pub fn is_fitted(comp: &SchematicComponent) -> bool {
+    !comp.dnp && !value_says_not_fitted(&comp.value)
+}
+
 impl ComponentClass {
     /// Two-terminal junction parts, which share one SPICE device.
     #[must_use]
@@ -60,22 +81,7 @@ impl ComponentClass {
         let lib = comp.lib_id.to_ascii_uppercase();
         let rf = comp.reference.to_ascii_uppercase();
         let val = comp.value.to_ascii_uppercase();
-        if val == "DNP"
-            || val == "NM"
-            || val == "NF"
-            || val == "NC"
-            || val == "NA"
-            || val == "DO NOT POPULATE"
-            || val.starts_with("NA(")
-            || val.starts_with("NA/")
-            || val.starts_with("NA ")
-            || val.starts_with("DNP(")
-            || val.starts_with("DNP/")
-            || val.starts_with("DNP ")
-            || val.starts_with("NM(")
-            || val.starts_with("NM/")
-            || val.starts_with("NC/")
-        {
+        if comp.dnp || value_says_not_fitted(&val) {
             return Self::DnpMechanical;
         }
 
@@ -205,6 +211,13 @@ impl ComponentClass {
         if says_led(&lib) || rf.starts_with("LED") || rf.starts_with("LD") {
             return Self::Led;
         }
+        if lib.contains("FERRITE")
+            || rf
+                .strip_prefix("FB")
+                .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()))
+        {
+            return Self::Inductor;
+        }
         if lib.contains("ZENER") || lib.contains("D_ZENER") {
             return Self::Zener;
         }
@@ -312,6 +325,7 @@ impl ComponentClass {
                 || is_78xx(&val)
                 || val.contains("AMS1117")
                 || val.contains("LDO")
+                || is_known_regulator(comp)
             {
                 return Self::Regulator;
             }
@@ -373,6 +387,8 @@ pub struct ComponentRatings {
     pub esr_ohm: Option<f64>,
     pub dcr_ohm: Option<f64>,
     pub rser_ohm: Option<f64>,
+    /// `p_max_w` is what a resistor of this size usually takes, not something the design states.
+    pub p_max_from_size: bool,
 }
 
 /// Audit a schematic's components against the 16-class simulation readiness schema (`FR-PARAM-01..02`).
@@ -606,6 +622,18 @@ pub fn harvest_ratings(comp: &SchematicComponent) -> ComponentRatings {
             }
         }
     }
+    // What the value itself says, as in `10uF/6.3V/X5R`. If a field disagrees, the lower one counts.
+    let written = written_ratings(comp);
+    r.v_max_v = match (r.v_max_v, written.volts) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
+    r.i_max_a = r.i_max_a.or(written.amps);
+    r.p_max_w = r.p_max_w.or(written.watts);
+    if r.p_max_w.is_none() && ComponentClass::classify(comp) == ComponentClass::Resistor {
+        r.p_max_w = resistor_watts(comp);
+        r.p_max_from_size = r.p_max_w.is_some();
+    }
     // Fill datasheet defaults from curated model catalog if missing
     let model_key = comp.prop("Sim.Name").unwrap_or(&comp.value);
     if let Some(m) = find_curated_model(model_key) {
@@ -827,7 +855,7 @@ pub const CURATED_MODELS: &[CuratedModel] = &[
         v_max_v: 35.0,
         i_max_a: 1.5,
         p_max_w: 15.0,
-        spice_card: ".subckt LM7805 in gnd out\nIq in gnd dc 5m\nBout n_reg gnd V=min(5.0, max(0, v(in,gnd)-2.0))\nRout n_reg out 0.02\n.ends LM7805",
+        spice_card: ".subckt LM7805 in gnd out\nBin in gnd I=5m*min(1,max(0,v(in,gnd)))+max(0,i(Vs))\nBout n_reg gnd V=min(5.0, max(0, v(in,gnd)-2.0))\nVs n_reg n_out dc 0\nRout n_out out 0.02\n.ends LM7805",
     },
     CuratedModel {
         name: "AMS1117_3V3",
@@ -838,7 +866,7 @@ pub const CURATED_MODELS: &[CuratedModel] = &[
         v_max_v: 15.0,
         i_max_a: 1.0,
         p_max_w: 1.2,
-        spice_card: ".subckt AMS1117_3V3 in gnd out\nIq in gnd dc 5m\nBout n_reg gnd V=min(3.3, max(0, v(in,gnd)-1.1))\nRout n_reg out 0.025\n.ends AMS1117_3V3",
+        spice_card: ".subckt AMS1117_3V3 in gnd out\nBin in gnd I=5m*min(1,max(0,v(in,gnd)))+max(0,i(Vs))\nBout n_reg gnd V=min(3.3, max(0, v(in,gnd)-1.1))\nVs n_reg n_out dc 0\nRout n_out out 0.025\n.ends AMS1117_3V3",
     },
     CuratedModel {
         name: "LM317",
