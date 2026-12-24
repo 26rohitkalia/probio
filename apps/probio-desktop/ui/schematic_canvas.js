@@ -13,6 +13,7 @@ import {
   FONT_MONO, FONT_MONO_BODY, FONT_MONO_LG, FONT_MONO_STRONG, FONT_UI_BODY, FONT_UI_LG, textWidth,
 } from './canvas_type.js';
 import { oncePerFrame, themeCached } from './frame.js';
+import { isOtherUnit, marksInside } from './design_map.js';
 import { placeLabels } from './label_layout.js';
 import {
   CLICK_SLOP_PX, cameraAtAnchor, clampScale, createStepAccumulator, pinCamera, wheelPixels, wheelZoomFactor, zoomAnchor,
@@ -84,6 +85,7 @@ export class SchematicCanvas {
     this.spotlightCompId = null;
     this.probedNets = new Set();
     this.diffProbes = [];             // [{ id, netA, netB, color, label }]
+    this.changed = null;              // while the Changes tab is open: { nets, parts } that moved
     this.stressBadges = [];           // [{ compId, reference, severity, label, reason, violationTimeS }]
     this.virtualStimuli = [];         // [{ id, net_name, label, element }]
     this.traceStats = new Map();      // netName -> { vpp_formatted, rms_formatted, mean_formatted }
@@ -496,7 +498,7 @@ export class SchematicCanvas {
       out.push(`<circle cx="${jx.toFixed(2)}" cy="${jy.toFixed(2)}" r="0.65" fill="${t.symbol}"/>`);
     }
     for (const c of this.view.components) {
-      const lib = this.doc.lib_symbols?.[c.lib_id];
+      const lib = this.doc.lib_symbols?.[c.symbol];
       const gfx = this._graphicsForComponent(lib, c);
       for (const g of gfx) {
         if (g.Polyline && g.Polyline.points?.length >= 2) {
@@ -693,7 +695,7 @@ export class SchematicCanvas {
       y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]);
       return p;
     };
-    for (const it of this._graphicsForComponent(this.doc.lib_symbols[comp.lib_id], comp)) {
+    for (const it of this._graphicsForComponent(this.doc.lib_symbols[comp.symbol], comp)) {
       if (it.Polyline) {
         const pts = it.Polyline.points.map(([x, y]) => at(x, y));
         if (pts.length >= 2) g.lines.push({ pts, closed: !!it.Polyline.fill, fill: !!it.Polyline.fill, opaque: false });
@@ -785,7 +787,8 @@ export class SchematicCanvas {
     const isIc = isIcPart(comp);
     if (s < 1.8 && !isIc) return null;
     const value = this.valueOverrides.get(comp.id) ?? comp.value;
-    const valueText = formatCompactComponentValue(value) + (this.valueOverrides.has(comp.id) ? ' •' : '');
+    const short = value === comp.value ? comp.short_value : null;
+    const valueText = formatCompactComponentValue(short || value) + (this.valueOverrides.has(comp.id) ? ' •' : '');
     const refText = this.modelNotes.has(comp.reference) ? `${comp.reference} ≈` : comp.reference;
     const refW = textWidth(ctx, FONT_UI_BODY, refText);
     const valW = s >= 2.3 && valueText && valueText !== '~' ? textWidth(ctx, FONT_MONO_BODY, valueText) : 0;
@@ -1138,6 +1141,74 @@ export class SchematicCanvas {
     ctx.restore();
   }
 
+  /** Nets and parts that moved since the run being compared with. */
+  _drawChanged(ctx, t) {
+    ctx.save();
+    ctx.strokeStyle = t.amber;
+    ctx.lineWidth = this._stroke(1.6);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    for (const w of this.view.wires) {
+      if (!this.changed.nets.has(this._netById(w.net)?.name)) continue;
+      ctx.moveTo(...this.worldToScreen(w.x1, w.y1));
+      ctx.lineTo(...this.worldToScreen(w.x2, w.y2));
+    }
+    ctx.stroke();
+    ctx.lineWidth = 1.25;
+    for (const comp of this.view.components) {
+      if (!this.changed.parts.has(comp.reference)) continue;
+      const b = this._compScreenBox(comp);
+      drawRoundRect(ctx, Math.round(b.x) + 0.5, Math.round(b.y) + 0.5, Math.round(b.w), Math.round(b.h), 4);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  /** On a sheet box: the voltage at each pin, and a mark if a part inside is overstressed. */
+  _drawSheetReadings(ctx, t, box) {
+    const [x, y] = this.worldToScreen(box.x, box.y);
+    const w = box.w * this.cam.scale;
+    ctx.save();
+    const { count, severity } = marksInside(box.path, this.stressBadges, (id) => this._compById(id)?.sheet_path || '/');
+    if (count) {
+      const err = severity === 'err';
+      const text = `${err ? '!' : '▲'} ${count}`;
+      ctx.font = FONT_UI_LG;
+      const rx = Math.round(x + ctx.measureText(box.name).width + 8) + 0.5; // after the sheet's name
+      const ry = Math.round(y - 20) + 0.5;
+      ctx.font = FONT_MONO_STRONG;
+      const bw = Math.ceil(ctx.measureText(text).width + 14);
+      ctx.fillStyle = t.surface;
+      ctx.strokeStyle = err ? t.crimson : t.amber;
+      ctx.lineWidth = 1.25;
+      drawRoundRect(ctx, rx, ry, bw, 16, 8);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = err ? t.crimson : t.amber;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(text, rx + 7, ry + 8.5);
+    }
+    if (this.cam.scale >= 3.2) {
+      ctx.font = FONT_MONO;
+      ctx.textBaseline = 'middle';
+      for (const p of box.pins) {
+        const net = this._netById(p.net);
+        const v = net?.is_ground ? 0 : this.nodeVoltages.get(net?.name);
+        if (!Number.isFinite(v)) continue;
+        const [px, py] = this.worldToScreen(p.x, p.y);
+        const onLeft = p.x - box.x < box.x + box.w - p.x;
+        const past = 6 + ctx.measureText(p.name).width + 8;
+        const text = formatEngShort(v, 'V');
+        if (past + ctx.measureText(text).width + 6 > w) continue; // no room on this box
+        ctx.fillStyle = this.traceColors.get(net.name) || t.ref;
+        ctx.textAlign = onLeft ? 'left' : 'right';
+        ctx.fillText(text, px + (onLeft ? past : -past), py);
+      }
+    }
+    ctx.restore();
+  }
+
   _drawPinName(ctx, t, name, px, py, bx, by) {
     ctx.save();
     ctx.fillStyle = t.ink3;
@@ -1294,6 +1365,8 @@ export class SchematicCanvas {
       }
     }
 
+    if (this.changed) this._drawChanged(ctx, t);
+
     // 2. Opt-In Smooth Round-Capped Traveling Current Beads (along wires + component leads!)
     const showFlow = this.flowActive || this.signalFlow || (this.hoveredNetName && this.probedNets.has(this.hoveredNetName));
     if (showFlow && this.componentStates.size > 0) {
@@ -1315,6 +1388,18 @@ export class SchematicCanvas {
         4
       );
       ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+    // The other units of the selected chip, wherever they are on this sheet.
+    const chosen = this._compById(this.selectedCompId);
+    for (const unit of chosen ? this.view.components.filter((c) => isOtherUnit(c, chosen)) : []) {
+      const b = this._compScreenBox(unit);
+      if (!b) continue;
+      ctx.save();
+      ctx.strokeStyle = t.select;
+      ctx.setLineDash([4, 3]);
+      drawRoundRect(ctx, Math.round(b.x) + 0.5, Math.round(b.y) + 0.5, Math.round(b.w), Math.round(b.h), 4);
       ctx.stroke();
       ctx.restore();
     }
@@ -1662,6 +1747,8 @@ export class SchematicCanvas {
       ctx.restore();
       this._stressBadgeRects.push({ badge, x: rx, y: ry, w: bw, h: bh });
     }
+
+    for (const box of this.view.symbols) this._drawSheetReadings(ctx, t, box);
 
     // 4.9. Non-Destructive Virtual Bench Stimulus Badges on Nodes (FG / LOAD / FAULT)
     this._stimBadgeRects = [];
@@ -2511,7 +2598,7 @@ export class SchematicCanvas {
   selectNet(netName) {
     if (this.selectedNetName === netName) return;
     this.selectedNetName = netName;
-    if (netName) this.cb.onSelectNet?.(netName);
+    this.cb.onSelectNet?.(netName);
     this.renderOverlay();
   }
 

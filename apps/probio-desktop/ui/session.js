@@ -50,7 +50,7 @@ export function restoreView(view, schematic) {
   let droppedEdits = 0;
   for (const e of Array.isArray(view?.edits) ? view.edits : []) {
     // Copies of a reused sheet share a uuid, so the reference is needed too.
-    const part = schematic.components.find((c) => c.uuid === e.uuid && c.reference === e.reference);
+    const part = schematic.components.find((c) => c.uuid === e.uuid && (c.reference === e.reference || c.part === e.reference));
     // An edit only applies to the value it was made on. If the file changed since, the file wins.
     if (part && part.value === e.from && isText(e.to)) edits.push({ id: part.id, value: e.to });
     else droppedEdits += 1;

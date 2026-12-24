@@ -25,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `probio-desktop`: pass/fail limits on any signal, set in the new Limits tab or from a scope channel. Every run is judged against them, and the scope marks where a signal leaves its range. They are saved in the project's `probio.toml`, which `probio verify` checks too.
 - `probio.toml`: a spec can name its `analysis` (`tran`, `ac` or `op`). `probio verify` and the MCP tool run each analysis the specs need.
 - `apps/probio-desktop/ui-tests/webkit`: about 90 checks that drive the real UI in WebKit with real schematics.
+- `probio-desktop`: select a net to see its voltage and every sheet and pin it reaches, and go to any of them.
+- `probio-desktop`: a Changes tab lists what moved since the circuit was last untouched, biggest first, and marks it on the schematic. Any run can be the one to compare with.
+- `probio-desktop`: sheet boxes show the voltage at their pins and a mark if a part inside is overstressed. Library part names show the value inside them (10K, not R1206_10K_1%).
 
 ### Changed
 - `probio-desktop`: two-finger scroll pans the schematic; pinch or `⌘`+scroll zooms at the cursor. The previous behaviour is a setting.
@@ -43,6 +46,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sweeps run one simulation per physical core and leave room for the app. Release builds are optimised across crates.
 
 ### Fixed
+- `probio-kicad`: a chip drawn in several units is one part with a name for each unit, as KiCad shows it (IC2A, IC2B). Current, power and stress are read per unit; before, every unit reported the last one's current.
+- `probio-kicad`: a reference is read for the project being opened. A schematic copied from another project could show that project's names.
+- `probio-kicad`: a symbol altered on its own sheet uses its own drawing and pins. Such parts had no pins, so they were left out of the circuit. Copies of a sheet can hold different units of one chip.
+- `probio-core`: Spectrum analyses whole cycles, so the fundamental, distortion and harmonics no longer depend on how long the recording is. It says so if the signal does not repeat.
+- `probio-desktop`: writing to KiCad updates every unit of a chip, and warns first if KiCad has the schematic open.
 - `probio-desktop`: dialogs and the DC sweep relied on features missing from the WebKit in macOS 12.
 - `probio-desktop`: Bode, FFT, PDN, Monte Carlo, PVT, FMEA and Goal-Seek simulated the saved file. They now use the circuit on screen, with unsynced values, bypassed parts, switch positions and imported models.
 - `probio-desktop`: menu names containing `&` lost it.

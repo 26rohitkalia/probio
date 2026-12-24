@@ -8,9 +8,11 @@ import { SchematicCanvas } from './schematic_canvas.js';
 import { ScopeCanvas, activeTracePalette, decodeBinaryPlotBuffer, formatEngUnit } from './scope_canvas.js';
 import { isUnnamedNet, loadPrefs, savePrefs, shortcutFor } from './interaction.js';
 import { forgetProject, loadSession, markOpened, restoreView, saveView } from './session.js';
+import { isOtherUnit, marksInside, netPlaces } from './design_map.js';
+import { compareRuns, keepRun } from './run_compare.js';
 import { INSTRUMENT_CATALOG, instrumentName } from './instrument_catalog.js';
 import { renderInstrumentView } from './instruments.js';
-import { escapeHtml, parseEngNumber, repaintPlots } from './instrument_kit.js';
+import { escapeHtml, parseEngNumber, repaintPlots, table } from './instrument_kit.js';
 import { createLimitsPanel, scopeLimitLines, tally } from './limits.js';
 
 const invoke = (cmd, args = {}) => {
@@ -71,7 +73,7 @@ const state = {
   history: [],
   pinnedCandidateId: null,
   viewMode: 'bench', // 'bench' | 'split' | 'analysis'
-  dockTab: 'scope',  // 'scope' | 'instrument' | 'linter' | 'console'
+  dockTab: 'scope',  // 'scope' | 'instrument' | 'limits' | 'linter' | 'changes' | 'console'
   activeInstrument: null,
   activeRail: 'probes',
   inspectorPinned: false,
@@ -510,7 +512,7 @@ listenEvent('kicad-schematic-reloaded', async (ev) => {
   const savedPlayFrac = state.playFrac;
   adoptSchematic(payload);
   setStatus(`${payload.title} changed in KiCad. Reloading…`);
-  await runSimulation({ silentHistory: true });
+  await runSimulation({ silentHistory: true, afterKicadSave: true });
   if (savedUserZoom && savedXMax > savedXMin) {
     scopeCanvas.xMin = savedXMin;
     scopeCanvas.xMax = savedXMax;
@@ -567,9 +569,16 @@ const schCanvas = new SchematicCanvas(
     },
     onToggleProbe: (netName) => toggleProbe(netName),
     onOpenSheet: (path) => openSheet(path),
-    onSelectSheet: (box) => setStatus(`Sheet ${box.name} · double-click to open`),
+    onSelectSheet: (box) => {
+      const { badges } = marksInside(box.path, schCanvas.stressBadges, (id) => compById(id)?.sheet_path || '/');
+      const problems = badges.length ? ` · check ${badges.map((b) => b.reference).join(', ')}` : '';
+      setStatus(`Sheet ${box.name}${problems} · double-click to open`);
+    },
     onSelectNet: (netName) => {
       selectComponent(null);
+      if (!netName) return;
+      schCanvas.clearSpotlight();
+      showNetInInspector(netName);
       const v = schCanvas.nodeVoltages.get(netName);
       const hint = state.probedNets.has(netName) ? 'Delete removes its probe' : 'double-click to probe, or V for Probe mode';
       setStatus(`Net ${netName}${Number.isFinite(v) ? ` · ${formatEngUnit(v, 'V')}` : ''} · ${hint}`);
@@ -913,6 +922,7 @@ function setDockTab(tab) {
   document.getElementById('dock-body-instrument').classList.toggle('hidden', tab !== 'instrument');
   document.getElementById('dock-body-limits').classList.toggle('hidden', tab !== 'limits');
   document.getElementById('dock-body-linter').classList.toggle('hidden', tab !== 'linter');
+  document.getElementById('dock-body-changes').classList.toggle('hidden', tab !== 'changes');
   document.getElementById('dock-body-console').classList.toggle('hidden', tab !== 'console');
   elScopeLegend.classList.toggle('hidden', tab !== 'scope');
   elScopeControls.classList.toggle('hidden', tab !== 'scope');
@@ -920,6 +930,7 @@ function setDockTab(tab) {
   const mathOn = document.getElementById('scope-math-btn')?.classList.contains('on');
   document.getElementById('scope-decode-bar')?.classList.toggle('hidden', tab !== 'scope' || !decodeOn);
   document.getElementById('scope-math-bar')?.classList.toggle('hidden', tab !== 'scope' || !mathOn);
+  renderChanges();
 }
 
 /** What each bypass state is called, after the part's name. */
@@ -1023,6 +1034,7 @@ function applyFramePayload(frame) {
   schCanvas.renderStatic();
   schCanvas.renderOverlay();
   if (state.selectedComp) updateInspectorLiveStats(state.selectedComp);
+  else if (state.selectedNet) updateNetLiveStat();
   if (state.energyLedgerOpen) renderEnergyLedger();
 }
 
@@ -1049,6 +1061,12 @@ async function applyTimeFrame(frac, syncSlider = true) {
     }
   })();
   return _frameInFlight;
+}
+
+function updateNetLiveStat() {
+  const elNet = state.selectedNet && document.getElementById('net-now');
+  const netV = elNet && schCanvas.nodeVoltages.get(state.selectedNet);
+  if (Number.isFinite(netV)) elNet.textContent = formatEngUnit(netV, 'V', 3);
 }
 
 function updateInspectorLiveStats(comp) {
@@ -1358,8 +1376,12 @@ function applyLoadedProject(payload, saved = null) {
   state.undoStack = [];
   state.redoStack = [];
   state.selectedComp = null;
+  state.selectedNet = null;
+  state.referenceRun = null;
+  state.latestRun = null;
   state.focusLockedComp = null;
   state.simSummary = null;
+  renderChanges();
   syncModelNotes();
   state.gshunt = null; // a convergence rescue belongs to the circuit it was chosen for
   state.liveNodeVoltages = {};
@@ -1419,6 +1441,7 @@ async function runSimulation(opts = {}) {
   setActivity('Solving…', true);
   setStatus('Simulating…');
 
+  const setup = { ...runSetup(), afterKicadSave: !!opts.afterKicadSave };
   const overridesObj = {};
   for (const [id, v] of state.valueOverrides.entries()) overridesObj[id] = v;
   const faultsObj = {};
@@ -1446,7 +1469,7 @@ async function runSimulation(opts = {}) {
       },
     });
     if (state.runToken !== token) return;
-    await applySimulationSummary(summary, !!opts.silentHistory);
+    await applySimulationSummary(summary, !!opts.silentHistory, setup);
   } catch (err) {
     if (state.runToken !== token) return; // stopped or replaced by the user, not a failure
     setStatus(`Simulation error: ${err}`);
@@ -1461,9 +1484,68 @@ async function runSimulation(opts = {}) {
   }
 }
 
-async function applySimulationSummary(summary, isWarm) {
+/** What a run was made with: runs can only be compared if they cover the same stretch of time. */
+function runSetup() {
+  const changes = state.valueOverrides.size + state.propertyPatches.size + state.faults.size + state.potWipers.size
+    + state.switchStates.size + (state.virtualStimuli?.length || 0);
+  return { changes, covers: `${state.analysis}|${state.stopS}`, analysis: state.analysis };
+}
+
+/** Keep the untouched circuit's figures as the reference, and list what has moved since. */
+function trackChanges(summary, setup) {
+  if (!setup || setup.analysis === 'ac') { state.latestRun = null; renderChanges(); return; }
+  state.latestRun = keepRun(summary, setup);
+  if (setup.afterKicadSave && state.referenceRun) state.referenceRun.from = 'the circuit before the last save in KiCad';
+  else if (!setup.changes) state.referenceRun = { ...state.latestRun, from: 'the circuit as it is in KiCad' };
+  renderChanges();
+}
+
+/** The Changes tab, its count, and the marks on the schematic while it is open. */
+function renderChanges() {
+  const root = document.getElementById('changes-panel');
+  const count = document.getElementById('changes-count');
+  const { referenceRun: from, latestRun: now } = state;
+  const usable = from && now && from.setup.covers === now.setup.covers;
+  const rows = usable ? compareRuns(from, now) : [];
+  count.textContent = String(rows.length);
+  count.classList.toggle('hidden', !rows.length);
+  schCanvas.changed = state.dockTab === 'changes' && rows.length
+    ? { nets: new Set(rows.filter((r) => r.kind === 'net').map((r) => r.name)), parts: new Set(rows.filter((r) => r.kind === 'part').map((r) => r.name)) }
+    : null;
+  schCanvas.renderOverlay();
+  if (state.dockTab !== 'changes') return;
+  const SHOWN = 60;
+  const value = (r, v) => (r.unit === '%' ? `${v.toFixed(0)} %` : formatEngUnit(v, r.unit, 3));
+  const by = (r) => {
+    const d = r.now - r.before;
+    return `${d < 0 ? '−' : '+'}${value(r, Math.abs(d))}`;
+  };
+  const say = !now ? 'Changes are listed for time and operating-point runs.'
+    : !usable ? 'There is nothing to compare this run with yet. Press Compare from Here, change something, and run again.'
+      : !rows.length ? `Nothing has moved noticeably from ${from.from}.`
+        : `Compared with ${from.from}, biggest change first.`;
+  root.innerHTML = `
+    <div class="row-apart gap-8">
+      <span class="t-soft">${escapeHtml(say)}</span>
+      <button class="btn-flat" id="changes-from-here" ${now ? '' : 'disabled'}>Compare from Here</button>
+    </div>
+    ${rows.length ? table(['Where', 'What', 'Before', 'Now', 'Change'], rows.slice(0, SHOWN).map((r) => [
+      `<button class="link-btn mono" data-changed="${escapeHtml(r.name)}" data-kind="${r.kind}">${escapeHtml(r.name)}</button>`,
+      escapeHtml(r.what), escapeHtml(value(r, r.before)), `<span class="${r.alarm ? 't-bad' : ''}">${escapeHtml(value(r, r.now))}</span>`, escapeHtml(by(r))])) : ''}
+    ${rows.length > SHOWN ? `<div class="t-dim t-sm">and ${rows.length - SHOWN} smaller ones</div>` : ''}`;
+  document.getElementById('changes-from-here').addEventListener('click', () => {
+    state.referenceRun = { ...state.latestRun, from: 'the run you chose' };
+    renderChanges();
+  });
+  root.querySelectorAll('[data-changed]').forEach((b) => b.addEventListener('click', () => (b.dataset.kind === 'net'
+    ? revealNet(b.dataset.changed)
+    : spotlightComponent(state.schematic.components.find((c) => c.reference === b.dataset.changed)))));
+}
+
+async function applySimulationSummary(summary, isWarm, setup = null) {
   const { schematic } = state;
   state.simSummary = summary;
+  trackChanges(summary, setup);
   syncModelNotes();
   limitsPanel.setResults(summary.limits);
   schCanvas.nodeVoltages = new Map(Object.entries(summary.node_dc_voltages || {}));
@@ -1528,7 +1610,7 @@ async function applySimulationSummary(summary, isWarm) {
   await applyTimeFrame(state.playFrac, true);
   if (state.selectedComp && (isMcuComponent(state.selectedComp) || isSwitchComponent(state.selectedComp))) {
     renderInspector(state.selectedComp);
-  }
+  } else if (!state.selectedComp && state.selectedNet) renderNetInspector();
 
   document.getElementById('lint-count').textContent = String(checkFindings().length);
   elReadSolveVal.textContent = `${summary.elapsed_ms.toFixed(1)} ms`;
@@ -1565,6 +1647,12 @@ async function applySimulationSummary(summary, isWarm) {
   }
 }
 
+/** Every drawn unit of the chip `comp` belongs to, itself first. They share one value and one package. */
+function unitsOf(comp) {
+  const others = (state.schematic?.components || []).filter((c) => isOtherUnit(c, comp));
+  return [comp, ...others];
+}
+
 async function applyLocalEdit(comp, newVal, tryWarm, opts = {}) {
   const prev = state.valueOverrides.get(comp.id) ?? comp.value;
   if (prev === newVal) return;
@@ -1581,8 +1669,10 @@ async function applyLocalEdit(comp, newVal, tryWarm, opts = {}) {
     state.redoStack = [];
   }
 
-  if (newVal === comp.value) state.valueOverrides.delete(comp.id);
-  else state.valueOverrides.set(comp.id, newVal);
+  for (const unit of unitsOf(comp)) {
+    if (newVal === unit.value) state.valueOverrides.delete(unit.id);
+    else state.valueOverrides.set(unit.id, newVal);
+  }
 
   syncTraceColors();
   updateUnsyncedBadge();
@@ -1602,9 +1692,10 @@ async function applyLocalEdit(comp, newVal, tryWarm, opts = {}) {
   if (tryWarm && state.simSummary) {
     const { schematic } = state;
     try {
+      const setup = runSetup();
       const summary = await invoke('warm_tune_component', { reference: comp.reference, newValue: newVal });
       if (state.schematic !== schematic) return;
-      if (summary) await applySimulationSummary(summary, true);
+      if (summary) await applySimulationSummary(summary, true, setup);
       return;
     } catch (_) {}
   }
@@ -1669,7 +1760,8 @@ function togglePinCallout(comp) {
 function updateUnsyncedBadge() {
   let propCount = 0;
   for (const m of state.propertyPatches.values()) propCount += m.size;
-  const n = state.valueOverrides.size + propCount;
+  const edited = new Set([...state.valueOverrides.keys()].map((id) => compById(id)?.part ?? id));
+  const n = edited.size + propCount;
   elUnsyncedCount.textContent = String(n);
   elBtnDiff.classList.toggle('warn-btn', n > 0);
   rememberProjectView();
@@ -1697,13 +1789,13 @@ async function toggleProbe(netName) {
  * Unpinned, the inspector floats over the schematic so selecting a part never moves the canvas.
  * Pinned (or with no schematic on screen) it is a normal docked column.
  */
-function placeInspector(comp = state.selectedComp) {
+function placeInspector(comp = state.selectedComp, netAt = null) {
   const dock = document.getElementById('dock-right');
   const floating = !state.inspectorPinned && state.viewMode !== 'analysis';
   const parent = floating ? elPaneSch : document.getElementById('workbench');
   if (dock.parentElement !== parent) parent.append(dock);
   dock.classList.toggle('floating', floating);
-  const box = floating && comp ? schCanvas._compScreenBox(comp) : null;
+  const box = !floating ? null : comp ? schCanvas._compScreenBox(comp) : netAt && { x: netAt[0], y: netAt[1], w: 0, h: 0 };
   if (box) {
     // Open on whichever side leaves the selected part (and its value label) visible.
     const w = dock.offsetWidth || 284;
@@ -1722,6 +1814,7 @@ function placeInspector(comp = state.selectedComp) {
 
 function selectComponent(comp) {
   state.selectedComp = comp;
+  state.selectedNet = null;
   schCanvas.setSelectedComponentId(comp ? comp.id : null);
   const dockR = document.getElementById('dock-right');
   if (comp) {
@@ -1738,6 +1831,66 @@ function selectComponent(comp) {
   placeInspector(comp);
   syncMenuCheckmarks();
   renderInspector(comp);
+}
+
+/** The inspector for a net: what it reads now and every place it goes. */
+function showNetInInspector(netName) {
+  const net = state.schematic?.nets.find((n) => n.name === netName);
+  if (!net) return;
+  state.selectedNet = netName;
+  document.getElementById('dock-right').classList.remove('collapsed');
+  elFocusCard.classList.remove('visible', 'locked');
+  if (elInspTitle) elInspTitle.textContent = `${netName} · Net`;
+  placeInspector(null, schCanvas._netAnchorScreen(netName));
+  renderNetInspector();
+}
+
+function renderNetInspector() {
+  const net = state.schematic?.nets.find((n) => n.name === state.selectedNet);
+  if (!net) return;
+  const SHOWN = 14;
+  const places = netPlaces(state.schematic, net);
+  const v = net.is_ground ? 0 : schCanvas.nodeVoltages.get(net.name);
+  const stats = schCanvas.traceStats.get(net.name);
+  const probed = state.probedNets.has(net.name);
+  const nameOf = (p) => (p.path === '/' ? state.projectTitle : sheetTrail(p.path).slice(1).map((s) => s.name).join(' › '));
+  const pinHtml = ({ comp, number, name }) => `
+    <button class="hrow net-pin" data-net-part="${comp.id}">
+      <strong class="mono">${escapeHtml(comp.reference)}</strong>
+      <span class="ellipsis t-soft grow">pin ${escapeHtml(number)}${name && name !== '~' && name !== number ? ` · ${escapeHtml(name)}` : ''}</span>
+    </button>`;
+  elInspector.innerHTML = `
+    <div class="insp-pad">
+      <div class="insp-head">
+        <div class="shrinkable grow">
+          <div class="insp-title"><span>${escapeHtml(net.name)}</span></div>
+          <div class="insp-type">${net.is_ground ? 'Ground' : `On ${places.length} sheet${places.length === 1 ? '' : 's'}`}</div>
+        </div>
+        ${net.is_ground ? '' : `<button id="net-probe-btn" class="btn-flat ${probed ? 'accent' : ''}">${probed ? 'Probed' : 'Probe'}</button>`}
+      </div>
+    </div>
+    <div class="insp-stats">
+      <div class="insp-stat"><span class="eyebrow">Now</span><span class="figure" id="net-now">${Number.isFinite(v) ? escapeHtml(formatEngUnit(v, 'V', 3)) : '—'}</span></div>
+      <div class="insp-stat"><span class="eyebrow">Average</span><span class="figure">${escapeHtml(stats?.avg_formatted ?? '—')}</span></div>
+      <div class="insp-stat"><span class="eyebrow">Peak to peak</span><span class="figure">${escapeHtml(stats?.vpp_formatted ?? '—')}</span></div>
+    </div>
+    ${places.map((p) => `
+    <section class="insp-sec open net-place">
+      <button class="insp-sec-head" type="button" data-net-sheet="${escapeHtml(p.path)}"><span>${escapeHtml(nameOf(p))}</span><span class="insp-aside">${p.path === schCanvas.sheetPath ? 'open' : 'show'}</span></button>
+      <div class="insp-sec-body">
+        ${p.pins.length ? p.pins.slice(0, SHOWN).map(pinHtml).join('') : '<div class="t-dim t-sm">Passes through</div>'}
+        ${p.pins.length > SHOWN ? `<div class="t-dim t-sm">and ${p.pins.length - SHOWN} more</div>` : ''}
+      </div>
+    </section>`).join('')}`;
+  document.getElementById('net-probe-btn')?.addEventListener('click', async () => { await toggleProbe(net.name); renderNetInspector(); });
+  elInspector.querySelectorAll('[data-net-sheet]').forEach((b) => b.addEventListener('click', () => revealNet(net.name, b.dataset.netSheet)));
+  // Look at each end without losing the net: hovering frames the part, a click goes to it.
+  elInspector.querySelectorAll('[data-net-part]').forEach((b) => {
+    const comp = compById(Number(b.dataset.netPart));
+    b.addEventListener('pointerenter', () => schCanvas.setExternalHighlight({ compId: comp.id }));
+    b.addEventListener('pointerleave', () => schCanvas.setExternalHighlight(null));
+    b.addEventListener('click', () => { schCanvas.setExternalHighlight(null); spotlightComponent(comp); });
+  });
 }
 
 /** Sheets from the top down to `path`, as `{ path, name }`. */
@@ -1784,12 +1937,13 @@ function openSheet(path) {
 }
 
 /** Show where a net is, opening its sheet if needed. */
-function revealNet(netName) {
-  const path = schCanvas.sheetForNet(netName);
+function revealNet(netName, sheet = null) {
+  const path = sheet ?? schCanvas.sheetForNet(netName);
   if (path == null) { setStatus(`${netName} has no wire to show`); return; }
   if (state.viewMode === 'analysis') setViewMode('bench');
   openSheet(path);
   schCanvas.showNet(netName);
+  showNetInInspector(netName);
 }
 
 function spotlightComponent(comp) {
@@ -3456,6 +3610,35 @@ async function runScopeProtocolDecode() {
   }
 }
 
+/** Which unit of its chip this is, with links to the others. */
+function chipLine(comp) {
+  const others = unitsOf(comp).slice(1);
+  if (!others.length) return '';
+  return `<div class="t-xs t-dim">Unit of ${escapeHtml(comp.part)}, with ${others
+    .map((c) => `<button class="link-btn mono" data-unit="${c.id}">${escapeHtml(c.reference)}</button>`).join(' ')}</div>`;
+}
+
+/** What an edit here also changes in KiCad, said before the edit and not at the end. */
+function valueNotes(comp, value) {
+  const notes = [];
+  if (comp.shared_instance_count > 1) {
+    const copies = state.schematic.components.filter((c) => c.uuid === comp.uuid && c.id !== comp.id);
+    notes.push(`Drawn once for ${comp.shared_instance_count} copies of this sheet. In KiCad, ${copies.map((c) => c.reference).join(', ')} would change too.`);
+  }
+  const lost = partNameLost(comp, value);
+  if (lost) notes.push(lost);
+  return notes.map((n) => `<div class="t-xs t-dim">${escapeHtml(n)}</div>`).join('');
+}
+
+/** A new value in place of a library part name leaves the board ordering the old part. */
+function partNameLost(comp, value) {
+  if (value === comp.value) return '';
+  const props = comp.properties || {};
+  const order = Object.keys(props).find((k) => /^(mpn|mfr|mfn|lcsc|digi-?key|mouser|manufacturer|part ?n)/i.test(k) && String(props[k]).trim() && props[k] !== '~');
+  if (comp.short_value) return `${value} replaces the part name ${comp.value}. Pick the matching part in KiCad before you order.`;
+  return order ? `${order} still says ${props[order]}. Change it in KiCad to match ${value}.` : '';
+}
+
 function renderInspector(comp) {
   if (!comp) {
     elInspector.innerHTML = `<div class="t-dim insp-pad">Select a part to see its readings and change its value.</div>`;
@@ -3612,6 +3795,7 @@ function renderInspector(comp) {
             ${isUnsynced ? '<span class="unsynced-dot" title="Not in KiCad yet. ⌥↵ writes it"></span>' : ''}
           </div>
           <div class="insp-type">${escapeHtml(comp.lib_id)}</div>
+          ${chipLine(comp)}
         </div>
         <button id="insp-pin-btn" class="btn-flat ${isPinned ? 'accent' : ''}" style="height:var(--ctl-h-sm);padding:0 10px;font-size:var(--fs-sm);flex:none" title="Keep its readings on the schematic">${isPinned ? 'Pinned' : 'Pin'}</button>
       </div>
@@ -3646,6 +3830,7 @@ function renderInspector(comp) {
         <div class="field">
           <input id="insp-val-input" class="eng-input" value="${escapeHtml(curVal)}" title="Use ↑/↓ or scroll while focused to nudge value (Shift=10×, Alt=0.1×)" />
         </div>
+        ${valueNotes(comp, curVal)}
         ${tunable ? `
         <div class="stack gap-2">
           <input id="insp-live-slider" class="studio-range" type="range" min="-100" max="100" value="0" title="Drag to try values from a tenth to ten times this one" />
@@ -3710,6 +3895,7 @@ function renderInspector(comp) {
     });
   });
 
+  elInspector.querySelectorAll('[data-unit]').forEach((b) => b.addEventListener('click', () => spotlightComponent(compById(Number(b.dataset.unit)))));
   document.getElementById('insp-pin-btn').addEventListener('click', () => togglePinCallout(comp));
 
   const hexBtn = document.getElementById('insp-load-hex');
@@ -3971,13 +4157,25 @@ async function openDiffGate() {
     ? `<div class="t-warn">${escapeHtml(preview.shared_parts.join(', '))}: this sheet is used more than once, so every copy changes.</div>`
     : '';
 
+  const named = [...state.valueOverrides]
+    .map(([id, value]) => [compById(id), value])
+    .filter(([c]) => c && unitsOf(c).every((u) => u.id >= c.id)) // once per chip
+    .map(([c, value]) => [c.part, partNameLost(c, value)])
+    .filter(([, text]) => text)
+    .map(([ref, text]) => `<div class="t-warn">${escapeHtml(ref)}: ${escapeHtml(text)}</div>`).join('');
+  const open = preview.open_in_kicad
+    ? `<div class="t-bad" id="diff-open">KiCad has this schematic open and won’t notice the change. Close it there first, or choose File › Revert in KiCad afterwards. Saving there without that undoes this.</div>`
+    : '';
+
   openModal('diff', 'Changes for KiCad', `
+    ${open}
     ${filesHtml}
     ${shared}
+    ${named}
     <div class="t-sm t-dim">A backup of each file is kept in <span class="mono">.probio/backups</span>.</div>
     <div class="row-end gap-8">
       <button id="diff-cancel" class="btn-flat">Cancel</button>
-      <button id="diff-apply" class="btn-flat accent">Write to KiCad</button>
+      <button id="diff-apply" class="btn-flat accent">${preview.open_in_kicad ? 'Write anyway' : 'Write to KiCad'}</button>
     </div>`);
   document.getElementById('diff-cancel').addEventListener('click', () => closeModal());
   document.getElementById('diff-apply').addEventListener('click', async (e) => {

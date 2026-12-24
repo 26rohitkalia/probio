@@ -135,7 +135,7 @@ window.__TAURI__ = {
               unit_symbol: 'V',
               is_complex: false,
               point_count: N,
-              measurements: { min: Math.min(...T[n]), max: Math.max(...T[n]), mean: T[n].reduce((a, b) => a + b) / N, freq_hz: 1000 },
+              measurements: { min: Math.min(...T[n]), max: Math.max(...T[n]), vpp: (Math.max(...T[n]) - Math.min(...T[n])) * (window.__gain?.[n] ?? 1), mean: T[n].reduce((a, b) => a + b) / N, freq_hz: 1000 },
               min_formatted: '0 V',
               max_formatted: '5 V',
               rms_formatted: '2.4 V',
@@ -205,6 +205,7 @@ window.__TAURI__ = {
               { target_file: '/p/sub.kicad_sch', diff: [{ kind: 'Added', text: 'x' }] },
             ],
             shared_parts: ['R5_1', 'R5_2'],
+            open_in_kicad: !!window.__kicadOpen,
           };
         case 'apply_kicad_diff': {
           const s = JSON.parse(JSON.stringify(window.__t.state.schematic));

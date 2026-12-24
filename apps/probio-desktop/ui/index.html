@@ -305,6 +305,7 @@
               <span class="sep"></span>
               <button data-dock="limits">Limits <span id="limits-count" class="count-badge hidden"></span></button>
               <button data-dock="linter">Checks <span id="lint-count" class="count-badge">0</span></button>
+              <button data-dock="changes">Changes <span id="changes-count" class="count-badge hidden"></span></button>
               <button data-dock="console">Console</button>
             </div>
 
@@ -423,6 +424,10 @@
 
           <div class="scope-body hidden" id="dock-body-linter">
             <pre class="console-pre" id="linter-pre">Run the simulation to check the circuit.</pre>
+          </div>
+
+          <div class="scope-body hidden" id="dock-body-changes">
+            <div class="changes-panel" id="changes-panel"></div>
           </div>
 
           <div class="scope-body hidden" id="dock-body-console">
