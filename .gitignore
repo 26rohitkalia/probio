@@ -32,6 +32,7 @@ apps/probio-desktop/src-tauri/resources/spice/manifest.sha256.json
 # Simulation scratch outputs (test fixtures live under tests/fixtures/)
 *.raw
 *.cir
+!crates/probio-sim/tests/kicad_reference/*.cir
 *.net
 *.log
 recordings/

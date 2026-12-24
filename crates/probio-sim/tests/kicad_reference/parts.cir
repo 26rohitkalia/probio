@@ -1,0 +1,85 @@
+.title KiCad schematic
+.subckt kicad_builtin_opamp in+ in- vcc vee out params: POLE=20 GAIN=20k VOFF=10m ROUT=10
+* add offset voltage
+  Voff in+ inoff dc {VOFF}
+* gain stage with RC pole
+  G10 0 int inoff in- 100u
+  R1 int 0 {GAIN/100u}
+  C1 int 0 {1/(6.28*(GAIN/100u)*POLE)}
+* output decoupling, output resistance
+  Eout 2 0 int 0 1
+  Rout 2 out {ROUT}
+* output limited to vee, vcc
+  Elow lee 0 vee 0 1
+  Ehigh lcc 0 vcc 0 1
+  Dlow lee int Dlimit
+  Dhigh int lcc Dlimit
+  .model Dlimit D N=0.01
+*
+.ends
+.model __T1 LTRA( r=0 l=0.001 g=0 c=4e-07 len=1 )
+.model __Q1 NPN
++           is=10f
++           bf=80
+.model __D1 D
++           is=1p
++           rs=2
++           n=1.5
+.model __S1 SW
++           vt=2
++           ron=10
++           roff=1Meg
+.model __Q3 VDMOS NCHAN
++           vto=2
++           kp=0.5
+.model __Q2 PNP
++           is=10f
++           bf=60
+.model __Q5 NMOS
++           vto=1
++           kp=1m
+.model __RV1 potentiometer( r=10k position=0.3 )
+.model __Q4 NJF
++           vto=-2
++           beta=1m
+.tran 2u 2m
+OT1 sig GND t_out GND __T1
+R20 t_out GND 50
+R12 div GND 1k
+R16 o_fb GND 10k
+R1 d_k GND 1k
+Q1 q_c q_b GND __Q1
+D1 sig d_k __D1
+R5 p_b vb 100k
+S1 vb sw_o sig GND __S1
+MQ3 m_d sig GND __Q3
+R6 vcc m_d 1k
+V3 sig GND DC 1.5 SIN( 1.5 1.5 1k ) 
+Q2 p_c p_b vcc __Q2
+B1 b_out GND v=2*v(sig)+1
+V4 vee GND DC -12 
+R4 p_c GND 1k
+R8 j_s GND 1k
+V2 vb GND DC 5 
+MQ5 s_d sig GND GND __Q5
+C1 rc GND 220n
+R2 vcc q_c 1k
+R3 sig q_b 100k
+V1 vcc GND DC 12 
+ARV1 GND pot_w vcc __RV1
+R11 vb div 2.2k
+JQ4 j_d GND j_s __Q4
+R7 vcc j_d 1k
+R15 o_out o_fb 20k
+XU1 sig o_fb vcc vee o_out kicad_builtin_opamp
+G1 g_out GND sig GND 1m
+R19 g_out GND 1k
+E1 e_out GND sig GND 3
+R17 b_out GND 1k
+L1 sig rl 47m
+R10 sw_o GND 1k
+R14 rl GND 200
+R18 e_out GND 1k
+R13 sig rc 1k
+R9 vcc s_d 1k
+.end

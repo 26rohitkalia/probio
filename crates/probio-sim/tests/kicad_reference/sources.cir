@@ -1,0 +1,33 @@
+.title KiCad schematic
+.tran 1u 1m
+R2 sin_full GND 1k
+V3 pulse GND PULSE( 0 3.3 50u 10u 20u 200u 500u ) 
+R3 pulse GND 1k
+V7 dc_value GND DC 5 
+R7 dc_value GND 1k
+V4 pulse_n GND PULSE( 1 -2 10u 1u 1u 100u 300u 2 ) 
+I1 i_sin GND DC 0 SIN( 0 1m 1k 0 0 0 ) AC 1  
+V10 sffm GND sffm(0 1 100k 5 1k)
+R10 sffm GND 1k
+V6 pwl GND PWL( 0 0 200u 1 300u -1 900u 2 ) 
+I3 i_dc GND DC 3m 
+R6 pwl GND 1k
+R13 i_dc GND 1k
+I4 i_pwl GND PWL( 0 0 500u 1m 1m 0 ) 
+R14 i_pwl GND 1k
+V1 sin_plain GND DC 0 SIN( 0 1 1k 0 0 0 ) AC 1  
+R1 sin_plain GND 1k
+V2 sin_full GND DC 2.5 SIN( 2.5 1 2k 100u 500 90 ) AC 1  
+R4 pulse_n GND 1k
+V5 exp GND EXP( 0 4 20u 100u 600u 80u ) 
+R5 exp GND 1k
+V8 dc_param GND DC 3.3 
+R8 dc_param GND 1k
+R12 i_pulse GND 1k
+R11 i_sin GND 1k
+I2 i_pulse GND PULSE( 0 2m 50u 10u 10u 200u 500u ) 
+I5 i_exp GND EXP( 0 1m 20u 100u 600u 80u ) 
+R15 i_exp GND 1k
+V9 am GND am(1 0 1k 100k 1n)
+R9 am GND 1k
+.end

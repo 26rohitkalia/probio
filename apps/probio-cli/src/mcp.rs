@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 
 use probio_core::calculators::{
@@ -59,7 +59,7 @@ pub fn resolve_scoped_path(workspace_root: &Path, requested: &str) -> Result<Pat
 pub fn serve_stdio(workspace_root: &Path) -> Result<(), String> {
     let stdin = io::stdin();
     let stdout = io::stdout();
-    let mut reader = BufReader::new(stdin.lock());
+    let mut reader = stdin.lock();
     let mut writer = stdout.lock();
     serve_streams(workspace_root, &mut reader, &mut writer)
 }

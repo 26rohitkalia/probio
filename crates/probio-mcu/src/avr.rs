@@ -1944,11 +1944,7 @@ pub fn canonical_avr_pin(raw: &str) -> String {
     for tok in up.split(['/', ' ', '(', ')']) {
         let clean = tok.trim_matches(|c| c == '~' || c == '{' || c == '}');
         let b = clean.as_bytes();
-        if b.len() == 3
-            && b[0] == b'P'
-            && matches!(b[1], b'B' | b'C' | b'D')
-            && b[2].is_ascii_digit()
-        {
+        if b.len() == 3 && b[0] == b'P' && matches!(b[1], b'B'..=b'D') && b[2].is_ascii_digit() {
             return clean.to_string();
         }
         if matches!(
@@ -1991,7 +1987,7 @@ pub fn canonical_mcu_pin(raw: &str) -> String {
         // PA0..PA15, PB0..PB15, PC0..PC15, PD0..PD15
         if (b.len() == 3 || b.len() == 4)
             && b[0] == b'P'
-            && matches!(b[1], b'A' | b'B' | b'C' | b'D')
+            && matches!(b[1], b'A'..=b'D')
             && b[2..].iter().all(u8::is_ascii_digit)
         {
             if let Ok(bit) = clean[2..].parse::<u8>() {
@@ -2030,7 +2026,7 @@ pub fn is_mcu_gpio_pin(pin: &str) -> bool {
     let b = pin.as_bytes();
     if (b.len() == 3 || b.len() == 4)
         && b[0] == b'P'
-        && matches!(b[1], b'A' | b'B' | b'C' | b'D')
+        && matches!(b[1], b'A'..=b'D')
         && b[2..].iter().all(u8::is_ascii_digit)
     {
         return pin[2..].parse::<u8>().is_ok_and(|n| n < 16);
