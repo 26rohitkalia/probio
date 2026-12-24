@@ -3,8 +3,9 @@
 //! Lengths are in millimetres, in the board's own axes (y points down).
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
-use crate::sexpr::{parse_sexpr, CstError, SexP};
+use crate::sexpr::{content_hash_fnv64, parse_sexpr, save_with_backup, CstError, SexP};
 
 pub type Point = [f64; 2];
 
@@ -26,6 +27,8 @@ pub struct Track {
     pub from: Point,
     pub to: Point,
     pub width: f64,
+    /// Which `segment` or `arc` of the file it is, counted from the top. An arc becomes several.
+    pub source: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -48,6 +51,8 @@ pub struct Pad {
     angle: f64,
     half: Point,
     round: bool,
+    /// Widest size of its hole, 0 without one.
+    pub hole: f64,
     /// Extra copper of a pad with a custom shape, around its position and before its rotation.
     outlines: Vec<Vec<Point>>,
 }
@@ -60,6 +65,15 @@ pub struct Fill {
     pub outline: Vec<Point>,
 }
 
+/// A footprint, as the space it takes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Footprint {
+    pub reference: String,
+    pub back: bool,
+    /// Corners of its courtyard, or of what it consists of if it has none.
+    pub corners: [Point; 4],
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct BoardLayout {
     pub layers: Vec<CopperLayer>,
@@ -70,6 +84,9 @@ pub struct BoardLayout {
     pub fills: Vec<Fill>,
     /// Nets with a copper zone that has no fill saved in the file.
     pub unfilled: Vec<usize>,
+    pub footprints: Vec<Footprint>,
+    /// The edge of the board and of cut-outs, as separate lines.
+    pub edges: Vec<Vec<Point>>,
 }
 
 /// Turn a point the way KiCad does: anticlockwise on screen.
@@ -135,6 +152,35 @@ impl Pad {
             let p = turn([x * self.half[0], y * self.half[1]], self.angle);
             [self.at[0] + p[0], self.at[1] + p[1]]
         })
+    }
+
+    /// Its copper as outlines.
+    #[must_use]
+    pub fn shape(&self) -> Vec<Vec<Point>> {
+        let [hx, hy] = self.half;
+        let main: Vec<Point> = if self.round {
+            let r = hx.min(hy);
+            (0..24)
+                .map(|k| {
+                    let (s, c) = (f64::from(k) * std::f64::consts::TAU / 24.0).sin_cos();
+                    let side = |k: f64, half: f64| if k < 0.0 { r - half } else { half - r };
+                    [side(c, hx) + r * c, side(s, hy) + r * s]
+                })
+                .collect()
+        } else {
+            vec![[-hx, -hy], [hx, -hy], [hx, hy], [-hx, hy]]
+        };
+        std::iter::once(&main)
+            .chain(&self.outlines)
+            .map(|o| {
+                o.iter()
+                    .map(|p| {
+                        let p = turn(*p, self.angle);
+                        [self.at[0] + p[0], self.at[1] + p[1]]
+                    })
+                    .collect()
+            })
+            .collect()
     }
 
     /// No point of the pad is further than this from its position.
@@ -384,6 +430,13 @@ fn read_pad(
         angle,
         half: [size[0] / 2.0, size[1] / 2.0],
         round: matches!(shape, "circle" | "oval") || (shape == "custom" && anchor_round),
+        hole: pad
+            .find_child("drill")
+            .and_then(SexP::as_list)
+            .into_iter()
+            .flatten()
+            .filter_map(|d| d.as_atom()?.parse::<f64>().ok())
+            .fold(0.0, f64::max),
         outlines: pad
             .find_child("primitives")
             .into_iter()
@@ -413,6 +466,144 @@ fn reference_of(footprint: &SexP) -> &str {
         .unwrap_or_default()
 }
 
+/// The points of a drawn line, arc, rectangle, circle or polygon, closed if the shape is.
+fn drawing(node: &SexP) -> Vec<Point> {
+    let named = |tag| child_point(node, tag);
+    let kind = node.head().unwrap_or_default();
+    match kind.split_once('_').map_or("", |(_, k)| k) {
+        "line" => named("start").into_iter().chain(named("end")).collect(),
+        "arc" => match (named("start"), named("mid"), named("end")) {
+            (Some(a), Some(m), Some(b)) => arc_points(a, m, b),
+            _ => Vec::new(),
+        },
+        "rect" => match (named("start"), named("end")) {
+            (Some([x0, y0]), Some([x1, y1])) => {
+                vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]
+            }
+            _ => Vec::new(),
+        },
+        "circle" => match (named("center"), named("end")) {
+            (Some(c), Some(e)) => {
+                let r = distance(c, e);
+                (0..=48)
+                    .map(|k| {
+                        let (s, x) = (f64::from(k) * std::f64::consts::TAU / 48.0).sin_cos();
+                        [c[0] + r * x, c[1] + r * s]
+                    })
+                    .collect()
+            }
+            _ => Vec::new(),
+        },
+        "poly" => {
+            let mut points = outline(node);
+            points.extend(points.first().copied());
+            points
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The space a footprint takes, turned with it.
+fn space_of(footprint: &SexP, home: (Point, f64)) -> Option<[Point; 4]> {
+    let mut boxes = [[
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ]; 2];
+    let mut grow = |which: usize, [x, y]: Point| {
+        let b = &mut boxes[which];
+        *b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
+    };
+    for item in footprint
+        .as_list()?
+        .iter()
+        .filter(|i| i.as_list().is_some())
+    {
+        if item.head() == Some("pad") {
+            let (Some(at), Some(size)) = (child_point(item, "at"), child_point(item, "size"))
+            else {
+                continue;
+            };
+            // Pads are turned with the board, the box is turned with the part.
+            let turned = item.find_child("at").and_then(|a| a.f64_at(3));
+            let across = ((turned.unwrap_or(0.0) - home.1) / 90.0)
+                .round()
+                .rem_euclid(2.0)
+                > 0.5;
+            let [w, h] = if across { [size[1], size[0]] } else { size };
+            grow(1, [at[0] - w / 2.0, at[1] - h / 2.0]);
+            grow(1, [at[0] + w / 2.0, at[1] + h / 2.0]);
+        } else if let Some(layer) = child_text(item, "layer") {
+            if layer.ends_with(".CrtYd") {
+                for p in drawing(item) {
+                    grow(0, p);
+                }
+            }
+        }
+    }
+    let [x0, y0, x1, y1] = boxes.into_iter().find(|b| b[0] < b[2] && b[1] < b[3])?;
+    Some([[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(|p| place_at(p, home)))
+}
+
+fn place_at(p: Point, home: (Point, f64)) -> Point {
+    let p = turn(p, home.1);
+    [home.0[0] + p[0], home.0[1] + p[1]]
+}
+
+fn is_edge(node: &SexP) -> bool {
+    child_text(node, "layer") == Some("Edge.Cuts")
+}
+
+/// Change the width of some `segment`s and `arc`s of a board, counted as in [`Track::source`].
+/// Nothing else in the text changes.
+pub fn set_track_widths(source: &str, widths: &[(usize, f64)]) -> Result<String, CstError> {
+    let root = parse_sexpr(source)?;
+    let mut changes: Vec<(usize, usize, String)> = root
+        .as_list()
+        .into_iter()
+        .flatten()
+        .filter(|n| matches!(n.head(), Some("segment" | "arc")))
+        .enumerate()
+        .filter_map(|(i, node)| {
+            let (_, width) = widths.iter().find(|(k, _)| *k == i)?;
+            let span = node.find_child("width")?.as_list()?.get(1)?.span();
+            // KiCad keeps whole nanometres.
+            let text = format!("{width:.6}");
+            let text = text.trim_end_matches('0').trim_end_matches('.');
+            Some((span.start, span.end, text.to_string()))
+        })
+        .collect();
+    if changes.len() != widths.len() {
+        return Err(CstError::ValidationFailed(
+            "some of the tracks are no longer in the file".to_string(),
+        ));
+    }
+    changes.sort_unstable_by_key(|c| std::cmp::Reverse(c.0));
+    let mut out = source.to_string();
+    for (from, to, text) in changes {
+        out.replace_range(from..to, &text);
+    }
+    Ok(out)
+}
+
+/// [`set_track_widths`] in the file itself, with a backup beside the project. Fails if the file is
+/// not the one with this hash any more. Gives the path of the backup.
+pub fn write_track_widths(
+    board: &Path,
+    project_root: &Path,
+    hash: u64,
+    widths: &[(usize, f64)],
+) -> Result<PathBuf, CstError> {
+    let old = std::fs::read_to_string(board)?;
+    if content_hash_fnv64(old.as_bytes()) != hash {
+        return Err(CstError::StaleFileHash(board.display().to_string()));
+    }
+    let new = set_track_widths(&old, widths)?;
+    read_layout(&new)?;
+    save_with_backup(board, project_root, &old, &new)
+}
+
 /// Read the copper of a board.
 pub fn read_layout(source: &str) -> Result<BoardLayout, CstError> {
     let root = parse_sexpr(source)?;
@@ -428,9 +619,12 @@ pub fn read_layout(source: &str) -> Result<BoardLayout, CstError> {
         }
     }
     let mut out = BoardLayout::default();
+    let mut drawn = 0;
     for node in root.as_list().into_iter().flatten() {
         match node.head() {
             Some(kind @ ("segment" | "arc")) => {
+                let source = drawn;
+                drawn += 1;
                 let (Some(net), Some(layer), Some(from), Some(to), Some(width)) = (
                     nets.of(node),
                     child_text(node, "layer").and_then(layer_id),
@@ -450,6 +644,7 @@ pub fn read_layout(source: &str) -> Result<BoardLayout, CstError> {
                     from: p[0],
                     to: p[1],
                     width,
+                    source,
                 }));
             }
             Some("via") => {
@@ -485,10 +680,24 @@ pub fn read_layout(source: &str) -> Result<BoardLayout, CstError> {
                     place.f64_at(3).unwrap_or(0.0),
                 );
                 let reference = reference_of(node);
+                out.footprints
+                    .extend(space_of(node, home).map(|corners| Footprint {
+                        reference: reference.to_string(),
+                        back: child_text(node, "layer") == Some("B.Cu"),
+                        corners,
+                    }));
+                for line in node.as_list().into_iter().flatten().filter(|n| is_edge(n)) {
+                    let points = drawing(line);
+                    out.edges
+                        .push(points.into_iter().map(|p| place_at(p, home)).collect());
+                }
                 for pad in node.children_with_head("pad") {
                     out.pads
                         .extend(read_pad(pad, reference, home, &layers, &mut nets));
                 }
+            }
+            Some(kind) if kind.starts_with("gr_") && is_edge(node) => {
+                out.edges.push(drawing(node));
             }
             Some("zone") if node.find_child("keepout").is_none() => {
                 let Some(net) = nets.of(node) else { continue };
@@ -516,6 +725,7 @@ pub fn read_layout(source: &str) -> Result<BoardLayout, CstError> {
     // An island may be too small to keep in one zone while another zone covers the net.
     let filled: Vec<usize> = out.fills.iter().map(|f| f.net).collect();
     out.unfilled.retain(|n| !filled.contains(n));
+    out.edges.retain(|e| e.len() > 1);
     out.layers = layers;
     out.nets = nets.names;
     Ok(out)
@@ -537,6 +747,7 @@ mod tests {
                   (pad "" np_thru_hole circle (at 0 0) (size 1 1) (drill 1) (layers "*.Cu")))
                 (segment (start 0 0) (end 3 4) (width 0.2) (layer "B.Cu") (net {net}))
                 (arc (start 1 0) (mid 0 1) (end -1 0) (width 0.2) (layer "F.Cu") (net {net}))
+                (gr_line (start 0 0) (end 30 0) (layer "Edge.Cuts"))
                 (via (at 1 1) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net {net}))
                 (zone (net {net}) (layer "F.Cu") (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1)))))"#
             )
@@ -552,6 +763,13 @@ mod tests {
         assert_eq!(old.pads.len(), 1);
         let pad = &old.pads[0];
         assert_eq!((pad.reference.as_str(), pad.number.as_str()), ("U7", "3"));
+        // Its size is turned with it, and so is the box around the part.
+        let xs = pad.shape()[0].iter().map(|p| p[0]).fold(0.0, f64::max);
+        assert!((xs - 11.25).abs() < 1e-9, "{xs}");
+        let part = &old.footprints[0];
+        let far = part.corners.iter().map(|c| distance(*c, [10.0, 20.0]));
+        assert!(part.reference == "U7" && !part.back && far.fold(0.0, f64::max) < 3.0);
+        assert_eq!(old.edges, [vec![[0.0, 0.0], [30.0, 0.0]]]);
         // A quarter turn anticlockwise takes (2, 1) to (1, -2), y pointing down.
         assert!(distance(pad.at, [11.0, 18.0]) < 1e-9, "{:?}", pad.at);
         // The pad is turned as well, so it is longer in y.
@@ -559,5 +777,26 @@ mod tests {
         // Half a circle of radius 1 comes to nearly π.
         let arc: f64 = old.tracks[1..].iter().map(|t| distance(t.from, t.to)).sum();
         assert!((arc - std::f64::consts::PI).abs() < 0.01, "{arc}");
+    }
+
+    #[test]
+    fn a_width_changes_and_nothing_else_does() {
+        let board = |a: &str, b: &str| {
+            format!(
+                "(kicad_pcb (layers (0 \"F.Cu\" signal))\n\t(segment (start 0 0) (end 1 0) (width {a}) (layer \"F.Cu\") (net \"A\"))\n\t(arc (start 1 0) (mid 0 1) (end -1 0) (width {b}) (layer \"F.Cu\") (net \"A\")))\n"
+            )
+        };
+        let before = board("0.2", "0.25");
+        let last = read_layout(&before).unwrap().tracks.last().unwrap().source;
+        assert_eq!(last, 1);
+        assert_eq!(
+            set_track_widths(&before, &[(1, 0.6)]).unwrap(),
+            board("0.2", "0.6")
+        );
+        assert_eq!(
+            set_track_widths(&before, &[(1, 1.0), (0, 0.3)]).unwrap(),
+            board("0.3", "1")
+        );
+        assert!(set_track_widths(&before, &[(2, 1.0)]).is_err());
     }
 }

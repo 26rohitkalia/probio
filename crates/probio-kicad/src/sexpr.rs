@@ -558,7 +558,21 @@ pub(crate) fn replace_with_backup(
     new_text: &str,
 ) -> Result<WriteBackOutcome, CstError> {
     let diff = compute_contextual_diff(old_text, new_text, 3);
+    let backup_path = save_with_backup(sch_path, project_root, old_text, new_text)?;
+    Ok(WriteBackOutcome {
+        backup_path,
+        new_hash: content_hash_fnv64(new_text.as_bytes()),
+        diff,
+    })
+}
 
+/// Replace a file, with a copy of what it was in `.probio/backups`. Gives the path of the copy.
+pub(crate) fn save_with_backup(
+    sch_path: &Path,
+    project_root: &Path,
+    old_text: &str,
+    new_text: &str,
+) -> Result<PathBuf, CstError> {
     // Save backup strictly inside `.probio/backups/` so we never dirty user Git working trees
     let backup_dir = project_root.join(".probio").join("backups");
     fs::create_dir_all(&backup_dir)?;
@@ -579,12 +593,7 @@ pub(crate) fn replace_with_backup(
     fs::write(&tmp_path, new_text.as_bytes())?;
     let _ = fs::set_permissions(&tmp_path, orig_perms);
     fs::rename(&tmp_path, sch_path)?;
-
-    Ok(WriteBackOutcome {
-        backup_path,
-        new_hash: content_hash_fnv64(new_text.as_bytes()),
-        diff,
-    })
+    Ok(backup_path)
 }
 
 #[cfg(test)]
