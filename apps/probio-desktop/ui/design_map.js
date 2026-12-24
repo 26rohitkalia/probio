@@ -22,7 +22,7 @@ export function netPlaces(schematic, net) {
     if (!comp || String(comp.part || comp.reference).startsWith('#')) continue;
     const path = comp.sheet_path || '/';
     if (!pins.has(path)) pins.set(path, []);
-    pins.get(path).push({ comp, number: pin.number, name: pin.name });
+    pins.get(path).push({ comp, id: pin.id, number: pin.number, name: pin.name });
   }
   return views
     .map((v) => ({

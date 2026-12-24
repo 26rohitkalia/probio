@@ -15,6 +15,7 @@ import { INSTRUMENT_CATALOG, instrumentName } from './instrument_catalog.js';
 import { renderInstrumentView } from './instruments.js';
 import { escapeHtml, parseEngNumber, repaintPlots, table } from './instrument_kit.js';
 import { boardVerdict, countToAct, renderChecks } from './checks.js';
+import { dropHtml, dropsByPin, loadsHtml, parseAmps, suppliesOf } from './chip_loads.js';
 import { createLimitsPanel, scopeLimitLines, tally } from './limits.js';
 import { workOut } from './value_math.js';
 
@@ -1387,7 +1388,7 @@ async function loadLocalProject(path) {
   const saved = loadSession(localStorage).recents.find((r) => r.path === key)?.view;
   if (!isPopout) markOpened(localStorage, { path: key, title: payload.title });
   applyLoadedProject(payload, saved && Object.keys(saved).length ? restoreView(saved, payload.schematic) : null);
-  await limitsPanel.load();
+  await Promise.all([limitsPanel.load(), loadChipLoads()]);
   for (const entry of saved ? restoreView(saved, payload.schematic).added : []) {
     state.virtualStimuli = await invoke('set_virtual_stimulus', { entry }).catch(() => state.virtualStimuli);
   }
@@ -2043,6 +2044,25 @@ async function changeStimulus(id, entry, { probe = null } = {}) {
   await set(entry, withProbe);
 }
 
+/** Say what a chip draws from a supply, or with null that it isn't known. It is kept in `probio.toml`. */
+async function changeChipLoad(part, net, was, amps) {
+  const set = async (value) => {
+    try {
+      await invoke('set_chip_load', { part, net, amps: value });
+    } catch (e) {
+      showToast(String(e), { tone: 'err' });
+      return;
+    }
+    await runSimulation();
+    if (state.selectedComp?.part === part) renderInspector(state.selectedComp);
+  };
+  record({ name: `current of ${part}`, undo: () => set(was), redo: () => set(amps) });
+  await set(amps);
+}
+
+/** Read what chips draw again. A file that can't be read is reported with the limits. */
+const loadChipLoads = () => invoke('load_chip_loads').catch(() => {});
+
 /**
  * Unpinned, the inspector floats over the schematic so selecting a part never moves the canvas.
  * Pinned (or with no schematic on screen) it is a normal docked column.
@@ -2112,10 +2132,12 @@ function renderNetInspector() {
   const stats = schCanvas.traceStats.get(net.name);
   const probed = state.probedNets.has(net.name);
   const nameOf = (p) => (p.path === '/' ? state.projectTitle : sheetTrail(p.path).slice(1).map((s) => s.name).join(' › '));
-  const pinHtml = ({ comp, number, name }) => `
+  const drops = dropsByPin(state.simSummary);
+  const pinHtml = ({ comp, id, number, name }) => `
     <button class="hrow net-pin" data-net-part="${comp.id}">
       <strong class="mono">${escapeHtml(comp.reference)}</strong>
       <span class="ellipsis t-soft grow">pin ${escapeHtml(number)}${name && name !== '~' && name !== number ? ` · ${escapeHtml(name)}` : ''}</span>
+      ${dropHtml(drops.get(id))}
     </button>`;
   elInspector.innerHTML = `
     <div class="insp-pad">
@@ -2314,7 +2336,7 @@ function openLimits(signal = null) {
   if (signal) limitsPanel.add(signal);
 }
 // Limits can be edited in another window or in an editor meanwhile.
-window.addEventListener('focus', () => { if (state.schematic) limitsPanel.load({ quiet: true }); });
+window.addEventListener('focus', () => { if (state.schematic) { limitsPanel.load({ quiet: true }); loadChipLoads(); } });
 
 const partNamed = (reference) => state.schematic?.components.find((c) => c.reference === reference);
 
@@ -4128,6 +4150,7 @@ function renderInspector(comp) {
       </div>
     </div>
 
+    ${loadsHtml(suppliesOf(state.simSummary, comp))}
     ${interactiveBenchHtml}
     ${mcuSectionHtml}
 
@@ -4248,6 +4271,26 @@ function renderInspector(comp) {
   });
 
   document.getElementById('insp-import-model')?.addEventListener('click', pickAndImportVendorLib);
+  elInspector.querySelectorAll('[data-load-net]').forEach((field) => {
+    const before = field.value;
+    const commit = async () => {
+      if (field.value === before) return;
+      const amps = parseAmps(field.value, parseEngNumber);
+      if (Number.isNaN(amps)) {
+        showToast('Type a current, such as 120 mA', { tone: 'warn' });
+        field.value = before;
+        return;
+      }
+      const was = suppliesOf(state.simSummary, comp).find((s) => s.net === field.dataset.loadNet)?.amps ?? null;
+      await changeChipLoad(comp.part, field.dataset.loadNet, was, amps);
+    };
+    field.addEventListener('change', commit);
+    field.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') field.blur();
+      if (e.key === 'Escape') { e.stopPropagation(); field.value = before; field.blur(); }
+    });
+  });
+
   const inp = document.getElementById('insp-val-input');
   const commitVal = async (openSync = false) => {
     const trimmed = inp.value.trim();
@@ -5728,7 +5771,7 @@ window.addEventListener('resize', () => {
     if (existing) {
       state.demoId = state.demos.find((d) => d.name === existing.title)?.id ?? null;
       applyLoadedProject(existing);
-      await limitsPanel.load();
+      await Promise.all([limitsPanel.load(), loadChipLoads()]);
       if (popout.startsWith('inst:')) {
         openInstrument(popout.slice(5));
       } else {
