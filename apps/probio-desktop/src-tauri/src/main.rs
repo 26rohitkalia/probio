@@ -20,7 +20,7 @@ use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuild
 use tauri::Emitter;
 use tauri_plugin_window_state::StateFlags;
 
-use crate::commands::{kicad, mcu, sim, sweeps};
+use crate::commands::{analyses, kicad, mcu, sim, sweeps};
 use crate::state::AppRuntimeState;
 
 fn build_native_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
@@ -39,7 +39,7 @@ fn build_native_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri:
         )
         .item(&MenuItemBuilder::with_id("import-lib", "Import SPICE Library (.lib)…").build(app)?)
         .item(
-            &MenuItemBuilder::with_id("diff-sync", "Review & Sync KiCad CST…")
+            &MenuItemBuilder::with_id("diff-sync", "Review && Sync KiCad CST…")
                 .accelerator("Alt+Enter")
                 .build(app)?,
         )
@@ -85,7 +85,7 @@ fn build_native_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri:
         .item(&MenuItemBuilder::with_id("toggle-bias", "DC Bias Voltage Flags").build(app)?)
         .item(&MenuItemBuilder::with_id("toggle-flow", "Current-Flow Beads").build(app)?)
         .item(&MenuItemBuilder::with_id("toggle-legend", "Voltage Color Legend").build(app)?)
-        .item(&MenuItemBuilder::with_id("toggle-energy", "Energy & Power Loss Ledger").build(app)?)
+        .item(&MenuItemBuilder::with_id("toggle-energy", "Energy && Power Loss Ledger").build(app)?)
         .item(&MenuItemBuilder::with_id("toggle-minimap", "Sheet Minimap (Always On)").build(app)?)
         .separator()
         .item(
@@ -99,7 +99,7 @@ fn build_native_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri:
                 .build(app)?,
         )
         .item(&MenuItemBuilder::with_id("zoom-sel", "Zoom to Selection").build(app)?)
-        .item(&MenuItemBuilder::with_id("fit-all", "Fit Schematic & Scope").build(app)?)
+        .item(&MenuItemBuilder::with_id("fit-all", "Fit Schematic && Scope").build(app)?)
         .separator()
         .item(
             &MenuItemBuilder::with_id("cmdk", "Command Palette…")
@@ -132,13 +132,16 @@ fn build_native_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri:
 
     let inst_menu = SubmenuBuilder::new(app, "Instruments")
         .item(&MenuItemBuilder::with_id("inst:bode", "Bode / AC Analyzer").build(app)?)
-        .item(&MenuItemBuilder::with_id("inst:fft", "FFT Spectrum & THD").build(app)?)
+        .item(&MenuItemBuilder::with_id("inst:loop", "Loop Gain && Stability").build(app)?)
+        .item(&MenuItemBuilder::with_id("inst:noise", "Noise").build(app)?)
+        .item(&MenuItemBuilder::with_id("inst:dcsweep", "DC Sweep").build(app)?)
+        .item(&MenuItemBuilder::with_id("inst:fft", "FFT Spectrum && THD").build(app)?)
         .item(&MenuItemBuilder::with_id("inst:pdn", "PDN Impedance Z(f)").build(app)?)
         .separator()
-        .item(&MenuItemBuilder::with_id("inst:mc", "Monte Carlo & Tornado").build(app)?)
+        .item(&MenuItemBuilder::with_id("inst:mc", "Monte Carlo && Tornado").build(app)?)
         .item(&MenuItemBuilder::with_id("inst:pvt", "27-Corner PVT Matrix").build(app)?)
         .item(&MenuItemBuilder::with_id("inst:fmea", "Automated FMEA Sweep").build(app)?)
-        .item(&MenuItemBuilder::with_id("inst:soa", "SOA Stress & Thermal Tj(t)").build(app)?)
+        .item(&MenuItemBuilder::with_id("inst:soa", "SOA Stress && Thermal Tj(t)").build(app)?)
         .separator()
         .item(&MenuItemBuilder::with_id("inst:curve", "Device Curve Tracer").build(app)?)
         .item(&MenuItemBuilder::with_id("inst:opt", "E24 Goal-Seek Optimizer").build(app)?)
@@ -150,7 +153,7 @@ fn build_native_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri:
     let help_menu = SubmenuBuilder::new(app, "Help")
         .item(&MenuItemBuilder::with_id("shortcuts", "Keyboard Shortcuts…").build(app)?)
         .item(
-            &MenuItemBuilder::with_id("settings", "Preferences & Toolchain Doctor…")
+            &MenuItemBuilder::with_id("settings", "Preferences && Toolchain Doctor…")
                 .accelerator("CmdOrCtrl+,")
                 .build(app)?,
         )
@@ -163,7 +166,7 @@ fn build_native_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri:
             .item(&PredefinedMenuItem::about(app, None, None)?)
             .separator()
             .item(
-                &MenuItemBuilder::with_id("settings", "Preferences & Doctor…")
+                &MenuItemBuilder::with_id("settings", "Preferences && Doctor…")
                     .accelerator("CmdOrCtrl+,")
                     .build(app)?,
             )
@@ -245,6 +248,12 @@ fn main() {
             sim::decode_scope_protocol,
             sim::run_design_calculator,
             sweeps::list_curve_tracer_devices,
+            analyses::analysis_inputs,
+            analyses::run_noise_spice,
+            analyses::run_dc_sweep_spice,
+            analyses::run_loop_gain_spice,
+            analyses::load_limits,
+            analyses::save_limits,
             sweeps::run_bode_spice,
             sweeps::run_fft_spice,
             sweeps::run_monte_carlo_suite,

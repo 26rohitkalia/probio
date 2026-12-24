@@ -419,13 +419,22 @@ pub fn run_pdn_impedance_spice(
     rail_net: &str,
     z_target_ohm: f64,
 ) -> Result<PdnSpiceResult, String> {
-    run_pdn_impedance_spice_range(worker, doc, rail_net, z_target_ohm, 100.0, 100e6)
+    run_pdn_impedance_spice_range(
+        worker,
+        doc,
+        &DeckOptions::default(),
+        rail_net,
+        z_target_ohm,
+        100.0,
+        100e6,
+    )
 }
 
 /// Configurable-frequency PDN impedance `|Z(f)|` sweep in `libngspice`.
 pub fn run_pdn_impedance_spice_range(
     worker: &mut WarmWorkerClient,
     doc: &SchematicDocument,
+    opts: &DeckOptions,
     rail_net: &str,
     z_target_ohm: f64,
     f_start_hz: f64,
@@ -440,8 +449,7 @@ pub fn run_pdn_impedance_spice_range(
         f_start_hz: f0,
         f_stop_hz: f1,
     };
-    let gen =
-        build_spice_deck(doc, &analysis, &DeckOptions::default()).map_err(|e| e.to_string())?;
+    let gen = build_spice_deck(doc, &analysis, opts).map_err(|e| e.to_string())?;
     let sp_rail = gen
         .net_map
         .get(rail_net)

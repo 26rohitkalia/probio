@@ -213,6 +213,7 @@ pub fn load_demo(
     rt.last_stop_s = meta.default_stop_s;
     rt.default_probes.clone_from(&default_probes);
     rt.last_plot = None;
+    rt.limits.clear();
     rt.mcu_firmware_overrides.clear();
     rt.mcu_uart_rx.clear();
     rt.mcu_symbols.clear();
@@ -404,6 +405,7 @@ pub fn load_project(
         rt.last_stop_s = inferred_stop;
         rt.default_probes.clone_from(&default_probes);
         rt.last_plot = None;
+        rt.limits.clear();
         rt.mcu_firmware_overrides.clear();
         rt.mcu_uart_rx.clear();
         rt.mcu_symbols.clear();

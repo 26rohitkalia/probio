@@ -268,6 +268,10 @@ pub async fn run_simulation(
             rt.last_log = log;
             rt.last_mcu_telemetry = mcu_telemetry;
             rt.last_model_notes = gen.model_notes;
+            summary.limits = rt
+                .last_plot
+                .as_ref()
+                .map_or_else(Vec::new, |p| rt.evaluate_limits(p, &rt.ammeter_branches));
         }
 
         emit_progress(
@@ -523,6 +527,10 @@ pub async fn warm_tune_component(
                     rt.last_plot = Some(plot);
                     rt.last_log = log;
                     rt.last_value_overrides = value_overrides;
+                    summary.limits = rt
+                        .last_plot
+                        .as_ref()
+                        .map_or_else(Vec::new, |p| rt.evaluate_limits(p, &rt.ammeter_branches));
                 }
                 return Ok(Some(summary));
             }
@@ -638,6 +646,10 @@ pub async fn warm_tune_component(
             rt.last_log = log;
             rt.last_mcu_telemetry = mcu_telemetry;
             rt.last_model_notes = gen.model_notes;
+            summary.limits = rt
+                .last_plot
+                .as_ref()
+                .map_or_else(Vec::new, |p| rt.evaluate_limits(p, &rt.ammeter_branches));
             rt.last_value_overrides = value_overrides;
         }
         Ok(Some(summary))
@@ -655,7 +667,7 @@ pub async fn step_live_chunk(
     state.cancel_flag.store(false, Ordering::SeqCst);
 
     let (doc, current_path, gen, is_continuation, t_start, dt, window, switch_states) = {
-        let rt = state
+        let mut rt = state
             .rt
             .lock()
             .map_err(|_| "state lock poisoned".to_string())?;
@@ -664,6 +676,10 @@ pub async fn step_live_chunk(
             .clone()
             .ok_or_else(|| "no schematic loaded".to_string())?;
         let (_, _, policy) = project_policy_for_path(rt.current_path.as_deref());
+
+        // Instruments opened while Live runs must see the same circuit.
+        rt.last_value_overrides.clone_from(&args.value_overrides);
+        rt.last_faults.clone_from(&args.faults);
 
         let dt = args.dt_s.clamp(1e-8, 2.0);
         let t_start = args.t_start_s.max(0.0);
@@ -915,6 +931,10 @@ pub async fn step_live_chunk(
             rt.last_log = log;
             rt.last_mcu_telemetry = mcu_telemetry;
             rt.last_model_notes = gen.model_notes;
+            summary.limits = rt
+                .last_plot
+                .as_ref()
+                .map_or_else(Vec::new, |p| rt.evaluate_limits(p, &rt.ammeter_branches));
         }
 
         Ok(LiveChunkPayload {

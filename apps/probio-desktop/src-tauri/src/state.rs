@@ -14,19 +14,22 @@ use probio_core::signal::{PlotData, TraceValues};
 use probio_core::value::{
     format_engineering, parse_engineering_value, parse_kicad_component_value,
 };
+use probio_core::ComponentId;
 use probio_kicad::{
     find_curated_model, harvest_ratings, ComponentClass, ImportedSpiceModel, ParameterIssue,
-    SchematicDocument,
+    SchematicDocument, SpecAssertion,
 };
 use probio_mcu::{ElfSymbol, McuRunSpec, McuTelemetry};
 use probio_sim::{
-    audit_mcu_pin_stress, audit_soa_stress, extract_real_component_vi,
+    applies_to, audit_mcu_pin_stress, audit_soa_stress, check_spec, extract_real_component_vi,
     lint_circuit_operating_point, pin_voltage_at_idx, resolve_ordered_pin_ids, sanitize_node_name,
-    CircuitLintFinding, EnvironmentReport, ModelNote, SoaComponentReport, VirtualBenchElement,
-    WarmWorkerClient,
+    CircuitLintFinding, DeckOptions, EnvironmentReport, FaultMode, ModelNote, SoaComponentReport,
+    SpecResult, VirtualBenchElement, WarmWorkerClient,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
+
+use crate::worker_pool::project_policy_for_path;
 
 /// Non-destructive virtual bench stimulus attached to a schematic node in memory.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -66,6 +69,8 @@ pub struct DesktopRuntime {
     pub switch_states: HashMap<u32, bool>,
     pub last_mcu_telemetry: Vec<McuTelemetry>,
     pub last_model_notes: Vec<ModelNote>,
+    /// Pass/fail limits of the open project, from `probio.toml` beside it.
+    pub limits: Vec<SpecAssertion>,
     /// Last full simulation arguments snapshot so live-tuning MCU circuits can perform a fast
     /// coalesced full re-simulation without failing.
     pub last_value_overrides: HashMap<u32, String>,
@@ -77,6 +82,60 @@ pub struct DesktopRuntime {
     pub last_f_start_hz: Option<f64>,
     pub last_f_stop_hz: Option<f64>,
     pub virtual_stimuli: Vec<VirtualStimulusEntry>,
+}
+
+impl DesktopRuntime {
+    /// The circuit as it is on screen: unsynced values, imported models, switch and potentiometer
+    /// positions, bypassed parts and virtual instruments. Every instrument must start from this,
+    /// not from the file.
+    pub fn bench(&self) -> Result<(SchematicDocument, DeckOptions), String> {
+        let mut doc = self
+            .doc
+            .clone()
+            .ok_or_else(|| "no schematic loaded".to_string())?;
+        for comp in &mut doc.components {
+            if let Some(value) = self.last_value_overrides.get(&comp.id.0) {
+                comp.value.clone_from(value);
+            }
+        }
+        let faults = self.last_faults.iter().filter_map(|(&id, mode)| {
+            let mode = match mode.as_str() {
+                "OPEN" => FaultMode::Open,
+                "SHORT" => FaultMode::Short,
+                _ => return None,
+            };
+            Some(VirtualBenchElement::Fault {
+                component: ComponentId(id),
+                mode,
+            })
+        });
+        let stimuli = self.virtual_stimuli.iter().map(|s| s.element.clone());
+        let opts = DeckOptions {
+            gshunt: self.last_gshunt,
+            extra_models: self.extra_models.clone(),
+            sanitize_policy: project_policy_for_path(self.current_path.as_deref()).2,
+            virtual_bench: faults.chain(stimuli).collect(),
+            pot_wipers: by_component(&self.pot_wipers),
+            switch_states: by_component(&self.switch_states),
+            ..DeckOptions::default()
+        };
+        Ok((doc, opts))
+    }
+
+    pub fn evaluate_limits(
+        &self,
+        plot: &PlotData,
+        ammeters: &HashMap<String, String>,
+    ) -> Vec<Option<SpecResult>> {
+        self.limits
+            .iter()
+            .map(|s| applies_to(s, plot).then(|| check_spec(s, plot, ammeters)))
+            .collect()
+    }
+}
+
+fn by_component<T: Copy>(map: &HashMap<u32, T>) -> HashMap<ComponentId, T> {
+    map.iter().map(|(&id, &v)| (ComponentId(id), v)).collect()
 }
 
 /// Pending latest-wins live-tune request for debounced 60 Hz slider/pot drags.
@@ -210,6 +269,8 @@ pub struct SimulationSummaryPayload {
     pub mcu_telemetry: Vec<McuTelemetry>,
     /// Filled in by the caller, which knows the deck that was run.
     pub model_notes: Vec<ModelNote>,
+    /// One entry per limit, in order. `None` if the limit is about another analysis.
+    pub limits: Vec<Option<SpecResult>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -513,6 +574,7 @@ pub fn summarize_plot(
         node_dc_voltages,
         mcu_telemetry,
         model_notes: Vec::new(),
+        limits: Vec::new(),
     }
 }
 
@@ -813,4 +875,43 @@ pub fn downsample_uniform(x: &[f64], y: &[f64], max_pts: usize) -> (Vec<f64>, Ve
         oy.push(y[idx]);
     }
     (ox, oy)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::demos::{demo_schematic_source, DEMOS};
+    use std::path::Path;
+
+    /// Instruments once simulated the file and ignored what had been changed on screen.
+    #[test]
+    fn instruments_start_from_the_circuit_on_screen() {
+        let id = DEMOS[0].id;
+        let source = demo_schematic_source(id).unwrap();
+        let doc = probio_kicad::parse_kicad_sch_str(source, Path::new(id)).unwrap();
+        let resistors: Vec<_> = doc
+            .components
+            .iter()
+            .filter(|c| ComponentClass::classify(c) == ComponentClass::Resistor)
+            .map(|c| c.id)
+            .collect();
+        let (edited, opened) = (resistors[0], resistors[resistors.len() - 1]);
+        let rt = DesktopRuntime {
+            doc: Some(doc),
+            last_value_overrides: HashMap::from([(edited.0, "123k".to_string())]),
+            last_faults: HashMap::from([(opened.0, "OPEN".to_string())]),
+            switch_states: HashMap::from([(7, true)]),
+            extra_models: vec![".model X D".to_string()],
+            ..DesktopRuntime::default()
+        };
+        let (doc, opts) = rt.bench().unwrap();
+        let part = doc.components.iter().find(|c| c.id == edited).unwrap();
+        assert_eq!(part.value, "123k");
+        assert!(matches!(
+            opts.virtual_bench[..],
+            [VirtualBenchElement::Fault { component, mode: FaultMode::Open }] if component == opened
+        ));
+        assert_eq!(opts.switch_states.get(&ComponentId(7)), Some(&true));
+        assert_eq!(opts.extra_models, rt.extra_models);
+    }
 }

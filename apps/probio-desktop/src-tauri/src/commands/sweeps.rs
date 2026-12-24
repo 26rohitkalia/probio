@@ -30,7 +30,7 @@ use crate::state::{
     downsample_uniform, emit_progress, extract_waveform_metric, format_spice_safe_eng,
     infer_default_stop_s, resolve_target_trace_name, AppRuntimeState,
 };
-use crate::worker_pool::{project_policy_for_path, spawn_fresh_worker_for, spawn_worker_pool_for};
+use crate::worker_pool::{spawn_fresh_worker_for, spawn_worker_pool_for};
 
 #[derive(Debug, Serialize)]
 pub struct MonteCarloBundle {
@@ -239,17 +239,13 @@ pub async fn run_bode_spice(
 ) -> Result<BodeSweepPayload, String> {
     state.cancel_flag.store(false, Ordering::SeqCst);
     let cancel_arc = Arc::clone(&state.cancel_flag);
-    let (doc, current_path) = {
+    let (doc, bench, current_path) = {
         let rt = state
             .rt
             .lock()
             .map_err(|_| "state lock poisoned".to_string())?;
-        (
-            rt.doc
-                .clone()
-                .ok_or_else(|| "no schematic loaded".to_string())?,
-            rt.current_path.clone(),
-        )
+        let (doc, bench) = rt.bench()?;
+        (doc, bench, rt.current_path.clone())
     };
     let f0 = f_start_hz.unwrap_or(10.0).max(1e-3);
     let f1 = f_stop_hz.unwrap_or(1e6).max(f0 * 10.0);
@@ -265,7 +261,6 @@ pub async fn run_bode_spice(
             &format!("Running libngspice .ac dec {pts} {f0:.1} {f1:.1}…"),
             false,
         );
-        let (_, _, policy) = project_policy_for_path(current_path.as_deref());
         let analysis = AnalysisConfig::AcSmallSignal {
             sweep: AcSweepKind::Decade,
             points: pts,
@@ -274,8 +269,7 @@ pub async fn run_bode_spice(
         };
         let opts = DeckOptions {
             ac_source_ref,
-            sanitize_policy: policy,
-            ..DeckOptions::default()
+            ..bench.clone()
         };
         let gen = build_spice_deck(&doc, &analysis, &opts).map_err(|e| e.to_string())?;
         let mut worker = spawn_fresh_worker_for(current_path.as_deref())?;
@@ -382,21 +376,18 @@ pub async fn run_fft_spice(
 ) -> Result<FftSpicePayload, String> {
     state.cancel_flag.store(false, Ordering::SeqCst);
     let cancel_arc = Arc::clone(&state.cancel_flag);
-    let (doc, current_path, active_stop) = {
+    let (doc, bench, current_path, active_stop) = {
         let rt = state
             .rt
             .lock()
             .map_err(|_| "state lock poisoned".to_string())?;
-        let d = rt
-            .doc
-            .clone()
-            .ok_or_else(|| "no schematic loaded".to_string())?;
+        let (d, bench) = rt.bench()?;
         let s = if rt.last_stop_s > 0.0 {
             rt.last_stop_s
         } else {
             infer_default_stop_s(&d)
         };
-        (d, rt.current_path.clone(), s)
+        (d, bench, rt.current_path.clone(), s)
     };
 
     tauri::async_runtime::spawn_blocking(move || {
@@ -412,7 +403,6 @@ pub async fn run_fft_spice(
         let stop = stop_s.unwrap_or(active_stop).max(1e-7);
         let start = (stop * settling_frac.unwrap_or(0.0).clamp(0.0, 0.7)).max(0.0);
         let max_step = ((stop - start) / 2048.0).max(1e-11);
-        let (_, _, policy) = project_policy_for_path(current_path.as_deref());
         let analysis = AnalysisConfig::Transient {
             step_s: max_step,
             stop_s: stop,
@@ -420,10 +410,7 @@ pub async fn run_fft_spice(
             max_step_s: Some(max_step),
             uic: false,
         };
-        let opts = DeckOptions {
-            sanitize_policy: policy,
-            ..DeckOptions::default()
-        };
+        let opts = bench.clone();
         let gen = build_spice_deck(&doc, &analysis, &opts).map_err(|e| e.to_string())?;
         let mut worker = spawn_fresh_worker_for(current_path.as_deref())?;
         let (db, _, _, _) = worker
@@ -488,21 +475,18 @@ pub async fn run_monte_carlo_suite(
 ) -> Result<MonteCarloBundle, String> {
     state.cancel_flag.store(false, Ordering::SeqCst);
     let cancel_arc = Arc::clone(&state.cancel_flag);
-    let (doc, current_path, active_stop) = {
+    let (doc, bench, current_path, active_stop) = {
         let rt = state
             .rt
             .lock()
             .map_err(|_| "state lock poisoned".to_string())?;
-        let d = rt
-            .doc
-            .clone()
-            .ok_or_else(|| "no schematic loaded".to_string())?;
+        let (d, bench) = rt.bench()?;
         let s = if rt.last_stop_s > 0.0 {
             rt.last_stop_s
         } else {
             infer_default_stop_s(&d)
         };
-        (d, rt.current_path.clone(), s)
+        (d, bench, rt.current_path.clone(), s)
     };
 
     tauri::async_runtime::spawn_blocking(move || {
@@ -525,7 +509,6 @@ pub async fn run_monte_carlo_suite(
             false,
         );
 
-        let (_, _, policy) = project_policy_for_path(current_path.as_deref());
         let analysis = AnalysisConfig::Transient {
             step_s: suggest_tran_step(stop, None),
             stop_s: stop,
@@ -537,10 +520,7 @@ pub async fn run_monte_carlo_suite(
         let pool_size = pool.size();
 
         // Nominal baseline run
-        let base_opts = DeckOptions {
-            sanitize_policy: policy.clone(),
-            ..DeckOptions::default()
-        };
+        let base_opts = bench.clone();
         let base_gen = build_spice_deck(&doc, &analysis, &base_opts).map_err(|e| e.to_string())?;
         let base_res = pool
             .execute_batch(
@@ -562,10 +542,7 @@ pub async fn run_monte_carlo_suite(
         let mut rng = DeterministicRng::new(seed.unwrap_or(42));
         let mut trial_decks = Vec::with_capacity(n_runs);
         for _ in 0..n_runs {
-            let mut opts = DeckOptions {
-                sanitize_policy: policy.clone(),
-                ..DeckOptions::default()
-            };
+            let mut opts = bench.clone();
             for p in &parts {
                 let z = rng.next_normal().clamp(-3.0, 3.0);
                 let val = (p.nominal * (1.0 + z * (p.tolerance_frac / 3.0))).max(1e-12);
@@ -647,10 +624,7 @@ pub async fn run_monte_carlo_suite(
                 p.nominal * (1.0 - p.tolerance_frac),
                 p.nominal * (1.0 + p.tolerance_frac),
             ] {
-                let mut opts = DeckOptions {
-                    sanitize_policy: policy.clone(),
-                    ..DeckOptions::default()
-                };
+                let mut opts = bench.clone();
                 opts.value_overrides.insert(p.id, format!("{val:e}"));
                 let gen = build_spice_deck(&doc, &analysis, &opts).map_err(|e| e.to_string())?;
                 tornado_jobs.push((p.reference.clone(), gen.spice_deck));
@@ -825,21 +799,18 @@ pub async fn run_pvt_suite(
 ) -> Result<PvtSuiteBundle, String> {
     state.cancel_flag.store(false, Ordering::SeqCst);
     let cancel_arc = Arc::clone(&state.cancel_flag);
-    let (doc, current_path, active_stop) = {
+    let (doc, bench, current_path, active_stop) = {
         let rt = state
             .rt
             .lock()
             .map_err(|_| "state lock poisoned".to_string())?;
-        let d = rt
-            .doc
-            .clone()
-            .ok_or_else(|| "no schematic loaded".to_string())?;
+        let (d, bench) = rt.bench()?;
         let s = if rt.last_stop_s > 0.0 {
             rt.last_stop_s
         } else {
             infer_default_stop_s(&d)
         };
-        (d, rt.current_path.clone(), s)
+        (d, bench, rt.current_path.clone(), s)
     };
 
     tauri::async_runtime::spawn_blocking(move || {
@@ -855,7 +826,6 @@ pub async fn run_pvt_suite(
             .unwrap_or_else(|| vec![-40.0, 25.0, 85.0]);
         let total = processes.len() * supplies.len() * temps.len();
 
-        let (_, _, policy) = project_policy_for_path(current_path.as_deref());
         let pool = spawn_worker_pool_for(current_path.as_deref(), total)?;
         let pool_size = pool.size();
         let analysis = AnalysisConfig::Transient {
@@ -874,10 +844,7 @@ pub async fn run_pvt_suite(
             .map(|c| (c.id, c.value.clone()))
             .collect();
 
-        let base_opts = DeckOptions {
-            sanitize_policy: policy.clone(),
-            ..DeckOptions::default()
-        };
+        let base_opts = bench.clone();
         let base_gen = build_spice_deck(&doc, &analysis, &base_opts).map_err(|e| e.to_string())?;
         let base_res = pool
             .execute_batch(
@@ -903,8 +870,7 @@ pub async fn run_pvt_suite(
                 for &temp_c in &temps {
                     let mut opts = DeckOptions {
                         temp_c: Some(temp_c),
-                        sanitize_policy: policy.clone(),
-                        ..DeckOptions::default()
+                        ..bench.clone()
                     };
                     for p in &parts {
                         opts.value_overrides
@@ -1251,17 +1217,13 @@ pub async fn run_pdn_cmd(
     state: State<'_, AppRuntimeState>,
 ) -> Result<PdnSpiceResult, String> {
     state.cancel_flag.store(false, Ordering::SeqCst);
-    let (doc, current_path) = {
+    let (doc, bench, current_path) = {
         let rt = state
             .rt
             .lock()
             .map_err(|_| "state lock poisoned".to_string())?;
-        (
-            rt.doc
-                .clone()
-                .ok_or_else(|| "no schematic loaded".to_string())?,
-            rt.current_path.clone(),
-        )
+        let (doc, bench) = rt.bench()?;
+        (doc, bench, rt.current_path.clone())
     };
     let f0 = f_start_hz.unwrap_or(100.0);
     let f1 = f_stop_hz.unwrap_or(100e6);
@@ -1276,8 +1238,15 @@ pub async fn run_pdn_cmd(
             false,
         );
         let mut worker = spawn_fresh_worker_for(current_path.as_deref())?;
-        let res =
-            run_pdn_impedance_spice_range(&mut worker, &doc, &rail_net, z_target_ohm, f0, f1)?;
+        let res = run_pdn_impedance_spice_range(
+            &mut worker,
+            &doc,
+            &bench,
+            &rail_net,
+            z_target_ohm,
+            f0,
+            f1,
+        )?;
         emit_progress(
             &app,
             "PDN Z(f) SPICE",
@@ -1306,21 +1275,18 @@ pub async fn run_fmea_spice(
 ) -> Result<FmeaBundle, String> {
     state.cancel_flag.store(false, Ordering::SeqCst);
     let cancel_arc = Arc::clone(&state.cancel_flag);
-    let (doc, current_path, active_stop) = {
+    let (doc, bench, current_path, active_stop) = {
         let rt = state
             .rt
             .lock()
             .map_err(|_| "state lock poisoned".to_string())?;
-        let d = rt
-            .doc
-            .clone()
-            .ok_or_else(|| "no schematic loaded".to_string())?;
+        let (d, bench) = rt.bench()?;
         let s = if rt.last_stop_s > 0.0 {
             rt.last_stop_s
         } else {
             infer_default_stop_s(&d)
         };
-        (d, rt.current_path.clone(), s)
+        (d, bench, rt.current_path.clone(), s)
     };
 
     tauri::async_runtime::spawn_blocking(move || {
@@ -1338,7 +1304,6 @@ pub async fn run_fmea_spice(
             .cloned()
             .collect();
         let total = targets.len() * 2;
-        let (_, _, policy) = project_policy_for_path(current_path.as_deref());
         let analysis = AnalysisConfig::Transient {
             step_s: suggest_tran_step(stop, None),
             stop_s: stop,
@@ -1349,10 +1314,7 @@ pub async fn run_fmea_spice(
         let pool = spawn_worker_pool_for(current_path.as_deref(), total)?;
         let pool_size = pool.size();
 
-        let base_opts = DeckOptions {
-            sanitize_policy: policy.clone(),
-            ..DeckOptions::default()
-        };
+        let base_opts = bench.clone();
         let base_gen = build_spice_deck(&doc, &analysis, &base_opts).map_err(|e| e.to_string())?;
         let base_res = pool
             .execute_batch(
@@ -1389,10 +1351,7 @@ pub async fn run_fmea_spice(
         let mut jobs = Vec::with_capacity(total);
         for comp in &targets {
             for (mode, label) in [(FaultMode::Open, "OPEN"), (FaultMode::Short, "SHORT")] {
-                let mut opts = DeckOptions {
-                    sanitize_policy: policy.clone(),
-                    ..DeckOptions::default()
-                };
+                let mut opts = bench.clone();
                 opts.virtual_bench.push(VirtualBenchElement::Fault {
                     component: comp.id,
                     mode,
@@ -1510,21 +1469,18 @@ pub async fn run_goal_seek_spice(
 ) -> Result<GoalSeekPayload, String> {
     state.cancel_flag.store(false, Ordering::SeqCst);
     let cancel_arc = Arc::clone(&state.cancel_flag);
-    let (doc, current_path, active_stop) = {
+    let (doc, bench, current_path, active_stop) = {
         let rt = state
             .rt
             .lock()
             .map_err(|_| "state lock poisoned".to_string())?;
-        let d = rt
-            .doc
-            .clone()
-            .ok_or_else(|| "no schematic loaded".to_string())?;
+        let (d, bench) = rt.bench()?;
         let s = if rt.last_stop_s > 0.0 {
             rt.last_stop_s
         } else {
             infer_default_stop_s(&d)
         };
-        (d, rt.current_path.clone(), s)
+        (d, bench, rt.current_path.clone(), s)
     };
 
     tauri::async_runtime::spawn_blocking(move || {
@@ -1542,7 +1498,6 @@ pub async fn run_goal_seek_spice(
             .map_err(|e| format!("cannot optimize non-numeric `{}`: {e}", comp.value))?
             .value;
 
-        let (_, _, policy) = project_policy_for_path(current_path.as_deref());
         let analysis = AnalysisConfig::Transient {
             step_s: suggest_tran_step(stop, None),
             stop_s: stop,
@@ -1551,10 +1506,7 @@ pub async fn run_goal_seek_spice(
             uic: false,
         };
         let pool = spawn_worker_pool_for(current_path.as_deref(), 4)?;
-        let base_opts = DeckOptions {
-            sanitize_policy: policy.clone(),
-            ..DeckOptions::default()
-        };
+        let base_opts = bench.clone();
         let base_gen = build_spice_deck(&doc, &analysis, &base_opts).map_err(|e| e.to_string())?;
         let base_res = pool
             .execute_batch(
@@ -1602,10 +1554,7 @@ pub async fn run_goal_seek_spice(
             let mut cands: Vec<(f64, String)> = Vec::with_capacity(4);
             for off in offsets {
                 let cand = (cur * (1.0 + off)).clamp(lo, hi);
-                let mut opts = DeckOptions {
-                    sanitize_policy: policy.clone(),
-                    ..DeckOptions::default()
-                };
+                let mut opts = bench.clone();
                 opts.value_overrides.insert(comp.id, format!("{cand:e}"));
                 if let Ok(gen) = build_spice_deck(&doc, &analysis, &opts) {
                     cands.push((cand, gen.spice_deck));
@@ -1659,10 +1608,7 @@ pub async fn run_goal_seek_spice(
         }
 
         let snapped = ESeries::E24.snap(cur);
-        let mut snap_opts = DeckOptions {
-            sanitize_policy: policy,
-            ..DeckOptions::default()
-        };
+        let mut snap_opts = bench.clone();
         snap_opts
             .value_overrides
             .insert(comp.id, format!("{snapped:e}"));
