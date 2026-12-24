@@ -3,217 +3,144 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Probio — KiCad SPICE Workbench</title>
+  <title>Probio — KiCad SPICE Studio</title>
   <link rel="stylesheet" href="tokens.css" />
 </head>
 <body>
   <div class="app-shell" id="app-shell">
-    <!-- 1. TOP MENU BAR (34px — Clean Menus + Project + Layout Switch + Dock Icons) -->
-    <header class="menubar" data-tauri-drag-region>
-      <div class="mb-left">
-        <div class="brand-mark" title="Probio — Open-Source KiCad SPICE Workbench">
+    <!-- 1. SINGLE CALM 44px TOP STUDIO BAR (Native OS menu bar handles File/View/Simulate/Instruments/Help) -->
+    <header class="topbar" data-tauri-drag-region>
+      <div class="tb-left">
+        <div class="brand-mark" title="Probio — Open-Source KiCad SPICE Studio">
           <img src="mark.svg" alt="Probio" />
-          <span class="brand-name">Probio<span class="brand-dot">.</span></span>
         </div>
-
-        <!-- Clean Canonical Menus: File | View | Simulate | Instruments -->
-        <nav class="menu-cluster" id="top-menus" aria-label="Main Menu">
-          <div class="mwrap">
-            <button class="mbtn" data-menu="file">File</button>
-            <div class="dropdown-menu" id="menu-file">
-              <button class="dd-item" data-act="open-kicad"><span><span class="dd-ck"></span>Open KiCad Project…</span><span class="kbd">⌘O</span></button>
-              <button class="dd-item" data-act="import-lib"><span><span class="dd-ck"></span>Import SPICE Library (.lib)…</span></button>
-              <button class="dd-item" data-act="diff-sync"><span><span class="dd-ck"></span>Review &amp; Sync KiCad CST…</span><span class="kbd">⌥↵</span></button>
-              <button class="dd-item" data-act="save-snap"><span><span class="dd-ck"></span>Save Design Snapshot</span><span class="kbd">⌘⇧S</span></button>
-              <hr class="dd-hr" />
-              <div class="dd-section">Export</div>
-              <button class="dd-item" data-act="export-svg"><span><span class="dd-ck"></span>Export Schematic SVG…</span></button>
-              <button class="dd-item" data-act="export-csv"><span><span class="dd-ck"></span>Export Scope CSV…</span></button>
-              <button class="dd-item" data-act="export-png"><span><span class="dd-ck"></span>Export Scope PNG…</span></button>
-              <hr class="dd-hr" />
-              <div class="dd-section">Built-In Circuits</div>
-              <div id="menu-demos-list"></div>
-            </div>
-          </div>
-
-          <div class="mwrap">
-            <button class="mbtn" data-menu="view">View</button>
-            <div class="dropdown-menu" id="menu-view">
-              <div class="dd-section">Theme</div>
-              <button class="dd-item" data-theme-pick="obsidian"><span><span class="dd-ck" data-ck-theme="obsidian">✓</span>Obsidian (Matte Dark)</span></button>
-              <button class="dd-item" data-theme-pick="graphite"><span><span class="dd-ck" data-ck-theme="graphite"></span>Graphite (Studio Dark)</span></button>
-              <button class="dd-item" data-theme-pick="light"><span><span class="dd-ck" data-ck-theme="light"></span>Light (Paper Studio)</span></button>
-              <hr class="dd-hr" />
-              <div class="dd-section">Schematic Overlays</div>
-              <button class="dd-item" data-act="toggle-bias"><span><span class="dd-ck" id="ck-bias">✓</span>DC Bias Voltage Flags</span><span class="kbd">B</span></button>
-              <button class="dd-item" data-act="toggle-flow"><span><span class="dd-ck" id="ck-flow"></span>Current-Flow Beads</span><span class="kbd">L</span></button>
-              <button class="dd-item" data-act="toggle-legend"><span><span class="dd-ck" id="ck-legend">✓</span>Voltage Color Scale Legend</span></button>
-              <button class="dd-item" data-act="toggle-energy"><span><span class="dd-ck" id="ck-energy"></span>Energy &amp; Power Loss Ledger</span><span class="kbd">⌥E</span></button>
-              <button class="dd-item" data-act="toggle-minimap"><span><span class="dd-ck" id="ck-minimap"></span>Sheet Minimap (Always On)</span></button>
-              <hr class="dd-hr" />
-              <button class="dd-item" data-act="toggle-left"><span><span class="dd-ck" id="ck-left">✓</span>Left Workbench Panel</span><span class="kbd">⌘B</span></button>
-              <button class="dd-item" data-act="toggle-right"><span><span class="dd-ck" id="ck-right">✓</span>Right Properties Inspector</span><span class="kbd">⌘I</span></button>
-              <button class="dd-item" data-act="zoom-sel"><span><span class="dd-ck"></span>Zoom to Selection</span><span class="kbd">Z</span></button>
-              <button class="dd-item" data-act="fit-all"><span><span class="dd-ck"></span>Fit Schematic &amp; Scope</span><span class="kbd">F</span></button>
-              <hr class="dd-hr" />
-              <div class="dd-section">Interface Scale</div>
-              <button class="dd-item" data-ui-scale="0.9"><span><span class="dd-ck" data-ck-scale="0.9"></span>90% Compact</span></button>
-              <button class="dd-item" data-ui-scale="1"><span><span class="dd-ck" data-ck-scale="1">✓</span>100% Standard</span></button>
-              <button class="dd-item" data-ui-scale="1.15"><span><span class="dd-ck" data-ck-scale="1.15"></span>115% Large</span></button>
-              <hr class="dd-hr" />
-              <button class="dd-item" data-act="shortcuts"><span><span class="dd-ck"></span>Keyboard Shortcuts…</span><span class="kbd">?</span></button>
-              <button class="dd-item" data-act="settings"><span><span class="dd-ck"></span>Preferences &amp; Doctor…</span><span class="kbd">⌘,</span></button>
-            </div>
-          </div>
-
-          <div class="mwrap">
-            <button class="mbtn" data-menu="simulate">Simulate</button>
-            <div class="dropdown-menu" id="menu-simulate">
-              <button class="dd-item" data-act="run"><span><span class="dd-ck"></span>Run Simulation / Start Live</span><span class="kbd">F5</span></button>
-              <button class="dd-item" data-act="stop"><span><span class="dd-ck"></span>Stop Active Run</span><span class="kbd">⌘.</span></button>
-              <button class="dd-item" data-act="toggle-live"><span><span class="dd-ck" id="ck-live"></span>Manual-Armed Live Bench</span></button>
-              <button class="dd-item" data-act="toggle-play"><span><span class="dd-ck"></span>Play / Freeze States</span><span class="kbd">Space</span></button>
-              <hr class="dd-hr" />
-              <button class="dd-item" data-act="bypass-sel"><span><span class="dd-ck"></span>Cycle Component Bypass</span><span class="kbd">⌘⇧D</span></button>
-              <button class="dd-item" data-act="pin-base"><span><span class="dd-ck"></span>Pin Wipe Curtain Baseline</span><span class="kbd">W</span></button>
-            </div>
-          </div>
-
-          <div class="mwrap">
-            <button class="mbtn" data-menu="instruments">Instruments</button>
-            <div class="dropdown-menu" id="instruments-dropdown">
-              <div class="dd-section">Frequency &amp; Stability</div>
-              <button class="dd-item" data-inst="bode"><span>Bode / AC Analyzer</span><span class="kbd">.ac</span></button>
-              <button class="dd-item" data-inst="fft"><span>FFT Spectrum &amp; THD</span><span class="kbd">FFT</span></button>
-              <button class="dd-item" data-inst="pdn"><span>PDN Impedance Z(f)</span><span class="kbd">Z(f)</span></button>
-              <div class="dd-section">Statistical &amp; Reliability</div>
-              <button class="dd-item" data-inst="mc"><span>Monte Carlo &amp; Tornado</span><span class="kbd">MC</span></button>
-              <button class="dd-item" data-inst="pvt"><span>27-Corner PVT Matrix</span><span class="kbd">PVT</span></button>
-              <button class="dd-item" data-inst="fmea"><span>Automated FMEA Sweep</span><span class="kbd">FMEA</span></button>
-              <button class="dd-item" data-inst="soa"><span>SOA Stress &amp; Thermal Tj(t)</span><span class="kbd">°C</span></button>
-              <div class="dd-section">Device &amp; Physics</div>
-              <button class="dd-item" data-inst="curve"><span>Device Curve Tracer</span><span class="kbd">.dc</span></button>
-              <button class="dd-item" data-inst="opt"><span>E24 Goal-Seek Optimizer</span><span class="kbd">OPT</span></button>
-              <button class="dd-item" data-inst="bh"><span>Magnetic B–H Core (.tran)</span><span class="kbd">B–H</span></button>
-              <button class="dd-item" data-inst="deck"><span>SPICE Netlist Deck</span><span class="kbd">.cir</span></button>
-              <button class="dd-item" data-inst="notes"><span>Lab Notebook</span><span class="kbd">.md</span></button>
-            </div>
-          </div>
-        </nav>
-
-        <select id="demo-select" class="select-flat" title="Active circuit or KiCad project"></select>
-      </div>
-
-      <div class="mb-center">
-        <div class="view-switch" id="view-switch" role="tablist" aria-label="Workspace Layout">
-          <button class="on" data-view="bench" title="Full-width Schematic over Horizontal Scope (⌘1)">Bench</button>
-          <button data-view="split" title="Side-by-Side 50/50 Schematic + Scope (⌘\)">Split</button>
-          <button data-view="analysis" title="Full-Height Waveforms & SPICE Instruments (⌘3)">Analysis</button>
+        <div class="proj-pill" id="proj-pill" title="Switch built-in circuit or active KiCad project">
+          <span class="proj-dirty-dot hidden" id="proj-dirty-dot" title="Unsynced local edits"></span>
+          <select id="demo-select" class="proj-select" aria-label="Active circuit or KiCad project"></select>
+          <svg class="proj-chev" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 4.5L6 7.5L9 4.5"/></svg>
         </div>
-      </div>
-
-      <div class="mb-right">
-        <button id="btn-diff-sync" class="mbtn outlined" title="Review lossless KiCad CST Diff & Sync (⌥↵)">
-          <span>Sync</span>
-          <span id="unsynced-count" class="count-badge">0</span>
-        </button>
-        <button id="btn-cmdk" class="mbtn outlined" title="Command Palette (⌘K)">
-          <span class="kbd" style="border:0;background:transparent;padding:0">⌘K</span>
-        </button>
-        <button id="btn-toggle-left" class="icon-toggle on" title="Toggle Left Panel (⌘B)" aria-label="Toggle Left Panel">
-          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="4" width="14" height="12" rx="1"/><path d="M7.5 4V16"/></svg>
-        </button>
-        <button id="btn-toggle-right" class="icon-toggle on" title="Toggle Inspector (⌘I)" aria-label="Toggle Inspector">
-          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="4" width="14" height="12" rx="1"/><path d="M12.5 4V16"/></svg>
-        </button>
-      </div>
-    </header>
-
-    <!-- 2. GROUPED STUDIO INSTRUMENT TOOLBAR (48px — 100% Consistent Icons, Zero Misplaced Controls!) -->
-    <div class="toolbar" id="toolbar">
-      <!-- Group 1: Canvas Tools -->
-      <div class="tg">
-        <button class="tb on" id="tool-select" title="Select & Inspect (Esc)">
-          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M5 3.5L15.5 10.5L10.3 11.4L8.2 16.5L5 3.5Z"/></svg>
-          <span>Select</span>
-        </button>
-        <button class="tb" id="tool-probe" title="Voltage Probe Mode (V)">
-          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="10" cy="10" r="3"/><path d="M10 2.5V5.5M10 14.5V17.5M2.5 10H5.5M14.5 10H17.5"/></svg>
-          <span>Probe</span>
-        </button>
-        <button class="tb" id="tool-fit-sch" title="Auto-Fit Schematic & Scope (F)">
-          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3.5 7.5V3.5H7.5M12.5 3.5H16.5V7.5M16.5 12.5V16.5H12.5M7.5 16.5H3.5V12.5"/></svg>
-          <span>Fit</span>
+        <button id="btn-open-kicad" class="icon-btn" title="Open KiCad Schematic / Project (⌘O)" aria-label="Open KiCad Project">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2.5 5.5A1.5 1.5 0 014 4h4l1.6 2H16a1.5 1.5 0 011.5 1.5v7A1.5 1.5 0 0116 16H4a1.5 1.5 0 01-1.5-1.5v-9z"/></svg>
         </button>
       </div>
 
-      <!-- Group 2: Live Schematic Overlays -->
-      <div class="tg">
-        <button class="tb on" id="tool-bias" title="Toggle DC Bias Voltage Flags (B)">
-          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3.5" y="5.5" width="13" height="9" rx="1"/><path d="M7.5 8.5L10 12L12.5 8.5"/></svg>
-          <span>Bias</span>
-        </button>
-        <button class="tb" id="tool-flow" title="Toggle Signal-Flow & Current Chevrons (L)">
-          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 10H16M11.5 6L15.5 10L11.5 14M6.5 6L10.5 10L6.5 14"/></svg>
-          <span>Flow</span>
-        </button>
-      </div>
-
-      <!-- Group 3: Analysis & Span -->
-      <div class="tg">
+      <div class="tb-center">
         <div class="seg" id="analysis-seg" role="tablist" aria-label="Simulation Analysis">
           <button class="on" data-analysis="tran">TRAN</button>
           <button data-analysis="ac">AC</button>
           <button data-analysis="op">DC</button>
         </div>
-        <div class="sim-group">
-          <span class="eyebrow">Span</span>
-          <input id="sim-range-input" class="sim-field" value="2m" title="Transient stop time (e.g. 500u, 2m, 50m) or AC range (e.g. 10..1Meg)" />
-          <button class="tb" id="btn-uic-toggle" style="height:24px;padding:0 7px;font-size:11px" title="Use Initial Conditions (.tran uic)">UIC</button>
+
+        <div class="span-pill" title="Transient stop time (e.g. 500u, 2m) or AC range (e.g. 10..1Meg) · ↑↓ to nudge">
+          <span class="span-lbl">Span</span>
+          <input id="sim-range-input" class="span-input mono" value="2m" aria-label="Simulation Span" />
         </div>
+
+        <!-- Unified Split Transport Control: Primary Emerald ▶ Run + Attached ⚡ Live Toggle -->
+        <div class="transport-split" id="transport-split">
+          <button id="btn-run" class="btn-run" title="Run SPICE simulation (F5 / ⌘↵) · Stop (⌘.)">
+            <span id="btn-run-label">▶ Run</span>
+            <span class="run-progress-track" aria-hidden="true"><span class="run-progress-fill" id="run-progress-fill"></span></span>
+          </button>
+          <button id="btn-live-mode" class="btn-live-split" title="Toggle continuous Live Oscilloscope">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M11.2 2.5L4.8 11H10L8.8 17.5L15.2 9H10L11.2 2.5Z"/></svg>
+            <span id="btn-live-label">Live</span>
+          </button>
+        </div>
+        <button id="btn-live-freeze" class="pill-btn hidden" title="Pause / Resume Live Scope (Space — 0% CPU when paused)">⏸ Pause</button>
       </div>
 
-      <!-- Group 4: Clear Batch ▶ Run vs One-Click Continuous ⚡ Live Bench -->
-      <div class="tg">
-        <button id="btn-run" class="btn-run" title="Run single-shot SPICE analysis (F5 / ⌘↵) · Stop (⌘.)">
-          <span id="btn-run-label">▶ Run</span>
-          <span class="kbd" id="btn-run-kbd">⌘↵</span>
-          <span class="run-progress-track" aria-hidden="true"><span class="run-progress-fill" id="run-progress-fill"></span></span>
+      <div class="tb-right">
+        <div class="view-switch" id="view-switch" role="tablist" aria-label="Workspace Layout">
+          <button class="on" data-view="bench" title="Schematic over Scope (⌘1)">Bench</button>
+          <button data-view="split" title="Side-by-Side 50/50 (⌘\)">Split</button>
+          <button data-view="analysis" title="Full-Height Scope & Instruments (⌘3)">Analysis</button>
+        </div>
+
+        <button id="btn-diff-sync" class="sync-btn" title="Review & Sync lossless KiCad CST diff (⌥↵)">
+          <span>Sync</span>
+          <span id="unsynced-count" class="count-badge">0</span>
         </button>
-        <button class="tb" id="btn-live-mode" title="Start / Stop continuous Live Oscilloscope (never auto-runs on open; Space freezes at 0% CPU)">
-          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M11.2 2.5L4.8 11H10L8.8 17.5L15.2 9H10L11.2 2.5Z"/></svg>
-          <span id="btn-live-label">Live</span>
+
+        <button id="btn-cmdk" class="cmdk-btn" title="Command Palette (⌘K)" aria-label="Command Palette">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="9" cy="9" r="5.5"/><path d="M13.5 13.5L17 17"/></svg>
+          <span>⌘K</span>
         </button>
-        <button class="tb hidden" id="btn-live-freeze" title="Pause / Resume Live Scope (Space — 0% CPU when paused)">⏸ Pause</button>
       </div>
+    </header>
 
-      <!-- Group 5: Studio Live Telemetry Figures (16px tabular-nums!) -->
-      <div class="tg last">
-        <div class="read">
-          <small id="read-time-label">Cursor Time</small>
-          <span class="figure accent" id="read-time-val">0.00 s</span>
-        </div>
-        <div class="read opt-hide">
-          <small>Solve</small>
-          <span class="figure" id="read-solve-val">—</span>
-        </div>
-      </div>
-    </div>
-
-    <!-- 3. MAIN 3-COLUMN STUDIO BODY -->
+    <!-- 2. CANVAS-FIRST WORKBENCH BODY (44px Activity Rail | Collapsible 268px Drawer | Center | Auto-Hiding 284px Inspector) -->
     <main class="workbench" id="workbench">
-      <!-- LEFT PANEL (4 Focused Zero-Redundancy Tabs: Review | Probes | Runs | Calc) -->
-      <aside class="dock-left" id="dock-left">
-        <nav class="left-tabs" id="left-tabs" role="tablist">
-          <button class="left-tab on" data-rail="review">Review</button>
-          <button class="left-tab" data-rail="probes">Probes</button>
-          <button class="left-tab" data-rail="runs">Runs</button>
-          <button class="left-tab" data-rail="calc">Calc</button>
-        </nav>
+      <!-- Slim 44px Vertical Icon Activity Rail -->
+      <nav class="activity-rail" id="activity-rail" aria-label="Workbench Views">
+        <button class="rail-btn" data-rail="probes" title="Probes & Electrical Nets (⌘B)">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65"><circle cx="10" cy="10" r="3.2"/><path d="M10 2.5V5.5M10 14.5V17.5M2.5 10H5.5M14.5 10H17.5"/></svg>
+        </button>
+        <button class="rail-btn" data-rail="instruments" title="12 SPICE Instruments Launcher">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65"><rect x="3" y="3" width="5.8" height="5.8" rx="1.2"/><rect x="11.2" y="3" width="5.8" height="5.8" rx="1.2"/><rect x="3" y="11.2" width="5.8" height="5.8" rx="1.2"/><rect x="11.2" y="11.2" width="5.8" height="5.8" rx="1.2"/></svg>
+        </button>
+        <button class="rail-btn" data-rail="review" title="Diagnostics, Readiness & SOA Stress">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65"><path d="M10 2.6L16.5 5.4V10.2C16.5 14.1 13.7 16.9 10 18C6.3 16.9 3.5 14.1 3.5 10.2V5.4L10 2.6Z"/><path d="M7.4 10.2L9.2 12L12.8 8.3"/></svg>
+          <span class="rail-badge-dot hidden" id="rail-diag-dot"></span>
+        </button>
+        <button class="rail-btn" data-rail="runs" title="Design Runs & Snapshots">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65"><path d="M10 3.2L17 7L10 10.8L3 7L10 3.2Z"/><path d="M3 10.6L10 14.4L17 10.6"/><path d="M3 14L10 17.8L17 14"/></svg>
+        </button>
+        <button class="rail-btn" data-rail="calc" title="Offline Hardware Calculators">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65"><rect x="4" y="2.8" width="12" height="14.4" rx="1.8"/><rect x="6.5" y="5.2" width="7" height="2.8" rx="0.6"/><circle cx="7.5" cy="11.2" r="0.8" fill="currentColor"/><circle cx="10" cy="11.2" r="0.8" fill="currentColor"/><circle cx="12.5" cy="11.2" r="0.8" fill="currentColor"/><circle cx="7.5" cy="14" r="0.8" fill="currentColor"/><circle cx="10" cy="14" r="0.8" fill="currentColor"/><circle cx="12.5" cy="14" r="0.8" fill="currentColor"/></svg>
+        </button>
+
+        <div class="rail-spacer"></div>
+
+        <button class="rail-btn" id="btn-theme-quick" title="Cycle Theme (Obsidian / Graphite / Light)">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65"><circle cx="10" cy="10" r="4"/><path d="M10 2.5V4.2M10 15.8V17.5M2.5 10H4.2M15.8 10H17.5M4.7 4.7L5.9 5.9M14.1 14.1L15.3 15.3M15.3 4.7L14.1 5.9M5.9 14.1L4.7 15.3"/></svg>
+        </button>
+        <button class="rail-btn" id="btn-settings-quick" title="Preferences & Toolchain Doctor (⌘,)">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="10" cy="10" r="2.6"/><path d="M10 3.2V5M10 15V16.8M3.2 10H5M15 10H16.8M5.2 5.2L6.5 6.5M13.5 13.5L14.8 14.8M14.8 5.2L13.5 6.5M6.5 13.5L5.2 14.8"/></svg>
+        </button>
+      </nav>
+
+      <!-- Collapsible 268px Left Drawer (Collapsed on startup for canvas-first clarity) -->
+      <aside class="dock-left collapsed" id="dock-left">
+        <div class="drawer-head">
+          <span class="drawer-title" id="left-drawer-title">Probes &amp; Nets</span>
+          <button id="btn-close-left" class="icon-btn-sm" title="Collapse Drawer (⌘B)" aria-label="Collapse Drawer">×</button>
+        </div>
 
         <div class="left-body">
-          <!-- TAB 1: PHYSICS REVIEW & READINESS -->
-          <section class="rail-pane active" id="rail-pane-review">
+          <!-- PANE 1: PROBES & NETS -->
+          <section class="rail-pane active" id="rail-pane-probes">
+            <div class="panel-sec">
+              <h3>
+                <span>Electrical Nets</span>
+                <span id="probe-count-badge" class="mono">0 active</span>
+              </h3>
+              <div id="step-probe-list" class="hlist"></div>
+              <label class="chk-row">
+                <input id="chk-show-unnamed-nets" type="checkbox" />
+                <span>Show unnamed nets (Net_*)</span>
+              </label>
+            </div>
+
+            <div class="panel-sec">
+              <h3>
+                <span>Pinned Schematic Tags</span>
+                <span id="pinned-callout-count" class="mono">0/6</span>
+              </h3>
+              <div id="pinned-callout-list" class="hlist"></div>
+            </div>
+          </section>
+
+          <!-- PANE 2: VISUAL 2-COLUMN 12-INSTRUMENT LAUNCHER -->
+          <section class="rail-pane" id="rail-pane-instruments">
+            <div class="panel-sec" style="border-bottom:0">
+              <h3><span>SPICE Instruments</span><span class="mono">12</span></h3>
+              <div class="inst-launcher-grid" id="inst-launcher-grid"></div>
+            </div>
+          </section>
+
+          <!-- PANE 3: DIAGNOSTICS, READINESS & SOA -->
+          <section class="rail-pane" id="rail-pane-review">
             <div class="readiness-bar" id="readiness-banner">
               <span class="st-dot" id="readiness-dot"></span>
               <span id="readiness-text" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Loading schematic…</span>
@@ -248,62 +175,39 @@
             </div>
           </section>
 
-          <!-- TAB 2: PROBES & PINNED TAGS -->
-          <section class="rail-pane" id="rail-pane-probes">
-            <div class="panel-sec">
-              <h3>
-                <span>Electrical Nets</span>
-                <span id="probe-count-badge" class="mono">0 active</span>
-              </h3>
-              <div id="step-probe-list" class="hlist"></div>
-              <label style="display:flex;align-items:center;gap:7px;font-size:12px;color:var(--ink-3);cursor:pointer;padding-top:4px">
-                <input id="chk-show-unnamed-nets" type="checkbox" />
-                <span>Show unnamed nets (Net_*)</span>
-              </label>
-            </div>
-
-            <div class="panel-sec">
-              <h3>
-                <span>Pinned Schematic Tags</span>
-                <span id="pinned-callout-count" class="mono">0/6</span>
-              </h3>
-              <div id="pinned-callout-list" class="hlist"></div>
-            </div>
-          </section>
-
-          <!-- TAB 3: PARALLEL CANDIDATE REVIEWER -->
+          <!-- PANE 4: RUNS & SNAPSHOTS -->
           <section class="rail-pane" id="rail-pane-runs">
             <div class="panel-sec">
               <h3>
                 <span>Candidates (<span id="history-badge" class="mono">0</span>)</span>
                 <button id="btn-save-snapshot" class="link-btn" title="Save Starred Snapshot (⌘⇧S)">+ Snapshot</button>
               </h3>
-              <div style="font-size:11.5px;color:var(--ink-3)">Hover card to ghost-peek · Click to Wipe-compare.</div>
+              <div style="font-size:12px;color:var(--ink-3)">Hover to ghost-peek · Click to Wipe-compare.</div>
               <div id="step-history-list" class="hlist"></div>
             </div>
           </section>
 
-          <!-- TAB 4: OFFLINE PURE-RUST DESIGN CALCULATORS -->
+          <!-- PANE 5: HARDWARE CALCULATORS -->
           <section class="rail-pane" id="rail-pane-calc">
             <div class="panel-sec">
               <h3><span>Design Calculator</span><span class="mono">f64 Rust</span></h3>
-              <select id="calc-kind-select" class="select-flat" style="width:100%;max-width:none;height:30px">
+              <select id="calc-kind-select" class="select-flat" style="width:100%;max-width:none;height:32px">
                 <option value="rc_filter">RC Low/High-Pass Filter</option>
                 <option value="voltage_divider">Voltage Divider (E24/E96)</option>
                 <option value="buck_converter">Buck Inductor &amp; Ripple</option>
                 <option value="opamp_gain">Op-Amp Gain Resistors</option>
                 <option value="pcb_trace">IPC-2221 PCB Copper Trace</option>
               </select>
-              <div id="calc-fields" style="display:flex;flex-direction:column;gap:8px"></div>
-              <div id="calc-output" style="border-top:1px solid var(--rule);padding-top:10px;display:flex;flex-direction:column;gap:5px"></div>
+              <div id="calc-fields" style="display:flex;flex-direction:column;gap:10px"></div>
+              <div id="calc-output" style="border-top:1px solid var(--rule);padding-top:12px;display:flex;flex-direction:column;gap:6px"></div>
             </div>
           </section>
         </div>
       </aside>
 
-      <div class="sash-v" id="sash-left" title="Drag to resize · Double-click to reset"></div>
+      <div class="sash-v hidden" id="sash-left" title="Drag to resize · Double-click to reset"></div>
 
-      <!-- CENTER COLUMN: FULL-WIDTH SCHEMATIC OVER HORIZONTAL SCOPE DOCK -->
+      <!-- CENTER COLUMN: FULL-WIDTH SCHEMATIC OVER SALEAE/KEYSIGHT SCOPE DOCK -->
       <section class="center-col" id="center-col">
         <div class="schematic-stage" id="pane-schematic">
           <div class="canvas-stack" id="sch-canvas-wrap">
@@ -311,7 +215,33 @@
             <canvas id="sch-overlay" class="canvas-layer overlay"></canvas>
           </div>
 
-          <!-- Sharp Flat Focus Card (2px radius, zero blur/shadow) -->
+          <!-- Figma-Style Floating Frosted-Glass Canvas Pill Toolbar (bottom-center) -->
+          <div class="canvas-pill" id="canvas-pill" role="toolbar" aria-label="Schematic Canvas Tools">
+            <button class="cp-btn on" id="tool-select" title="Select & Inspect (Esc)">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M5 3.5L15.5 10.5L10.3 11.4L8.2 16.5L5 3.5Z"/></svg>
+              <span>Select</span>
+            </button>
+            <button class="cp-btn" id="tool-probe" title="Voltage Probe Mode (V) · Drag Wire A→B for Diff Probe">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="10" cy="10" r="3"/><path d="M10 2.5V5.5M10 14.5V17.5M2.5 10H5.5M14.5 10H17.5"/></svg>
+              <span>Probe</span>
+            </button>
+            <span class="cp-sep"></span>
+            <button class="cp-btn on" id="tool-bias" title="Toggle DC Bias Voltage Flags (B)">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3.5" y="5.5" width="13" height="9" rx="2"/><path d="M7.5 8.5L10 12L12.5 8.5"/></svg>
+              <span>Bias</span>
+            </button>
+            <button class="cp-btn" id="tool-flow" title="Toggle KCL Current-Flow Beads (L)">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 10H16M11.5 6L15.5 10L11.5 14M6.5 6L10.5 10L6.5 14"/></svg>
+              <span>Flow</span>
+            </button>
+            <span class="cp-sep"></span>
+            <button class="cp-btn" id="tool-fit-sch" title="Auto-Fit Schematic & Scope (F)">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3.5 7.5V3.5H7.5M12.5 3.5H16.5V7.5M16.5 12.5V16.5H12.5M7.5 16.5H3.5V12.5"/></svg>
+              <span>Fit</span>
+            </button>
+          </div>
+
+          <!-- Contextual Frosted Focus Card (enforced max 1 overlay at a time) -->
           <div class="focus-card" id="focus-card">
             <div class="fc-head">
               <span class="fc-ref" id="fc-ref">—</span>
@@ -355,30 +285,40 @@
 
         <div class="sash-h" id="split-divider" title="Drag to resize Scope · Double-click to reset"></div>
 
-        <!-- HORIZONTAL BOTTOM SCOPE / INSTRUMENTS / CONSOLE DOCK -->
+        <!-- SALEAE / KEYSIGHT-GRADE OSCILLOSCOPE & INSTRUMENTS DOCK -->
         <div class="scope-dock" id="pane-waveforms">
+          <!-- Clean 36px Progressive-Disclosure Scope Header -->
           <div class="scope-head">
             <div class="stabs" id="dock-tabs">
               <button class="on" data-dock="scope">Scope</button>
               <button id="active-instrument-tab" data-dock="instrument" class="hidden"></button>
+              <button id="btn-add-instrument" class="stab-plus" title="Open SPICE Instrument Launcher">+</button>
               <span class="sep"></span>
               <button data-dock="linter">Linter <span id="lint-count" class="count-badge">0</span></button>
               <button data-dock="console">Console</button>
             </div>
 
-            <!-- Ultra-Clean Inline Trace Chips (Click=Mute · DblClick/Alt=Solo · Hover=×) -->
-            <div class="inline-legend" id="scope-legend"></div>
-
             <div class="scope-controls" id="scope-controls">
               <button class="sc-btn" id="scope-lanes-btn" title="Toggle Stacked vs. Overlaid Per-Channel Y-Lanes">Lanes</button>
-              <button class="sc-btn" id="scope-math-btn" title="Live Waveform Math Expressions (e.g. V(vout)-V(vin), V(vout)*I(R2))">ƒ(x)</button>
-              <button class="sc-btn" id="scope-decode-btn" title="Analog Protocol Decoder (UART / PWM / I²C / SPI)">Decode</button>
               <button class="sc-btn" id="scope-cursor-btn" title="Toggle A/B Measurement Cursors">A/B</button>
-              <button class="sc-btn" id="scope-pin-base" title="Pin Baseline for Wipe Comparison">Pin</button>
-              <button class="sc-btn" id="scope-wipe-btn" title="Baseline Wipe Curtain (W)">Wipe</button>
-              <button class="sc-btn" id="scope-pop-zoom" title="Pop Zoom History ([)">↶</button>
+              <button class="sc-btn" id="scope-math-btn" title="Waveform Math Expressions (e.g. V(vout)-V(vin))">Math</button>
+              <button class="sc-btn" id="scope-decode-btn" title="Analog Protocol Decoder (UART / PWM / I²C / SPI)">Decode</button>
               <button class="sc-btn" id="scope-fit-btn" title="Auto-Fit Scope X & Y (F)">Fit</button>
-              <button class="sc-btn" id="btn-popout" title="Pop out to second monitor">↗</button>
+              <div class="more-wrap">
+                <button class="sc-btn" id="scope-more-btn" title="More Scope Options (UIC, Baseline, Wipe, Export, Popout)">⋯</button>
+                <div class="popover-menu right hidden" id="scope-more-menu" role="menu">
+                  <button class="dd-item" id="btn-uic-toggle"><span><span class="dd-ck" id="ck-uic"></span>Use Initial Conditions (.tran uic)</span></button>
+                  <button class="dd-item" id="scope-pin-base"><span><span class="dd-ck"></span>Pin Wipe Curtain Baseline</span><span class="kbd">W</span></button>
+                  <button class="dd-item" id="scope-wipe-btn"><span><span class="dd-ck" id="ck-wipe"></span>Baseline Wipe Curtain</span><span class="kbd">W</span></button>
+                  <button class="dd-item" id="scope-pop-zoom"><span><span class="dd-ck"></span>Pop Zoom History</span><span class="kbd">[</span></button>
+                  <hr class="dd-hr" />
+                  <button class="dd-item" id="btn-toggle-channels-menu"><span><span class="dd-ck" id="ck-channels">✓</span>Left Channel Strip</span></button>
+                  <hr class="dd-hr" />
+                  <button class="dd-item" data-scope-export="csv"><span><span class="dd-ck"></span>Export Scope CSV…</span></button>
+                  <button class="dd-item" data-scope-export="png"><span><span class="dd-ck"></span>Export Scope PNG…</span></button>
+                  <button class="dd-item" id="btn-popout"><span><span class="dd-ck"></span>Pop Out Scope Window</span><span class="kbd">↗</span></button>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -386,73 +326,82 @@
           <div class="scope-math-bar hidden" id="scope-math-bar">
             <span class="eyebrow">Math</span>
             <input id="scope-math-input" class="mono" placeholder="V(vout) - V(vin)  or  V(vout) * I(R2)  or  deriv(V(vgate))" />
-            <select id="scope-math-pane" class="select-flat" style="height:22px;font-size:11px;padding:0 5px" title="Target oscilloscope pane">
+            <select id="scope-math-pane" class="select-flat" style="height:28px;font-size:12px;padding:0 8px" title="Target oscilloscope pane">
               <option value="0">Pane 1</option>
               <option value="1">Pane 2</option>
               <option value="2">Pane 3</option>
             </select>
-            <button id="scope-math-add" class="sc-btn on" style="height:22px">+ Plot</button>
-            <div id="scope-math-presets" style="display:flex;gap:4px"></div>
-            <div id="scope-math-list" style="display:flex;gap:4px;flex-wrap:wrap"></div>
+            <button id="scope-math-add" class="sc-btn on" style="height:28px">+ Plot</button>
+            <div id="scope-math-presets" style="display:flex;gap:5px"></div>
+            <div id="scope-math-list" style="display:flex;gap:5px;flex-wrap:wrap"></div>
           </div>
 
           <!-- Analog-Voltage Protocol Decoder Bar (UART / PWM / I2C / SPI) -->
           <div class="scope-math-bar hidden" id="scope-decode-bar">
             <span class="eyebrow">Decode</span>
-            <select id="decode-proto-sel" class="select-flat" style="height:22px;font-size:11px;padding:0 6px">
+            <select id="decode-proto-sel" class="select-flat" style="height:28px;font-size:12px;padding:0 8px">
               <option value="UART">UART (8N1)</option>
               <option value="PWM">PWM Duty/Freq</option>
               <option value="I2C">I²C (SCL+SDA)</option>
               <option value="SPI">SPI (SCK+MOSI)</option>
             </select>
-            <select id="decode-net1-sel" class="select-flat mono" style="height:22px;font-size:11px;padding:0 6px" title="Primary signal net"></select>
-            <select id="decode-net2-sel" class="select-flat mono hidden" style="height:22px;font-size:11px;padding:0 6px" title="Secondary signal net (SDA / MOSI)"></select>
-            <input id="decode-baud-inp" class="mono" style="width:92px;flex:0 0 auto" placeholder="Auto baud" title="Optional baud rate (e.g. 115200, blank = auto-baud)" />
-            <button id="decode-run-btn" class="sc-btn on" style="height:22px">Run</button>
-            <button id="decode-clear-btn" class="sc-btn" style="height:22px">Clear</button>
-            <span id="decode-summary" class="mono" style="font-size:11px;color:var(--ink-3)"></span>
+            <select id="decode-net1-sel" class="select-flat mono" style="height:28px;font-size:12px;padding:0 8px" title="Primary signal net"></select>
+            <select id="decode-net2-sel" class="select-flat mono hidden" style="height:28px;font-size:12px;padding:0 8px" title="Secondary signal net (SDA / MOSI)"></select>
+            <input id="decode-baud-inp" class="mono" style="width:104px;flex:0 0 auto" placeholder="Auto baud" title="Optional baud rate (e.g. 115200, blank = auto-baud)" />
+            <button id="decode-run-btn" class="sc-btn on" style="height:28px">Run</button>
+            <button id="decode-clear-btn" class="sc-btn" style="height:28px">Clear</button>
+            <span id="decode-summary" class="mono" style="font-size:12px;color:var(--ink-3)"></span>
           </div>
 
           <!-- Smart Suggested Probes Strip (shown when Scope has no probed nets) -->
           <div class="probe-suggest-bar hidden" id="probe-suggest-bar"></div>
 
+          <!-- Scope Main Area: Saleae-Style Left Channel Strip + Phosphor Plot + Minimal Floating Bottom-Right HUD -->
           <div class="scope-body" id="dock-body-scope">
-            <div style="flex:1;position:relative;min-height:0">
-              <div class="canvas-stack" id="scope-canvas-wrap">
-                <canvas id="scope-static" class="canvas-layer"></canvas>
-                <canvas id="scope-overlay" class="canvas-layer overlay"></canvas>
-              </div>
-            </div>
-            <!-- Dedicated Hardware Oscilloscope Instrument Bar (T/div · V/div · Trig/Roll · Scrub · Readout) -->
-            <div class="scope-scrub-bar" id="playback-bar">
-              <div class="scope-knob-grp" title="Timebase (Wheel inside plot zooms X)">
-                <button class="scope-knob-btn" id="scope-x-in" title="Zoom X In (smaller Time/div)">−</button>
-                <span class="scope-knob-val" id="scope-tdiv-val">250 µs/div</span>
-                <button class="scope-knob-btn" id="scope-x-out" title="Zoom X Out (larger Time/div)">+</button>
-              </div>
-              <div class="scope-knob-grp" title="Vertical Scale (Shift+Wheel or Y-gutter zooms Y)">
-                <button class="scope-knob-btn" id="scope-y-in" title="Zoom Y In (smaller V/div)">−</button>
-                <span class="scope-knob-val" id="scope-vdiv-val">5 V/div</span>
-                <button class="scope-knob-btn" id="scope-y-out" title="Zoom Y Out (larger V/div)">+</button>
-              </div>
-
-              <div class="scope-trig-grp hidden" id="scope-trig-grp">
-                <div class="seg" style="height:22px">
-                  <button class="on" id="scope-mode-trig" style="font-size:10.5px;padding:0 7px" title="Edge-Triggered Sweep (locks periodic waveforms rock-solid)">Trig</button>
-                  <button id="scope-mode-roll" style="font-size:10.5px;padding:0 7px" title="Continuous 60/120fps Strip-Chart Roll Mode">Roll</button>
+            <div class="scope-split">
+              <!-- Dedicated Collapsible 184px Left Channel Strip -->
+              <aside class="scope-channels" id="scope-channels" aria-label="Oscilloscope Channels">
+                <div class="sc-ch-head">
+                  <span class="eyebrow">Channels</span>
+                  <span class="mono sc-ch-cnt" id="scope-ch-count">0</span>
+                  <button class="icon-btn-xs" id="btn-collapse-channels" title="Collapse Channel Strip">‹</button>
                 </div>
-                <button class="sc-btn mono" id="scope-trig-slope" style="height:22px;font-size:10.5px" title="Toggle Trigger Edge Slope (Rising ↗ / Falling ↘)">↗</button>
-                <span class="tag-flat ok" id="scope-trig-badge" title="Trigger lock status (drag amber marker on right edge to adjust level)">TRIG</span>
-              </div>
+                <div class="sc-ch-list" id="scope-legend"></div>
+                <div class="sc-ch-trig hidden" id="scope-trig-grp">
+                  <div class="seg" style="width:100%;height:26px">
+                    <button class="on" id="scope-mode-trig" style="flex:1;font-size:11px" title="Edge-Triggered Sweep">Trig</button>
+                    <button id="scope-mode-roll" style="flex:1;font-size:11px" title="Continuous Roll">Roll</button>
+                  </div>
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+                    <button class="sc-btn mono" id="scope-trig-slope" style="height:24px" title="Toggle Trigger Slope">↗ Rise</button>
+                    <span class="tag-flat ok" id="scope-trig-badge">TRIG</span>
+                  </div>
+                </div>
+              </aside>
 
-              <div class="scope-batch-scrub" id="scope-batch-scrub">
-                <button id="btn-play-time" class="sc-btn" title="Play / Pause schematic state scrub (Space)">▶</button>
-                <input id="playback-slider" class="studio-range scrub-slider" type="range" min="0" max="1000" value="350" title="Scrub sweep time to inspect schematic node states" />
-                <span id="playback-state-pills" class="hidden"></span>
-              </div>
+              <!-- Waveform Plot Stage -->
+              <div class="scope-plot-stage" id="scope-plot-stage">
+                <button class="ch-expand-tab hidden" id="btn-expand-channels" title="Show Channel Strip">›</button>
+                <div class="canvas-stack" id="scope-canvas-wrap">
+                  <canvas id="scope-static" class="canvas-layer"></canvas>
+                  <canvas id="scope-overlay" class="canvas-layer overlay"></canvas>
+                </div>
 
-              <span class="scope-delta-badge hidden" id="scope-delta-badge"></span>
-              <div class="cursor-readout mono" id="cursor-hud">Drag: Pan · Wheel: Zoom X · ⇧+Wheel: Zoom Y · ⇧+Drag: Box</div>
+                <!-- Minimal Frosted Floating Bottom-Right Timebase + Linked Time Scrubber Pill -->
+                <div class="scope-float-hud" id="playback-bar">
+                  <div class="scope-batch-scrub" id="scope-batch-scrub">
+                    <button id="btn-play-time" class="hud-play-btn" title="Play / Pause schematic playback (Space)">▶</button>
+                    <input id="playback-slider" class="studio-range hud-slider" type="range" min="0" max="1000" value="350" title="Scrub simulation time (updates schematic live)" />
+                    <span class="mono hud-time" id="read-time-val">0.00 s</span>
+                    <span id="playback-state-pills" class="hidden"></span>
+                  </div>
+                  <span class="hud-sep"></span>
+                  <span class="scope-delta-badge hidden" id="scope-delta-badge"></span>
+                  <span class="mono hud-tdiv" id="scope-tdiv-val" title="Drag X-axis to scale timebase · Double-click axis to fit">250 µs/div</span>
+                  <span class="mono hud-vdiv hidden" id="scope-vdiv-val">5 V/div</span>
+                  <span class="hud-readout mono" id="cursor-hud">Drag axes to scale</span>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -470,19 +419,28 @@
         </div>
       </section>
 
-      <div class="sash-v" id="sash-right" title="Drag to resize · Double-click to reset"></div>
+      <div class="sash-v hidden" id="sash-right" title="Drag to resize · Double-click to reset"></div>
 
-      <!-- RIGHT STUDIO INSPECTOR (Class-Aware, Foldable Sections, Integrated Live Slider!) -->
-      <aside class="dock-right" id="dock-right">
+      <!-- AUTO-HIDING 284px RIGHT CONTEXTUAL INSPECTOR (Hidden when nothing is selected!) -->
+      <aside class="dock-right collapsed" id="dock-right">
+        <div class="drawer-head">
+          <span class="drawer-title" id="insp-header-title">Inspector</span>
+          <div style="display:flex;align-items:center;gap:4px">
+            <button id="btn-pin-right" class="icon-btn-sm" title="Keep Inspector open">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" style="width:13px;height:13px"><path d="M9.5 2.5L13.5 6.5L10.5 9.5L11.2 12L8.5 9.3L4.5 13.3L2.7 11.5L6.7 7.5L4 4.8L6.5 5.5L9.5 2.5Z"/></svg>
+            </button>
+            <button id="btn-close-right" class="icon-btn-sm" title="Close Inspector (Esc)" aria-label="Close Inspector">×</button>
+          </div>
+        </div>
         <div class="insp-scroll" id="inspector-body">
           <div class="insp-pad" style="color:var(--ink-3)">
-            Click any component on the schematic to inspect live voltage, current, power, tune parameters, and control bypass state.
+            Click any component on the schematic to inspect live voltage, current, power, and parameters.
           </div>
         </div>
       </aside>
     </main>
 
-    <!-- 4. FLAT 26px STATUS BAR -->
+    <!-- 3. SINGLE CALM 24px BOTTOM STATUS STRIP -->
     <footer class="statusbar" id="status-rail">
       <span style="display:inline-flex;align-items:center;gap:6px">
         <span class="st-dot" id="status-dot"></span>
@@ -491,28 +449,29 @@
       <span class="grow" id="status-msg">Ready</span>
       <span class="mono" id="status-coords" style="color:var(--ink-3)"></span>
       <span class="mono" id="status-stats">0 pts · 0.0 ms</span>
+      <span class="mono hidden" id="read-solve-val">—</span>
       <span class="mono" id="status-activity" style="color:var(--accent-text)">Idle (0% CPU)</span>
-      <button id="btn-shortcuts" class="mbtn" style="height:20px;padding:0 6px" title="Keyboard Shortcuts (?)">?</button>
+      <button id="btn-shortcuts" class="status-q-btn" title="Keyboard Shortcuts (?)">?</button>
     </footer>
   </div>
 
-  <!-- FLAT CONTEXT MENU (Schematic / Scope / Trace Chips) -->
+  <!-- FLOATING CONTEXT MENU (Frosted glass + subtle shadow) -->
   <div class="ctx-menu hidden" id="ctx-menu" role="menu"></div>
 
   <!-- DRAG & DROP OVERLAY -->
   <div class="drop-scrim hidden" id="drop-scrim">
     <div class="drop-card">
-      <strong>Drop KiCad Schematic, SPICE Library, or AVR Firmware</strong>
-      <span style="color:var(--ink-3);font-size:12px">Accepts .kicad_sch · .kicad_pro · .lib · .mod · .hex · .elf</span>
+      <strong>Drop KiCad Schematic, SPICE Library, or MCU Firmware</strong>
+      <span style="color:var(--ink-3);font-size:12.5px">Accepts .kicad_sch · .kicad_pro · .lib · .mod · .hex · .elf</span>
     </div>
   </div>
 
-  <!-- FLAT MODAL GATE (2px radius, 2px emerald top accent) -->
+  <!-- MODAL DIALOG (Clean radius + soft elevation) -->
   <div class="modal-scrim" id="modal-scrim" aria-hidden="true">
     <div class="modal-card" id="modal-card">
       <div class="modal-head">
-        <strong id="modal-title" style="font-size:14px">Modal</strong>
-        <button id="btn-modal-close" class="mbtn outlined" style="height:24px">Esc</button>
+        <strong id="modal-title" style="font-size:14.5px">Modal</strong>
+        <button id="btn-modal-close" class="pill-btn" style="height:26px">Esc</button>
       </div>
       <div class="modal-body" id="modal-body"></div>
     </div>

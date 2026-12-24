@@ -63,7 +63,9 @@ const state = {
   viewMode: 'bench', // 'bench' | 'split' | 'analysis'
   dockTab: 'scope',  // 'scope' | 'instrument' | 'linter' | 'console'
   activeInstrument: null,
-  activeRail: 'review',
+  activeRail: 'probes',
+  inspectorPinned: false,
+  channelsCollapsed: false,
   modalKind: null,
   undoStack: [],
   redoStack: [],
@@ -86,13 +88,13 @@ const state = {
 
 // DOM references
 const elDemoSelect = document.getElementById('demo-select');
+const elProjDirtyDot = document.getElementById('proj-dirty-dot');
 const elSimRange = document.getElementById('sim-range-input');
 const elBtnUic = document.getElementById('btn-uic-toggle');
 const elBtnLiveMode = document.getElementById('btn-live-mode');
 const elBtnLiveFreeze = document.getElementById('btn-live-freeze');
 const elBtnRun = document.getElementById('btn-run');
 const elBtnRunLabel = document.getElementById('btn-run-label');
-const elBtnRunKbd = document.getElementById('btn-run-kbd');
 const elRunProgFill = document.getElementById('run-progress-fill');
 const elBtnDiff = document.getElementById('btn-diff-sync');
 const elUnsyncedCount = document.getElementById('unsynced-count');
@@ -104,12 +106,13 @@ const elFocusCard = document.getElementById('focus-card');
 const elCursorHud = document.getElementById('cursor-hud');
 const elScopeLegend = document.getElementById('scope-legend');
 const elScopeControls = document.getElementById('scope-controls');
+const elScopeMoreMenu = document.getElementById('scope-more-menu');
 const elInspector = document.getElementById('inspector-body');
+const elInspTitle = document.getElementById('insp-header-title');
 const elStatusMsg = document.getElementById('status-msg');
 const elStatusStats = document.getElementById('status-stats');
 const elStatusActivity = document.getElementById('status-activity');
 const elStatusDot = document.getElementById('status-dot');
-const elReadTimeLabel = document.getElementById('read-time-label');
 const elReadTimeVal = document.getElementById('read-time-val');
 const elReadSolveVal = document.getElementById('read-solve-val');
 const elModalScrim = document.getElementById('modal-scrim');
@@ -231,43 +234,27 @@ function setStatus(msg) {
 
 function closeTopMenus() {
   state.openMenuName = null;
-  document.querySelectorAll('#top-menus .dropdown-menu').forEach((m) => m.classList.remove('open'));
-  document.querySelectorAll('#top-menus [data-menu]').forEach((b) => b.classList.remove('on'));
-}
-
-function openTopMenu(name) {
-  closeTopMenus();
-  if (!name) return;
-  const menuId = name === 'instruments' ? 'instruments-dropdown' : `menu-${name}`;
-  const el = document.getElementById(menuId);
-  if (el) {
-    state.openMenuName = name;
-    el.classList.add('open');
-    const trigger = document.querySelector(`#top-menus [data-menu="${name}"]`);
-    if (trigger) trigger.classList.add('on');
-  }
+  if (elScopeMoreMenu) elScopeMoreMenu.classList.add('hidden');
+  document.getElementById('scope-more-btn')?.classList.remove('on');
 }
 
 function syncMenuCheckmarks() {
-  const curTheme = THEMES[state.themeIdx];
-  document.querySelectorAll('[data-ck-theme]').forEach((el) => {
-    el.textContent = el.dataset.ckTheme === curTheme ? '✓' : '';
-  });
   const leftOpen = !document.getElementById('dock-left').classList.contains('collapsed');
   const rightOpen = !document.getElementById('dock-right').classList.contains('collapsed');
-  document.getElementById('ck-bias').textContent = schCanvas.biasMap ? '✓' : '';
-  document.getElementById('ck-flow').textContent = schCanvas.signalFlow ? '✓' : '';
-  document.getElementById('ck-legend').textContent = schCanvas.showVoltageLegend ? '✓' : '';
-  document.getElementById('ck-energy').textContent = state.energyLedgerOpen ? '✓' : '';
-  document.getElementById('ck-minimap').textContent = schCanvas.minimapMode === 'on' ? '✓' : '';
-  document.getElementById('ck-left').textContent = leftOpen ? '✓' : '';
-  document.getElementById('ck-right').textContent = rightOpen ? '✓' : '';
-  document.getElementById('ck-live').textContent = state.liveMode ? '✓' : '';
-  document.querySelectorAll('[data-ck-scale]').forEach((el) => {
-    el.textContent = Number(el.dataset.ckScale) === state.uiScale ? '✓' : '';
+  document.getElementById('sash-left')?.classList.toggle('hidden', !leftOpen);
+  document.getElementById('sash-right')?.classList.toggle('hidden', !rightOpen);
+
+  document.querySelectorAll('#activity-rail .rail-btn[data-rail]').forEach((b) => {
+    b.classList.toggle('on', leftOpen && b.dataset.rail === state.activeRail);
   });
-  document.getElementById('btn-toggle-left').classList.toggle('on', leftOpen);
-  document.getElementById('btn-toggle-right').classList.toggle('on', rightOpen);
+
+  const ckUic = document.getElementById('ck-uic');
+  if (ckUic) ckUic.textContent = state.uic ? '✓' : '';
+  const ckWipe = document.getElementById('ck-wipe');
+  if (ckWipe) ckWipe.textContent = scopeCanvas.wipeEnabled ? '✓' : '';
+  const ckCh = document.getElementById('ck-channels');
+  if (ckCh) ckCh.textContent = state.channelsCollapsed ? '' : '✓';
+  document.getElementById('btn-pin-right')?.classList.toggle('on', state.inspectorPinned);
 }
 
 function applyTheme(name) {
@@ -309,11 +296,9 @@ function syncRunBeacon(progressFrac = 0) {
   if (state.simRunning) {
     elBtnRun.classList.add('running');
     elBtnRunLabel.textContent = '■ Stop';
-    elBtnRunKbd.textContent = '⌘.';
     elRunProgFill.style.transform = `scaleX(${Math.max(0.15, Math.min(1, progressFrac))})`;
   } else {
     elBtnRunLabel.textContent = '▶ Run';
-    elBtnRunKbd.textContent = '⌘↵';
     elRunProgFill.style.transform = 'scaleX(0)';
   }
 
@@ -609,18 +594,12 @@ function formatSpiceSafeVal(val) {
 function syncRangeInputFromState() {
   if (state.analysis === 'ac') {
     elSimRange.value = `${formatSpiceSafeVal(state.acStartHz)}..${formatSpiceSafeVal(state.acStopHz)}`;
-    elBtnUic.classList.add('hidden');
-    elReadTimeLabel.textContent = 'Freq';
   } else if (state.analysis === 'op') {
     elSimRange.value = 'DC .op';
     elSimRange.disabled = true;
-    elBtnUic.classList.add('hidden');
-    elReadTimeLabel.textContent = 'Operating Pt';
     return;
   } else {
     elSimRange.value = formatSpiceSafeVal(state.stopS);
-    elBtnUic.classList.remove('hidden');
-    elReadTimeLabel.textContent = 'Cursor Time';
   }
   elSimRange.disabled = false;
 }
@@ -690,20 +669,72 @@ function setDockTab(tab) {
   });
 }
 
-function selectRailPanel(panel) {
+const RAIL_TITLES = {
+  probes: 'Probes & Nets',
+  instruments: 'Instruments',
+  review: 'Diagnostics & SOA',
+  runs: 'Runs & Snapshots',
+  calc: 'Calculators',
+};
+
+function selectRailPanel(panel, { toggleIfOpen = false } = {}) {
+  const dock = document.getElementById('dock-left');
+  const isOpen = !dock.classList.contains('collapsed');
+  if (toggleIfOpen && isOpen && state.activeRail === panel) {
+    dock.classList.add('collapsed');
+    syncMenuCheckmarks();
+    queueMicrotask(() => { schCanvas.resize(); scopeCanvas.resize(); });
+    return;
+  }
   state.activeRail = panel;
-  document.getElementById('dock-left').classList.remove('collapsed');
+  dock.classList.remove('collapsed');
+  const titleEl = document.getElementById('left-drawer-title');
+  if (titleEl) titleEl.textContent = RAIL_TITLES[panel] || panel;
   syncMenuCheckmarks();
-  document.querySelectorAll('#left-tabs .left-tab').forEach((b) => {
-    b.classList.toggle('on', b.dataset.rail === panel);
-  });
   document.querySelectorAll('.rail-pane').forEach((p) => {
     p.classList.toggle('active', p.id === `rail-pane-${panel}`);
   });
   if (panel === 'calc') renderCalculatorUI();
+  if (panel === 'instruments') renderInstrumentLauncher();
   queueMicrotask(() => {
     schCanvas.resize();
     scopeCanvas.resize();
+  });
+}
+
+const INSTRUMENT_CATALOG = [
+  { kind: 'bode', name: 'Bode / AC', tag: '.ac', desc: 'Gain, phase & stability margins', icon: '<path d="M2.5 14C6 14 7.5 4.5 11.5 4.5C14.5 4.5 15.5 10.5 17.5 13"/>' },
+  { kind: 'fft', name: 'FFT & THD', tag: 'FFT', desc: 'Harmonic spectrum & noise floor', icon: '<path d="M3 16V12M6.5 16V5M10 16V9M13.5 16V11M17 16V14"/>' },
+  { kind: 'pdn', name: 'PDN Z(f)', tag: 'Z(f)', desc: 'Rail impedance vs. target mask', icon: '<path d="M3 14L7 11L10.5 5L14 10L17 7"/><path d="M3 8H17" stroke-dasharray="2 2" opacity="0.5"/>' },
+  { kind: 'mc', name: 'Monte Carlo', tag: 'MC', desc: 'Yield, Cpk & Tornado sensitivity', icon: '<path d="M3 16C6 16 7.5 4 10 4C12.5 4 14 16 17 16"/>' },
+  { kind: 'pvt', name: '27-Corner PVT', tag: 'PVT', desc: 'Process, voltage & temp matrix', icon: '<rect x="3" y="3" width="4" height="4"/><rect x="8" y="3" width="4" height="4"/><rect x="13" y="3" width="4" height="4"/><rect x="3" y="8" width="4" height="4"/><rect x="8" y="8" width="4" height="4"/><rect x="13" y="8" width="4" height="4"/>' },
+  { kind: 'fmea', name: 'FMEA Sweep', tag: 'FMEA', desc: 'Automated open/short fault table', icon: '<path d="M10 3L17 16H3L10 3Z"/><path d="M10 8V11.5M10 14H10.01"/>' },
+  { kind: 'soa', name: 'SOA & Thermal', tag: '°C', desc: 'Power stress & Foster Tj(t)', icon: '<path d="M10 3V12.5M10 12.5A2.5 2.5 0 1010 17.5A2.5 2.5 0 1010 12.5Z"/>' },
+  { kind: 'curve', name: 'Curve Tracer', tag: '.dc', desc: 'IV family for MOSFET, BJT & diode', icon: '<path d="M3 16C5 9 9 7 17 6.5M3 16C5.5 11.5 9.5 10.5 17 10M3 16C6 14 10 13.5 17 13.5"/>' },
+  { kind: 'opt', name: 'E24 Goal-Seek', tag: 'OPT', desc: 'Auto-solve E24/E96 targets', icon: '<circle cx="10" cy="10" r="6"/><circle cx="10" cy="10" r="2.2"/><path d="M10 2V4M10 16V18M2 10H4M16 10H18"/>' },
+  { kind: 'bh', name: 'B–H Core', tag: 'B–H', desc: 'Chan magnetic hysteresis loop', icon: '<path d="M4 15C8 15 9 5 16 5C12 5 11 15 4 15Z"/>' },
+  { kind: 'deck', name: 'SPICE Netlist', tag: '.cir', desc: 'Inspect generated ngspice deck', icon: '<path d="M5 4H15V16H5Z"/><path d="M7.5 8H12.5M7.5 11H12.5M7.5 14H10.5"/>' },
+  { kind: 'notes', name: 'Lab Notebook', tag: '.md', desc: 'Markdown notes saved to project', icon: '<path d="M4 3.5H14.5L16.5 5.5V16.5H4V3.5Z"/><path d="M7 8.5H13M7 11.5H11"/>' },
+];
+
+function renderInstrumentLauncher() {
+  const host = document.getElementById('inst-launcher-grid');
+  if (!host) return;
+  host.innerHTML = INSTRUMENT_CATALOG.map((it) => `
+    <button class="inst-tile ${state.activeInstrument === it.kind && state.dockTab === 'instrument' ? 'active' : ''}" data-launch-inst="${it.kind}" data-launch-name="${escapeHtml(it.name)}">
+      <div class="inst-tile-top">
+        <span class="inst-tile-ico"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">${it.icon}</svg></span>
+        <span class="inst-tile-tag">${escapeHtml(it.tag)}</span>
+      </div>
+      <div class="inst-tile-name">${escapeHtml(it.name)}</div>
+      <div class="inst-tile-desc">${escapeHtml(it.desc)}</div>
+    </button>
+  `).join('');
+  host.querySelectorAll('[data-launch-inst]').forEach((b) => {
+    b.addEventListener('click', () => {
+      openInstrument(b.dataset.launchInst, b.dataset.launchName);
+      renderInstrumentLauncher();
+    });
   });
 }
 
@@ -1049,12 +1080,6 @@ function applyLoadedProject(payload) {
   });
   syncRangeInputFromState();
 
-  const firstPart = state.schematic.components.find(
-    (c) => !c.reference.startsWith('#') && !c.exclude_from_sim && isMcuComponent(c)
-  ) || state.schematic.components.find(
-    (c) => !c.reference.startsWith('#') && !c.exclude_from_sim && isPassiveTunable(c)
-  ) || state.schematic.components.find((c) => !c.reference.startsWith('#') && !c.exclude_from_sim);
-
   syncTraceColors();
   schCanvas.setDocument(state.schematic);
   document.getElementById('tool-bias').classList.toggle('on', schCanvas.biasMap);
@@ -1064,7 +1089,12 @@ function applyLoadedProject(payload) {
   renderCandidateList();
   updateUnsyncedBadge();
   syncRunBeacon(0);
-  if (firstPart) selectComponent(firstPart);
+  // Canvas-first startup: keep Right Inspector hidden until user selects a component (unless pinned)
+  if (!state.inspectorPinned) {
+    document.getElementById('dock-right').classList.add('collapsed');
+    syncMenuCheckmarks();
+  }
+  selectComponent(null);
 }
 
 function parseKnobValue(s) {
@@ -1324,6 +1354,7 @@ function updateUnsyncedBadge() {
   const n = state.valueOverrides.size + propCount;
   elUnsyncedCount.textContent = String(n);
   elBtnDiff.classList.toggle('warn-btn', n > 0);
+  if (elProjDirtyDot) elProjDirtyDot.classList.toggle('hidden', n === 0);
   // Don't clutter the top bar with `Sync 0` on built-in demos that have no disk file yet
   elBtnDiff.classList.toggle('hidden', state.isDemo && n === 0);
 }
@@ -1345,10 +1376,21 @@ async function toggleProbe(netName) {
 function selectComponent(comp) {
   state.selectedComp = comp;
   schCanvas.setSelectedComponentId(comp ? comp.id : null);
-  if (comp && isPassiveTunable(comp)) {
-    state.knobBaseVal = parseKnobValue(state.valueOverrides.get(comp.id) ?? comp.value);
+  const dockR = document.getElementById('dock-right');
+  if (comp) {
+    if (isPassiveTunable(comp)) {
+      state.knobBaseVal = parseKnobValue(state.valueOverrides.get(comp.id) ?? comp.value);
+    }
+    dockR.classList.remove('collapsed');
+    elFocusCard.classList.remove('visible', 'locked');
+    if (elInspTitle) elInspTitle.textContent = `${comp.reference} · ${(comp.lib_id || '').split(':').pop() || 'Part'}`;
+  } else {
+    if (!state.inspectorPinned) dockR.classList.add('collapsed');
+    if (elInspTitle) elInspTitle.textContent = 'Inspector';
   }
+  syncMenuCheckmarks();
   renderInspector(comp);
+  queueMicrotask(() => { schCanvas.resize(); scopeCanvas.resize(); });
 }
 
 function spotlightComponent(comp) {
@@ -1360,9 +1402,10 @@ function spotlightComponent(comp) {
 }
 
 function updateFocusCard(comp, sx, sy, locked = false) {
-  // Never duplicate the Right Inspector with a floating popup when the Inspector is already visible!
+  // Enforce max 1 floating contextual overlay on the schematic (never overlap Inspector, Energy Ledger, or Error Banner!)
   const inspectorOpen = !document.getElementById('dock-right').classList.contains('collapsed');
-  if (!comp || inspectorOpen) {
+  const errOpen = !elSpiceErrBanner.classList.contains('hidden');
+  if (!comp || inspectorOpen || state.energyLedgerOpen || errOpen) {
     elFocusCard.classList.remove('visible', 'locked');
     return;
   }
@@ -1488,6 +1531,11 @@ function renderPhysicsReview() {
   const hasWarn = !hasErr && (state.issues.length > 0 || physRows.length > 0 || bypEntries.length > 0);
   badge.textContent = hasErr ? `${blocking || physRows.length} Critical` : hasWarn ? 'Advisory' : 'Ready';
   badge.className = `tag-flat ${hasErr ? 'err' : hasWarn ? 'warn' : 'ok'}`;
+  const railDot = document.getElementById('rail-diag-dot');
+  if (railDot) {
+    railDot.classList.toggle('hidden', !hasErr && !hasWarn);
+    railDot.classList.toggle('err', hasErr);
+  }
 
   document.querySelectorAll('#rail-pane-review [data-spot-comp]').forEach((row) => {
     row.addEventListener('click', () => {
@@ -1726,6 +1774,10 @@ async function evaluateCalculator() {
 // ============================================================================
 function toggleEnergyLedger() {
   state.energyLedgerOpen = !state.energyLedgerOpen;
+  if (state.energyLedgerOpen) {
+    elFocusCard.classList.remove('visible', 'locked');
+    hideSpiceErrorBanner();
+  }
   elEnergyLedger.classList.toggle('hidden', !state.energyLedgerOpen);
   syncMenuCheckmarks();
   if (state.energyLedgerOpen) renderEnergyLedger();
@@ -1838,6 +1890,11 @@ function hideSpiceErrorBanner() {
 }
 
 function showSpiceErrorBanner(err) {
+  elFocusCard.classList.remove('visible', 'locked');
+  if (state.energyLedgerOpen) {
+    state.energyLedgerOpen = false;
+    elEnergyLedger.classList.add('hidden');
+  }
   const raw = String(err || 'Unknown simulation error');
   const low = raw.toLowerCase();
   let title = 'SPICE Solver Error';
@@ -2250,52 +2307,121 @@ async function exportScopePng() {
 }
 
 // ============================================================================
-// Ultra-Clean Inline TraceChips, Cursor HUD & Class-Aware Foldable Inspector
+// Saleae-Style Left Channel Strip Cards (Dot=Mute, Body=Solo, Drag=Reorder, ×=Remove)
 // ============================================================================
-function renderScopeLegend() {
-  if (!state.simSummary) { elScopeLegend.innerHTML = ''; return; }
-  const realChips = scopeCanvas.visibleTraces.map((tr) => {
-    const isM = scopeCanvas.muted.has(tr.name);
-    const isS = scopeCanvas.solo === tr.name;
-    const pIdx = scopeCanvas.getTracePane(tr.name);
-    const paneTag = pIdx > 0 ? `<span style="font-size:9.5px;color:var(--ink-3)">P${pIdx + 1}</span>` : '';
-    return `<span class="tr-chip ${isM ? 'muted' : ''} ${isS ? 'solo' : ''}" data-chip-trace="${escapeHtml(tr.name)}" title="Click: Mute · DblClick/Alt: Solo · Right-Click: Color/Pane/FFT">
-      <i style="background:${tr.color}"></i>
-      <strong class="mono">${escapeHtml(tr.name)}</strong>${paneTag}
-      <span class="tr-val">${escapeHtml(tr.summary.max_formatted)}</span>
-      <button class="tr-x" data-unprobe="${escapeHtml(tr.name)}" title="Remove probe">×</button>
-    </span>`;
-  });
-  const mathChips = scopeCanvas.mathTraces.map((mt) => {
-    const isM = scopeCanvas.muted.has(mt.name);
-    const isS = scopeCanvas.solo === mt.name;
-    return `<span class="tr-chip ${isM ? 'muted' : ''} ${isS ? 'solo' : ''}" data-chip-trace="${escapeHtml(mt.name)}" data-is-math="1" title="Math trace · Click: Mute · Right-Click: Color/Pane">
-      <i style="background:${mt.color}"></i>
-      <strong class="mono">${escapeHtml(mt.name)}</strong>
-      <button class="tr-x" data-unprobe-math="${escapeHtml(mt.name)}" title="Remove math trace">×</button>
-    </span>`;
-  });
-  elScopeLegend.innerHTML = [...realChips, ...mathChips].join('');
+let _dragChannelName = null;
 
-  elScopeLegend.querySelectorAll('[data-chip-trace]').forEach((chip) => {
-    const name = chip.dataset.chipTrace;
-    const isMath = chip.dataset.isMath === '1';
-    chip.addEventListener('click', (e) => {
-      if (e.target.dataset.unprobe || e.target.dataset.unprobeMath) return;
-      if (e.altKey) scopeCanvas.toggleSolo(name);
-      else scopeCanvas.toggleMute(name);
+function renderScopeLegend() {
+  const cntEl = document.getElementById('scope-ch-count');
+  if (!state.simSummary) {
+    elScopeLegend.innerHTML = '<div class="sc-ch-empty">Click any wire on the schematic to probe its waveform.</div>';
+    if (cntEl) cntEl.textContent = '0';
+    return;
+  }
+
+  const allItems = [];
+  for (const tr of scopeCanvas.visibleTraces) {
+    const unit = tr.summary?.unit_symbol || 'V';
+    const vpp = tr.summary?.vpp_formatted || tr.summary?.max_formatted || '—';
+    const avg = tr.summary?.measurements ? formatEngUnit(tr.summary.measurements.mean, unit, 3) : null;
+    const freq = tr.summary?.measurements && tr.summary.measurements.freq_hz > 0
+      ? formatEngUnit(tr.summary.measurements.freq_hz, 'Hz', 3)
+      : null;
+    const metric = freq ? `${vpp} · ${freq}` : (vpp !== '0 V' && vpp !== '0.00 V' ? `Vpp ${vpp}` : `Avg ${avg || tr.summary?.max_formatted || '—'}`);
+    const vdiv = scopeCanvas.getChannelYPerDiv ? scopeCanvas.getChannelYPerDiv(tr.name, unit) : '';
+    allItems.push({
+      name: tr.name,
+      display: tr.name.includes('(') || tr.name.includes('#') ? tr.name : `V(${tr.name})`,
+      color: tr.color,
+      metric,
+      vdiv,
+      isMath: false,
+    });
+  }
+  for (const mt of scopeCanvas.mathTraces) {
+    const vdiv = scopeCanvas.getChannelYPerDiv ? scopeCanvas.getChannelYPerDiv(mt.name, mt.unit || '') : '';
+    allItems.push({
+      name: mt.name,
+      display: mt.name,
+      color: mt.color,
+      metric: mt.metricText || 'Math',
+      vdiv,
+      isMath: true,
+    });
+  }
+
+  if (cntEl) cntEl.textContent = String(allItems.length);
+  if (!allItems.length) {
+    elScopeLegend.innerHTML = '<div class="sc-ch-empty">No probed nets. Click a schematic wire or pick from Probes.</div>';
+    return;
+  }
+
+  elScopeLegend.innerHTML = allItems.map((it) => {
+    const isM = scopeCanvas.muted.has(it.name);
+    const isS = scopeCanvas.solo === it.name;
+    return `<div class="ch-card ${isM ? 'muted' : ''} ${isS ? 'solo' : ''}" draggable="true" style="--ch-color:${it.color}" data-chip-trace="${escapeHtml(it.name)}" data-is-math="${it.isMath ? '1' : '0'}" title="Click dot: Mute · Click card: Solo · Drag: Reorder lanes · Right-click: Options">
+      <div class="ch-top">
+        <button class="ch-dot" data-mute-dot="${escapeHtml(it.name)}" title="${isM ? 'Unmute trace' : 'Mute trace'}"></button>
+        <span class="ch-name">${escapeHtml(it.display)}</span>
+        <span class="ch-drag" title="Drag to reorder">⋮⋮</span>
+        <button class="ch-x" ${it.isMath ? `data-unprobe-math="${escapeHtml(it.name)}"` : `data-unprobe="${escapeHtml(it.name)}"`} title="Remove channel">×</button>
+      </div>
+      <div class="ch-bot">
+        <span class="ch-metric">${escapeHtml(it.metric)}</span>
+        <span class="ch-scale">${escapeHtml(it.vdiv)}</span>
+      </div>
+    </div>`;
+  }).join('');
+
+  elScopeLegend.querySelectorAll('[data-mute-dot]').forEach((dot) => {
+    dot.addEventListener('click', (e) => {
+      e.stopPropagation();
+      scopeCanvas.toggleMute(dot.dataset.muteDot);
       renderScopeLegend();
     });
-    chip.addEventListener('dblclick', (e) => {
-      e.preventDefault();
+  });
+
+  elScopeLegend.querySelectorAll('[data-chip-trace]').forEach((card) => {
+    const name = card.dataset.chipTrace;
+    const isMath = card.dataset.isMath === '1';
+    card.addEventListener('click', (e) => {
+      if (e.target.closest('[data-mute-dot]') || e.target.closest('[data-unprobe]') || e.target.closest('[data-unprobe-math]')) return;
       scopeCanvas.toggleSolo(name);
       renderScopeLegend();
     });
-    chip.addEventListener('contextmenu', (e) => {
+    card.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       openTraceChipContextMenu(name, e.clientX, e.clientY, isMath);
     });
+    card.addEventListener('dragstart', (e) => {
+      _dragChannelName = name;
+      e.dataTransfer.effectAllowed = 'move';
+    });
+    card.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      if (_dragChannelName && _dragChannelName !== name) card.classList.add('drag-over');
+    });
+    card.addEventListener('dragleave', () => card.classList.remove('drag-over'));
+    card.addEventListener('drop', (e) => {
+      e.preventDefault();
+      card.classList.remove('drag-over');
+      if (!_dragChannelName || _dragChannelName === name) return;
+      // Reorder probedNets and visibleTraces cleanly (immediately reorders stacked lanes!)
+      const arr = [...state.probedNets];
+      const fromIdx = arr.indexOf(_dragChannelName);
+      const toIdx = arr.indexOf(name);
+      if (fromIdx >= 0 && toIdx >= 0) {
+        arr.splice(fromIdx, 1);
+        arr.splice(toIdx, 0, _dragChannelName);
+        state.probedNets = new Set(arr);
+        syncTraceColors();
+        if (scopeCanvas.reorderTraces) scopeCanvas.reorderTraces(arr);
+        renderScopeLegend();
+      }
+      _dragChannelName = null;
+    });
   });
+
   elScopeLegend.querySelectorAll('[data-unprobe]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -2306,6 +2432,9 @@ function renderScopeLegend() {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       scopeCanvas.removeMathExpression(btn.dataset.unprobeMath);
+      state.diffProbes = state.diffProbes.filter((dp) => dp.id !== btn.dataset.unprobeMath);
+      schCanvas.diffProbes = state.diffProbes;
+      schCanvas.renderOverlay();
       renderMathChipList();
       renderScopeLegend();
     });
@@ -3175,49 +3304,41 @@ async function handleRunBeaconClick() {
 }
 
 function toggleLeftDock() {
-  document.getElementById('dock-left').classList.toggle('collapsed');
-  syncMenuCheckmarks();
-  queueMicrotask(() => { schCanvas.resize(); scopeCanvas.resize(); });
+  const dock = document.getElementById('dock-left');
+  if (dock.classList.contains('collapsed')) {
+    selectRailPanel(state.activeRail || 'probes');
+  } else {
+    dock.classList.add('collapsed');
+    syncMenuCheckmarks();
+    queueMicrotask(() => { schCanvas.resize(); scopeCanvas.resize(); });
+  }
 }
 
 function toggleRightDock() {
-  document.getElementById('dock-right').classList.toggle('collapsed');
+  const dock = document.getElementById('dock-right');
+  const nextOpen = dock.classList.contains('collapsed');
+  dock.classList.toggle('collapsed', !nextOpen);
+  if (!nextOpen) state.inspectorPinned = false;
   syncMenuCheckmarks();
   queueMicrotask(() => { schCanvas.resize(); scopeCanvas.resize(); });
 }
 
-// ============================================================================
-// Top Menu Bar Wiring, Toolbar Events, Resizers & Canonical Keymap
-// ============================================================================
-document.querySelectorAll('#top-menus [data-menu]').forEach((btn) => {
-  btn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    const m = btn.dataset.menu;
-    if (state.openMenuName === m) closeTopMenus();
-    else openTopMenu(m);
-  });
-  btn.addEventListener('pointerenter', () => {
-    if (state.openMenuName && state.openMenuName !== btn.dataset.menu) {
-      openTopMenu(btn.dataset.menu);
-    }
-  });
-});
+function setChannelsCollapsed(collapsed) {
+  state.channelsCollapsed = !!collapsed;
+  document.getElementById('scope-channels')?.classList.toggle('collapsed', state.channelsCollapsed);
+  document.getElementById('btn-expand-channels')?.classList.toggle('hidden', !state.channelsCollapsed);
+  syncMenuCheckmarks();
+  queueMicrotask(() => scopeCanvas.resize());
+}
 
+// ============================================================================
+// Native OS Menu Events, Activity Rail, Scope Overflow & Canonical Keymap
+// ============================================================================
 document.addEventListener('click', (e) => {
-  if (state.openMenuName && !e.target.closest('#top-menus')) closeTopMenus();
+  if (elScopeMoreMenu && !elScopeMoreMenu.classList.contains('hidden') && !e.target.closest('.more-wrap')) {
+    closeTopMenus();
+  }
   if (!elCtxMenu.classList.contains('hidden') && !e.target.closest('#ctx-menu')) hideContextMenu();
-});
-
-document.querySelectorAll('[data-theme-pick]').forEach((b) => {
-  b.addEventListener('click', () => { applyTheme(b.dataset.themePick); closeTopMenus(); restoreCanvasFocus(); });
-});
-
-document.querySelectorAll('[data-ui-scale]').forEach((b) => {
-  b.addEventListener('click', () => { applyUiScale(Number(b.dataset.uiScale) || 1); closeTopMenus(); restoreCanvasFocus(); });
-});
-
-document.querySelectorAll('#instruments-dropdown [data-inst]').forEach((btn) => {
-  btn.addEventListener('click', () => openInstrument(btn.dataset.inst, btn.firstChild.textContent));
 });
 
 async function pickAndImportVendorLib() {
@@ -3520,26 +3641,75 @@ window.addEventListener('drop', (e) => {
   }
 });
 
-document.querySelectorAll('#top-menus [data-act]').forEach((b) => {
-  b.addEventListener('click', () => {
-    const fn = MENU_ACTIONS[b.dataset.act];
-    closeTopMenus();
-    if (fn) fn();
-  });
+listenEvent('native-menu-action', (ev) => {
+  const id = String(ev.payload || '');
+  if (!id) return;
+  if (id.startsWith('theme:')) { applyTheme(id.slice(6)); return; }
+  if (id.startsWith('scale:')) { applyUiScale(Number(id.slice(6)) || 1); return; }
+  if (id.startsWith('demo:')) { loadDemoById(id.slice(5)); return; }
+  if (id.startsWith('inst:')) {
+    const kind = id.slice(5);
+    const meta = INSTRUMENT_CATALOG.find((x) => x.kind === kind);
+    openInstrument(kind, meta ? meta.name : kind.toUpperCase());
+    return;
+  }
+  if (id === 'cmdk') { openCommandPalette(); return; }
+  const fn = MENU_ACTIONS[id];
+  if (fn) fn();
 });
 
 document.querySelectorAll('#view-switch button').forEach((btn) => {
   btn.addEventListener('click', () => setViewMode(btn.dataset.view));
 });
-document.querySelectorAll('#left-tabs .left-tab').forEach((btn) => {
-  btn.addEventListener('click', () => selectRailPanel(btn.dataset.rail));
+document.querySelectorAll('#activity-rail .rail-btn[data-rail]').forEach((btn) => {
+  btn.addEventListener('click', () => selectRailPanel(btn.dataset.rail, { toggleIfOpen: true }));
 });
+document.getElementById('btn-close-left')?.addEventListener('click', () => {
+  document.getElementById('dock-left').classList.add('collapsed');
+  syncMenuCheckmarks();
+  queueMicrotask(() => { schCanvas.resize(); scopeCanvas.resize(); });
+});
+document.getElementById('btn-close-right')?.addEventListener('click', () => {
+  state.inspectorPinned = false;
+  selectComponent(null);
+});
+document.getElementById('btn-pin-right')?.addEventListener('click', () => {
+  state.inspectorPinned = !state.inspectorPinned;
+  syncMenuCheckmarks();
+});
+document.getElementById('btn-open-kicad')?.addEventListener('click', () => pickAndOpenKicad());
+document.getElementById('btn-theme-quick')?.addEventListener('click', () => {
+  const next = THEMES[(state.themeIdx + 1) % THEMES.length];
+  applyTheme(next);
+  setStatus(`Theme: ${next[0].toUpperCase()}${next.slice(1)}`);
+});
+document.getElementById('btn-settings-quick')?.addEventListener('click', openSettingsModal);
+document.getElementById('btn-add-instrument')?.addEventListener('click', () => selectRailPanel('instruments'));
+
+document.getElementById('scope-more-btn')?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  const open = elScopeMoreMenu.classList.toggle('hidden') === false;
+  e.currentTarget.classList.toggle('on', open);
+  syncMenuCheckmarks();
+});
+document.querySelectorAll('[data-scope-export]').forEach((b) => {
+  b.addEventListener('click', () => {
+    closeTopMenus();
+    if (b.dataset.scopeExport === 'csv') exportScopeCsv();
+    else exportScopePng();
+  });
+});
+document.getElementById('btn-collapse-channels')?.addEventListener('click', () => setChannelsCollapsed(true));
+document.getElementById('btn-expand-channels')?.addEventListener('click', () => setChannelsCollapsed(false));
+document.getElementById('btn-toggle-channels-menu')?.addEventListener('click', () => {
+  closeTopMenus();
+  setChannelsCollapsed(!state.channelsCollapsed);
+});
+
 document.querySelectorAll('#dock-tabs button[data-dock]').forEach((btn) => {
   btn.addEventListener('click', () => setDockTab(btn.dataset.dock));
 });
 
-document.getElementById('btn-toggle-left').addEventListener('click', toggleLeftDock);
-document.getElementById('btn-toggle-right').addEventListener('click', toggleRightDock);
 document.getElementById('btn-clear-spotlight').addEventListener('click', () => {
   schCanvas.clearSpotlight();
   document.getElementById('btn-clear-spotlight').classList.add('hidden');
@@ -3557,9 +3727,10 @@ elSimRange.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') { e.preventDefault(); applyRangeInputToState(); runSimulation(); }
 });
 elSimRange.addEventListener('blur', () => applyRangeInputToState());
-elBtnUic.addEventListener('click', () => {
+elBtnUic?.addEventListener('click', () => {
   state.uic = !state.uic;
-  elBtnUic.classList.toggle('on', state.uic);
+  syncMenuCheckmarks();
+  closeTopMenus();
   if (!state.liveMode) runSimulation();
 });
 elBtnLiveMode.addEventListener('click', async () => {
@@ -3573,26 +3744,22 @@ elBtnLiveMode.addEventListener('click', async () => {
 elBtnLiveFreeze.addEventListener('click', () => { elBtnLiveFreeze.blur(); toggleLiveFreeze(); });
 elBtnRun.addEventListener('click', handleRunBeaconClick);
 
-// Hardware Oscilloscope Instrument Bar Controls (T/div, V/div, Trig | Roll, Slope)
-document.getElementById('scope-x-in').addEventListener('click', () => scopeCanvas.zoomX(0.5));
-document.getElementById('scope-x-out').addEventListener('click', () => scopeCanvas.zoomX(2.0));
-document.getElementById('scope-y-in').addEventListener('click', () => scopeCanvas.zoomY(0.5, 0));
-document.getElementById('scope-y-out').addEventListener('click', () => scopeCanvas.zoomY(2.0, 0));
-document.getElementById('scope-mode-trig').addEventListener('click', () => {
+// Live Trigger / Roll controls inside Channel Strip
+document.getElementById('scope-mode-trig')?.addEventListener('click', () => {
   scopeCanvas.setLiveModeKind('trig');
   document.getElementById('scope-mode-trig').classList.add('on');
   document.getElementById('scope-mode-roll').classList.remove('on');
   if (state.liveState === 'running') requestNextLiveChunk();
 });
-document.getElementById('scope-mode-roll').addEventListener('click', () => {
+document.getElementById('scope-mode-roll')?.addEventListener('click', () => {
   scopeCanvas.setLiveModeKind('roll');
   document.getElementById('scope-mode-roll').classList.add('on');
   document.getElementById('scope-mode-trig').classList.remove('on');
 });
-document.getElementById('scope-trig-slope').addEventListener('click', (e) => {
+document.getElementById('scope-trig-slope')?.addEventListener('click', (e) => {
   const next = scopeCanvas.triggerSlope === 'rising' ? 'falling' : 'rising';
   scopeCanvas.setTriggerConfig({ slope: next });
-  e.currentTarget.textContent = next === 'rising' ? '↗' : '↘';
+  e.currentTarget.textContent = next === 'rising' ? '↗ Rise' : '↘ Fall';
 });
 
 document.getElementById('chk-show-unnamed-nets').addEventListener('change', (e) => {
@@ -3685,17 +3852,20 @@ document.getElementById('scope-cursor-btn').addEventListener('click', (e) => {
   scopeCanvas.emitReadout();
 });
 document.getElementById('scope-pin-base').addEventListener('click', () => {
+  closeTopMenus();
   if (scopeCanvas.pinBaseline()) setStatus('Pinned current waveforms as Wipe Curtain baseline');
 });
-document.getElementById('scope-wipe-btn').addEventListener('click', (e) => {
+document.getElementById('scope-wipe-btn').addEventListener('click', () => {
+  closeTopMenus();
   scopeCanvas.wipeEnabled = !scopeCanvas.wipeEnabled;
   if (scopeCanvas.wipeEnabled && !scopeCanvas.baselineTraces) scopeCanvas.pinBaseline();
-  e.currentTarget.classList.toggle('on', scopeCanvas.wipeEnabled);
+  syncMenuCheckmarks();
   scopeCanvas.renderStatic();
   scopeCanvas.renderOverlay();
 });
-document.getElementById('scope-pop-zoom').addEventListener('click', () => scopeCanvas.popZoom());
+document.getElementById('scope-pop-zoom').addEventListener('click', () => { closeTopMenus(); scopeCanvas.popZoom(); });
 document.getElementById('btn-popout').addEventListener('click', () => {
+  closeTopMenus();
   const target = state.dockTab === 'instrument' && state.activeInstrument ? `inst:${state.activeInstrument}` : 'waveforms';
   invoke('open_popout_window', { tab: target }).catch(() => {});
 });
@@ -3710,8 +3880,8 @@ function wireSash(sashId, cssVar, side, defaultPx) {
     sash.classList.add('dragging');
     sash.setPointerCapture(e.pointerId);
     const onMove = (ev) => {
-      const w = side === 'left' ? ev.clientX : window.innerWidth - ev.clientX;
-      const clamped = Math.max(190, Math.min(440, w));
+      const w = side === 'left' ? (ev.clientX - 44) : (window.innerWidth - ev.clientX);
+      const clamped = Math.max(200, Math.min(420, w));
       document.documentElement.style.setProperty(cssVar, `${clamped}px`);
       schCanvas.resize();
       scopeCanvas.resize();
@@ -3725,8 +3895,8 @@ function wireSash(sashId, cssVar, side, defaultPx) {
     sash.addEventListener('pointerup', onUp);
   });
 }
-wireSash('sash-left', '--dock-left-w', 'left', 264);
-wireSash('sash-right', '--dock-right-w', 'right', 304);
+wireSash('sash-left', '--dock-left-w', 'left', 268);
+wireSash('sash-right', '--dock-right-w', 'right', 284);
 
 window.addEventListener('keydown', async (e) => {
   if (e.isComposing) return;
@@ -3841,6 +4011,7 @@ window.addEventListener('resize', () => {
 
   setViewMode('bench');
   setDockTab('scope');
+  renderInstrumentLauncher();
   syncMenuCheckmarks();
   const firstDemo = (state.demos[0] && state.demos[0].id) || 'rc-mosfet';
   await loadDemoById(firstDemo);
