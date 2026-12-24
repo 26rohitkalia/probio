@@ -19,6 +19,7 @@ Most circuit simulators either lock you into expensive Windows-only suites or fo
 - **Parallel verification beyond basic `.tran`.** Bounded multi-process `WarmWorkerPool` accelerating 27-corner PVT (`3.35×`), 100-run Monte Carlo (`3.03×`), Automated FMEA, and E24 Goal-Seek with live streaming progress, plus Bode, FFT, PDN impedance, Curve Tracer, Electro-Thermal `Tj(t)`, and headless `probio verify` CLI.
 - **A verdict on the board.** Every run is checked for overstressed parts, wrongly set or hot regulators, missing pull-ups, open inputs, mismatched logic levels and more. Each finding shows its evidence, whether it was simulated, calculated or assumed, and a fix, and what could not be checked is listed. `probio review` does the same in a terminal or CI.
 - **The board's copper counts.** With the `.kicad_pcb` next to the schematic, Probio solves the voltage lost in tracks, vias and filled zones at the simulated currents, and shows what each pin really gets.
+- **See it on the board.** Press `G` to swap the schematic for the board, with the same part or net selected. Colour the copper by voltage lost, current or heat, try another track width, and write it to KiCad.
 - **Zero-setup bundled distribution.** Supports bundling `libngspice` and trusted XSPICE codemodels (`digital.cm`, `analog.cm`, `spice2poly.cm`) inside Tauri app resources with strict FIPS 180-4 SHA-256 verification and automatic fallback to KiCad or system installs.
 
 ## Verified Performance Highlights

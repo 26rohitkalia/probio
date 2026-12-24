@@ -44,6 +44,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Limits on frequency, duty, rise time, fall time and overshoot, in the app, `probio verify` and MCP: `freq(V(clk))`, `rise(V(out))`.
 - The voltage lost in the board's copper, worked out from the tracks, vias, pads and filled zones in the `.kicad_pcb` next to the schematic, with the currents of the simulation. The checks name chips that get too little and tracks that get warm, and selecting a net shows the loss at each pin.
 - What a chip that is not simulated draws can be set in the inspector. It loads the simulated supplies and is kept in `probio.toml`, which the command line and MCP use too.
+- `probio-desktop`: the board in place of the schematic (`G`), with the selection shared between the two. The copper is coloured by voltage lost, current or an estimate of how warm the board gets.
+- `probio-desktop`: click a track to see its current, warming and how wide it can get. Another width is tried in the simulation first and written to the `.kicad_pcb` with the other changes.
+- Notes on layout that makes a board noisy: fast signals without ground under them, layer changes far from a ground via, large switching loops and distant capacitors. A click on one goes to the place on the board.
 
 ### Changed
 - `probio-desktop`: undo also covers probes, plotted expressions, and signals and supplies you added. A value that can't be used is refused where it was typed. Clicking away from a changed span runs it.

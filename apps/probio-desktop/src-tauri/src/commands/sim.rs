@@ -284,6 +284,7 @@ pub async fn run_simulation(
             rt.param_bindings = gen.param_bindings;
             rt.ammeter_branches = gen.ammeter_branches;
             rt.last_deck = gen.spice_deck;
+            rt.keep_flows(&mut summary);
             rt.last_plot = Some(plot);
             rt.last_log = log;
             rt.last_mcu_telemetry = mcu_telemetry;
@@ -572,6 +573,7 @@ pub async fn warm_tune_component(
                         .lock()
                         .map_err(|_| "state lock poisoned".to_string())?;
                     ensure_same_project(&rt, &doc)?;
+                    rt.keep_flows(&mut summary);
                     rt.last_plot = Some(plot);
                     rt.last_log = log;
                     rt.last_value_overrides = value_overrides;
@@ -694,6 +696,7 @@ pub async fn warm_tune_component(
             rt.param_bindings = gen.param_bindings;
             rt.ammeter_branches = gen.ammeter_branches;
             rt.last_deck = gen.spice_deck;
+            rt.keep_flows(&mut summary);
             rt.last_plot = Some(plot);
             rt.last_log = log;
             rt.last_mcu_telemetry = mcu_telemetry;

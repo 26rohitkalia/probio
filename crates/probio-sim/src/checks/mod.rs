@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use probio_core::signal::PlotData;
 use probio_core::{ComponentId, NetId};
+use probio_kicad::layout::BoardLayout;
 use probio_kicad::{
     is_fitted, ChipLoad, ComponentClass, PinKind, PlacedPin, SchematicComponent, SchematicDocument,
 };
@@ -24,7 +25,8 @@ use serde::{Deserialize, Serialize};
 use crate::analyses::{
     audit_mcu_pin_stress, audit_soa_stress, CircuitLintFinding, SoaComponentReport,
 };
-use crate::copper::{BoardCopper, NetDrop};
+use crate::copper::heat::{heat_map, HeatMap, Source};
+use crate::copper::{track_ohms, BoardCopper, NetDrop};
 use crate::deck::{sanitize_node_name, ModelNote, Rail, RailSource};
 use crate::instruments::extract_real_component_vi;
 use crate::regulators::{is_ground, pin_name, pins_of, regulator_output, stated_volts};
@@ -86,6 +88,28 @@ pub struct PinDrop {
 pub struct BoardFlows {
     pub nets: Vec<NetFlow>,
     pub heat: Vec<PartHeat>,
+}
+
+impl BoardFlows {
+    /// How warm all of this makes the board.
+    #[must_use]
+    pub fn heat_map(&self, board: &BoardLayout) -> Option<HeatMap> {
+        let parts = self.heat.iter().filter_map(|h| {
+            let place = board.footprints.iter().find(|f| f.reference == h.part)?;
+            Some(Source {
+                watts: h.watts,
+                at: place.corners.to_vec(),
+            })
+        });
+        let tracks = self.nets.iter().flat_map(|n| &n.drop.tracks).map(|f| {
+            let t = &board.tracks[f.index];
+            Source {
+                watts: f.rms * f.rms * track_ohms(board, t),
+                at: vec![t.from, t.to],
+            }
+        });
+        heat_map(board, &parts.chain(tracks).collect::<Vec<_>>())
+    }
 }
 
 /// One net, solved.

@@ -1,7 +1,7 @@
 //! Shared desktop runtime state, lock-free cancellation & latest-wins live-tune coordination,
 //! IPC payloads, and plot analysis/summarization helpers.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -21,10 +21,10 @@ use probio_kicad::{
 use probio_mcu::{ElfSymbol, McuRunSpec, McuTelemetry};
 use probio_sim::{
     applies_to, audit_soa_stress, check_board, check_spec, extract_real_component_vi,
-    pin_voltage_at_idx, resolve_ordered_pin_ids, sanitize_node_name, BoardCopper, CheckCoverage,
-    CheckInput, ChipSupply, CircuitLintFinding, DeckOptions, EnvironmentReport, FaultMode,
-    ModelNote, PinDrop, Rail, SoaComponentReport, SpecResult, Verdict, VirtualBenchElement,
-    WarmWorkerClient,
+    pin_voltage_at_idx, resolve_ordered_pin_ids, sanitize_node_name, BoardCopper, BoardFlows,
+    CheckCoverage, CheckInput, ChipSupply, CircuitLintFinding, DeckOptions, EnvironmentReport,
+    FaultMode, ModelNote, PinDrop, Rail, SoaComponentReport, SpecResult, Verdict,
+    VirtualBenchElement, WarmWorkerClient,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
@@ -76,6 +76,7 @@ pub struct DesktopRuntime {
     /// What chips draw, from the same file.
     pub loads: Vec<ChipLoad>,
     pub board_file: Option<BoardFile>,
+    pub last_flows: Option<BoardRun>,
     /// Last full simulation arguments snapshot so live-tuning MCU circuits can perform a fast
     /// coalesced full re-simulation without failing.
     pub last_value_overrides: HashMap<u32, String>,
@@ -134,6 +135,13 @@ impl DesktopRuntime {
             ..DeckOptions::default()
         };
         Ok((doc, opts))
+    }
+
+    /// Keep what a run sends through the board. Most Live updates don't work it out.
+    pub fn keep_flows(&mut self, summary: &mut SimulationSummaryPayload) {
+        if let Some(report) = &mut summary.report {
+            self.last_flows = report.flows.take();
+        }
     }
 
     pub fn evaluate_limits(
@@ -302,6 +310,11 @@ pub struct RunReport {
     pub spice_deck: String,
     pub console_log: String,
     pub node_dc_voltages: HashMap<String, f64>,
+    /// For drawing the board, which asks for it.
+    #[serde(skip)]
+    pub flows: Option<BoardRun>,
+    /// Which version of the board it was judged with, if there is one.
+    pub board: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -482,6 +495,55 @@ pub struct BoardFile {
     path: PathBuf,
     saved: SystemTime,
     copper: Option<Arc<BoardCopper>>,
+    /// Other widths that are being tried, by place in the file, and the board with them.
+    widths: BTreeMap<usize, f64>,
+    widened: Option<Arc<BoardCopper>>,
+}
+
+/// Widths to write into a board, by place in the file, if it still has this hash.
+#[derive(Debug, Clone)]
+pub struct TriedWidths {
+    pub path: PathBuf,
+    pub hash: u64,
+    pub widths: Vec<(usize, f64)>,
+}
+
+impl BoardFile {
+    /// False if these widths were chosen on another version of the file.
+    pub fn try_widths(&mut self, hash: &str, widths: BTreeMap<usize, f64>) -> bool {
+        let Some(copper) = &self.copper else {
+            return false;
+        };
+        if copper.file.as_ref().map(|f| f.1.to_string()).as_deref() != Some(hash) {
+            return false;
+        }
+        let tracks = copper.layout.tracks.iter().enumerate();
+        let changes: Vec<(usize, f64)> = tracks
+            .filter_map(|(i, t)| Some((i, *widths.get(&t.source)?)))
+            .collect();
+        self.widened = (!changes.is_empty()).then(|| Arc::new(copper.with_widths(&changes)));
+        self.widths = widths;
+        true
+    }
+
+    /// The board as it is in the file.
+    pub fn as_saved(&self) -> Option<Arc<BoardCopper>> {
+        self.copper.clone()
+    }
+
+    /// The file, its hash and the widths to write into it.
+    pub fn tried(&self) -> Option<TriedWidths> {
+        let (path, hash) = self.copper.as_ref()?.file.clone()?;
+        let widths: Vec<(usize, f64)> = self.widths.iter().map(|(&t, &w)| (t, w)).collect();
+        (!widths.is_empty()).then_some(TriedWidths { path, hash, widths })
+    }
+}
+
+/// What a run sends through a board, with that board.
+#[derive(Debug, Clone)]
+pub struct BoardRun {
+    pub copper: Arc<BoardCopper>,
+    pub flows: Arc<BoardFlows>,
 }
 
 /// Loads and copper of the open project. The board is read again after KiCad saves it, without
@@ -502,7 +564,7 @@ pub fn board_facts(rt: &Mutex<DesktopRuntime>) -> BoardFacts {
         .and_then(|p| Some((std::fs::metadata(&p).ok()?.modified().ok()?, p)));
     let copper = on_disk.and_then(|(saved, path)| {
         if let Some(k) = known.filter(|k| k.path == path && k.saved == saved) {
-            return k.copper;
+            return k.widened.or(k.copper);
         }
         // A board that can't be read is remembered as such, and not tried on every run.
         let copper = BoardCopper::open(&path).ok().map(Arc::new);
@@ -510,6 +572,8 @@ pub fn board_facts(rt: &Mutex<DesktopRuntime>) -> BoardFacts {
             path,
             saved,
             copper: copper.clone(),
+            widths: BTreeMap::new(),
+            widened: None,
         });
         copper
     });
@@ -624,6 +688,15 @@ pub fn summarize_plot(
         spice_deck: deck,
         console_log: log,
         node_dc_voltages,
+        board: setup
+            .facts
+            .copper
+            .as_ref()
+            .and_then(|c| Some(c.file.as_ref()?.1.to_string())),
+        flows: setup.facts.copper.clone().map(|copper| BoardRun {
+            copper,
+            flows: Arc::new(checks.flows),
+        }),
     });
     summary
 }

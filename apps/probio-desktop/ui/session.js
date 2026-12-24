@@ -67,5 +67,6 @@ export function restoreView(view, schematic) {
     added: (Array.isArray(view?.added) ? view.added : []).filter((s) => isText(s?.id) && nets.has(s.net_name) && s.element?.kind),
     edits,
     droppedEdits,
+    widths: isText(view?.widths?.hash) && Array.isArray(view.widths.edits) ? view.widths : undefined,
   };
 }

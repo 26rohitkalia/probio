@@ -28,14 +28,15 @@ export function boardVerdict(verdict, limits) {
   return { level: 'problem', tone: 'err', headline: missed + rest, detail: verdict.detail };
 }
 
-function findingHtml(f, comp) {
+function findingHtml(f, comp, hasBoard) {
   const [tone, word] = SEVERITY[f.severity] || SEVERITY.INFO;
   const [basis, meaning] = BASIS[f.basis] || BASIS.simulated;
-  return `<div class="linter-row" ${comp ? `data-linter-cid="${comp.id}" tabindex="0" role="button"` : ''}>
+  return `<div class="linter-row" ${comp ? `data-linter-cid="${comp.id}" ${f.place && hasBoard ? `data-place="${f.place}"` : ''} tabindex="0" role="button"` : ''}>
     <div class="linter-row-head">
       <span class="tag-flat ${tone}">${word}</span>
       <strong class="mono">${escapeHtml(f.reference)}</strong>
       <span class="t-strong t-medium grow">${escapeHtml(f.headline)}</span>
+      ${f.place && hasBoard ? '<span class="t-dim">On the board</span>' : ''}
       <span class="t-dim" title="${meaning}">${basis}</span>
     </div>
     <div class="linter-row-body">${escapeHtml(f.explanation)}</div>
@@ -53,26 +54,27 @@ function coverageHtml(coverage) {
 }
 
 /** `find` gives the part on the schematic a finding is about; `point` and `go` show it there. */
-export function renderChecks(host, summary, limits, { find, point, go }) {
+export function renderChecks(host, summary, limits, { find, point, go, hasBoard }) {
   const verdict = boardVerdict(summary.verdict, limits);
   const findings = summary.lint_findings || [];
   const wasOpen = host.querySelector('.check-coverage')?.open;
   host.innerHTML = `<div class="linter-list" id="linter-pre">
     ${verdict ? `<div class="check-verdict ${verdict.tone}" role="status"><strong>${escapeHtml(verdict.headline)}</strong>${
     verdict.detail ? `<span>${escapeHtml(verdict.detail)}</span>` : ''}</div>` : ''}
-    ${findings.map((f) => findingHtml(f, find(f.reference))).join('')}
+    ${findings.map((f) => findingHtml(f, find(f.reference), hasBoard)).join('')}
     ${summary.coverage?.length ? coverageHtml(summary.coverage) : ''}
   </div>`;
   if (wasOpen) host.querySelector('.check-coverage')?.setAttribute('open', '');
   host.querySelectorAll('[data-linter-cid]').forEach((row) => {
     const id = Number(row.dataset.linterCid);
+    const place = row.dataset.place?.split(',').map(Number);
     row.addEventListener('mouseenter', () => point(id));
     row.addEventListener('mouseleave', () => point(null));
-    row.addEventListener('click', () => go(id));
+    row.addEventListener('click', () => go(id, place));
     row.addEventListener('keydown', (ev) => {
       if (ev.key !== 'Enter' && ev.key !== ' ') return;
       ev.preventDefault();
-      go(id);
+      go(id, place);
     });
   });
 }

@@ -1240,7 +1240,15 @@ export class SchematicCanvas {
   }
 
   /** Slide the drawn sheet into place (redrawing it only if needed), then colour the wires if Bias is on. */
+  /** Something else is shown in its place, so there is nothing to draw until it is back. */
+  setCovered(covered) {
+    if (covered === !!this.covered) return;
+    this.covered = covered;
+    if (!covered) { this.resize(); this.renderStatic(); this.renderOverlay(); this._ensureAnim(); }
+  }
+
   renderStatic() {
+    if (this.covered) return;
     const t = this._tokens();
     const key = this._computeBaseCacheKey(t);
     const zooming = Math.abs(this.targetCam.scale - this.cam.scale) > 1e-6;
@@ -1355,6 +1363,7 @@ export class SchematicCanvas {
   }
 
   renderOverlay() {
+    if (this.covered) return;
     const ctx = this.oCtx;
     const t = this._tokens();
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);

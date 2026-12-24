@@ -24,7 +24,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if name == "index.html":
             body = body.replace(b"<head>", b'<head><script src="backend.js"></script>', 1)
         if name == "app.js":  # the app keeps its objects private; checks need to look at them
-            body += b"\nwindow.__t = { state, schCanvas, scopeCanvas };"
+            body += b"\nwindow.__t = { state, schCanvas, scopeCanvas, boardView };"
         self.send_response(200)
         self.send_header("Content-Type", TYPES.get(pathlib.Path(name).suffix, "text/plain"))
         self.send_header("Cache-Control", "no-store")

@@ -12,14 +12,16 @@ use std::time::{Duration, Instant};
 use notify::{RecursiveMode, Watcher};
 use probio_kicad::{
     apply_symbol_patches_in_memory, audit_component_parameters, compute_contextual_diff,
-    load_hierarchical_schematic, open_in_kicad, parent_dir, parse_kicad_sch_str, parse_vendor_lib,
-    patches_for_whole_parts, plan_project_patches, search_curated_models, write_project_patches,
-    DiffLine, ImportedSpiceModel, ParameterIssue, SchematicDocument, SheetAnalysis, SymbolPatch,
+    layout::write_track_widths, load_hierarchical_schematic, open_in_kicad, parent_dir,
+    parse_kicad_sch_str, parse_vendor_lib, patches_for_whole_parts, plan_project_patches,
+    search_curated_models, write_project_patches, DiffLine, ImportedSpiceModel, ParameterIssue,
+    SchematicDocument, SheetAnalysis, SymbolPatch,
 };
 use probio_sim::{discover_environment, sanitize_spice_deck, SanitizePolicy};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
+use super::board::planned_change;
 use crate::demos::{demo_schematic_source, DemoMetadata, DEMOS};
 use crate::state::{
     compute_readiness_summary, infer_default_stop_s, AppRuntimeState, DesktopEnvironmentPayload,
@@ -216,6 +218,8 @@ pub fn load_demo(
     rt.last_stop_s = meta.default_stop_s;
     rt.default_probes.clone_from(&default_probes);
     rt.last_plot = None;
+    rt.last_flows = None;
+    rt.board_file = None;
     rt.limits.clear();
     rt.loads.clear();
     rt.mcu_firmware_overrides.clear();
@@ -419,6 +423,8 @@ pub fn load_project(
         rt.last_stop_s = inferred_stop;
         rt.default_probes.clone_from(&default_probes);
         rt.last_plot = None;
+        rt.last_flows = None;
+        rt.board_file = None;
         rt.limits.clear();
         rt.loads.clear();
         rt.mcu_firmware_overrides.clear();
@@ -709,10 +715,12 @@ pub fn preview_kicad_diff(
         .map(|c| c.reference.clone())
         .collect();
     let sym_patches = patches_for_whole_parts(doc, &to_symbol_patches(patches));
-    let open_in_kicad = rt.current_path.is_some()
-        && open_in_kicad(doc.sheets.iter().map(|s| s.file_path.as_path())).is_some();
+    let board = planned_change(&rt)?;
+    let sheets = doc.sheets.iter().map(|s| s.file_path.as_path());
+    let written = sheets.chain(board.as_ref().map(|b| b.to.path.as_path()));
+    let open_in_kicad = rt.current_path.is_some() && open_in_kicad(written).is_some();
 
-    let files = if rt.current_path.is_some() {
+    let mut files: Vec<FileDiff> = if rt.current_path.is_some() {
         plan_project_patches(doc, &sym_patches)
             .map_err(|e| e.to_string())?
             .into_iter()
@@ -729,6 +737,7 @@ pub fn preview_kicad_diff(
             diff: compute_contextual_diff(&rt.current_source, &patched, 3),
         }]
     };
+    files.extend(board.map(|b| b.diff));
     Ok(DiffPreviewPayload {
         files,
         shared_parts,
@@ -750,13 +759,32 @@ pub fn apply_kicad_diff(
         let doc = rt.doc.as_ref().ok_or("no schematic loaded")?;
         let project_root = parent_dir(&sch_path);
         let plan = plan_project_patches(doc, &sym_patches).map_err(|e| e.to_string())?;
+        // Everything that can go wrong with either file is known before the first is written.
+        let board = planned_change(&rt)?;
+        if let Some(b) = &board {
+            write_track_widths(&b.to.path, project_root, b.to.hash, &b.to.widths)
+                .map_err(|e| e.to_string())?;
+        }
         write_project_patches(project_root, &plan).map_err(|e| e.to_string())?;
         rt.current_source = fs::read_to_string(&sch_path).map_err(|e| e.to_string())?;
         let count = plan.len();
+        let sheets = match count {
+            0 => String::new(),
+            1 => "1 KiCad sheet".to_string(),
+            n => format!("{n} KiCad sheets"),
+        };
+        let what = match (count, board.is_some()) {
+            (0, true) => "the board".to_string(),
+            (_, true) => format!("{sheets} and the board"),
+            _ => sheets,
+        };
+        // Read again, and draw it as it is now.
+        if board.is_some() {
+            rt.board_file = None;
+        }
         (
             format!(
-                "Synced {count} KiCad {} · backup in {}",
-                if count == 1 { "sheet" } else { "sheets" },
+                "Wrote {what} · backup in {}",
                 project_root.join(".probio").join("backups").display()
             ),
             load_hierarchical_schematic(&sch_path).map_err(|e| e.to_string())?,

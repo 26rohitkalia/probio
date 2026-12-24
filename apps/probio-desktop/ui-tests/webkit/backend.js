@@ -38,6 +38,16 @@ function bin(xs = X, ys = T, live) {
   names.forEach((n, i) => new Float64Array(b, st + 8 * N * (i + 1), N).set(ys[n]));
   return b;
 }
+/** A `PRBF` message: a header that points into the numbers after it. */
+function flowReply({ numbers, ...header }) {
+  const m = new TextEncoder().encode(JSON.stringify(header));
+  const start = (8 + m.length + 7) & ~7;
+  const b = new ArrayBuffer(start + numbers.length * 4);
+  new DataView(b).setUint32(4, m.length, true);
+  new Uint8Array(b).set(m, 8);
+  new Float32Array(b, start).set(numbers);
+  return b;
+}
 const E24 = [10, 11, 12, 13, 15, 16, 18, 20, 22, 24, 27, 30, 33, 36, 39, 43, 47, 51, 56, 62, 68, 75, 82, 91];
 const frame = (f) => {
   const i = Math.round(f * (N - 1));
@@ -146,6 +156,7 @@ window.__TAURI__ = {
             fft: null,
             bode: null,
             soa: window.__soa || [],
+            board: window.__board?.hash ?? null,
             lint_findings: window.__findings || [],
             verdict: window.__verdict || { level: 'clear', headline: 'No problems found', detail: '' },
             coverage: window.__coverage || [],
@@ -218,6 +229,20 @@ window.__TAURI__ = {
           for (const p of a.patches) for (const c of s.components) if (c.uuid === p.symbol_uuid) c.value = p.new_value;
           return { message: 'Synced 1 KiCad sheet', schematic: s, issues: [], readiness: null };
         }
+        // `window.__board` is a drawing as from the real backend, `__flow` its run: { nets, heat }.
+        case 'get_board':
+          return window.__board ? JSON.parse(JSON.stringify(window.__board)) : null;
+        case 'get_board_flow':
+          return flowReply(window.__board && window.__flow ? window.__flow(window.__board) : { hash: '', nets: [], heat: null, numbers: [] });
+        case 'get_track_advice': {
+          const t = window.__board.tracks[a.track];
+          const same = window.__board.tracks.map((o, i) => i).filter((i) => window.__board.tracks[i].net === t.net && window.__board.tracks[i].layer === t.layer);
+          return { tracks: same, sources: same.map((i) => window.__board.tracks[i].source), length_mm: 20, enough_mm: a.amps ? 0.8 : null, comfortable_c: 10, room_mm: 1.2, beside: 'R2 pin 1', clearance_mm: 0.2 };
+        }
+        case 'set_track_widths':
+          if (a.hash !== window.__board.hash) throw 'The board has changed since';
+          window.__widths = a.widths;
+          return null;
         case 'load_chip_loads':
           return [];
         case 'set_chip_load':

@@ -21,6 +21,7 @@ import { boardVerdict, countToAct, renderChecks } from './checks.js';
 import { dropHtml, dropsByPin, loadsHtml, parseAmps, suppliesOf } from './chip_loads.js';
 import { createLimitsPanel, scopeLimitLines, tally } from './limits.js';
 import { workOut } from './value_math.js';
+import { createBoardView } from './board_view.js';
 
 const invoke = (cmd, args = {}) => {
   if (window.__TAURI__ && window.__TAURI__.core) {
@@ -504,6 +505,7 @@ function applyTheme(name) {
   repaintPlots();
   schCanvas.renderStatic();
   schCanvas.renderOverlay();
+  boardView.canvas?.setMode(boardView.canvas.mode);
   if (state.simSummary) {
     scopeCanvas.refreshVertices(state.probedNets).then(renderScopeLegend);
   } else {
@@ -1397,7 +1399,7 @@ async function loadLocalProject(path) {
   const saved = loadSession(localStorage).recents.find((r) => r.path === key)?.view;
   if (!isPopout) markOpened(localStorage, { path: key, title: payload.title });
   applyLoadedProject(payload, saved && Object.keys(saved).length ? restoreView(saved, payload.schematic) : null);
-  await Promise.all([limitsPanel.load(), loadChipLoads()]);
+  await Promise.all([limitsPanel.load(), loadChipLoads(), openBoard(saved?.widths)]);
   for (const entry of saved ? restoreView(saved, payload.schematic).added : []) {
     state.virtualStimuli = await invoke('set_virtual_stimulus', { entry }).catch(() => state.virtualStimuli);
   }
@@ -1424,6 +1426,7 @@ function rememberProjectView() {
     acStartHz: state.acStartHz,
     acStopHz: state.acStopHz,
     sheet: schCanvas.sheetPath,
+    widths: boardView.saved,
     added: state.virtualStimuli,
     edits,
   });
@@ -1444,6 +1447,7 @@ function applyLoadedProject(payload, saved = null) {
   state.acStopHz = saved?.acStopHz || asked?.stop_hz || state.acStopHz;
   state.probedNets = new Set(saved?.probes || payload.default_probes || []);
   state.pinnedCallouts = [];
+  boardView.forget();
   state.valueOverrides.clear();
   for (const e of saved?.edits || []) state.valueOverrides.set(e.id, e.value);
   state.propertyPatches.clear();
@@ -1578,7 +1582,7 @@ async function runSimulation(opts = {}) {
 /** What a run was made with: runs can only be compared if they cover the same stretch of time. */
 function runSetup() {
   const changes = state.valueOverrides.size + state.propertyPatches.size + state.faults.size + state.potWipers.size
-    + state.switchStates.size + (state.virtualStimuli?.length || 0);
+    + state.switchStates.size + boardView.edits.length + (state.virtualStimuli?.length || 0);
   return { changes, covers: `${state.analysis}|${state.stopS}`, analysis: state.analysis };
 }
 
@@ -1758,6 +1762,7 @@ async function applySimulationSummary(summary, isWarm, setup = null) {
   renderConsoleAndLinter();
   refreshDecodeNetSelectors();
   if (state.decodeActive) runScopeProtocolDecode();
+  if (summary.verdict) boardView.onRun(summary.board);
   syncRunBeacon(0);
   _countNextFrame = true;
   await applyTimeFrame(state.playFrac, true);
@@ -1972,7 +1977,7 @@ function updateUnsyncedBadge() {
   let propCount = 0;
   for (const m of state.propertyPatches.values()) propCount += m.size;
   const edited = new Set([...state.valueOverrides.keys()].map((id) => compById(id)?.part ?? id));
-  const n = edited.size + propCount;
+  const n = edited.size + propCount + boardView.edits.length;
   elUnsyncedCount.textContent = String(n);
   elBtnDiff.classList.toggle('warn-btn', n > 0);
   rememberProjectView();
@@ -2083,7 +2088,7 @@ function placeInspector(comp = state.selectedComp, netAt = null) {
   const parent = floating ? elPaneSch : document.getElementById('workbench');
   if (dock.parentElement !== parent) parent.append(dock);
   dock.classList.toggle('floating', floating);
-  const box = !floating ? null : comp ? schCanvas._compScreenBox(comp) : netAt && { x: netAt[0], y: netAt[1], w: 0, h: 0 };
+  const box = !floating ? null : boardView.on ? boardView.canvas.selectionBox() : comp ? schCanvas._compScreenBox(comp) : netAt && { x: netAt[0], y: netAt[1], w: 0, h: 0 };
   if (box) {
     // Open on whichever side leaves the selected part (and its value label) visible.
     const w = dock.offsetWidth || 284;
@@ -2097,6 +2102,7 @@ function placeInspector(comp = state.selectedComp, netAt = null) {
   elPaneSch.classList.toggle('insp-right', floating && open && !dock.classList.contains('on-left'));
   schCanvas.rightInset = floating && open && !dock.classList.contains('on-left') ? dock.offsetWidth + 12 : 0;
   schCanvas.renderOverlay();
+  if (boardView.canvas) boardView.canvas.rightInset = schCanvas.rightInset;
   elPaneSch.classList.toggle('insp-left', floating && open && dock.classList.contains('on-left'));
 }
 
@@ -2104,6 +2110,7 @@ function selectComponent(comp) {
   state.selectedComp = comp;
   state.selectedNet = null;
   schCanvas.setSelectedComponentId(comp ? comp.id : null);
+  boardView.select({ part: comp?.part });
   const dockR = document.getElementById('dock-right');
   if (comp) {
     if (isPassiveTunable(comp)) {
@@ -2126,6 +2133,7 @@ function showNetInInspector(netName) {
   const net = state.schematic?.nets.find((n) => n.name === netName);
   if (!net) return;
   state.selectedNet = netName;
+  boardView.select({ net: netName });
   document.getElementById('dock-right').classList.remove('collapsed');
   elFocusCard.classList.remove('visible', 'locked');
   if (elInspTitle) elInspTitle.textContent = `${netName} · Net`;
@@ -2164,6 +2172,7 @@ function renderNetInspector() {
       <div class="insp-stat"><span class="eyebrow">Average</span><span class="figure">${escapeHtml(stats?.avg_formatted ?? '—')}</span></div>
       <div class="insp-stat"><span class="eyebrow">Peak to peak</span><span class="figure">${escapeHtml(stats?.vpp_formatted ?? '—')}</span></div>
     </div>
+    ${boardView.trackHtml()}
     ${places.map((p) => `
     <section class="insp-sec open net-place">
       <button class="insp-sec-head" type="button" data-net-sheet="${escapeHtml(p.path)}"><span>${escapeHtml(nameOf(p))}</span><span class="insp-aside">${p.path === schCanvas.sheetPath ? 'open' : 'show'}</span></button>
@@ -2172,6 +2181,7 @@ function renderNetInspector() {
         ${p.pins.length > SHOWN ? `<div class="t-dim t-sm">and ${p.pins.length - SHOWN} more</div>` : ''}
       </div>
     </section>`).join('')}`;
+  boardView.wireTrack(elInspector);
   document.getElementById('net-probe-btn')?.addEventListener('click', async () => { await toggleProbe(net.name); renderNetInspector(); });
   elInspector.querySelectorAll('[data-net-sheet]').forEach((b) => b.addEventListener('click', () => revealNet(net.name, b.dataset.netSheet)));
   // Look at each end without losing the net: hovering frames the part, a click goes to it.
@@ -2216,6 +2226,9 @@ function renderSheetCrumbs() {
   });
 }
 
+/** The canvas that is shown. Both move the same way. */
+const activeCanvas = () => (boardView.on ? boardView.canvas : schCanvas);
+
 function openSheet(path) {
   if (!schCanvas.setSheet(path)) return;
   if (state.selectedComp && !schCanvas._onSheet(state.selectedComp)) selectComponent(null);
@@ -2230,6 +2243,8 @@ function openSheet(path) {
 function revealNet(netName, sheet = null) {
   const path = sheet ?? schCanvas.sheetForNet(netName);
   if (path == null) { setStatus(`${netName} has no wire to show`); return; }
+  if (boardView.on && sheet == null) { schCanvas.selectedNetName = netName; state.selectedComp = null; showNetInInspector(netName); return; }
+  boardView.show(false);
   if (state.viewMode === 'analysis') setViewMode('bench');
   openSheet(path);
   schCanvas.showNet(netName);
@@ -2238,6 +2253,13 @@ function revealNet(netName, sheet = null) {
 
 function spotlightComponent(comp) {
   if (!comp) return;
+  if (boardView.on && boardView.canvas.partNamed(comp.part)) {
+    if (state.viewMode === 'analysis') setViewMode('bench');
+    selectComponent(comp);
+    boardView.canvas.bringIntoView();
+    return;
+  }
+  boardView.show(false);
   openSheet(comp.sheet_path || '/');
   if (state.viewMode === 'analysis') setViewMode('bench');
   selectComponent(comp);
@@ -2348,6 +2370,50 @@ function openLimits(signal = null, measure = '', now = '') {
 // Limits can be edited in another window or in an editor meanwhile.
 window.addEventListener('focus', () => { if (state.schematic) { limitsPanel.load({ quiet: true }); loadChipLoads(); } });
 
+/** Selected by a click on the board, whose parts are whole packages. */
+function selectFromBoard(reference) {
+  const comp = state.schematic?.components.find((c) => c.part === reference);
+  schCanvas.selectedNetName = null;
+  if (comp) selectComponent(comp);
+  else { selectComponent(null); boardView.canvas.select({ part: reference }); setStatus(`${reference} · not on the schematic`); }
+}
+
+const boardView = createBoardView(invoke, {
+  selectPart: selectFromBoard,
+  selectNet: (name) => { state.selectedComp = null; schCanvas.setSelectedComponentId(null); schCanvas.selectedNetName = name; showNetInInspector(name); },
+  clear: () => { schCanvas.selectedNetName = null; selectComponent(null); },
+  edited: () => updateUnsyncedBadge(),
+  run: () => (state.liveState === 'stopped' ? runSimulation({ silentHistory: true }) : null),
+  record,
+  say: setStatus,
+  warn: (text) => showToast(text, { tone: 'warn', durationMs: 6000 }),
+  menu: (x, y, html, wire) => showContextMenu(x, y, html, (menu) => wire(menu, hideContextMenu)),
+  redraw: () => { if (!state.selectedComp && state.selectedNet) renderNetInspector(); },
+  shown: (on) => {
+    schCanvas.setCovered(on);
+    elFocusCard.classList.remove('visible', 'locked');
+    if (on) {
+      boardView.canvas.trackpadPanMode = schCanvas.trackpadPanMode;
+      boardView.select({ part: state.selectedComp?.part, net: state.selectedNet });
+      boardView.canvas.bringIntoView();
+    } else if (state.selectedComp) {
+      openSheet(state.selectedComp.sheet_path || '/');
+      schCanvas.bringIntoView(state.selectedComp);
+    }
+    placeInspector();
+    if (state.selectedNet) renderNetInspector();
+  },
+});
+
+/** Get the board of the project ready, with the widths that were being tried when it was last open. */
+async function openBoard(saved) {
+  const ready = boardView.load();
+  if (!saved) return;
+  await ready;
+  if (await boardView.restore(saved)) showToast('Restored the track widths you were trying');
+  else showToast('The board changed, so the track widths you tried are gone', { tone: 'warn', durationMs: 6000 });
+}
+
 const partNamed = (reference) => state.schematic?.components.find((c) => c.reference === reference);
 
 /** The verdict on the board, in the Checks tab, on its button and in the status bar. */
@@ -2357,7 +2423,15 @@ function renderBoardChecks() {
   renderChecks(document.getElementById('dock-body-linter'), sum, limitTally, {
     find: partNamed,
     point: (id) => schCanvas.setExternalHighlight(id === null ? null : { compId: id }),
-    go: (id) => { const comp = compById(id); if (comp) spotlightComponent(comp); },
+    go: (id, place) => {
+      const comp = compById(id);
+      if (place && boardView.available) {
+        if (state.viewMode === 'analysis') setViewMode('bench');
+        if (comp) selectComponent(comp);
+        boardView.showPlace(place);
+      } else if (comp) spotlightComponent(comp);
+    },
+    hasBoard: boardView.available,
   });
   const verdict = boardVerdict(sum.verdict);
   const count = document.getElementById('lint-count');
@@ -4564,7 +4638,7 @@ async function openDiffGate() {
       }
     }
   }
-  if (!patches.length) {
+  if (!patches.length && !boardView.edits.length) {
     openModal('diff', 'Changes for KiCad', `
       <p class="t-soft">Nothing to write. Values you change here can be written back to KiCad.</p>`);
     return;
@@ -4603,6 +4677,7 @@ async function openDiffGate() {
     ${filesHtml}
     ${shared}
     ${named}
+    ${boardView.edits.length ? '<div class="t-sm t-soft">Afterwards, fill the zones again in KiCad (B) and run its rule check. Probio only looked at the distance to other tracks, vias and pads.</div>' : ''}
     <div class="t-sm t-dim">A backup of each file is kept in <span class="mono">.probio/backups</span>.</div>
     <div class="row-end gap-8">
       <button id="diff-cancel" class="btn-flat">Cancel</button>
@@ -4622,6 +4697,7 @@ async function openDiffGate() {
     }
     state.valueOverrides.clear();
     state.propertyPatches.clear();
+    boardView.written();
     adoptSchematic(result);
     updateUnsyncedBadge();
     closeModal();
@@ -4668,6 +4744,11 @@ function openCommandPalette({ partsOnly = false } = {}) {
     { label: 'Open Project…', hint: '⌘O', run: () => pickAndOpenKicad() },
     { label: 'Write Changes to KiCad…', hint: '⌥↵', run: () => openDiffGate() },
     ...INSTRUMENT_CATALOG.map((it) => ({ label: `Instrument: ${it.name}`, hint: it.tag, words: it.desc, run: () => openInstrument(it.kind) })),
+    ...(boardView.available ? [
+      { label: 'Show the Board', hint: 'G', run: () => boardView.show(true) },
+      { label: 'Show the Schematic', hint: 'G', run: () => boardView.show(false) },
+      ...[['volts', 'Voltage Lost'], ['amps', 'Current'], ['heat', 'Heat']].map(([mode, name]) => ({ label: `Board: ${name}`, hint: 'Board', run: () => { boardView.show(true); boardView.setMode(mode); } })),
+    ] : []),
     { label: 'Limits', hint: 'Pass/fail', run: () => openLimits() },
     ...state.demos.map((d) => ({ label: `Open Demo: ${d.name}`, hint: 'Demo', run: () => loadDemoById(d.id) })),
     ...sheetItems,
@@ -4757,6 +4838,7 @@ async function openSettingsModal() {
   });
   document.getElementById('set-tp-pan').addEventListener('change', (e) => {
     schCanvas.setTrackpadPanMode(e.target.checked);
+    if (boardView.canvas) boardView.canvas.trackpadPanMode = e.target.checked;
     remember({ trackpadPan: e.target.checked });
     showToast(e.target.checked ? 'Scroll pans · pinch or ⌘+scroll zooms' : 'Scroll zooms the schematic');
   });
@@ -4798,6 +4880,7 @@ function openShortcutsModal() {
         <tr><td>⌘⇧S / ⌥↵</td><td>Keep the latest run / write changes to KiCad</td></tr>
         <tr><td>⌘1 / ⌘\\ / ⌘3</td><td>Bench, Split, Analysis layout</td></tr>
         <tr><td>⌘B / ⌘I / ⌘O</td><td>Left panel / inspector / open KiCad project</td></tr>
+        <tr><td>G</td><td>Schematic or board</td></tr>
         <tr><td>B / L / ⌥E</td><td>Net voltages / current flow / energy</td></tr>
         <tr><td>Scope scroll</td><td>Zoom time. Shift zooms volts, ⌘ zooms both</td></tr>
         <tr><td>Scope drag</td><td>Pan. Shift+drag box-zooms, dragging an axis scales it, double-click fits</td></tr>
@@ -5103,8 +5186,9 @@ const MENU_ACTIONS = {
   'export-svg': () => exportSchematicSvg(),
   'export-csv': () => exportScopeCsv(),
   'export-png': () => exportScopePng(),
-  'toggle-bias': () => toggleBias(),
-  'toggle-flow': () => toggleFlow(),
+  'toggle-board': () => KEY_ACTIONS['toggle-board'](),
+  'toggle-bias': () => KEY_ACTIONS['toggle-bias'](),
+  'toggle-flow': () => KEY_ACTIONS['toggle-flow'](),
   'toggle-legend': () => { schCanvas.setVoltageLegendVisible(!schCanvas.showVoltageLegend); syncMenuCheckmarks(); },
   'toggle-energy': () => toggleEnergyLedger(),
   'toggle-minimap': () => { schCanvas.setMinimapMode(schCanvas.minimapMode === 'on' ? 'auto' : 'on'); syncMenuCheckmarks(); },
@@ -5522,7 +5606,7 @@ const toggleFlow = () => {
 document.getElementById('tool-bias').addEventListener('click', toggleBias);
 document.getElementById('tool-flow').addEventListener('click', toggleFlow);
 document.getElementById('tool-fit-sch').addEventListener('click', () => {
-  schCanvas.fitToView(false);
+  activeCanvas().fitToView(false);
   scopeCanvas.resetZoomAll();
 });
 document.getElementById('scope-fit-btn').addEventListener('click', () => {
@@ -5588,7 +5672,7 @@ async function stepHistory(redo) {
 
 /** Esc peels back one layer at a time: drag, menu, dialog, mode, then selection. */
 function handleEscape() {
-  if (schCanvas.cancelDrag() || scopeCanvas.cancelDrag()) return;
+  if (boardView.canvas?.cancelDrag() || schCanvas.cancelDrag() || scopeCanvas.cancelDrag()) return;
   if (_cancelPanelDrag) { _cancelPanelDrag(); return; }
   const isOpen = (el) => el && !el.classList.contains('hidden') && !el.classList.contains('closing');
   if (isOpen(elCtxMenu)) { hideContextMenu(); return; }
@@ -5608,6 +5692,7 @@ function handleEscape() {
     return;
   }
   if (schCanvas.selectedNetName) { schCanvas.selectNet(null); return; }
+  if (boardView.on && state.selectedNet) { selectComponent(null); return; }
   if (state.selectedComp) selectComponent(null);
 }
 
@@ -5695,16 +5780,17 @@ const KEY_ACTIONS = {
   'view-bench': () => setViewMode('bench'),
   'view-split': () => setViewMode(state.viewMode === 'split' ? 'bench' : 'split'),
   'view-analysis': () => setViewMode('analysis'),
-  'zoom-in': () => schCanvas.zoomBy(1.25),
-  'zoom-out': () => schCanvas.zoomBy(1 / 1.25),
+  'zoom-in': () => activeCanvas().zoomBy(1.25),
+  'zoom-out': () => activeCanvas().zoomBy(1 / 1.25),
   'zoom-fit': () => document.getElementById('tool-fit-sch').click(),
   fit: () => document.getElementById('tool-fit-sch').click(),
-  'zoom-selection': () => schCanvas.zoomToSelected(),
+  'zoom-selection': () => activeCanvas().zoomToSelected(),
   'review-diff': () => openDiffGate(),
   energy: () => toggleEnergyLedger(),
   'sheet-up': () => openSheet(sheetTrail(schCanvas.sheetPath).slice(-2, -1)[0]?.path ?? '/'),
-  'toggle-bias': () => toggleBias(),
-  'toggle-flow': () => toggleFlow(),
+  'toggle-board': () => { if (boardView.available) boardView.show(!boardView.on); else setStatus('This project has no board file yet'); },
+  'toggle-bias': () => (boardView.on ? boardView.setMode('volts') : toggleBias()),
+  'toggle-flow': () => (boardView.on ? boardView.setMode('amps') : toggleFlow()),
   'probe-mode': () => document.getElementById('tool-probe').click(),
   'toggle-wipe': () => document.getElementById('scope-wipe-btn').click(),
   'pop-zoom': () => scopeCanvas.popZoom(),
@@ -5751,7 +5837,7 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault();
     // Over the schematic, holding Space pans and a tap plays. Elsewhere it plays right away.
     if (e.repeat) return;
-    if (schCanvas._pointerScreen) schCanvas.setSpaceHeld(true);
+    if (activeCanvas()._pointerScreen) activeCanvas().setSpaceHeld(true);
     else togglePlayback();
     return;
   }
@@ -5759,9 +5845,9 @@ window.addEventListener('keydown', (e) => {
 });
 window.addEventListener('keyup', (e) => {
   if (e.key === '\\' || e.code === 'Backslash') endPeek();
-  if (e.code !== 'Space' || !schCanvas.spaceHeld) return;
-  schCanvas.setSpaceHeld(false);
-  if (!schCanvas._spaceUsed) togglePlayback();
+  if (e.code !== 'Space' || !activeCanvas().spaceHeld) return;
+  activeCanvas().setSpaceHeld(false);
+  if (!activeCanvas()._spaceUsed) togglePlayback();
 });
 
 // Live Modifier-Key Tracking (Alt = Current Clamp badge, Shift+Alt = Power Clamp badge)

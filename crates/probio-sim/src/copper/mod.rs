@@ -676,6 +676,12 @@ impl NetCopper {
     }
 }
 
+/// Resistance of a track from end to end.
+#[must_use]
+pub fn track_ohms(board: &BoardLayout, t: &Track) -> f64 {
+    RHO_MM * distance(t.from, t.to) / (t.width * board.layers[t.layer].thickness_mm)
+}
+
 /// How much a conductor of this cross-section warms up, by the usual IPC-2221 formula.
 #[must_use]
 pub fn warming_c(amps: f64, area_mm2: f64, outside: bool) -> f64 {

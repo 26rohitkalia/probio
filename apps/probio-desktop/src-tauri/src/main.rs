@@ -21,7 +21,7 @@ use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuild
 use tauri::Emitter;
 use tauri_plugin_window_state::StateFlags;
 
-use crate::commands::{analyses, kicad, mcu, sim, sweeps};
+use crate::commands::{analyses, board, kicad, mcu, sim, sweeps};
 use crate::state::AppRuntimeState;
 
 fn build_native_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
@@ -83,6 +83,7 @@ fn build_native_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri:
         .item(&theme_menu)
         .item(&scale_menu)
         .separator()
+        .item(&MenuItemBuilder::with_id("toggle-board", "Schematic or Board").build(app)?)
         .item(&MenuItemBuilder::with_id("toggle-bias", "Net Voltages").build(app)?)
         .item(&MenuItemBuilder::with_id("toggle-flow", "Current Flow").build(app)?)
         .item(&MenuItemBuilder::with_id("toggle-legend", "Voltage Colors").build(app)?)
@@ -260,6 +261,10 @@ fn main() {
             analyses::save_limits,
             analyses::load_chip_loads,
             analyses::set_chip_load,
+            board::get_board,
+            board::get_board_flow,
+            board::get_track_advice,
+            board::set_track_widths,
             sweeps::run_bode_spice,
             sweeps::run_fft_spice,
             sweeps::run_monte_carlo_suite,

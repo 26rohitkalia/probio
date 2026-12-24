@@ -51,6 +51,18 @@
   --sch-pwr-gnd: #64748B;
   --sch-pin: #6B7C93;
   --sch-wire-zero: #6B7C93;
+  --board-fill: #141B22;
+  --board-edge: #A9B6C8;
+  --board-copper: #B07A4A;
+  --board-copper-back: #4F7FB5;
+  --board-copper-inner: #7A8F6A;
+  --board-quiet: #3A4656;
+  --board-pad: #C9A46E;
+  /* From nothing to the most: one hue, getting lighter */
+  --ramp-0: #33291F;
+  --ramp-1: #8A4B16;
+  --ramp-2: #E08A1E;
+  --ramp-3: #FFE3A3;
   --scope-bg: #0B0E13;
   --scope-grid: rgba(148, 163, 184, 0.09);
   --scope-grid-major: rgba(148, 163, 184, 0.20);
@@ -183,6 +195,17 @@
   --scope-bg: #FFFFFF;
   --scope-grid: rgba(15, 23, 42, 0.08);
   --scope-grid-major: rgba(15, 23, 42, 0.16);
+  --board-fill: #F1EFE8;
+  --board-edge: #475569;
+  --board-copper: #B8773A;
+  --board-copper-back: #3F74AE;
+  --board-copper-inner: #66804F;
+  --board-quiet: #C3CAD3;
+  --board-pad: #96682F;
+  --ramp-0: #F3E3C8;
+  --ramp-1: #EBA94A;
+  --ramp-2: #B8560E;
+  --ramp-3: #571F05;
 }
 
 body.reduced-motion {
@@ -1057,6 +1080,38 @@ button:disabled {
 .cp-btn:hover { background: var(--hover); color: var(--ink-1); }
 .cp-btn.on { background: var(--accent-tint); color: var(--accent-text); }
 #tool-select.on, #tool-probe.on { background: var(--hover); color: var(--ink-1); } /* current tool, not a toggle */
+
+.cp-tools { display: inline-flex; align-items: center; gap: 2px; }
+#board-canvas-wrap, .for-board, .shows-board .for-schematic, .shows-board .sheet-crumbs { display: none; }
+.shows-board .for-board { display: inline-flex; }
+.shows-board #board-canvas-wrap { display: block; cursor: default; }
+.shows-board #sch-canvas-wrap { visibility: hidden; }
+#view-schematic.on, #view-board.on { background: var(--hover); color: var(--ink-1); }
+
+/* What the colours on the board mean */
+.board-scale {
+  position: absolute;
+  right: 12px;
+  bottom: 60px;
+  width: 168px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  background: var(--hud-glass);
+  border: 1px solid var(--hud-border);
+  border-radius: var(--r-sm);
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+  pointer-events: none;
+}
+.board-scale strong { color: var(--ink-1); font-weight: 500; }
+.insp-right .board-scale { right: calc(var(--dock-right-w) + 24px); }
+.board-ramp {
+  height: 8px;
+  border-radius: var(--r-xs);
+  background: linear-gradient(90deg, var(--ramp-0), var(--ramp-1) 33.3%, var(--ramp-2) 66.7%, var(--ramp-3));
+}
 
 /* Sheet path, top-left of the schematic */
 .sheet-crumbs {

@@ -218,11 +218,20 @@
             <canvas id="sch-static" class="canvas-layer"></canvas>
             <canvas id="sch-overlay" class="canvas-layer overlay"></canvas>
           </div>
+          <div class="canvas-stack" id="board-canvas-wrap">
+            <canvas id="board-static" class="canvas-layer"></canvas>
+            <canvas id="board-overlay" class="canvas-layer overlay"></canvas>
+          </div>
+          <div class="board-scale hidden" id="board-scale" role="status"></div>
 
           <nav class="sheet-crumbs hidden" id="sheet-crumbs" aria-label="Schematic sheets"></nav>
 
           <!-- Floating Frosted-Glass Canvas Pill Toolbar (bottom-center) -->
-          <div class="canvas-pill" id="canvas-pill" role="toolbar" aria-label="Schematic Canvas Tools">
+          <div class="canvas-pill" id="canvas-pill" role="toolbar" aria-label="Canvas Tools">
+            <button class="cp-btn on hidden" id="view-schematic" title="Show the schematic (G)"><span>Schematic</span></button>
+            <button class="cp-btn hidden" id="view-board" title="Show the board (G)"><span>Board</span></button>
+            <span class="cp-sep hidden" id="view-sep"></span>
+            <div class="cp-tools for-schematic">
             <button class="cp-btn on" id="tool-select" title="Select parts and nets (Esc)">
               <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M5 3.5L15.5 10.5L10.3 11.4L8.2 16.5L5 3.5Z"/></svg>
               <span>Select</span>
@@ -245,6 +254,16 @@
               <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3.5 7.5V3.5H7.5M12.5 3.5H16.5V7.5M16.5 12.5V16.5H12.5M7.5 16.5H3.5V12.5"/></svg>
               <span>Fit</span>
             </button>
+            </div>
+            <div class="cp-tools for-board">
+              <button class="cp-btn on" data-board-mode="copper" title="Show the copper"><span>Copper</span></button>
+              <button class="cp-btn" data-board-mode="volts" title="Colour the copper by the voltage lost in it"><span>Voltage lost</span></button>
+              <button class="cp-btn" data-board-mode="amps" title="Colour the copper by the current in it"><span>Current</span></button>
+              <button class="cp-btn" data-board-mode="heat" title="Colour the board by how warm it gets"><span>Heat</span></button>
+              <span class="cp-sep"></span>
+              <button class="cp-btn" id="board-layer" title="Copper layer to look at"><span>F.Cu</span></button>
+              <button class="cp-btn" id="board-fit" title="Fit the board (F)"><span>Fit</span></button>
+            </div>
           </div>
 
           <!-- Contextual Frosted Focus Card (enforced max 1 overlay at a time) -->
