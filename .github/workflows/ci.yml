@@ -52,12 +52,18 @@ jobs:
       - name: Install ngspice (Windows)
         if: runner.os == 'Windows'
         run: |
-          curl -sSfL --retry 3 -o ngspice.7z https://downloads.sourceforge.net/project/ngspice/ng-spice-rework/47/ngspice-47_dll_64.7z
-          echo "5bf5eec7db989f74849cdb32f7df62693f4f149cceeebcbd222eb35c2bb821eb *ngspice.7z" | sha256sum -c
-          7z x -y "-o$RUNNER_TEMP/ng spice" ngspice.7z > /dev/null
-          rm ngspice.7z
-          dll=$(find "$RUNNER_TEMP/ng spice" -name ngspice.dll -path '*dll-vs*' | head -1)
-          test -n "$dll" && echo "PROBIO_LIBNGSPICE=$(cygpath -w "$dll")" >> "$GITHUB_ENV"
+          get() { curl -sSfL --retry 3 -o "$1" "$2" && echo "$3 *$1" | sha256sum -c; }
+          cd "$RUNNER_TEMP"
+          get ngspice.7z https://downloads.sourceforge.net/project/ngspice/ng-spice-rework/47/ngspice-47_dll_64.7z 5bf5eec7db989f74849cdb32f7df62693f4f149cceeebcbd222eb35c2bb821eb
+          # Two libraries ngspice.dll needs and its archive leaves out.
+          get sndfile.zip https://github.com/libsndfile/libsndfile/releases/download/1.2.2/libsndfile-1.2.2-win64.zip 2173935c0c1ed13cf627951d34483f9d405ead2eb473190461c42ba220643a3f
+          get samplerate.zip https://github.com/libsndfile/libsamplerate/releases/download/0.2.2/libsamplerate-0.2.2-win64.zip 35686fa4cae633a7418e40eb4cc520c4d9c53438cbdd75007b10859e468bc5da
+          7z x -y "-ong spice" ngspice.7z > /dev/null
+          dir="ng spice/Spice64_dll/dll-vs"
+          7z e -y "-o$dir" sndfile.zip "*/bin/sndfile.dll" > /dev/null
+          7z e -y "-o$dir" samplerate.zip "*/bin/samplerate.dll" > /dev/null
+          ls "$dir"
+          echo "PROBIO_LIBNGSPICE=$(cygpath -w "$PWD/$dir/ngspice.dll")" >> "$GITHUB_ENV"
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
