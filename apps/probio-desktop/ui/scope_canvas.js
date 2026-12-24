@@ -119,17 +119,21 @@ export class ScopeCanvas {
 
   _tokens() {
     const cs = getComputedStyle(document.documentElement);
+    const isLight = document.documentElement.dataset.theme === 'light';
     return {
-      bg: cs.getPropertyValue('--scope-bg').trim() || '#0D0D0D',
-      well: cs.getPropertyValue('--scope-bg').trim() || '#0D0D0D',
-      surface: cs.getPropertyValue('--surface').trim() || '#161616',
-      grid: cs.getPropertyValue('--scope-grid').trim() || '#1F1F1F',
-      border: cs.getPropertyValue('--rule').trim() || '#2A2A2A',
-      ink1: cs.getPropertyValue('--ink-1').trim() || '#F5F5F5',
-      ink2: cs.getPropertyValue('--ink-2').trim() || '#B3B3B3',
-      ink3: cs.getPropertyValue('--ink-3').trim() || '#808080',
-      emerald: cs.getPropertyValue('--accent').trim() || '#00E676',
-      emeraldBright: cs.getPropertyValue('--accent-text').trim() || '#00E676',
+      isLight,
+      bg: cs.getPropertyValue('--scope-bg').trim() || '#0B0E13',
+      well: cs.getPropertyValue('--scope-bg').trim() || '#0B0E13',
+      surface: cs.getPropertyValue('--surface').trim() || '#12161E',
+      hudGlass: cs.getPropertyValue('--hud-glass').trim() || 'rgba(18, 22, 30, 0.84)',
+      grid: cs.getPropertyValue('--scope-grid').trim() || 'rgba(148, 163, 184, 0.11)',
+      gridMajor: cs.getPropertyValue('--scope-grid-major').trim() || 'rgba(148, 163, 184, 0.20)',
+      border: cs.getPropertyValue('--rule').trim() || 'rgba(255, 255, 255, 0.075)',
+      ink1: cs.getPropertyValue('--ink-1').trim() || '#F1F5F9',
+      ink2: cs.getPropertyValue('--ink-2').trim() || '#B6C2D2',
+      ink3: cs.getPropertyValue('--ink-3').trim() || '#7D8BA0',
+      emerald: cs.getPropertyValue('--accent').trim() || '#10E88A',
+      emeraldBright: cs.getPropertyValue('--accent-text').trim() || '#10E88A',
       amber: cs.getPropertyValue('--amber').trim() || '#F59E0B',
     };
   }
@@ -1128,6 +1132,34 @@ export class ScopeCanvas {
     return out.toDataURL('image/png');
   }
 
+  getChannelYPerDiv(traceName, unitOverride = null) {
+    const panes = this.paneLayout();
+    const tr = this.visibleTraces.find((t) => t.name === traceName) || this.mathTraces.find((t) => t.name === traceName);
+    const paneId = tr ? (tr.pane ?? 0) : this.getTracePane(traceName);
+    const pane = panes.find((p) => p.paneId === paneId) || panes[0];
+    if (!pane) return '';
+    const yr = this._paneYRange(pane.paneId);
+    const yTicks = compute125Ticks(yr.yMin, yr.yMax, Math.max(3, Math.min(6, Math.floor(pane.h / 34))));
+    const step = yTicks.length >= 2 ? Math.abs(yTicks[1] - yTicks[0]) : Math.max(1e-12, (yr.yMax - yr.yMin) / 4);
+    const u = unitOverride || this._paneUnit(pane.paneId);
+    return u === 'dB' ? `${step.toFixed(0)} dB/div` : `${formatEngUnit(step, u, 2)}/div`;
+  }
+
+  reorderTraces(orderedNames) {
+    if (!Array.isArray(orderedNames) || !this.visibleTraces.length) return;
+    const rank = new Map();
+    orderedNames.forEach((n, i) => rank.set(n, i));
+    this.visibleTraces.sort((a, b) => (rank.get(a.name) ?? 999) - (rank.get(b.name) ?? 999));
+    if (this.stackedLanes) {
+      this.paneYRanges.clear();
+      this._autoScaleUnlockedPanes({ expandOnly: false });
+    }
+    this._projectFromActiveData();
+    this.renderStatic();
+    this.renderOverlay();
+    this.emitReadout();
+  }
+
   _paneUnit(paneId) {
     if (this.summary && this.summary.is_complex) return 'dB';
     const tr = this.visibleTraces.find((t) => this.isTraceVisible(t.name) && (t.pane ?? 0) === paneId);
@@ -1255,31 +1287,58 @@ export class ScopeCanvas {
       ctx.fillStyle = tok.well;
       ctx.fillRect(pr.x, pr.y, pr.w, pr.h);
 
-      // 1. World-space `1-2-5` Y Gridlines
-      ctx.strokeStyle = tok.grid;
-      ctx.lineWidth = 1;
-      ctx.font = '10px "SF Mono", Menlo, monospace';
+      // 1. Calm Dotted Major/Minor `1-2-5` Y Graticule
+      ctx.font = '500 10.5px "SF Mono", Menlo, monospace';
       ctx.fillStyle = tok.ink3;
 
-      const targetYTicks = Math.max(3, Math.min(6, Math.floor(pr.h / 34)));
+      const targetYTicks = Math.max(3, Math.min(6, Math.floor(pr.h / 36)));
       const yTicks = compute125Ticks(yr.yMin, yr.yMax, targetYTicks);
-      for (const val of yTicks) {
+      const yMinorStep = yTicks.length >= 2 ? (yTicks[1] - yTicks[0]) * 0.5 : 0;
+      for (let ti = 0; ti < yTicks.length; ti++) {
+        const val = yTicks[ti];
         const frac = (yr.yMax - val) / Math.max(1e-15, yr.yMax - yr.yMin);
         const py = Math.round(pr.y + frac * pr.h) + 0.5;
-        if (py < pr.y + 1 || py > pr.y + pr.h - 1) continue;
-        ctx.strokeStyle = Math.abs(val) < 1e-12 ? 'rgba(255,255,255,0.12)' : tok.grid;
-        ctx.beginPath();
-        ctx.moveTo(pr.x, py);
-        ctx.lineTo(pr.x + pr.w, py);
-        ctx.stroke();
+        if (py >= pr.y + 1 && py <= pr.y + pr.h - 1) {
+          ctx.save();
+          if (Math.abs(val) < 1e-12) {
+            ctx.strokeStyle = tok.gridMajor;
+            ctx.setLineDash([]);
+          } else {
+            ctx.strokeStyle = tok.grid;
+            ctx.setLineDash([2, 3]);
+          }
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(pr.x, py);
+          ctx.lineTo(pr.x + pr.w, py);
+          ctx.stroke();
+          ctx.restore();
 
-        ctx.fillStyle = tok.ink3;
-        ctx.textAlign = 'right';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(yUnit === 'dB' ? `${val.toFixed(0)} dB` : formatEngUnit(val, yUnit, 3), pr.x - 6, py);
+          ctx.fillStyle = tok.ink3;
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(yUnit === 'dB' ? `${val.toFixed(0)} dB` : formatEngUnit(val, yUnit, 3), pr.x - 7, py);
+        }
+        // Subtle minor horizontal subdivision halfway between major ticks
+        if (yMinorStep > 0 && ti + 1 < yTicks.length) {
+          const midVal = val + yMinorStep;
+          const mFrac = (yr.yMax - midVal) / Math.max(1e-15, yr.yMax - yr.yMin);
+          const my = Math.round(pr.y + mFrac * pr.h) + 0.5;
+          if (my > pr.y + 4 && my < pr.y + pr.h - 4) {
+            ctx.save();
+            ctx.strokeStyle = tok.grid;
+            ctx.globalAlpha = 0.42;
+            ctx.setLineDash([1, 5]);
+            ctx.beginPath();
+            ctx.moveTo(pr.x, my);
+            ctx.lineTo(pr.x + pr.w, my);
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
       }
 
-      // 2. World-space `1-2-5` X Gridlines (move cleanly with the waveform — ZERO flickering labels!)
+      // 2. Calm Dotted World-Space `1-2-5` X Graticule
       const l0 = isComplex ? Math.log10(Math.max(1e-12, this.xMin)) : relXMin;
       const l1 = isComplex ? Math.log10(Math.max(1e-12, this.xMax)) : relXMax;
       const dxSpan = Math.max(1e-15, l1 - l0);
@@ -1289,11 +1348,15 @@ export class ScopeCanvas {
         if (frac < -0.001 || frac > 1.001) continue;
         const px = Math.round(pr.x + frac * pr.w) + 0.5;
         const isTriggerOrigin = !isComplex && this.liveActive && this.liveModeKind === 'trig' && Math.abs(xVal) < dxSpan * 1e-4;
-        ctx.strokeStyle = isTriggerOrigin ? 'rgba(245, 158, 11, 0.35)' : tok.grid;
+        ctx.save();
+        ctx.strokeStyle = isTriggerOrigin ? 'rgba(245, 158, 11, 0.40)' : tok.grid;
+        ctx.setLineDash(isTriggerOrigin ? [] : [2, 3]);
+        ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.moveTo(px, pr.y);
         ctx.lineTo(px, pr.y + pr.h);
         ctx.stroke();
+        ctx.restore();
 
         if (pi === panes.length - 1 && px > pr.x + 18 && px < pr.x + pr.w - 18) {
           ctx.fillStyle = isTriggerOrigin ? tok.amber : tok.ink3;
@@ -1307,8 +1370,9 @@ export class ScopeCanvas {
       ctx.strokeStyle = tok.border;
       ctx.strokeRect(pr.x + 0.5, pr.y + 0.5, pr.w, pr.h);
 
-      // 3. Crisp Hardware Traces
+      // 3. Phosphor-Grade Anti-Aliased Traces (1.75px stroke + ultra-subtle 6% vertical area tint)
       const paneTraces = allTraces.filter((t) => (t.pane ?? 0) === pr.paneId);
+      const zeroY = Math.max(pr.y, Math.min(pr.y + pr.h, pr.y + ((yr.yMax - 0) / Math.max(1e-15, yr.yMax - yr.yMin)) * pr.h));
       const drawList = (traces, clipRect, dashed, alpha) => {
         ctx.save();
         ctx.beginPath();
@@ -1320,9 +1384,50 @@ export class ScopeCanvas {
           if (!this.isTraceVisible(tr.name)) continue;
           const v = tr.verts;
           if (!v || v.length < 4) continue;
+
+          // Ultra-subtle 6% vertical area tint under active solid traces (Saleae/Keysight depth)
+          if (!dashed && alpha > 0.85) {
+            ctx.save();
+            const grad = ctx.createLinearGradient(0, pr.y, 0, pr.y + pr.h);
+            grad.addColorStop(0, hexWithAlpha(tr.color, tok.isLight ? 0.08 : 0.075));
+            grad.addColorStop(1, hexWithAlpha(tr.color, 0.005));
+            ctx.fillStyle = grad;
+            ctx.beginPath();
+            let firstX = null;
+            let lastX = null;
+            for (let i = 0; i < v.length; i += 2) {
+              const sx = v[i];
+              const sy = v[i + 1];
+              if (!Number.isFinite(sx) || !Number.isFinite(sy)) continue;
+              const px = pr.x + sx;
+              const py = pr.y + sy;
+              if (firstX == null) {
+                firstX = px;
+                ctx.moveTo(px, zeroY);
+                ctx.lineTo(px, py);
+              } else {
+                ctx.lineTo(px, py);
+              }
+              lastX = px;
+            }
+            if (firstX != null && lastX != null) {
+              ctx.lineTo(lastX, zeroY);
+              ctx.closePath();
+              ctx.fill();
+            }
+            ctx.restore();
+          }
+
+          // Crisp 1.75px phosphor trace stroke
+          ctx.save();
           ctx.strokeStyle = tr.color;
-          ctx.lineWidth = dashed ? 1.45 : 1.9;
+          ctx.lineWidth = dashed ? 1.35 : 1.75;
           ctx.lineJoin = 'round';
+          ctx.lineCap = 'round';
+          if (!dashed && !tok.isLight) {
+            ctx.shadowColor = hexWithAlpha(tr.color, 0.35);
+            ctx.shadowBlur = 4;
+          }
           ctx.beginPath();
           let started = false;
           for (let i = 0; i < v.length; i += 2) {
@@ -1335,6 +1440,7 @@ export class ScopeCanvas {
             else ctx.lineTo(px, py);
           }
           ctx.stroke();
+          ctx.restore();
         }
         ctx.restore();
       };
@@ -1373,33 +1479,35 @@ export class ScopeCanvas {
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.clearRect(0, 0, this.width, this.height);
 
-    // 1. Hardware Trigger Level Marker on Right Edge (only in Live Trig mode — draggable!)
-    if (this.liveActive && this.liveModeKind === 'trig' && panes.length) {
-      const trigName = this._activeTriggerTraceName();
+    // 1. Hardware Trigger Level Marker on Right Edge (always visible in transient mode, draggable directly!)
+    if (this.summary && !this.summary.is_complex && panes.length) {
+      const trigName = this._activeTriggerTraceName() || (this.visibleTraces[0]?.name ?? null);
       const paneId = trigName ? this.getTracePane(trigName) : 0;
       const pane = panes.find((p) => p.paneId === paneId) || panes[0];
       const yr = this._paneYRange(pane.paneId);
       let lvl = this.triggerLevel;
-      if (lvl == null && trigName && this.ring.traces.has(trigName)) {
-        const arr = this.ring.traces.get(trigName);
-        let lo = Infinity, hi = -Infinity;
-        for (let i = Math.max(0, arr.length - 400); i < arr.length; i++) {
-          if (arr[i] < lo) lo = arr[i];
-          if (arr[i] > hi) hi = arr[i];
+      if (lvl == null) {
+        const srcArr = (trigName && this.ring.traces.get(trigName)) || (trigName && this.rawPlot?.traces.get(trigName));
+        if (srcArr && srcArr.length) {
+          let lo = Infinity, hi = -Infinity;
+          for (let i = Math.max(0, srcArr.length - 400); i < srcArr.length; i++) {
+            if (srcArr[i] < lo) lo = srcArr[i];
+            if (srcArr[i] > hi) hi = srcArr[i];
+          }
+          if (Number.isFinite(lo) && Number.isFinite(hi)) lvl = (lo + hi) * 0.5;
         }
-        if (Number.isFinite(lo) && Number.isFinite(hi)) lvl = (lo + hi) * 0.5;
       }
       if (lvl != null && Number.isFinite(lvl)) {
         const fy = Math.max(0, Math.min(1, (yr.yMax - lvl) / Math.max(1e-15, yr.yMax - yr.yMin)));
         const ty = Math.round(pane.y + fy * pane.h) + 0.5;
         ctx.save();
-        // Right-edge amber trigger caret
         const rx = pane.x + pane.w;
-        ctx.fillStyle = this.triggerLocked ? tok.amber : tok.ink3;
+        ctx.fillStyle = (this.liveActive && !this.triggerLocked) ? tok.ink3 : tok.amber;
+        ctx.globalAlpha = this.liveActive || this._dragTarget === 'trig-level' ? 1.0 : 0.78;
         ctx.beginPath();
         ctx.moveTo(rx + 1, ty);
-        ctx.lineTo(rx + 11, ty - 5);
-        ctx.lineTo(rx + 11, ty + 5);
+        ctx.lineTo(rx + 12, ty - 5.5);
+        ctx.lineTo(rx + 12, ty + 5.5);
         ctx.closePath();
         ctx.fill();
         if (this._dragTarget === 'trig-level' || performance.now() < this._showTriggerLineUntil) {
@@ -1776,7 +1884,7 @@ export class ScopeCanvas {
         }
       }
 
-      if (this.liveActive && this.liveModeKind === 'trig' && sx >= pr.x + pr.w - 4) {
+      if (this.summary && !this.summary.is_complex && sx >= pr.x + pr.w - 4) {
         // Drag hardware trigger level triangle on right Y edge!
         this._dragTarget = 'trig-level';
         this._dragPaneIdx = pane.paneId;
@@ -1795,12 +1903,14 @@ export class ScopeCanvas {
       } else if (this.cursorsEnabled && Math.abs(sx - xb) < 10) {
         this._dragTarget = 'B';
       } else if (sx < pr.x && sy >= pane.y && sy <= pane.y + pane.h) {
+        // Direct Y-axis gutter drag -> scale V/div around pane midpoint!
         const yr = this._paneYRange(pane.paneId);
-        this._dragTarget = 'pan-y';
+        this._dragTarget = 'scale-y';
         this._dragPaneIdx = pane.paneId;
         this._panStart = { sx, sy, xMin: this.xMin, xMax: this.xMax, yMin: yr.yMin, yMax: yr.yMax, pane };
       } else if (sy > pr.y + pr.h && sx >= pr.x && sx <= pr.x + pr.w) {
-        this._dragTarget = 'pan-x';
+        // Direct X-axis gutter drag -> scale T/div around viewport center!
+        this._dragTarget = 'scale-x';
         this._panStart = { sx, sy, xMin: this.xMin, xMax: this.xMax, pane };
       } else if (e.shiftKey && sx >= pr.x && sx <= pr.x + pr.w && sy >= pr.y && sy <= pr.y + pr.h) {
         // Shift+Drag = Box-Zoom X & Y
@@ -1860,6 +1970,38 @@ export class ScopeCanvas {
       if (this._dragTarget === 'wipe') { this.wipeFrac = frac; this.renderStatic(); this.renderOverlay(); return; }
       if (this._dragTarget === 'box') { this._boxCur = { x: sx, y: sy }; this.renderOverlay(); return; }
 
+      // Direct Axis Scaling: drag X-gutter horizontally to scale T/div, Y-gutter vertically to scale V/div!
+      if (this._dragTarget === 'scale-x' && this._panStart) {
+        const factor = Math.pow(1.006, this._panStart.sx - sx);
+        if (this.summary && this.summary.is_complex) {
+          const l0 = Math.log10(Math.max(1e-12, this._panStart.xMin));
+          const l1 = Math.log10(Math.max(1e-12, this._panStart.xMax));
+          const lc = (l0 + l1) * 0.5;
+          const half = Math.max(0.05, Math.min(4.0, (l1 - l0) * 0.5 * factor));
+          this.xMin = Math.pow(10, lc - half);
+          this.xMax = Math.pow(10, lc + half);
+        } else {
+          const xc = (this._panStart.xMin + this._panStart.xMax) * 0.5;
+          const half = Math.max(1e-11, (this._panStart.xMax - this._panStart.xMin) * 0.5 * factor);
+          this.xMin = xc - half;
+          this.xMax = xc + half;
+        }
+        this.userZoomedX = true;
+        this._refreshAfterZoomOrPan();
+        return;
+      }
+      if (this._dragTarget === 'scale-y' && this._panStart) {
+        const factor = Math.pow(1.008, sy - this._panStart.sy);
+        const yc = (this._panStart.yMin + this._panStart.yMax) * 0.5;
+        const half = Math.max(1e-9, (this._panStart.yMax - this._panStart.yMin) * 0.5 * factor);
+        const nyMin = yc - half;
+        const nyMax = yc + half;
+        this.paneYRanges.set(this._dragPaneIdx, { yMin: nyMin, yMax: nyMax, locked: true });
+        if (this._dragPaneIdx === 0) { this.yMin = nyMin; this.yMax = nyMax; }
+        this._refreshAfterZoomOrPan();
+        return;
+      }
+
       if ((this._dragTarget === 'pan-x' || this._dragTarget === 'pan-xy') && this._panStart) {
         const dxFrac = (sx - this._panStart.sx) / pr.w;
         if (this.summary && this.summary.is_complex) {
@@ -1893,7 +2035,7 @@ export class ScopeCanvas {
       const onPlayhead = this.playheadFrac != null && !this.liveActive && Math.abs(sx - (pr.x + this.playheadFrac * pr.w)) < 8;
       if (onPkt) cv.style.cursor = 'pointer';
       else if (onPlayhead) cv.style.cursor = 'ew-resize';
-      else if (this.liveActive && this.liveModeKind === 'trig' && sx >= pr.x + pr.w - 4) cv.style.cursor = 'ns-resize';
+      else if (this.summary && !this.summary.is_complex && sx >= pr.x + pr.w - 4) cv.style.cursor = 'ns-resize';
       else if (sx < pr.x) cv.style.cursor = 'ns-resize';
       else if (sy > pr.y + pr.h) cv.style.cursor = 'ew-resize';
       else cv.style.cursor = e.shiftKey ? 'crosshair' : 'grab';
@@ -1943,7 +2085,24 @@ export class ScopeCanvas {
       this.emitReadout();
     });
 
-    cv.addEventListener('dblclick', () => this.resetZoomAll());
+    cv.addEventListener('dblclick', (e) => {
+      const rect = cv.getBoundingClientRect();
+      const sx = e.clientX - rect.left;
+      const sy = e.clientY - rect.top;
+      const pr = this.plotRect();
+      if (sx < pr.x) {
+        const pane = this._paneAtY(sy);
+        this.resetPaneYRange(pane.paneId);
+      } else if (sy > pr.y + pr.h && this.summary) {
+        this.userZoomedX = false;
+        this.xOriginOffset = 0;
+        this.xMin = this.summary.x_min;
+        this.xMax = this.summary.x_max > this.summary.x_min ? this.summary.x_max : this.summary.x_min + 1e-3;
+        this._refreshAfterZoomOrPan(true);
+      } else {
+        this.resetZoomAll();
+      }
+    });
 
     cv.addEventListener('contextmenu', (e) => {
       e.preventDefault();
@@ -2278,4 +2437,17 @@ export function formatEngUnit(v, unit, sigDigits = 3) {
     }
   }
   return `${v.toExponential(Math.max(1, sigDigits - 1))} ${unit}`.trim();
+}
+
+function hexWithAlpha(hex, alpha) {
+  const s = String(hex || '').trim();
+  if (s.startsWith('#') && s.length === 7) {
+    const r = parseInt(s.slice(1, 3), 16);
+    const g = parseInt(s.slice(3, 5), 16);
+    const b = parseInt(s.slice(5, 7), 16);
+    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+      return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+    }
+  }
+  return s || `rgba(56, 189, 248, ${alpha})`;
 }

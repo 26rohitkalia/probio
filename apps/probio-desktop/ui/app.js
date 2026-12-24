@@ -518,6 +518,13 @@ const scopeCanvas = new ScopeCanvas(
       const trigB = document.getElementById('scope-trig-badge');
       if (tEl && ro.timePerDiv) tEl.textContent = ro.timePerDiv;
       if (vEl && ro.yPerDiv) vEl.textContent = ro.yLocked ? `${ro.yPerDiv}*` : ro.yPerDiv;
+      // Refresh live per-channel V/div readouts inside the Saleae Channel Strip with zero innerHTML thrash
+      elScopeLegend.querySelectorAll('.ch-card[data-chip-trace]').forEach((card) => {
+        const scEl = card.querySelector('.ch-scale');
+        if (scEl && scopeCanvas.getChannelYPerDiv) {
+          scEl.textContent = scopeCanvas.getChannelYPerDiv(card.dataset.chipTrace);
+        }
+      });
       if (dEl) {
         dEl.classList.toggle('hidden', !ro.deltaText);
         if (ro.deltaText) dEl.textContent = ro.deltaText;
