@@ -354,6 +354,8 @@ mod ngspice_ffi {
         fn_get_vec_info: FnGetVecInfo,
         cb_state: &'static Mutex<CallbackState>,
         has_loaded_circuit: bool,
+        /// End of the loaded circuit's transient analysis.
+        stop_s: Option<f64>,
         version_str: String,
     }
 
@@ -502,6 +504,7 @@ mod ngspice_ffi {
                 fn_get_vec_info,
                 cb_state,
                 has_loaded_circuit: false,
+                stop_s: None,
                 version_str: String::new(),
             };
             // Pre-load trusted standard XSPICE codemodels (`spice2poly`, `analog`, `digital`,
@@ -622,6 +625,7 @@ mod ngspice_ffi {
                 return Err((format!("ngSpice_Circ failed (code {circ_rc})"), log));
             }
             self.has_loaded_circuit = true;
+            self.stop_s = stop_time(deck);
 
             let run_rc = self.command("run").map_err(|e| (e, self.take_log().0))?;
             let (log, fatal) = self.take_log();
@@ -631,6 +635,7 @@ mod ngspice_ffi {
 
             let db = self
                 .extract_current_plot()
+                .and_then(|db| gave_up(&log, &db, self.stop_s).map_or(Ok(db), Err))
                 .map_err(|e| (solver_failure(&log).unwrap_or(e), log.clone()))?;
             let telemetry = self.collect_mcu_telemetry();
             Ok((db, log, telemetry))
@@ -731,6 +736,7 @@ mod ngspice_ffi {
             }
             let db = self
                 .extract_current_plot()
+                .and_then(|db| gave_up(&log, &db, self.stop_s).map_or(Ok(db), Err))
                 .map_err(|e| (solver_failure(&log).unwrap_or(e), log.clone()))?;
             let telemetry = self.collect_mcu_telemetry();
             Ok((db, log, telemetry))
@@ -903,6 +909,24 @@ mod ngspice_ffi {
         }
     }
 
+    /// What to say when the run ended before its time. ngspice reports success all the same, and the
+    /// part it did solve would pass for the whole. Rounding also makes it give up at the very end,
+    /// which is harmless.
+    fn gave_up(log: &str, db: &SignalDatabase, stop_s: Option<f64>) -> Option<String> {
+        let stop_s = stop_s.filter(|_| log.contains("simulation(s) aborted"))?;
+        let at = db.plots.first()?.x.last().copied()?;
+        (at < 0.99 * stop_s).then(|| format!("the simulation stopped at {at:e} of {stop_s:e} s"))
+    }
+
+    /// The end time of a transient analysis.
+    fn stop_time(deck: &str) -> Option<f64> {
+        let line = deck.lines().find(|l| l.starts_with(".tran "))?;
+        let stop = line.split_whitespace().nth(2)?;
+        probio_core::value::parse_engineering_value(stop)
+            .ok()
+            .map(|v| v.value)
+    }
+
     /// The reason ngspice gave for not producing data, if it gave one.
     fn solver_failure(log: &str) -> Option<String> {
         let line = |needle: &str| {
@@ -923,6 +947,30 @@ mod ngspice_ffi {
             4 => Unit::Ampere,
             14 => Unit::Watt,
             _ => Unit::infer_from_spice(name, ""),
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{gave_up, stop_time, SignalDatabase};
+
+        #[test]
+        fn only_a_run_that_ends_early_gave_up() {
+            let deck = "* t\nR1 a 0 1k\n.tran 1e-6 2m 0\n.end";
+            assert_eq!(stop_time(deck), Some(2e-3));
+            assert_eq!(stop_time("* t\n.ac dec 10 1 1k\n.end"), None);
+            let upto = |x: f64| -> SignalDatabase {
+                serde_json::from_value(serde_json::json!({"plots": [{
+                    "title": "", "plot_name": "tran1", "is_complex": false, "x_name": "time",
+                    "x_unit": "Second", "x": [0.0, x], "traces": []
+                }]}))
+                .unwrap()
+            };
+            let log = "doAnalyses: TRAN:  Timestep too small\nrun simulation(s) aborted";
+            assert!(gave_up(log, &upto(1e-3), Some(2e-3)).is_some());
+            assert!(gave_up(log, &upto(0.0), Some(2e-3)).is_some());
+            assert!(gave_up(log, &upto(1.9999e-3), Some(2e-3)).is_none());
+            assert!(gave_up("fine", &upto(1e-3), Some(2e-3)).is_none());
         }
     }
 }
