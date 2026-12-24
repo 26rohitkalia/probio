@@ -8,8 +8,11 @@ import { formatEngUnit } from './scope_canvas.js';
 
 const MEASURES = [
   ['', 'At all times'], ['max', 'Maximum'], ['min', 'Minimum'], ['avg', 'Average'],
-  ['rms', 'RMS'], ['vpp', 'Peak to peak'], ['bw', 'Bandwidth, −3 dB'],
+  ['rms', 'RMS'], ['vpp', 'Peak to peak'], ['freq', 'Frequency'], ['duty', 'Duty'],
+  ['rise', 'Rise time'], ['fall', 'Fall time'], ['overshoot', 'Overshoot'], ['bw', 'Bandwidth, −3 dB'],
 ];
+const IN_PERCENT = /^(duty|overshoot)\(/i;
+const show = (value, unit, digits) => (unit === '%' ? `${Number(value.toPrecision(digits))} %` : formatEngUnit(value, unit, digits));
 const ALIASES = { vmax: 'max', vmin: 'min', vavg: 'avg', vrms: 'rms', irms: 'rms', pp: 'vpp' };
 
 /** Expression for a plotted signal. Nets are plotted by bare name, currents as `I(R1)`. */
@@ -37,7 +40,7 @@ export function parseExpression(text) {
 /** Limits in base units. A file may state them in mV; the app always shows and saves plain units. */
 export function toBaseUnits(limit) {
   if (!limit.unit) return limit;
-  const scale = limit.unit.trim() === '%' ? 0.01 : parseEngNumber(`1${limit.unit}`, 1);
+  const scale = limit.unit.trim() === '%' ? (IN_PERCENT.test(limit.expression) ? 1 : 0.01) : parseEngNumber(`1${limit.unit}`, 1);
   const by = (v) => (v == null ? null : Number((v * scale).toPrecision(12)));
   return { ...limit, min: by(limit.min), max: by(limit.max), unit: null };
 }
@@ -118,7 +121,7 @@ export function createLimitsPanel(env) {
       const next = edit(limits);
       if (!next) { render(); return; }
       try {
-        accept(await env.invoke('save_limits', { limits: next.map(({ id, ...limit }) => limit) }), next.map((l) => l.id));
+        accept(await env.invoke('save_limits', { limits: next.map(({ id, now, ...limit }) => limit) }), next.map((l) => l.id));
         if (undoText) env.toast(undoText, { actionLabel: 'Undo', onAction: () => change(() => before) });
       } catch (err) {
         env.toast(String(err), { tone: 'err', durationMs: 8000 });
@@ -162,14 +165,14 @@ export function createLimitsPanel(env) {
       ? `<select class="pill-select" data-edit="signal" aria-label="Signal">${[...(isKnown ? [] : [chosen]), ...signals].map((s) => `<option value="${escapeHtml(s)}" ${s === chosen ? 'selected' : ''}>${escapeHtml(buildExpression('', s))}</option>`).join('')}</select>
          <select class="pill-select" data-edit="measure" aria-label="Measure">${MEASURES.map(([id, label]) => `<option value="${id}" ${id === parsed.measure ? 'selected' : ''}>${label}</option>`).join('')}</select>`
       : `<code>${escapeHtml(limit.expression)}</code>`;
-    const show = (v) => (v == null ? '' : formatEngUnit(v, unitOf(i), 6));
+    const text = (v) => (v == null ? '' : show(v, unitOf(i), 6));
     return `<tr data-row="${i}" data-id="${limit.id}">
       <td><span class="step-badge" data-status></span></td>
       <td><input class="eng-input limit-name" data-edit="name" value="${escapeHtml(limit.name)}" aria-label="Name" /></td>
       <td class="limit-what">${what}</td>
       <td class="mono" data-measured></td>
-      <td><input class="eng-input" data-edit="min" value="${show(limit.min)}" placeholder="none" aria-label="Minimum" /></td>
-      <td><input class="eng-input" data-edit="max" value="${show(limit.max)}" placeholder="none" aria-label="Maximum" /></td>
+      <td><input class="eng-input" data-edit="min" value="${text(limit.min)}" placeholder="none" aria-label="Minimum" /></td>
+      <td><input class="eng-input" data-edit="max" value="${text(limit.max)}" placeholder="none" aria-label="Maximum" /></td>
       <td><button class="icon-btn-sm" data-remove title="Remove this limit" aria-label="Remove ${escapeHtml(limit.name)}">×</button></td>
     </tr>`;
   }
@@ -184,8 +187,8 @@ export function createLimitsPanel(env) {
       badge.className = `step-badge ${s.tone}`;
       badge.textContent = s.text;
       const m = isDraft ? null : results[i]?.measured;
-      const [lo, hi] = m ? [m.min, m.max].map((v) => formatEngUnit(v, unitOf(i), 4)) : [];
-      const measured = !m ? '' : lo === hi ? hi : `${lo} to ${hi}`;
+      const [lo, hi] = m ? [m.min, m.max].map((v) => show(v, unitOf(i), 4)) : [];
+      const measured = isDraft ? draft.now || '' : !m ? '' : lo === hi ? hi : `${lo} to ${hi}`;
       tr.querySelector('[data-measured]').innerHTML = [measured, s.why && `<span class="limit-why">${escapeHtml(s.why)}</span>`].filter(Boolean).join(' ');
       for (const side of ['min', 'max']) {
         const r = results[i];
@@ -232,7 +235,7 @@ export function createLimitsPanel(env) {
     const kind = input.dataset.edit;
     if (kind === 'min' || kind === 'max') {
       const text = input.value.trim();
-      const v = text === '' || text === 'none' ? null : parseEngNumber(text, NaN);
+      const v = text === '' || text === 'none' ? null : parseEngNumber(text.replace(/\s*%$/, ''), NaN);
       if (Number.isNaN(v)) {
         env.toast(`“${text}” is not a number. Try 3.3, 50m or 1.2k.`, { tone: 'warn', durationMs: 4000 });
         input.value = input.defaultValue;
@@ -267,13 +270,13 @@ export function createLimitsPanel(env) {
     if (target) change((list) => list.filter((l) => l.id !== id), `Removed the limit “${target.name}”`);
   });
 
-  /** Start a new limit on a signal, or go to the one it already has. */
-  function add(signal) {
+  /** Start a new limit on a signal or a measure of it, or go to the one it already has. `now` is what it measures. */
+  function add(signal, measure = '', now = '') {
     if (!signal) { env.toast('Run a simulation first, so there is a signal to check.', { tone: 'warn' }); return; }
-    const expression = buildExpression('', signal);
+    const expression = buildExpression(measure, signal);
     let i = limits.findIndex((l) => l.expression.toLowerCase() === expression.toLowerCase());
     if (i < 0) {
-      draft = { id: nextId++, name: expression, expression, min: null, max: null, unit: null, analysis: env.analysis() };
+      draft = { id: nextId++, name: describe({ expression }), expression, min: null, max: null, unit: null, analysis: env.analysis(), now };
       i = limits.length;
     }
     render();

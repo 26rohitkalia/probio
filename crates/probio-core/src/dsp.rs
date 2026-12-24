@@ -78,113 +78,121 @@ pub fn measure_waveform(t: &[f64], y: &[f64]) -> Result<WaveformMeasurements, Ds
         y[0].abs()
     };
 
-    let mid = min + 0.5 * vpp;
-    let mut rising_crossings = Vec::new();
-    let mut falling_crossings = Vec::new();
-    if vpp > 1e-12 {
-        for i in 0..(n - 1) {
-            let y0 = y[i];
-            let y1 = y[i + 1];
-            if y0 < mid && y1 >= mid {
-                let frac = (mid - y0) / (y1 - y0);
-                rising_crossings.push(t[i] + frac * (t[i + 1] - t[i]));
-            } else if y0 > mid && y1 <= mid {
-                let frac = (y0 - mid) / (y0 - y1);
-                falling_crossings.push(t[i] + frac * (t[i + 1] - t[i]));
-            }
-        }
-    }
-
-    let freq_hz = if rising_crossings.len() >= 2 {
-        let span = rising_crossings[rising_crossings.len() - 1] - rising_crossings[0];
-        let cycles = u32::try_from(rising_crossings.len() - 1).map_or(1.0, f64::from);
-        if span > 0.0 {
-            Some(cycles / span)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-
-    let duty_cycle = match (
-        freq_hz,
-        rising_crossings.first(),
-        falling_crossings
-            .iter()
-            .find(|&&f| Some(&f) > rising_crossings.first()),
-    ) {
-        (Some(f), Some(&tr), Some(&tf)) if f > 0.0 => {
-            let period = 1.0 / f;
-            Some(((tf - tr) / period).clamp(0.0, 1.0))
-        }
-        _ => None,
-    };
-
-    // 10% -> 90% rise time & 90% -> 10% fall time
-    let lo = min + 0.1 * vpp;
-    let hi = min + 0.9 * vpp;
-    let rise_time_s = find_transition_time(&t[..n], &y[..n], lo, hi, true);
-    let fall_time_s = find_transition_time(&t[..n], &y[..n], hi, lo, false);
-
-    // Step overshoot relative to last-quarter settled mean — only valid when waveform actually
-    // settles in the last quarter (avoids reporting ~100% overshoot on steady sine/square waves!)
-    let tail_start = (n * 3) / 4;
-    let tail = &y[tail_start..n];
-    let tail_min = tail.iter().copied().fold(f64::INFINITY, f64::min);
-    let tail_max = tail.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let tail_vpp = (tail_max - tail_min).max(0.0);
-    let tail_mean = tail.iter().sum::<f64>() / u32::try_from(tail.len()).map_or(1.0, f64::from);
-    let settled = vpp > 1e-12 && tail_vpp < 0.25 * vpp;
-    let overshoot_pct = if settled && (tail_mean - min).abs() > 1e-9 && max > tail_mean {
-        Some(((max - tail_mean) / (tail_mean - min).abs()) * 100.0)
-    } else {
-        None
-    };
-
-    Ok(WaveformMeasurements {
+    let (t, y) = (&t[..n], &y[..n]);
+    let mut m = WaveformMeasurements {
         min,
         max,
         vpp,
         mean,
         rms,
-        freq_hz,
-        duty_cycle,
-        rise_time_s,
-        fall_time_s,
-        overshoot_pct,
-    })
-}
+        freq_hz: None,
+        duty_cycle: None,
+        rise_time_s: None,
+        fall_time_s: None,
+        overshoot_pct: None,
+    };
+    // A flat line has no edges, only rounding.
+    if vpp < 1e-12 || vpp <= 1e-9 * min.abs().max(max.abs()) {
+        return Ok(m);
+    }
 
-fn find_transition_time(t: &[f64], y: &[f64], lvl_a: f64, lvl_b: f64, rising: bool) -> Option<f64> {
-    let mut t_a = None;
-    for i in 0..(t.len().min(y.len()) - 1) {
-        let y0 = y[i];
-        let y1 = y[i + 1];
-        if t_a.is_none() {
-            let hit = if rising {
-                y0 <= lvl_a && y1 > lvl_a
-            } else {
-                y0 >= lvl_a && y1 < lvl_a
-            };
-            if hit {
-                let frac = (lvl_a - y0) / (y1 - y0);
-                t_a = Some(t[i] + frac * (t[i + 1] - t[i]));
-            }
-        } else {
-            let hit = if rising {
-                y0 < lvl_b && y1 >= lvl_b
-            } else {
-                y0 > lvl_b && y1 <= lvl_b
-            };
-            if hit {
-                let frac = (lvl_b - y0) / (y1 - y0);
-                let t_b = t[i] + frac * (t[i + 1] - t[i]);
-                return t_a.map(|ta| (t_b - ta).max(0.0));
-            }
+    let edges = find_edges(t, y, min + 0.1 * vpp, min + 0.9 * vpp);
+    let first = |rising| edges.iter().find(|e| e.rising == rising);
+    m.rise_time_s = first(true).map(|e| e.end - e.start);
+    m.fall_time_s = first(false).map(|e| e.end - e.start);
+
+    let cycles = find_edges(t, y, min + 0.4 * vpp, min + 0.6 * vpp);
+    let first_rise = cycles.iter().position(|e| e.rising);
+    let last_rise = cycles.iter().rposition(|e| e.rising);
+    if let (Some(a), Some(b)) = (first_rise, last_rise) {
+        let span = cycles[b].middle() - cycles[a].middle();
+        if span > 0.0 {
+            // Edges alternate, so every second one rises.
+            m.freq_hz = u32::try_from((b - a) / 2).ok().map(|c| f64::from(c) / span);
+            let high: f64 = cycles[a..b]
+                .chunks_exact(2)
+                .map(|pair| pair[1].middle() - pair[0].middle())
+                .sum();
+            m.duty_cycle = Some((high / span).clamp(0.0, 1.0));
         }
     }
-    None
+    m.overshoot_pct = overshoot_pct(t, y, &m);
+    Ok(m)
+}
+
+/// How far a step goes beyond the level it settles to, in percent of the step. `None` unless the
+/// last quarter stays near one level, so a steady sine has none.
+fn overshoot_pct(t: &[f64], y: &[f64], m: &WaveformMeasurements) -> Option<f64> {
+    let (start, end) = (*t.first()?, *t.last()?);
+    let tail = t.partition_point(|&x| x < end - (end - start) / 4.0);
+    let (t_tail, y_tail) = (t.get(tail..)?, y.get(tail..)?);
+    let lo = y_tail.iter().copied().fold(f64::INFINITY, f64::min);
+    let hi = y_tail.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let span = end - t_tail.first()?;
+    if hi - lo >= 0.25 * m.vpp || span <= 0.0 {
+        return None;
+    }
+    let area: f64 = t_tail
+        .windows(2)
+        .zip(y_tail.windows(2))
+        .map(|(t, y)| 0.5 * (y[0] + y[1]) * (t[1] - t[0]))
+        .sum();
+    let settled = area / span;
+    let step = (settled - y[0]).abs();
+    let beyond = if settled >= y[0] {
+        m.max - settled
+    } else {
+        settled - m.min
+    };
+    (step > 0.2 * m.vpp && beyond > 0.0).then_some(100.0 * beyond / step)
+}
+
+/// One full swing between two levels: when it left one and when it reached the other.
+struct Edge {
+    rising: bool,
+    start: f64,
+    end: f64,
+}
+
+impl Edge {
+    fn middle(&self) -> f64 {
+        self.start + (self.end - self.start) / 2.0
+    }
+}
+
+/// Each time a signal goes all the way from below `low` to above `high`, or back. Noise that stays
+/// between the two is not an edge.
+fn find_edges(t: &[f64], y: &[f64], low: f64, high: f64) -> Vec<Edge> {
+    let mut edges = Vec::new();
+    let mut above: Option<bool> = None;
+    let mut left = f64::NAN;
+    for i in 0..y.len() {
+        let crossing =
+            |level: f64| t[i - 1] + (level - y[i - 1]) / (y[i] - y[i - 1]) * (t[i] - t[i - 1]);
+        if i > 0 {
+            if above == Some(false) && y[i - 1] <= low && y[i] > low {
+                left = crossing(low);
+            } else if above == Some(true) && y[i - 1] >= high && y[i] < high {
+                left = crossing(high);
+            }
+        }
+        let now = if y[i] >= high {
+            true
+        } else if y[i] <= low {
+            false
+        } else {
+            continue;
+        };
+        if above == Some(!now) {
+            edges.push(Edge {
+                rising: now,
+                start: left,
+                end: crossing(if now { high } else { low }),
+            });
+        }
+        above = Some(now);
+    }
+    edges
 }
 
 /// Spectral window functions for FFT (`FR-DSP-03`).
@@ -1439,6 +1447,47 @@ pub fn decode_pwm_analog(t: &[f64], v: &[f64], threshold_v: Option<f64>) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 0 to 5 V at 1 kHz, 30 % duty, with 10 µs edges and `noise` volts of ripple on it.
+    fn pulses(noise: f64) -> (Vec<f64>, Vec<f64>) {
+        (0..50_000)
+            .map(|i| {
+                let t = f64::from(i) * 1e-7;
+                let p = t % 1e-3 - 1e-4;
+                let clean = (p / 1e-5).min(1.0 - (p - 3e-4) / 1e-5).clamp(0.0, 1.0);
+                (t, 5.0 * clean + noise * (t * 4e6).sin())
+            })
+            .unzip()
+    }
+
+    #[test]
+    fn noise_on_an_edge_is_not_another_cycle() {
+        for noise in [0.0, 0.2] {
+            let (t, y) = pulses(noise);
+            let m = measure_waveform(&t, &y).unwrap();
+            assert!((m.freq_hz.unwrap() - 1000.0).abs() < 2.0, "{m:?}");
+            assert!((m.duty_cycle.unwrap() - 0.3).abs() < 0.005, "{m:?}");
+            assert!((m.rise_time_s.unwrap() - 8e-6).abs() < 1.5e-6, "{m:?}");
+            assert_eq!(m.overshoot_pct, None);
+        }
+    }
+
+    #[test]
+    fn overshoot_is_measured_from_where_the_step_began() {
+        // From 2 V down to 1 V, ringing below it first.
+        let (t, y): (Vec<f64>, Vec<f64>) = (0..20_000)
+            .map(|i| {
+                let t = f64::from(i) * 5e-7;
+                (
+                    t,
+                    1.0 + (-t * 1500.0).exp() * (std::f64::consts::TAU * 1000.0 * t).cos(),
+                )
+            })
+            .unzip();
+        let m = measure_waveform(&t, &y).unwrap();
+        let ideal = 100.0 * (-0.75f64).exp();
+        assert!((m.overshoot_pct.unwrap() - ideal).abs() < 3.0, "{m:?}");
+    }
 
     #[test]
     fn fft_detects_pure_1khz_sine_and_harmonics() {

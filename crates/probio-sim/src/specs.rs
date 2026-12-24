@@ -149,6 +149,7 @@ fn limit_scale(declared: Option<&str>, measured: Unit) -> Result<f64, String> {
         parsed.value
     };
     match parsed.unit {
+        Some(Unit::Percent) if measured == Unit::Percent => Ok(1.0),
         Some(u) if u == measured => Ok(scale),
         Some(Unit::Percent) if measured == Unit::Dimensionless => Ok(0.01),
         Some(_) if measured == Unit::Dimensionless => Ok(scale), // unit lost in arithmetic
@@ -208,7 +209,9 @@ fn measure(
         Some(("vmin" | "min", arg)) => ("min", arg),
         Some(("vavg" | "avg", arg)) => ("avg", arg),
         Some(("imax", arg)) => ("peak", arg),
-        Some((f @ ("dc" | "bw" | "pm"), arg)) => (f, arg),
+        Some((f @ ("dc" | "bw" | "pm" | "freq" | "duty" | "rise" | "fall" | "overshoot"), arg)) => {
+            (f, arg)
+        }
         // Everything else, including plain `V(x)` and `I(x)`, is a whole waveform.
         _ => return measure_expression(plot, ammeter_branches, trimmed),
     };
@@ -228,10 +231,39 @@ fn measure(
     let first = *ys
         .first()
         .ok_or_else(|| format!("trace `{inner}` has zero samples"))?;
+    let timing = matches!(metric, "freq" | "duty" | "rise" | "fall" | "overshoot");
+    if timing && (plot.is_complex || plot.x_unit != Unit::Second || ys.len() < 2) {
+        return Err(format!(
+            "`{metric}(...)` needs a signal over time, so a `tran` run"
+        ));
+    }
     if ys.len() == 1 || metric == "dc" {
         return Ok(scalar(first, unit));
     }
     let m = measure_waveform(&plot.x, &ys).map_err(|e| e.to_string())?;
+    if timing {
+        // `None` is never a pass: a clock that stopped has no frequency to be in range.
+        let (value, unit, missing) = match metric {
+            "freq" => (m.freq_hz, Unit::Hertz, "does not repeat"),
+            "duty" => (
+                m.duty_cycle.map(|d| d * 100.0),
+                Unit::Percent,
+                "does not repeat",
+            ),
+            "rise" => (m.rise_time_s, Unit::Second, "has no rising edge"),
+            "fall" => (m.fall_time_s, Unit::Second, "has no falling edge"),
+            // Settling without going beyond is what an overshoot limit asks for.
+            _ => (
+                m.overshoot_pct
+                    .or_else(|| settles(&plot.x, &ys).then_some(0.0)),
+                Unit::Percent,
+                "does not settle",
+            ),
+        };
+        return value
+            .map(|v| scalar(v, unit))
+            .ok_or_else(|| format!("`{inner}` {missing}"));
+    }
     let value = match metric {
         "vpp" => m.vpp,
         "rms" => m.rms,
@@ -241,6 +273,20 @@ fn measure(
         _ => m.max,
     };
     Ok(scalar(value, unit))
+}
+
+/// Whether a signal stays near one level in the last quarter of the run.
+fn settles(x: &[f64], ys: &[f64]) -> bool {
+    let (Some(start), Some(end)) = (x.first(), x.last()) else {
+        return false;
+    };
+    let tail = x.partition_point(|&t| t < end - (end - start) / 4.0);
+    let swing = |v: &[f64]| {
+        let lo = v.iter().copied().fold(f64::INFINITY, f64::min);
+        v.iter().copied().fold(f64::NEG_INFINITY, f64::max) - lo
+    };
+    let whole = swing(ys);
+    whole < 1e-12 || ys.get(tail..).is_some_and(|v| swing(v) < 0.25 * whole)
 }
 
 const fn scalar(value: f64, unit: Unit) -> Measured {
@@ -382,6 +428,51 @@ mod tests {
         assert!(check("Vmin(vout)", Some(1.0), Some(1.0), None).pass);
         assert!(check("imax(R1)", Some(3.0), Some(3.0), Some("A")).pass);
         assert!(check("min(V(vout) - V(vout))", Some(0.0), Some(0.0), None).pass);
+    }
+
+    #[test]
+    fn timing_is_measured_and_a_signal_without_it_fails() {
+        let y: Vec<f64> = (0..4000)
+            .map(|i| if i % 1000 < 300 { 5.0 } else { 0.0 })
+            .collect();
+        let (mut plot, ammeters) = plot();
+        plot.x = (0..4000).map(|i| f64::from(i) * 1e-6).collect();
+        plot.traces[0].values = TraceValues::Real(y);
+        plot.traces.truncate(1);
+        let check = |expression: &str, min, max, unit: Option<&str>| {
+            let spec = SpecAssertion {
+                name: "t".to_string(),
+                expression: expression.to_string(),
+                min: Some(min),
+                max: Some(max),
+                unit: unit.map(str::to_string),
+                analysis: None,
+            };
+            check_spec(&spec, &plot, &ammeters)
+        };
+        assert!(check("freq(V(vout))", 0.99, 1.01, Some("kHz")).pass);
+        assert!(check("duty(V(vout))", 29.0, 31.0, None).pass);
+        assert!(check("duty(vout)", 29.0, 31.0, Some("%")).pass);
+        assert!(check("rise(vout)", 0.0, 1.0, Some("us")).pass);
+        let flat = check("freq(V(vout) - V(vout))", 0.0, 1e9, None);
+        assert!(!flat.pass);
+        assert!(flat.diagnostic.unwrap().contains("does not repeat"));
+        plot.x_unit = Unit::Volt;
+        assert!(
+            !check_spec(
+                &SpecAssertion {
+                    name: "t".to_string(),
+                    expression: "rise(vout)".to_string(),
+                    min: Some(0.0),
+                    max: None,
+                    unit: None,
+                    analysis: None,
+                },
+                &plot,
+                &ammeters
+            )
+            .pass
+        );
     }
 
     #[test]
