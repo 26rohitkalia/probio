@@ -447,9 +447,9 @@ pub async fn run_fft_spice(
 }
 
 /// The circuit on the bench, its project and how long to simulate it.
-type OnBench = (SchematicDocument, DeckOptions, Option<PathBuf>, f64);
+pub(super) type OnBench = (SchematicDocument, DeckOptions, Option<PathBuf>, f64);
 
-fn bench_of(state: &AppRuntimeState) -> Result<OnBench, String> {
+pub(super) fn bench_of(state: &AppRuntimeState) -> Result<OnBench, String> {
     let rt = state
         .rt
         .lock()
@@ -463,7 +463,7 @@ fn bench_of(state: &AppRuntimeState) -> Result<OnBench, String> {
     Ok((doc, opts, rt.current_path.clone(), stop))
 }
 
-fn over_time(stop_s: f64) -> AnalysisConfig {
+pub(super) fn over_time(stop_s: f64) -> AnalysisConfig {
     AnalysisConfig::Transient {
         step_s: suggest_tran_step(stop_s, None),
         stop_s,

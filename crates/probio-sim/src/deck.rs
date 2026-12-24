@@ -309,6 +309,80 @@ pub enum VirtualBenchElement {
     },
 }
 
+/// What the steady supplies do. Sources that change with time by themselves are left alone.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum SupplyCase {
+    #[default]
+    Steady,
+    /// Every supply rises from zero together.
+    Rising { rise_s: f64 },
+    /// The supply of one net is connected the wrong way round.
+    Reversed { net: String },
+    /// The supply of one net is plugged in while it is already on, through a metre of cable.
+    PluggedIn { net: String },
+}
+
+/// Inductance and resistance of a metre of cable with its plug.
+const CABLE_H: f64 = 1e-6;
+const CABLE_OHM: f64 = 0.1;
+
+/// Rewrite the `V… plus minus dc X` lines that a supply case is about.
+fn apply_supply_case(body: &str, case: &SupplyCase, net_map: &HashMap<String, String>) -> String {
+    let node = match case {
+        SupplyCase::Steady => return body.to_string(),
+        SupplyCase::Rising { .. } => None,
+        SupplyCase::Reversed { net } | SupplyCase::PluggedIn { net } => net_map.get(net),
+    };
+    let mut out = String::with_capacity(body.len() + 64);
+    let mut inside = false;
+    for line in body.lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        inside |= words
+            .first()
+            .is_some_and(|w| w.eq_ignore_ascii_case(".subckt"));
+        let volts = match words[..] {
+            [name, plus, _, "dc", volts]
+                if !inside
+                    && name.starts_with(['V', 'v'])
+                    && !["V_AM_", "V_REG_", "V_LOOP_"]
+                        .iter()
+                        .any(|p| name.starts_with(p))
+                    && node.map_or(true, |n| n == plus) =>
+            {
+                parse_engineering_value(volts).ok().map(|v| v.value)
+            }
+            _ => None,
+        };
+        inside &= !words
+            .first()
+            .is_some_and(|w| w.eq_ignore_ascii_case(".ends"));
+        let (Some(volts), [name, plus, minus, ..]) = (volts, &words[..]) else {
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        };
+        let _ = match case {
+            SupplyCase::Steady => Ok(()),
+            SupplyCase::Rising { rise_s } => {
+                writeln!(
+                    out,
+                    "{name} {plus} {minus} dc 0 PWL(0 0 {rise_s:e} {volts:e})"
+                )
+            }
+            SupplyCase::Reversed { .. } => {
+                writeln!(out, "{name} {plus} {minus} dc {:e}", -volts)
+            }
+            SupplyCase::PluggedIn { .. } => writeln!(
+                out,
+                "{name} plug_{plus} {minus} dc 0 PWL(0 0 1u 0 1.05u {volts:e})\n\
+                 L_PLUG_{plus} plug_{plus} cable_{plus} {CABLE_H:e}\n\
+                 R_PLUG_{plus} cable_{plus} {plus} {CABLE_OHM:e}"
+            ),
+        };
+    }
+    out
+}
+
 /// Deck generation options (value overrides, virtual bench, parasitics, temperature, rescue options).
 #[derive(Debug, Clone, Default)]
 pub struct DeckOptions {
@@ -347,6 +421,8 @@ pub struct DeckOptions {
     pub pot_wipers: HashMap<ComponentId, f64>,
     /// Optional interactive tactile pushbutton / switch states (`true` = CLOSED `10 mΩ`, `false` = OPEN `1 GΩ`).
     pub switch_states: HashMap<ComponentId, bool>,
+    /// How the supplies behave, when they are not simply there all the time.
+    pub supply_case: SupplyCase,
     /// Opens a feedback loop at one pin for small-signal analysis (see `small_signal`).
     pub loop_probe: Option<LoopProbe>,
 }
@@ -1590,6 +1666,8 @@ pub fn build_spice_deck(
             }
         }
     }
+
+    let body_lines = apply_supply_case(&body_lines, &opts.supply_case, &net_map);
 
     for inc in &includes_needed {
         deck.push_str(inc);

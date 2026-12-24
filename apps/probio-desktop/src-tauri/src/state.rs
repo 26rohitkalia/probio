@@ -75,6 +75,8 @@ pub struct DesktopRuntime {
     pub limits: Vec<SpecAssertion>,
     /// What chips draw, from the same file.
     pub loads: Vec<ChipLoad>,
+    /// Battery and modes of a built-in circuit, which has no file to keep them in.
+    pub battery: crate::commands::supplies::BatterySetup,
     pub board_file: Option<BoardFile>,
     pub last_flows: Option<BoardRun>,
     /// Last full simulation arguments snapshot so live-tuning MCU circuits can perform a fast

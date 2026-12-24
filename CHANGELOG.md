@@ -54,6 +54,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A finding for a regulator that gives nearly all or more than the current it is made for. An `Imax` field on the symbol sets the limit.
 - Findings about a regulator's setting, an LED, a pull-up or a crystal offer the standard values that would settle them. One click tries them and says whether that was enough.
 - **Find Values** replaces Find a Value: up to four parts may change, for as many goals as you like, or for your limits. It compares the ways there are by number of changes, accuracy and power.
+- **Battery Life** adds up what a board takes asleep, awake and sending, and says which of them empties the battery. The modes are kept in `probio.toml`.
+- **Power-Up** shows when each supply is ready, in which order chips get theirs, overshoot and the current it takes.
+- **Abuse Tests** try the supply reversed, plugged in live and shorted, and static on every connector. They are estimates and say what they can't judge.
+- Generic fixed regulators no longer all draw 5 mA for themselves. Known low-power ones draw what their datasheet says, and Battery Life names those it doesn't know.
 
 ### Changed
 - `probio-desktop`: undo also covers probes, plotted expressions, and signals and supplies you added. A value that can't be used is refused where it was typed. Clicking away from a changed span runs it.
@@ -74,6 +78,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sweeps run one simulation per physical core and leave room for the app. Release builds are optimised across crates.
 
 ### Fixed
+- A run that ngspice gives up on partway is reported. What it had solved until then used to pass for the whole run.
 - A bandwidth limit made in the app always failed, because `bw(V(out))` was not understood.
 - The last points of a run could be thousands of volts of noise, when the simulator closed in on the stop time in ever smaller steps. They no longer count as peaks.
 - The board's copper counts the current of LEDs and Zener diodes.

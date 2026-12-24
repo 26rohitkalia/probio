@@ -3,6 +3,7 @@
 //! Two rules keep the answers honest. A voltage is only used if everything that sets it was
 //! simulated. And a check that cannot be made is listed as such instead of passing.
 
+mod abuse;
 mod copper;
 mod layout;
 mod parts;
@@ -32,6 +33,7 @@ use crate::copper::heat::{heat_map, HeatMap, Source};
 use crate::copper::{track_ohms, BoardCopper, NetDrop};
 use crate::deck::{sanitize_node_name, ModelNote, Rail, RailSource};
 use crate::instruments::extract_real_component_vi;
+pub use abuse::{Abuse, AbuseResult, Outcome as AbuseOutcome};
 pub(crate) use copper::average;
 pub use tree::{LimitedBy, Supply, SupplyFrom, Taker};
 pub use why::{explain_net, Why, WhyStep};

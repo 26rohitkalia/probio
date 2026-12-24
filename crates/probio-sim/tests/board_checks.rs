@@ -7,14 +7,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use probio_kicad::{
-    layout::read_layout, load_hierarchical_schematic, parse_kicad_sch_str, ChipLoad,
+    layout::read_layout, load_hierarchical_schematic, parse_kicad_sch_str, ChipLoad, PowerMode,
     SchematicDocument, SpecAssertion,
 };
 use probio_sim::{
     build_spice_deck, check_board, discover_environment, explain_net, sanitize_node_name,
-    stress_reports, AcSweepKind, AnalysisConfig, Basis, Bench, BoardCopper, BoardReport,
-    CheckInput, CircuitLintFinding, DeckOptions, FindValues, FoundValues, LimitedBy, VerdictLevel,
-    VirtualBenchElement, WarmWorkerClient, WarmWorkerPool, Why,
+    stress_reports, Abuse, AbuseOutcome, AbuseResult, AcSweepKind, AnalysisConfig, Basis, Bench,
+    BoardCopper, BoardReport, CheckInput, CircuitLintFinding, DeckOptions, FindValues, FoundValues,
+    LimitedBy, VerdictLevel, VirtualBenchElement, WarmWorkerClient, WarmWorkerPool, Why,
 };
 
 fn worker_files() -> Option<(PathBuf, PathBuf)> {
@@ -1101,4 +1101,177 @@ fn a_goal_out_of_reach_gives_the_closest_and_says_so() {
     assert!(!best.meets);
     let reached = best.results[0].measured.unwrap().max;
     assert!(reached > 9.8 && reached < 10.0, "{reached}");
+}
+
+/// Do something with a pool of simulators, if ngspice is here.
+fn on_bench<T>(
+    doc: &SchematicDocument,
+    analysis: &AnalysisConfig,
+    loads: &[ChipLoad],
+    run: impl Fn(&Bench) -> Result<T, String>,
+) -> Option<T> {
+    let (bin, lib) = worker_files()?;
+    let pool = WarmWorkerPool::spawn(&bin, Some(&lib), None, &[], Some(3)).unwrap();
+    let opts = DeckOptions {
+        virtual_bench: loads
+            .iter()
+            .cloned()
+            .map(VirtualBenchElement::ChipLoad)
+            .collect(),
+        ..DeckOptions::default()
+    };
+    let bench = Bench {
+        doc,
+        opts: &opts,
+        analysis,
+        pool: &pool,
+        cancel: &AtomicBool::new(false),
+    };
+    Some(run(&bench).unwrap())
+}
+
+fn load(part: &str, net: &str, amps: f64) -> ChipLoad {
+    ChipLoad {
+        part: part.to_string(),
+        net: net.to_string(),
+        amps,
+    }
+}
+
+const BATTERY_BOARD: &str = "V1 Simulation_SPICE:VDC 5 1=VBAT 2=GND
+    U1 Regulator_Linear:AMS1117-3.3 AMS1117-3.3 GND:power_in=GND VO:power_out=+3V3 VI:power_in=VBAT
+    C1 Device:C 10u 1=VBAT 2=GND
+    C2 Device:C 10u 1=+3V3 2=GND
+    U2 MCU:Chip Chip VDD:power_in=+3V3 GND:power_in=GND
+    U3 RF:Radio Radio VDD:power_in=+3V3 GND:power_in=GND";
+
+#[test]
+fn a_battery_lasts_as_long_as_its_modes_let_it() {
+    let mode = |name: &str, seconds, loads: &[ChipLoad]| PowerMode {
+        name: name.to_string(),
+        seconds,
+        loads: loads.to_vec(),
+    };
+    let modes = [
+        mode("Sleep", 9.0, &[load("U2", "+3V3", 1e-3)]),
+        mode(
+            "Send",
+            1.0,
+            &[load("U2", "+3V3", 0.02), load("U3", "+3V3", 0.1)],
+        ),
+    ];
+    // The radio draws 1 mA unless a mode says otherwise.
+    let usual = [load("U2", "+3V3", 0.5), load("U3", "+3V3", 1e-3)];
+    let Some(life) = on_bench(&sheet(BATTERY_BOARD), &over(1e-5, 1e-3), &usual, |b| {
+        b.battery_life(&modes, 1.0, 0.0, None)
+    }) else {
+        return;
+    };
+    assert_eq!((&life.net[..], life.inputs.len()), ("VBAT", 1), "{life:#?}");
+    let near = |a: f64, b: f64| (a - b).abs() < 0.03 * b;
+    // The regulator takes 5 mA for itself.
+    assert_eq!(life.regulators, [("U1".to_string(), Some(5e-3))]);
+    assert!(near(life.modes[0].amps, 0.007), "{life:#?}");
+    assert!(near(life.modes[1].amps, 0.125), "{life:#?}");
+    assert!(near(life.modes[1].share, 0.665), "{life:#?}");
+    assert!(near(life.hours, 1.0 / 0.0188), "{life:#?}");
+}
+
+#[test]
+fn supplies_come_up_in_order() {
+    let doc = sheet(
+        "V1 Simulation_SPICE:VDC 5 1=VBUS 2=GND
+        R1 Device:R 100 1=VBUS 2=VCORE
+        C1 Device:C 1u 1=VCORE 2=GND
+        U1 MCU:Chip Chip VDD:power_in=VBUS VCORE:power_in=VCORE GND:power_in=GND",
+    );
+    let Some(up) = on_bench(&doc, &over(2e-6, 2e-3), &[], |b| b.power_up(1e-4, 200)) else {
+        return;
+    };
+    let ready: Vec<_> = up
+        .supplies
+        .iter()
+        .map(|s| (&s.net[..], s.ready_s.unwrap()))
+        .collect();
+    assert_eq!([ready[0].0, ready[1].0], ["VBUS", "VCORE"], "{ready:?}");
+    assert!((ready[0].1 - 9e-5).abs() < 1e-5, "{ready:?}");
+    // One time constant is 100 us: 90 % takes 2.3 of them after the ramp's middle.
+    assert!((ready[1].1 - 2.8e-4).abs() < 3e-5, "{ready:?}");
+    assert_eq!(up.chips.len(), 1, "{:?}", up.chips);
+    assert!(
+        (up.chips[0].apart_s - 1.9e-4).abs() < 4e-5,
+        "{:?}",
+        up.chips
+    );
+    // The capacitor charges through 100 ohms, at under 50 mA.
+    let peak = up.supplies[0].peak_amps.unwrap();
+    assert!(peak > 0.02 && peak < 0.05, "{peak}");
+    assert_eq!(up.x.len(), up.supplies[0].ys.len());
+}
+
+fn abused<'a>(all: &'a [AbuseResult], test: Abuse, net: &str) -> &'a AbuseResult {
+    all.iter()
+        .find(|r| r.test == test && r.net == net)
+        .unwrap_or_else(|| panic!("{test:?} on {net}: {all:#?}"))
+}
+
+#[test]
+fn a_bad_day_hurts_what_is_not_protected() {
+    let bare = "V1 Simulation_SPICE:VDC 5 1=VIN 2=GND
+        C1 Device:C 10u 1=VIN 2=GND
+        U1 MCU:Chip Chip VDD:power_in=VIN GND:power_in=GND IO:bidirectional=IO1
+        R9 Device:R 10k 1=IO1 2=GND
+        J1 Connector:Conn_01x02 Conn 1=IO1 2=GND";
+    let Some(all) = on_bench(&sheet(bare), &over(1e-5, 1e-3), &[], |b| b.abuse(|_, _| {})) else {
+        return;
+    };
+    let reversed = abused(&all, Abuse::Reversed, "VIN");
+    assert_eq!(reversed.outcome, AbuseOutcome::Hurt, "{reversed:#?}");
+    assert!(reversed
+        .details
+        .iter()
+        .any(|(p, _)| p.as_deref() == Some("U1")));
+    let stat = abused(&all, Abuse::Static, "IO1");
+    assert_eq!(stat.outcome, AbuseOutcome::Hurt, "{stat:#?}");
+    abused(&all, Abuse::PluggedIn, "VIN");
+
+    // A diode in the way of a reversed supply, and a capacitor that swallows the static.
+    let safe = "V1 Simulation_SPICE:VDC 5 1=VIN 2=GND
+        D1 Device:D 1N5819 K=VSAFE A=VIN
+        C1 Device:C 10u 1=VSAFE 2=GND
+        U1 MCU:Chip Chip VDD:power_in=VSAFE GND:power_in=GND IO:bidirectional=IO1
+        R9 Device:R 10k 1=IO1 2=GND
+        C9 Device:C 100n 1=IO1 2=GND
+        J1 Connector:Conn_01x02 Conn 1=IO1 2=GND";
+    let all = on_bench(
+        &sheet(safe),
+        &over(1e-5, 1e-3),
+        &[load("U1", "VSAFE", 0.01)],
+        |b| b.abuse(|_, _| {}),
+    )
+    .unwrap();
+    let reversed = abused(&all, Abuse::Reversed, "VIN");
+    assert_eq!(reversed.outcome, AbuseOutcome::Fine, "{reversed:#?}");
+    let stat = abused(&all, Abuse::Static, "IO1");
+    assert_eq!(stat.outcome, AbuseOutcome::Fine, "{stat:#?}");
+
+    // A surge protector is not simulated, which is no reason to call its net unprotected.
+    let guarded = format!("{bare}\nD5 Device:D_TVS SMAJ5.0A 1=IO1 2=GND");
+    let all = on_bench(&sheet(&guarded), &over(1e-5, 1e-3), &[], |b| {
+        b.abuse(|_, _| {})
+    })
+    .unwrap();
+    let stat = abused(&all, Abuse::Static, "IO1");
+    assert_eq!(stat.outcome, AbuseOutcome::Fine, "{stat:#?}");
+    assert_eq!(stat.details[0].0.as_deref(), Some("D5"), "{stat:#?}");
+
+    let all = on_bench(&sheet(BATTERY_BOARD), &over(1e-5, 1e-3), &[], |b| {
+        b.abuse(|_, _| {})
+    })
+    .unwrap();
+    let short = abused(&all, Abuse::Shorted, "+3V3");
+    assert!(
+        short.details.iter().any(|(_, t)| t.contains("stay up")),
+        "{short:#?}"
+    );
 }

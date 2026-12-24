@@ -172,7 +172,7 @@ pub struct LimitsPayload {
     pub file: Option<String>,
 }
 
-fn limits_file(rt: &DesktopRuntime) -> Option<PathBuf> {
+pub(super) fn limits_file(rt: &DesktopRuntime) -> Option<PathBuf> {
     rt.current_path
         .as_deref()
         .map(|p| parent_dir(p).join("probio.toml"))

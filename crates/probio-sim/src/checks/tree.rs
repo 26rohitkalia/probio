@@ -70,6 +70,16 @@ pub struct Supply {
     pub unknown: Vec<String>,
 }
 
+impl Supply {
+    /// It comes from outside, as far as anyone can tell.
+    #[must_use]
+    pub fn is_input(&self) -> bool {
+        self.parent.is_none()
+            && self.volts > 0.5
+            && matches!(self.from, SupplyFrom::Source | SupplyFrom::Name)
+    }
+}
+
 struct Origin<'a> {
     from: SupplyFrom,
     part: Option<&'a str>,

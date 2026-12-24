@@ -116,6 +116,42 @@ check('using one sets all its values', state.valueOverrides.get(part('R1').id) =
 key('z', { metaKey: true });
 await wait(400);
 
+window.__battery = { battery: { amp_hours: 2, always_amps: 0, net: null }, modes: [] };
+state.simSummary.supplies = [{ part: 'U3', net: '+3V3', amps: 0.001 }];
+await open('battery');
+check('battery life lists what each chip draws', root.querySelectorAll('.mode-table tr').length === 3 && root.querySelector('[data-mode="0"][data-cell="0"]').placeholder.startsWith('1 mA') && !calls('run_battery_life').length);
+const mode = (i, cell, value) => { root.querySelector(`[data-mode="${i}"][data-cell="${cell}"]`).value = value; };
+mode(1, 0, 'lots');
+await run();
+check('a current must be a number', message().textContent.includes('U3 in Awake') && !calls('run_battery_life').length, message().textContent);
+mode(0, 0, '10 µA');
+mode(1, 0, '120 mA');
+$('#bl-more').click();
+check('adding a mode keeps what was typed', root.querySelector('[data-mode="1"][data-cell="0"]').value.startsWith('120'));
+$('#bl-less').click();
+window.__inputs = ['vdd', 'vusb'];
+await run();
+check('battery life names what takes the charge', text('#bl-verdict').includes('days') && text('#bl-verdict').includes('Sleep takes') && text('#bl-notes').includes('what U2 takes itself'), text('#bl-verdict') + text('#bl-notes'));
+await screenshot('battery-life');
+$('#bl-net').value = 'vusb';
+$('#bl-net').dispatchEvent(new Event('change'));
+await wait(200);
+check('another input can be the battery', calls('run_battery_life').at(-1).battery.net === 'vusb');
+await open('battery');
+check('the modes are kept', root.querySelector('[data-mode="1"][data-cell="0"]').value.startsWith('120'));
+
+await open('rise');
+check('supplies are listed as they come up', drawn('up-plot') && text('#up-verdict').includes('All up') && text('#up-notes').includes('U3 gets vdd, then +3V3'), text('#up-verdict') + text('#up-notes'));
+await screenshot('power-up');
+await run({ 'up-stop': '2 ms' });
+check('one that is not up says so', text('#up-verdict').includes('Still rising'), text('#up-verdict'));
+
+await open('abuse');
+check('abuse waits to be asked', !calls('run_abuse').length);
+await run();
+check('abuse says who is hurt and what it can not know', text('#ab-verdict').includes('1 of 4 hurt') && text('#ab-tests').includes('No solution') && text('#ab-notes').includes('estimates'), text('#ab-verdict'));
+await screenshot('abuse');
+
 await open('soa');
 check('the hottest part comes first', root.querySelector('#tj-comp-sel').value === 'M1' && text('#tj-facts').includes('54.5 °C') && drawn('tj-plot') && root.innerText.includes('Over its limit'), text('#tj-facts'));
 

@@ -2820,5 +2820,18 @@ body.reduced-motion .refused { animation-name: probioValFlash; }
 .fv-label { width: 52px; color: var(--ink-3); }
 .fv-row .eng-input { width: 92px; }
 .fv-row .link-btn { margin-right: 10px; }
+.inst-table.mode-table { width: auto; }
+.mode-table th { text-align: left; font-weight: 400; color: var(--ink-3); white-space: nowrap; }
+.mode-table .eng-input { width: 104px; }
+.share-bar { display: block; min-width: 120px; }
+.inst-notes { display: flex; flex-direction: column; gap: 4px; max-width: 72ch; font-size: var(--fs-sm); color: var(--ink-3); }
+.inst-notes p { margin: 0; }
+.ab-test { margin-bottom: 14px; }
+.ab-test h4 { margin: 0 0 4px; font-size: var(--fs-sm); font-weight: 500; color: var(--ink-1); }
+.ab-test h4 .t-dim { margin-left: 6px; font-weight: 400; }
+.ab-row { display: grid; grid-template-columns: 120px 110px minmax(0, 1fr); align-items: start; gap: 10px; padding: 7px 0; border-top: 1px solid var(--rule); font-size: var(--fs-sm); }
+.ab-row .step-badge { justify-self: start; }
+.ab-row ul { margin: 0; padding: 0; list-style: none; color: var(--ink-2); }
+.ab-row li + li { margin-top: 3px; }
 .fv-parts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .fv-part { display: inline-flex; align-items: center; gap: 6px; height: var(--ctl-h); padding: 0 4px 0 10px; border: 1px solid var(--rule-strong); border-radius: var(--r-sm); background: var(--raised); }

@@ -5002,7 +5002,10 @@ const instApi = {
   runLoopGain: (p) => invoke('run_loop_gain_spice', p),
   runNoise: (p) => invoke('run_noise_spice', p),
   runDcSweep: (p) => invoke('run_dc_sweep_spice', p),
-  showPart: (reference) => spotlightComponent(state.schematic?.components.find((c) => c.reference === reference)),
+  showPart: (name) => {
+    const all = state.schematic?.components || [];
+    spotlightComponent(all.find((c) => c.reference === name) ?? all.find((c) => c.part === name)); // the first unit of a chip
+  },
   runBodeSpice: (p) => invoke('run_bode_spice', p),
   runFftSpice: (p) => invoke('run_fft_spice', p),
   runPdnSpice: (p) => invoke('run_pdn_cmd', p),
@@ -5013,6 +5016,10 @@ const instApi = {
   runElectroThermal: (p) => invoke('run_electro_thermal_cmd', p),
   runFmea: (p) => invoke('run_fmea_spice', p),
   findValues: (p) => invoke('find_values', p),
+  loadBattery: () => invoke('load_battery'),
+  runBatteryLife: (p) => invoke('run_battery_life', p),
+  runPowerUp: (p) => invoke('run_power_up', p),
+  runAbuse: () => invoke('run_abuse'),
   savedLimits: () => limitsPanel.saved(),
   computeBhLoop: (p) => invoke('compute_bh_loop', p),
   /** The last run over time: { x, signals: [{ name, unit, y }] }, probed signals first. */

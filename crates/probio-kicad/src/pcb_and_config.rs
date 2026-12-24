@@ -152,6 +152,28 @@ pub struct ChipLoad {
     pub amps: f64,
 }
 
+/// Something the board does for a while, and what its chips draw meanwhile. A chip that is not
+/// listed draws what `[[loads]]` says.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PowerMode {
+    pub name: String,
+    /// How long it lasts in each round.
+    pub seconds: f64,
+    #[serde(default)]
+    pub loads: Vec<ChipLoad>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Battery {
+    pub amp_hours: f64,
+    /// Drawn all the time by parts the simulation knows nothing about, such as a regulator itself.
+    #[serde(default)]
+    pub always_amps: f64,
+    /// The supply it feeds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net: Option<String>,
+}
+
 /// Named Scope View Preset persisted in `probio.toml` (`SRS §3.10`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ScopeViewPreset {
@@ -177,6 +199,10 @@ pub struct ProbioConfig {
     #[serde(default)]
     pub loads: Vec<ChipLoad>,
     #[serde(default)]
+    pub modes: Vec<PowerMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battery: Option<Battery>,
+    #[serde(default)]
     pub view_presets: Vec<ScopeViewPreset>,
     #[serde(flatten)]
     pub extra: toml::Table,
@@ -198,6 +224,8 @@ impl Default for ProbioConfig {
             probes: Vec::new(),
             specs: Vec::new(),
             loads: Vec::new(),
+            modes: Vec::new(),
+            battery: None,
             view_presets: Vec::new(),
             extra: toml::Table::new(),
         }
@@ -279,6 +307,58 @@ impl ProbioConfig {
         Ok(())
     }
 
+    /// Replace only the `[battery]` and the `[[modes]]` in a config file.
+    pub fn save_battery(
+        path: &Path,
+        battery: &Battery,
+        modes: &[PowerMode],
+    ) -> Result<(), ConfigError> {
+        let mut file = open_for_edit(path)?;
+        let old: Vec<toml_edit::Table> = file
+            .get("modes")
+            .and_then(toml_edit::Item::as_array_of_tables)
+            .map(|a| a.iter().cloned().collect())
+            .unwrap_or_default();
+        let mut tables = toml_edit::ArrayOfTables::new();
+        for mode in modes {
+            let mut t = old
+                .iter()
+                .find(|t| t.get("name").and_then(toml_edit::Item::as_str) == Some(&mode.name))
+                .cloned()
+                .unwrap_or_default();
+            set_text(&mut t, "name", Some(&mode.name));
+            set_number(&mut t, "seconds", Some(mode.seconds));
+            let loads: toml_edit::Array = mode
+                .loads
+                .iter()
+                .map(|l| {
+                    let mut row = toml_edit::InlineTable::new();
+                    row.insert("part", l.part.as_str().into());
+                    row.insert("net", l.net.as_str().into());
+                    row.insert("amps", l.amps.into());
+                    toml_edit::Value::InlineTable(row)
+                })
+                .collect();
+            t["loads"] = toml_edit::value(loads);
+            tables.push(t);
+        }
+        file["modes"] = toml_edit::Item::ArrayOfTables(tables);
+        if !file.get("battery").is_some_and(toml_edit::Item::is_table) {
+            file["battery"] = toml_edit::table();
+        }
+        if let Some(t) = file["battery"].as_table_mut() {
+            set_number(t, "amp_hours", Some(battery.amp_hours));
+            set_number(
+                t,
+                "always_amps",
+                Some(battery.always_amps).filter(|a| *a > 0.0),
+            );
+            set_text(t, "net", battery.net.as_deref());
+        }
+        fs::write(path, file.to_string())?;
+        Ok(())
+    }
+
     pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
         let text = toml::to_string_pretty(self)?;
         fs::write(path, text)?;
@@ -350,6 +430,43 @@ mod tests {
         ProbioConfig::save_loads(&path, &[]).unwrap();
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains("# mine") && !text.contains("loads"), "{text}");
+        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn the_battery_and_its_modes_are_kept() {
+        let path = std::env::temp_dir().join(format!("probio_modes_{}.toml", std::process::id()));
+        fs::write(
+            &path,
+            "schema_version = 1\n# mine\n[[specs]]\nname = \"a\"\nexpression = \"V(a)\"\n\n\
+             [[modes]]\nname = \"Sleep\" # most of the time\nseconds = 1.0\n",
+        )
+        .unwrap();
+        let mode = |name: &str, seconds, amps| PowerMode {
+            name: name.to_string(),
+            seconds,
+            loads: vec![ChipLoad {
+                part: "U1".to_string(),
+                net: "+3V3".to_string(),
+                amps,
+            }],
+        };
+        let modes = [mode("Sleep", 59.0, 1e-5), mode("Send", 1.0, 0.2)];
+        let battery = Battery {
+            amp_hours: 2.0,
+            always_amps: 5e-6,
+            net: Some("VBAT".to_string()),
+        };
+        ProbioConfig::save_battery(&path, &battery, &modes).unwrap();
+        let read = ProbioConfig::load(&path).unwrap();
+        assert_eq!(read.modes, modes);
+        assert_eq!(read.battery, Some(battery));
+        assert_eq!(read.specs.len(), 1);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("# mine") && text.contains("# most of the time"),
+            "{text}"
+        );
         fs::remove_file(&path).unwrap();
     }
 

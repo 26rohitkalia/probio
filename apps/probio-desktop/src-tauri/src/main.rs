@@ -21,7 +21,7 @@ use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuild
 use tauri::Emitter;
 use tauri_plugin_window_state::StateFlags;
 
-use crate::commands::{analyses, board, kicad, mcu, sim, sweeps};
+use crate::commands::{analyses, board, kicad, mcu, sim, supplies, sweeps};
 use crate::state::AppRuntimeState;
 
 fn build_native_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
@@ -141,10 +141,13 @@ fn build_native_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri:
         .item(&MenuItemBuilder::with_id("inst:xy", "X-Y Plot").build(app)?)
         .item(&MenuItemBuilder::with_id("inst:eye", "Eye Diagram").build(app)?)
         .item(&MenuItemBuilder::with_id("inst:pdn", "Supply Impedance").build(app)?)
+        .item(&MenuItemBuilder::with_id("inst:rise", "Power-Up").build(app)?)
+        .item(&MenuItemBuilder::with_id("inst:battery", "Battery Life").build(app)?)
         .separator()
         .item(&MenuItemBuilder::with_id("inst:mc", "Monte Carlo").build(app)?)
         .item(&MenuItemBuilder::with_id("inst:pvt", "Corners").build(app)?)
         .item(&MenuItemBuilder::with_id("inst:fmea", "Fault Sweep").build(app)?)
+        .item(&MenuItemBuilder::with_id("inst:abuse", "Abuse Tests").build(app)?)
         .item(&MenuItemBuilder::with_id("inst:soa", "Stress && Heat").build(app)?)
         .separator()
         .item(&MenuItemBuilder::with_id("inst:curve", "Curve Tracer").build(app)?)
@@ -276,6 +279,10 @@ fn main() {
             sweeps::run_pdn_cmd,
             sweeps::run_fmea_spice,
             sweeps::find_values,
+            supplies::load_battery,
+            supplies::run_battery_life,
+            supplies::run_power_up,
+            supplies::run_abuse,
             sweeps::compute_bh_loop,
             kicad::read_lab_notebook,
             kicad::write_lab_notebook,

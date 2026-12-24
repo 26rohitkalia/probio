@@ -3,6 +3,7 @@
 //! warm-worker supervisor (`ADR-0003`).
 
 pub mod analyses;
+pub mod battery;
 pub mod bench;
 pub mod bundled;
 pub mod checks;
@@ -10,6 +11,7 @@ pub mod copper;
 pub mod deck;
 pub mod find_values;
 pub mod instruments;
+pub mod power_up;
 pub mod regulators;
 pub mod sanitizer;
 pub mod small_signal;
@@ -30,22 +32,23 @@ pub use analyses::{
     PvtCornerResult, SoaComponentReport, ThermalPackageModel, ThermalTrajectory, TolerancedPart,
     TornadoBar, ValueChange,
 };
-pub use bench::{Bench, PartEffect, PartsThatMatter};
+pub use battery::{BatteryLife, ModeUse};
+pub use bench::{Bench, PartEffect, PartsThatMatter, Solved};
 pub use bundled::{
     bundled_spice_candidate_dirs, sha256_bytes, sha256_hex_bytes, sha256_hex_file,
     verify_bundled_spice_dir, verify_file_sha256, BundledArtifactEntry, BundledSpiceManifest,
     VerifiedBundledRuntime, BUNDLED_MANIFEST_FILENAME, REQUIRED_BUNDLED_CODEMODELS,
 };
 pub use checks::{
-    check_board, explain_net, stress_reports, Basis, BoardFlows, BoardReport, CheckCoverage,
-    CheckInput, ChipSupply, LimitedBy, PinDrop, Supply, SupplyFrom, Taker, Verdict, VerdictLevel,
-    Why, WhyStep,
+    check_board, explain_net, stress_reports, Abuse, AbuseOutcome, AbuseResult, Basis, BoardFlows,
+    BoardReport, CheckCoverage, CheckInput, ChipSupply, LimitedBy, PinDrop, Supply, SupplyFrom,
+    Taker, Verdict, VerdictLevel, Why, WhyStep,
 };
 pub use copper::BoardCopper;
 pub use deck::{
     build_spice_deck, resolve_ordered_pin_ids, sanitize_node_name, suggest_tran_step, AcSweepKind,
     AnalysisConfig, DeckError, DeckOptions, FunctionGenWaveform, GeneratedDeck, ModelNote,
-    NodeFaultMode, Rail, RailSource, VirtualBenchElement,
+    NodeFaultMode, Rail, RailSource, SupplyCase, VirtualBenchElement,
 };
 pub use find_values::{FindValues, FoundValues, ValueChoice, MOST_PARTS};
 pub use instruments::{
@@ -54,6 +57,7 @@ pub use instruments::{
     run_multi_device_curve_tracer_spice, run_pdn_impedance_spice, run_pdn_impedance_spice_range,
     trace_for_pin, BhCoreConfig, DeviceCurve, MultiDeviceCurveResult, PdnSpiceResult,
 };
+pub use power_up::{ChipOrder, PowerUp, RisingSupply};
 pub use sanitizer::{sanitize_spice_deck, sanitize_spice_token, SanitizeError, SanitizePolicy};
 pub use small_signal::{
     loop_break_points, run_dc_sweep, run_loop_gain, run_noise, source_references, DcSweepResult,

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { goalLimit, virtues } from '../ui/find_values.js';
+import { lifeText } from '../ui/supply_views.js';
 import { describeChanges } from '../ui/checks.js';
 
 test('a goal is a limit', () => {
@@ -21,4 +22,8 @@ test('changes read as a phrase', () => {
   const c = (part, value) => ({ part, value });
   assert.equal(describeChanges([c('C1', '30p'), c('C2', '30p')]), 'C1 and C2 at 30p');
   assert.equal(describeChanges([c('R1', '1k'), c('R2', '2k')]), 'R1 at 1k, R2 at 2k');
+});
+
+test('battery life is said in one fitting unit', () => {
+  assert.deepEqual([0.5, 1, 36, 240, 4000, 40000, Infinity].map(lifeText), ['30 minutes', '1 hour', '36 hours', '10 days', '5.5 months', '4.6 years', 'No current is drawn']);
 });

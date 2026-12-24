@@ -5,12 +5,14 @@ use std::sync::atomic::AtomicBool;
 use probio_core::dsp::{measure_waveform, WaveformMeasurements};
 use probio_core::signal::PlotData;
 use probio_core::ComponentId;
-use probio_kicad::SchematicDocument;
+use probio_kicad::{ChipLoad, SchematicDocument};
 use serde::Serialize;
 
-use crate::analyses::{harvest_toleranced_parts, TolerancedPart, TornadoBar};
+use crate::analyses::{harvest_toleranced_parts, SoaComponentReport, TolerancedPart, TornadoBar};
+use crate::checks::{check_board, stress_reports, BoardReport, CheckInput};
 use crate::deck::{
     build_spice_deck, sanitize_node_name, AnalysisConfig, DeckOptions, GeneratedDeck,
+    VirtualBenchElement,
 };
 use crate::worker_client::WorkerError;
 use crate::worker_pool::WarmWorkerPool;
@@ -43,6 +45,55 @@ pub struct PartEffect {
     pub tolerance_pct: f64,
 }
 
+/// One run and the netlist it came from.
+#[derive(Debug, Clone)]
+pub struct Solved {
+    pub plot: PlotData,
+    pub deck: GeneratedDeck,
+}
+
+impl Solved {
+    /// Run the board checks on it.
+    #[must_use]
+    pub fn check(&self, doc: &SchematicDocument, opts: &DeckOptions) -> BoardReport {
+        let loads = loads_of(opts);
+        let stress = stress_reports(doc, &self.plot, &self.deck.ammeter_branches);
+        check_board(&self.input(doc, opts, &loads, &stress))
+    }
+
+    pub(crate) fn input<'a>(
+        &'a self,
+        doc: &'a SchematicDocument,
+        opts: &'a DeckOptions,
+        loads: &'a [ChipLoad],
+        stress: &'a [SoaComponentReport],
+    ) -> CheckInput<'a> {
+        CheckInput {
+            doc,
+            edits: &opts.value_overrides,
+            plot: Some(&self.plot),
+            ammeter_branches: &self.deck.ammeter_branches,
+            model_notes: &self.deck.model_notes,
+            rails: &self.deck.rails,
+            stress,
+            mcu_specs: &self.deck.mcu_specs,
+            loads,
+            copper: None,
+        }
+    }
+}
+
+/// What chips draw in these options.
+pub(crate) fn loads_of(opts: &DeckOptions) -> Vec<ChipLoad> {
+    opts.virtual_bench
+        .iter()
+        .filter_map(|e| match e {
+            VirtualBenchElement::ChipLoad(load) => Some(load.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 impl Bench<'_> {
     /// Solve once for each set of values. What goes wrong with one try is that try's answer; only
     /// being cancelled ends them all.
@@ -64,9 +115,32 @@ impl Bench<'_> {
                 build_spice_deck(self.doc, self.analysis, &opts).map_err(|e| e.to_string())
             })
             .collect::<Result<Vec<_>, _>>()?;
+        self.batch(&decks, measure, progress)
+    }
+
+    /// Solve the circuit once with each set of options.
+    pub fn run_cases(&self, cases: &[DeckOptions]) -> Result<Vec<Result<Solved, String>>, String> {
+        let decks = cases
+            .iter()
+            .map(|opts| build_spice_deck(self.doc, self.analysis, opts).map_err(|e| e.to_string()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let plots = self.batch(&decks, |plot, _| Ok(plot.clone()), |_| {})?;
+        Ok(plots
+            .into_iter()
+            .zip(decks)
+            .map(|(plot, deck)| Ok(Solved { plot: plot?, deck }))
+            .collect())
+    }
+
+    fn batch<T: Send>(
+        &self,
+        decks: &[GeneratedDeck],
+        measure: impl Fn(&PlotData, &GeneratedDeck) -> Result<T, String> + Sync,
+        progress: impl Fn(usize) + Sync,
+    ) -> Result<Vec<Result<T, String>>, String> {
         self.pool
             .execute_batch(
-                &decks,
+                decks,
                 self.cancel,
                 |worker, _, gen, cancel| {
                     let ran = worker.run_deck_with_mcus_cancellable(

@@ -350,6 +350,29 @@ window.__TAURI__ = {
               : [one([{ part: a.parts[0], value: '1.2k' }], 3.35, 0.02, 0.015), one([{ part: 'R1', value: '10k' }, { part: 'R2', value: '4.7k' }], 3.3, 0.001, 0.001)],
           };
         }
+        case 'load_battery':
+          return window.__battery || { battery: null, modes: [] };
+        case 'run_battery_life': {
+          window.__battery = a;
+          const amps = a.modes.map((m) => 0.005 + m.loads.reduce((s, l) => s + l.amps, 0));
+          const charge = a.modes.reduce((s, m, i) => s + m.seconds * amps[i], 0);
+          const mean = charge / a.modes.reduce((s, m) => s + m.seconds, 0);
+          return {
+            net: a.battery.net ?? 'vdd', inputs: window.__inputs || ['vdd'], volts: 3.7, amps: mean, hours: a.battery.amp_hours / mean, regulators: [['U1', 0.005], ['U2', null]],
+            modes: a.modes.map((m, i) => ({ name: m.name, seconds: m.seconds, amps: amps[i], share: m.seconds * amps[i] / charge, unknown: m.loads.length ? [] : ['U3'] })),
+          };
+        }
+        case 'run_power_up': {
+          const up = (net, from, part, volts, tau, peak_amps = null) => ({ net, from, part, volts, ready_s: a.stopS > 5 * tau ? 2.3 * tau : null, over: 0, peak_amps, ys: X.map((_, i) => volts * (1 - Math.exp(-(i / X.length) * a.stopS / tau))) });
+          return { x: X.map((_, i) => (i / X.length) * a.stopS), supplies: [up('vdd', 'source', 'V1', 12, 3e-4, 0.4), up('+3V3', 'regulator', 'U1', 3.3, 9e-4)], chips: [{ part: 'U3', nets: ['vdd', '+3V3'], apart_s: 1.4e-3 }] };
+        }
+        case 'run_abuse':
+          return [
+            { test: 'reversed', net: 'vdd', outcome: 'hurt', headline: 'vdd backwards', details: [['M1', 'gets −11.2 V on vdd'], [null, 'The supply gives up to 9 A, so a fuse would blow']] },
+            { test: 'plugged_in', net: 'vdd', outcome: 'fine', headline: 'vdd plugged in while on', details: [[null, 'vdd rings up to 14.1 V']] },
+            { test: 'shorted', net: '+3V3', outcome: 'fine', headline: '+3V3 shorted to ground', details: [[null, 'The other supplies stay up'], ['U1', 'has no current limit in this simulation. Its datasheet says if it protects itself']] },
+            { test: 'static', net: 'vin', outcome: 'unknown', headline: 'Static on vin: no solution', details: [] },
+          ];
         case 'run_electro_thermal_cmd':
           return { reference: a.reference, package: '0603', t_ambient_c: a.tAmbientC, time_s: X, elapsed_ms: 4, trajectory: { tj_c: X.map((t) => a.tAmbientC + 30 * (1 - Math.exp(-t / 5e-4))), peak_tj_c: a.tAmbientC + 29.5, thermal_runaway: false } };
         case 'list_curve_tracer_devices':

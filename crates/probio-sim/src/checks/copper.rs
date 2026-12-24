@@ -264,7 +264,7 @@ pub(super) fn regulators<'a>(board: &Board<'a>) -> Vec<Regulator<'a>> {
 }
 
 /// Current could come onto the board here.
-fn is_entry(comp: &SchematicComponent) -> bool {
+pub(super) fn is_entry(comp: &SchematicComponent) -> bool {
     let lib = comp.lib_id.to_ascii_uppercase();
     let letters: String = comp
         .reference
