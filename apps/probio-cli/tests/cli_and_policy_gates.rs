@@ -56,6 +56,19 @@ fn cli_doctor_runs_under_150ms_and_reports_environment() {
     );
 }
 
+/// The first thread gets 1 MB on Windows. Unix can be told to give no more either.
+#[cfg(unix)]
+#[test]
+fn it_runs_with_the_small_stack_of_windows() {
+    let out = Command::new("sh")
+        .args(["-c", "ulimit -s 900 && \"$0\" doctor --json"])
+        .arg(probio_bin())
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{error}");
+}
+
 #[test]
 fn cli_end_to_end_on_real_kicad_project_and_readonly_0555_directory() {
     let real_sch = workspace_root().join("examples/rc-mosfet-test/rc-mosfet-test.kicad_sch");

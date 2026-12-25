@@ -945,8 +945,26 @@ fn end_quietly_when_nobody_reads() {
     }));
 }
 
+/// Windows gives the first thread 1 MB, which an unoptimised build with all its commands goes beyond.
+const STACK_BYTES: usize = 16 << 20;
+
 fn main() -> ExitCode {
     end_quietly_when_nobody_reads();
+    let work = std::thread::Builder::new()
+        .stack_size(STACK_BYTES)
+        .spawn(run);
+    match work.map(std::thread::JoinHandle::join) {
+        Ok(Ok(code)) => code,
+        // What went wrong was printed by the thread.
+        Ok(Err(_)) => ExitCode::from(101),
+        Err(e) => {
+            eprintln!("error: no thread to work on: {e}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn run() -> ExitCode {
     let cli = Cli::parse();
 
     match cli.command {
