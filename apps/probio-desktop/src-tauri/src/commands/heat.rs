@@ -1,6 +1,5 @@
 //! How warm the open board gets with what the last run sends through it, and what would cool it.
 
-use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
@@ -8,30 +7,21 @@ use probio_sim::checks::BoardFlows;
 use probio_sim::copper::cooling::{BoardHeat, HeatFix, Surroundings};
 use tauri::{AppHandle, Emitter, State};
 
+use super::assumptions;
 use crate::state::{board_facts, emit_progress, AppRuntimeState, STOPPED};
 
 const JOB: &str = "Board Temperature";
 
-/// Solve the board with air of so many °C around it. `watts` is the heat of parts by name, in place
-/// of what the simulation gives. The answer goes out as the event `board-heat` as soon as it is
+/// Solve the board in the surroundings that the project's assumptions say. The answer goes out as the event `board-heat` as soon as it is
 /// known, and what would cool the hottest place is returned once that was solved too.
 #[tauri::command]
 pub async fn run_board_heat(
-    air_c: f64,
-    limit_c: f64,
-    watts: BTreeMap<String, f64>,
     app: AppHandle,
     state: State<'_, AppRuntimeState>,
 ) -> Result<Vec<HeatFix>, String> {
-    let around = Surroundings {
-        air_c,
-        limit_c,
-        watts,
-    }
-    .checked()?;
     state.cancel_flag.store(false, Ordering::SeqCst);
     let cancel = Arc::clone(&state.cancel_flag);
-    let (doc, run) = {
+    let (doc, run, given) = {
         let rt = state
             .rt
             .lock()
@@ -39,6 +29,7 @@ pub async fn run_board_heat(
         (
             rt.doc.clone().ok_or("no schematic loaded")?,
             rt.last_flows.clone(),
+            assumptions::read(&rt)?,
         )
     };
     // Without a run, there is still what the user says.
@@ -51,6 +42,12 @@ pub async fn run_board_heat(
             Arc::new(BoardFlows::default()),
         ),
     };
+    let mut around = Surroundings::given(&given);
+    let parts = &copper.layout.footprints;
+    around
+        .watts
+        .retain(|p, _| parts.iter().any(|f| f.reference == *p));
+    let around = around.checked()?;
     tauri::async_runtime::spawn_blocking(move || {
         let tell = |share: f64, doing: &str| {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]

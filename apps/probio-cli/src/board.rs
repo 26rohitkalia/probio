@@ -1,5 +1,6 @@
 //! What the copper of a board adds to the circuit on it, on the command line and over MCP.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
@@ -307,20 +308,23 @@ pub fn print_supply(found: &Value) {
 pub fn heat(
     sch: &Path,
     doc: &SchematicDocument,
-    around: Surroundings,
+    [air_c, limit_c]: [Option<f64>; 2],
+    watts: BTreeMap<String, f64>,
     stop: &str,
     fixes: bool,
 ) -> Result<Value, String> {
-    let around = around.checked()?;
     let (_, copper) = crate::board_facts(sch)?;
     let copper = copper.ok_or("there is no .kicad_pcb with a board beside the schematic")?;
-    if let Some(p) = around
-        .watts
-        .keys()
-        .find(|p| !copper.layout.footprints.iter().any(|f| f.reference == **p))
-    {
+    let is_on = |p: &str| copper.layout.footprints.iter().any(|f| f.reference == p);
+    if let Some(p) = watts.keys().find(|p| !is_on(p)) {
         return Err(format!("{p} is not on the board"));
     }
+    let mut around = Surroundings::given(&crate::assumptions(sch)?);
+    around.air_c = air_c.unwrap_or(around.air_c);
+    around.limit_c = limit_c.unwrap_or(around.limit_c);
+    around.watts.extend(watts);
+    around.watts.retain(|p, _| is_on(p));
+    let around = around.checked()?;
     let config = over_time(stop)?;
     let (flows, not_run) = match crate::run_sim_for_doc(sch, doc, &config, None, false) {
         Ok(run) => (run.checks.flows, None),
@@ -465,7 +469,7 @@ pub fn yield_of(
 
 /// `usb-high` as a kind of pair.
 pub fn pair_kind(name: &str) -> Result<PairKind, String> {
-    serde_json::from_value(serde_json::Value::from(name.replace('-', "_"))).map_err(|_| {
+    PairKind::named(&name.replace('-', "_")).ok_or_else(|| {
         format!("{name} is no kind of pair. Known: usb-high, usb-full, ethernet-1000, ethernet-100, can, lvds")
     })
 }
@@ -475,7 +479,11 @@ pub fn pairs(sch: &Path, question: &PairQuestion) -> Result<PairReport, String> 
     let doc = load_hierarchical_schematic(sch).map_err(|e| e.to_string())?;
     let (_, copper) = crate::board_facts(sch)?;
     let copper = copper.ok_or("there is no board next to this schematic")?;
-    probio_sim::copper::pairs::judge(&doc, &copper, question)
+    let question = PairQuestion {
+        given: crate::assumptions(sch)?,
+        ..question.clone()
+    };
+    probio_sim::copper::pairs::judge(&doc, &copper, &question)
 }
 
 pub fn print_pairs(r: &PairReport) {
@@ -512,7 +520,11 @@ pub fn crosstalk(sch: &Path, question: &CrosstalkQuestion) -> Result<CrosstalkRe
     let doc = load_hierarchical_schematic(sch).map_err(|e| e.to_string())?;
     let (_, copper) = crate::board_facts(sch)?;
     let copper = copper.ok_or("there is no board next to this schematic")?;
-    probio_sim::copper::crosstalk::judge(&doc, &copper, None, question)
+    let question = CrosstalkQuestion {
+        given: crate::assumptions(sch)?,
+        ..question.clone()
+    };
+    probio_sim::copper::crosstalk::judge(&doc, &copper, None, &question)
 }
 
 pub fn print_crosstalk(r: &CrosstalkReport) {
@@ -556,7 +568,11 @@ pub fn impedance(
     let doc = load_hierarchical_schematic(sch).map_err(|e| e.to_string())?;
     let (_, copper) = crate::board_facts(sch)?;
     let copper = copper.ok_or("there is no board next to this schematic")?;
-    let report = judge(&doc, &copper, question)?;
+    let question = ImpedanceQuestion {
+        given: crate::assumptions(sch)?,
+        ..question.clone()
+    };
+    let report = judge(&doc, &copper, &question)?;
     Ok((report, choices(&doc, &copper)))
 }
 
@@ -638,6 +654,7 @@ pub fn emissions(
     let run = stop
         .map(|stop| crate::run_sim_for_doc(sch, &doc, &over_time(stop)?, None, false))
         .transpose()?;
+    let question = &question.clone().with(&crate::assumptions(sch)?, &doc);
     let study = EmissionStudy::new(&doc, &copper, run.as_ref().map(|r| &r.plot), question)?;
     Ok(study.report(&question.tried))
 }

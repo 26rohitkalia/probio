@@ -42,6 +42,7 @@ export const INSTRUMENT_GROUPS = [
     { kind: 'curve', name: 'Curve Tracer', tag: 'I–V', desc: 'Current against voltage for a transistor or diode', icon: '<path d="M3 16C5 9 9 7 17 6.5M3 16C5.5 11.5 9.5 10.5 17 10M3 16C6 14 10 13.5 17 13.5"/>' },
   ] },
   { name: 'Documentation', items: [
+    { kind: 'given', name: 'Assumptions', tag: '.toml', desc: 'What you told the tools about nets, parts and the board, in one place and saved with the project', icon: '<path d="M3.5 5.5H9M3.5 10H9M3.5 14.5H9"/><path d="M12 5.5L13.5 7L16.5 4M12 10L13.5 11.5L16.5 8.5"/><path d="M12.5 14.5H16.5"/>' },
     { kind: 'deck', name: 'Netlist', tag: '.cir', desc: 'What the simulator was given', icon: '<path d="M5 4H15V16H5Z"/><path d="M7.5 8H12.5M7.5 11H12.5M7.5 14H10.5"/>' },
     { kind: 'notes', name: 'Notebook', tag: '.md', desc: 'Notes with live readings, saved with the project', icon: '<path d="M4 3.5H14.5L16.5 5.5V16.5H4V3.5Z"/><path d="M7 8.5H13M7 11.5H11"/>' },
   ] },

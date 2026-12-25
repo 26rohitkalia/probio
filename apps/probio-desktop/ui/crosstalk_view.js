@@ -1,7 +1,8 @@
 /** Crosstalk: how far neighbouring tracks move a net, which one is to blame, and what would stop it. */
 
+import { readFigure, sayFigure } from './assumptions.js';
 import {
-  badge, card, drawPlot, emptyCard, escapeHtml, facts, field, figure, getSchematicNets, option, parseEngNumber, select, table, verdict, wire,
+  badge, card, drawPlot, emptyCard, escapeHtml, facts, field, figure, getSchematicNets, option, select, table, verdict, wire,
 } from './instrument_kit.js';
 import { formatEngUnit } from './scope_canvas.js';
 
@@ -9,17 +10,16 @@ const TONE = { good: 'ok', risky: 'warn', bad: 'err', open: '' };
 const LEVEL = { good: 'Good', risky: 'Close', bad: 'Too much', open: '' };
 const volts = (v) => formatEngUnit(Math.abs(v), 'V', 2);
 const mm = (v) => `${+v.toFixed(2)} mm`;
-/** What the user can say: input, key in the question, unit, what it is without a word. */
-const FIGURES = [['xt-limit', 'limitV', 'V', '400 mV?'], ['xt-edge', 'edgeS', 's', '1 ns?'], ['xt-swing', 'swingV', 'V', '3.3 V?']];
+/** What the user can say: input, key among the assumptions, what it is without a word. */
+const SHOWN = [['xt-limit', 'may_move_volts', '400 mV?'], ['xt-edge', 'neighbour_rise_seconds', '1 ns?'], ['xt-swing', 'neighbour_volts', '3.3 V?']];
 
 export async function renderCrosstalk(root, state, api, { title, net }) {
   if (!api.hasBoard()) {
     root.innerHTML = emptyCard(title, 'This works from the layout. Save a board with tracks next to the schematic, and it is read by itself.');
     return;
   }
-  // What the user said stays until another project is opened. What a net may take is its own.
   const project = state.projectPath || state.projectTitle;
-  if (state.crosstalk?.of !== project) state.crosstalk = { of: project, net: null, limits: {}, given: {}, tried: [] };
+  if (state.crosstalk?.of !== project) state.crosstalk = { of: project, net: null, tried: [] };
   const mine = state.crosstalk;
   if (net) mine.net = net;
   const names = getSchematicNets(state).map((n) => n.name);
@@ -43,20 +43,17 @@ export async function renderCrosstalk(root, state, api, { title, net }) {
   const go = (name) => { mine.net = name || null; mine.tried = []; again(); };
 
   $('xt-net').addEventListener('change', () => go($('xt-net').value));
-  for (const [id, key] of FIGURES) {
+  for (const [id, key] of SHOWN) {
     const input = $(id);
     input.addEventListener('focus', () => input.select());
-    input.addEventListener('change', () => {
-      const text = input.value.trim();
-      const v = text ? parseEngNumber(text, NaN) : null;
-      const isWrong = v !== null && !(v > 0);
-      input.setAttribute('aria-invalid', String(isWrong));
-      if (isWrong) return;
-      const kept = key === 'limitV' ? mine.limits : mine.given;
-      const name = key === 'limitV' ? shown : key;
-      if (v === null) delete kept[name]; else kept[name] = v;
+    input.addEventListener('change', async () => {
+      const v = readFigure(key, input.value);
+      input.setAttribute('aria-invalid', String(v === undefined));
+      if (v === undefined) return;
       // A limit belongs to the net it was typed for, so that net stays.
-      if (key === 'limitV') mine.net = shown;
+      const isLimit = key === 'may_move_volts';
+      if (isLimit) mine.net = shown;
+      await api.given.say(isLimit ? { net: shown } : {}, { [key]: v });
       again();
     });
   }
@@ -72,9 +69,9 @@ export async function renderCrosstalk(root, state, api, { title, net }) {
   const paint = (r) => {
     shown = r.net;
     const worst = r.neighbours[0];
-    for (const [id, key, unit, hint] of FIGURES) {
-      const v = key === 'limitV' ? mine.limits[r.net] : mine.given[key];
-      $(id).value = v == null ? '' : formatEngUnit(v, unit, 3);
+    for (const [id, key, hint] of SHOWN) {
+      const v = api.given.get(key === 'may_move_volts' ? { net: r.net } : {}, key);
+      $(id).value = v == null ? '' : sayFigure(key, v);
       $(id).placeholder = hint;
       $(id).setAttribute('aria-invalid', 'false');
     }
@@ -131,7 +128,5 @@ export async function renderCrosstalk(root, state, api, { title, net }) {
       .filter(Boolean).map((t) => `<p>${escapeHtml(t)}</p>`).join('');
   };
 
-  await wire(root, () => api.judgeCrosstalk({
-    net: mine.net, limitV: mine.limits[mine.net] ?? null, edgeS: mine.given.edgeS ?? null, swingV: mine.given.swingV ?? null, tried: mine.tried,
-  }), paint);
+  await wire(root, () => api.judgeCrosstalk({ net: mine.net, tried: mine.tried }), paint);
 }

@@ -3,12 +3,13 @@
 use probio_sim::copper::crosstalk::{judge, CrosstalkQuestion, CrosstalkReport};
 use tauri::State;
 
+use super::assumptions;
 use crate::state::{board_facts, AppRuntimeState};
 
 /// Judge a net, or find the one that suffers most, with the swings and edges of the last run.
 #[tauri::command]
 pub async fn judge_crosstalk(
-    question: CrosstalkQuestion,
+    mut question: CrosstalkQuestion,
     state: State<'_, AppRuntimeState>,
 ) -> Result<CrosstalkReport, String> {
     let copper = board_facts(&state.rt)
@@ -19,6 +20,7 @@ pub async fn judge_crosstalk(
             .rt
             .lock()
             .map_err(|_| "state lock poisoned".to_string())?;
+        question.given = assumptions::read(&rt)?;
         let doc = rt.doc.clone().ok_or("no schematic loaded")?;
         (doc, rt.last_plot.clone())
     };

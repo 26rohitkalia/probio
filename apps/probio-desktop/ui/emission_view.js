@@ -1,16 +1,16 @@
 /** Radiated Emissions: the most the board can give off with its cables, the track to blame and what helps. */
 
+import { EMISSION_LIMITS, readFigure } from './assumptions.js';
 import {
-  badge, card, drawPlot, emptyCard, escapeHtml, facts, field, figure, getSchematicNets, option, parseEngNumber, select, shareBar, table, verdict, wire,
+  badge, card, drawPlot, emptyCard, escapeHtml, facts, field, figure, getSchematicNets, option, select, shareBar, table, verdict, wire,
 } from './instrument_kit.js';
 import { formatEngUnit } from './scope_canvas.js';
 
 const TONE = { good: 'ok', risky: 'warn', bad: 'err', open: '' };
 const LEVEL = { good: 'Good', risky: 'Close', bad: 'Too much', open: '' };
-const STANDARDS = [['cispr_b', 'CISPR 32 B, homes'], ['cispr_a', 'CISPR 32 A, industry'], ['fcc_b', 'FCC B, homes'], ['fcc_a', 'FCC A, industry']];
 const ORIGIN = { simulated: 'Simulated', converter: 'Converter', crystal: 'Crystal', given: 'Yours' };
-/** What can be said about a net: key in the question, key in the report, unit, name. */
-const FIGURES = [['hertz', 'hertz', 'Hz', 'frequency'], ['volts', 'volts', 'V', 'voltage'], ['edgeS', 'edge_s', 's', 'edge']];
+/** What can be said about a net: key among the assumptions, key in the report, unit, name. */
+const SHOWN = [['hertz', 'hertz', 'Hz', 'frequency'], ['volts', 'volts', 'V', 'voltage'], ['rise_seconds', 'edge_s', 's', 'edge']];
 const NETS_SHOWN = 12;
 
 /** How far a level is from its limit, in words. */
@@ -24,12 +24,16 @@ export async function renderEmissions(root, state, api, { title, net }) {
     root.innerHTML = emptyCard(title, 'This works from the layout. Save a board with tracks next to the schematic, and it is read by itself.');
     return;
   }
-  // What the user said stays until another project is opened.
+  // Changes that are tried stay until another project is opened. What is known about the nets is kept with it.
   const project = state.projectPath || state.projectTitle;
-  if (state.emissions?.of !== project) state.emissions = { of: project, standard: 'cispr_b', cables: null, signals: {}, tried: [] };
+  if (state.emissions?.of !== project) state.emissions = { of: project, tried: [] };
   const mine = state.emissions;
+  const { given } = api;
+  const typed = (n, key) => given.get({ net: n }, key);
+  /** Nets the user wants to fill in. */
+  const wantedNets = new Set(net ? [net] : []);
   root.innerHTML = card(title,
-    field('Limits', select('em-standard', STANDARDS.map(([v, l]) => option(v, l, v === mine.standard)).join(''))),
+    field('Limits', select('em-standard', EMISSION_LIMITS.map(([v, l]) => option(v, l, v === (given.get({}, 'emission_limit') ?? 'cispr_b'))).join(''))),
     `<div class="inst-verdict" id="em-verdict"></div>
      <div class="inst-actions" id="em-tried"></div>
      <div class="inst-facts" id="em-facts"></div>
@@ -43,19 +47,16 @@ export async function renderEmissions(root, state, api, { title, net }) {
      <div class="inst-notes" id="em-notes"></div>`);
   const $ = (id) => root.querySelector(`#${id}`);
   const again = () => root.querySelector('.inst-form').requestSubmit();
-  $('em-standard').addEventListener('change', () => { mine.standard = $('em-standard').value; again(); });
-  if (net) mine.signals[net] ??= {};
+  $('em-standard').addEventListener('change', async () => { await given.say({}, { emission_limit: $('em-standard').value === 'cispr_b' ? null : $('em-standard').value }); again(); });
 
   /** Take what was typed about a net. Empty goes back to what is known without it. */
-  const take = (input) => {
+  const take = async (input) => {
     const { net: name, figure: key } = input.dataset;
-    const text = input.value.trim();
-    const v = text ? parseEngNumber(text, NaN) : null;
-    const isWrong = v !== null && !(v > 0);
-    input.setAttribute('aria-invalid', String(isWrong));
-    if (isWrong) return;
-    const given = (mine.signals[name] ??= {});
-    if (v === null) delete given[key]; else given[key] = v;
+    const v = readFigure(key, input.value);
+    input.setAttribute('aria-invalid', String(v === undefined));
+    if (v === undefined) return;
+    wantedNets.add(name);
+    await given.say({ net: name }, { [key]: v });
     again();
   };
 
@@ -104,19 +105,19 @@ export async function renderEmissions(root, state, api, { title, net }) {
     ])) : '';
 
     // Nets nobody knows come right after what is known, to be filled in.
-    const known = r.nets.filter((n, i) => i < NETS_SHOWN || mine.signals[n.net]);
+    const known = r.nets.filter((n, i) => i < NETS_SHOWN || SHOWN.some(([key]) => typed(n.net, key) != null));
     const listed = new Set(r.nets.map((n) => n.net));
-    const open = [...new Set([...Object.keys(mine.signals), ...r.unknown])].filter((n) => !listed.has(n)).map((n) => ({ net: n, assumed: [] }));
+    const open = [...new Set([...wantedNets, ...r.unknown])].filter((n) => !listed.has(n)).map((n) => ({ net: n, assumed: [] }));
     const input = (n, [key, from, unit, name]) => {
-      const typed = mine.signals[n.net]?.[key];
+      const own = typed(n.net, key);
       const guessed = n.assumed.includes(name);
-      const shown = typed ?? (guessed ? null : n[from]);
+      const shown = own ?? (guessed ? null : n[from]);
       const hint = guessed ? `${formatEngUnit(n[from], unit, 2)}?` : key === 'hertz' ? 'How fast?' : 'Not known';
       return `<input class="eng-input" data-net="${escapeHtml(n.net)}" data-figure="${key}" value="${shown == null ? '' : formatEngUnit(shown, unit, 3)}" placeholder="${escapeHtml(hint)}" title="${guessed ? 'Assumed, nothing says it. ' : ''}The ${name} of ${escapeHtml(n.net)}. Clear it to go back to what is known without you" aria-label="${name.charAt(0).toUpperCase()}${name.slice(1)} of ${escapeHtml(n.net)}" />`;
     };
     $('em-nets').innerHTML = known.length || open.length ? table(['Net', 'Frequency', 'Voltage', 'Rise time', 'At most', ''], [...known, ...open].map((n) => [
       `<span class="mono t-ink">${escapeHtml(n.net)}</span>`,
-      ...FIGURES.map((f) => input(n, f)),
+      ...SHOWN.map((f) => input(n, f)),
       n.level_db == null ? '—' : escapeHtml(against(n.level_db, n.limit_db)),
       n.origin ? badge('', ORIGIN[n.origin]) : '',
     ])) : '';
@@ -128,14 +129,18 @@ export async function renderEmissions(root, state, api, { title, net }) {
     $('em-more').innerHTML = others.length ? select('em-add', [option('', 'Add the signal of another net…', true), ...others.map((n) => option(n, n))].join('')) : '';
     $('em-add')?.addEventListener('change', (e) => {
       const wanted = e.target.value;
-      mine.signals[wanted] = {};
+      wantedNets.add(wanted);
       paint(r);
       [...root.querySelectorAll('[data-figure="hertz"]')].find((i) => i.dataset.net === wanted)?.focus();
     });
 
     $('em-cables').innerHTML = r.cables.length ? `<p class="inst-note">Connectors with a cable</p><div class="inst-actions">${r.cables.map((k) => `<button type="button" class="sc-btn${k.is_on ? ' on' : ''}" aria-pressed="${k.is_on}" data-cable="${escapeHtml(k.part)}">${escapeHtml(k.part)}</button>`).join('')}</div>` : '';
-    root.querySelectorAll('[data-cable]').forEach((b) => b.addEventListener('click', () => {
-      mine.cables = r.cables.filter((k) => (k.part === b.dataset.cable ? !k.is_on : k.is_on)).map((k) => k.part);
+    root.querySelectorAll('[data-cable]').forEach((b) => b.addEventListener('click', async () => {
+      // Once one is chosen by hand, all are, and say so.
+      for (const k of r.cables) {
+        const cable = k.part === b.dataset.cable ? !k.is_on : k.is_on;
+        if (given.get({ part: k.part }, 'cable') !== cable) await given.say({ part: k.part }, { cable });
+      }
       again();
     }));
 
@@ -151,10 +156,5 @@ export async function renderEmissions(root, state, api, { title, net }) {
       .filter(Boolean).map((t) => `<p>${escapeHtml(t)}</p>`).join('');
   };
 
-  await wire(root, () => api.studyEmissions({
-    standard: mine.standard,
-    cables: mine.cables,
-    signals: Object.fromEntries(Object.entries(mine.signals).filter(([, g]) => Object.keys(g).length)),
-    tried: mine.tried,
-  }), paint);
+  await wire(root, () => api.studyEmissions({ tried: mine.tried }), paint);
 }

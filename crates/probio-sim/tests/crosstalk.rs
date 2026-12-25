@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use probio_kicad::layout::read_layout;
-use probio_kicad::{parse_kicad_sch_str, SchematicDocument};
+use probio_kicad::{figure, parse_kicad_sch_str, About, Figure, SchematicDocument};
 use probio_sim::copper::crosstalk::{
     judge, Change, ChangeKind, CrosstalkQuestion, CrosstalkReport,
 };
@@ -282,4 +282,79 @@ fn a_way_goes_through_vias_and_past_branches() {
     // Nothing joins two pads.
     let ground = l.nets.iter().position(|n| n == "GND").unwrap();
     assert!(route(l, ground, &[]).is_none());
+}
+
+#[test]
+fn what_the_project_says_counts_for_its_net_only() {
+    let doc = schematic(&TWO);
+    let copper = board(&[track("CLK", 30.0), track("DATA", 30.4)], "");
+    let usual = ask(&doc, &copper, &about("DATA"));
+    let with = |net: &str, name: &str, v: f64| {
+        let mut q = about("DATA");
+        q.given.set(About::Net(net), name, Some(Figure::Number(v)));
+        ask(&doc, &copper, &q)
+    };
+    let slow = with("CLK", figure::RISE_SECONDS, 5e-9);
+    assert!(slow.volts < 0.5 * usual.volts);
+    assert!((slow.neighbours[0].edge_s - 5e-9).abs() < 1e-15);
+    assert_eq!(slow.neighbours[0].assumed, ["swing"]);
+    let own = with("DATA", figure::RISE_SECONDS, 5e-9);
+    assert!((own.volts - usual.volts).abs() < 1e-12);
+    let strict = with("DATA", figure::MAY_MOVE_VOLTS, 0.01);
+    assert!((strict.limit_v - 0.01).abs() < 1e-12 && strict.verdict == LoopVerdict::Bad);
+    assert!((with("CLK", figure::MAY_MOVE_VOLTS, 0.01).limit_v - 0.4).abs() < 1e-12);
+    // Nonsense in the file is as if it weren't there.
+    let odd = with("CLK", figure::RISE_SECONDS, -1.0);
+    assert!((odd.volts - usual.volts).abs() < 1e-12);
+    // The worst on the board is the one furthest over what it may take.
+    let mut q = CrosstalkQuestion::default();
+    for (net, v) in [("CLK", 0.01), ("DATA", 3.0)] {
+        q.given.set(
+            About::Net(net),
+            figure::MAY_MOVE_VOLTS,
+            Some(Figure::Number(v)),
+        );
+    }
+    assert_eq!(ask(&doc, &copper, &q).net, "CLK");
+}
+
+#[test]
+fn the_worst_net_is_the_one_that_all_neighbours_move_most() {
+    // One close neighbour gives A more than any single one gives B, but B has two.
+    let doc = schematic(&[
+        ("A", None),
+        ("C1", None),
+        ("B", None),
+        ("C2", None),
+        ("C3", None),
+    ]);
+    let t = [
+        track("A", 10.0),
+        track("C1", 10.36),
+        track("C2", 30.0),
+        track("B", 30.4),
+        track("C3", 30.8),
+    ];
+    let mut q = CrosstalkQuestion::default();
+    // Only the C nets have edges that matter.
+    for quiet in ["A", "B"] {
+        q.given
+            .set(About::Net(quiet), figure::VOLTS, Some(Figure::Number(0.01)));
+    }
+    let copper = board(&t, "");
+    let r = ask(&doc, &copper, &q);
+    assert_eq!(r.net, "B");
+    let own = |net: &str| {
+        let q = CrosstalkQuestion {
+            net: Some(net.into()),
+            ..q.clone()
+        };
+        ask(&doc, &copper, &q)
+    };
+    let (a, b) = (own("A"), own("B"));
+    assert!(a.neighbours[0].volts.abs() > b.neighbours[0].volts.abs() && b.volts > a.volts);
+    // The list says the same as a look at the net itself.
+    for o in &r.others {
+        assert!((o.volts - own(&o.net).volts).abs() < 1e-9, "{o:?}");
+    }
 }

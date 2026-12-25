@@ -1,6 +1,7 @@
 /** Board Temperature: which part or track gets hottest on the board, why, and what would cool it. */
 
-import { badge, card, escapeHtml, facts, field, linkParts, number, option, parseEngNumber, partLink, readNumber, select, shareBar, table, verdict, wire, withProgress } from './instrument_kit.js';
+import { FIGURES, readFigure, sayFigure } from './assumptions.js';
+import { badge, card, escapeHtml, facts, field, linkParts, number, option, partLink, readNumber, select, shareBar, table, verdict, wire, withProgress } from './instrument_kit.js';
 import { formatEngUnit } from './scope_canvas.js';
 
 const TONE = { good: 'ok', risky: 'warn', bad: 'err', open: '' };
@@ -8,13 +9,13 @@ const c = (v) => (v == null ? '—' : `${Math.round(v)} °C`);
 const PARTS_SHOWN = 12;
 
 export async function renderBoardHeat(root, state, api, { title, part }) {
-  // Heat that the user gave stays until it is cleared or another project is opened.
-  const project = state.projectPath ?? state.demoId;
-  if (state.givenHeat?.of !== project) state.givenHeat = { of: project, watts: {} };
-  const given = state.givenHeat.watts;
+  const { given } = api;
+  /** Parts the user wants to fill in. */
+  const asked = new Set(part ? [part] : []);
+  const usual = (key) => given.get({}, key) ?? FIGURES[key].usual;
   root.innerHTML = card(title,
-    field('Air around it', number('bt-air', '25 °C', 'Still air on both sides of the board. In a closed case it is warmer than outside'))
-      + field('Parts may reach', number('bt-limit', '125 °C', 'Highest temperature inside a part, from its datasheet')),
+    field('Air around it', number('bt-air', sayFigure('air_c', usual('air_c')), 'Still air on both sides of the board. In a closed case it is warmer than outside'))
+      + field('Parts may reach', number('bt-limit', sayFigure('part_limit_c', usual('part_limit_c')), 'Highest temperature inside a part, from its datasheet')),
     `<div class="inst-verdict" id="bt-verdict"></div>
      <div class="inst-facts" id="bt-facts"></div>
      <div class="inst-actions" id="bt-show"></div>
@@ -24,7 +25,6 @@ export async function renderBoardHeat(root, state, api, { title, part }) {
      <div id="bt-tracks"></div>
      <div class="inst-notes" id="bt-notes"></div>`);
   const $ = (id) => root.querySelector(`#${id}`);
-  if (part) given[part] ??= null;
   let report = null;
 
   const views = (fixes) => {
@@ -47,15 +47,12 @@ export async function renderBoardHeat(root, state, api, { title, part }) {
   };
 
   /** Take what was typed as the heat of a part. Empty goes back to the simulation. */
-  const take = (input) => {
-    const text = input.value.trim();
-    if (!text) delete given[input.dataset.watts];
-    else {
-      const watts = parseEngNumber(text, NaN);
-      input.setAttribute('aria-invalid', String(!(watts >= 0)));
-      if (!(watts >= 0)) return;
-      given[input.dataset.watts] = watts;
-    }
+  const take = async (input) => {
+    const watts = readFigure('watts', input.value);
+    input.setAttribute('aria-invalid', String(watts === undefined));
+    if (watts === undefined) return;
+    asked.delete(input.dataset.watts);
+    await given.say({ part: input.dataset.watts }, { watts });
     root.querySelector('.inst-form').requestSubmit();
   };
 
@@ -87,7 +84,7 @@ export async function renderBoardHeat(root, state, api, { title, part }) {
     const open = r.unknown.map((name) => ({ part: name, watts: null }));
     const listed = new Set([...r.parts.map((p) => p.part), ...r.unknown]);
     // Those the user wants to fill in, which gave off nothing that matters.
-    for (const [name, watts] of Object.entries(given)) if (watts == null && !listed.has(name)) { open.unshift({ part: name, watts }); listed.add(name); }
+    for (const name of asked) if (!listed.has(name)) { open.unshift({ part: name, watts: null }); listed.add(name); }
     $('bt-parts').innerHTML = known.length || open.length ? table(['Part', 'Heat', 'Board under it', 'Inside it', 'Of its limit'], [...known, ...open].map((p) => [
       partLink(p.part), `${heatOf(p)}${p.is_given ? ` ${badge('', 'Yours')}` : ''}`,
       p.watts == null ? '—' : p.board_c == null ? 'Stands free' : c(p.board_c),
@@ -98,7 +95,7 @@ export async function renderBoardHeat(root, state, api, { title, part }) {
     const others = (state.schematic?.components ?? []).map((k) => k.part ?? k.reference).filter((n) => !listed.has(n) && !n.startsWith('#'));
     $('bt-more').innerHTML = others.length ? select('bt-add', [option('', 'Give the heat of another part…', true), ...[...new Set(others)].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).map((n) => option(n, n))].join('')) : '';
     root.querySelector('#bt-add')?.addEventListener('change', (e) => {
-      given[e.target.value] = null;
+      asked.add(e.target.value);
       const wanted = e.target.value;
       paint(r, fixes);
       [...$('bt-parts').querySelectorAll('[data-watts]')].find((i) => i.dataset.watts === wanted)?.focus();
@@ -119,14 +116,14 @@ export async function renderBoardHeat(root, state, api, { title, part }) {
   };
 
   await wire(root, async ({ say, result }) => {
-    const ask = {
-      airC: readNumber(root, 'bt-air', 'The air'),
-      limitC: readNumber(root, 'bt-limit', 'The limit'),
-      watts: Object.fromEntries(Object.entries(given).filter(([, w]) => w != null)),
-    };
+    const [air, limit] = [readNumber(root, 'bt-air', 'The air'), readNumber(root, 'bt-limit', 'The limit')];
+    // The usual needs no word in the project.
+    const own = (key, v) => (v === usual(key) ? null : { [key]: v === FIGURES[key].usual ? null : v });
+    const changed = { ...own('air_c', air), ...own('part_limit_c', limit) };
+    if (Object.keys(changed).length) await given.say({}, changed);
     report = null;
     const fixes = await withProgress(root, 'sim-progress', (p) => p.task === 'Board Temperature' && !p.done && !report && say(p.detail),
-      () => withProgress(root, 'board-heat', (r) => { result.classList.remove('hidden'); paint(r, null); say(''); }, () => api.runBoardHeat(ask)));
+      () => withProgress(root, 'board-heat', (r) => { result.classList.remove('hidden'); paint(r, null); say(''); }, () => api.runBoardHeat()));
     if (!report) throw 'The board could not be solved.';
     return fixes;
   }, (fixes) => paint(report, fixes));

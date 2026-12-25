@@ -1,5 +1,6 @@
 /** Opens an instrument in the analysis dock. Every view builds on the form, facts and plots in `instrument_kit.js`. */
 
+import { renderAssumptions } from './assumption_view.js';
 import { renderCurveTracer, renderStress } from './device_views.js';
 import { renderFrequencyResponse, renderSpectrum } from './frequency_views.js';
 import { renderCrosstalk } from './crosstalk_view.js';
@@ -46,6 +47,7 @@ const VIEWS = {
   opt: renderFindValues,
   swap: renderSubstitute,
   bh: renderMagneticCore,
+  given: renderAssumptions,
   deck: renderNetlist,
   notes: renderNotebook,
 };

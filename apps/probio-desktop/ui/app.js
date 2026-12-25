@@ -20,6 +20,7 @@ import { renderInstrumentView, withReadings } from './instruments.js';
 import { escapeHtml, getSchematicNets, parseEngNumber, repaintPlots, table } from './instrument_kit.js';
 import { boardVerdict, countToAct, describeChanges, renderChecks } from './checks.js';
 import { dropHtml, dropsByPin, loadsHtml, parseAmps, suppliesOf } from './chip_loads.js';
+import { createAssumptions } from './assumptions.js';
 import { createLimitsPanel, scopeLimitLines, tally } from './limits.js';
 import { workOut } from './value_math.js';
 import { createBoardView } from './board_view.js';
@@ -1497,6 +1498,7 @@ function applyLoadedProject(payload, saved = null) {
   state.latestRun = null;
   state.focusLockedComp = null;
   state.simSummary = null;
+  given.load();
   clearBoardChecks();
   renderChanges();
   syncModelNotes();
@@ -2174,6 +2176,9 @@ async function changeChipLoad(part, net, was, amps) {
 /** Read what chips draw again. A file that can't be read is reported with the limits. */
 const loadChipLoads = () => invoke('load_chip_loads').catch(() => {});
 
+/** What the user knows that no file says. The file it is in is read along with the chip loads. */
+const given = createAssumptions(invoke, (err) => showToast(String(err), { tone: 'err' }));
+
 /**
  * Unpinned, the inspector floats over the schematic so selecting a part never moves the canvas.
  * Pinned (or with no schematic on screen) it is a normal docked column.
@@ -2467,7 +2472,7 @@ function openLimits(signal = null, measure = '', now = '') {
   if (signal) limitsPanel.add(signal, measure, now);
 }
 // Limits can be edited in another window or in an editor meanwhile.
-window.addEventListener('focus', () => { if (state.schematic) { limitsPanel.load({ quiet: true }); loadChipLoads(); } });
+window.addEventListener('focus', () => { if (state.schematic) { limitsPanel.load({ quiet: true }); loadChipLoads(); given.load(); } });
 
 /** Selected by a click on the board, whose parts are whole packages. */
 function selectFromBoard(reference) {
@@ -5300,7 +5305,11 @@ const instApi = {
   runAbuse: () => invoke('run_abuse'),
   supplyLoads: () => invoke('supply_loads'),
   runSupplyImpedance: (p) => invoke('run_supply_impedance', p),
-  runBoardHeat: (p) => invoke('run_board_heat', p),
+  runBoardHeat: () => invoke('run_board_heat'),
+  given,
+  chipLoads: () => invoke('load_chip_loads').catch(() => []),
+  setChipLoad: (part, net, was, amps) => changeChipLoad(part, net, was, amps),
+  openInstrument: (kind) => openInstrument(kind),
   studyEmissions: (question) => invoke('study_emissions', { question }),
   judgePairs: (question) => invoke('judge_pairs', { question }),
   judgeCrosstalk: (question) => invoke('judge_crosstalk', { question }),

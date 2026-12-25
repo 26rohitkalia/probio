@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use probio_core::NetId;
 use probio_kicad::layout::{BoardLayout, Point};
-use probio_kicad::{ComponentClass, SchematicComponent, SchematicDocument};
+use probio_kicad::{
+    figure, About, Assumptions, ComponentClass, SchematicComponent, SchematicDocument,
+};
 use serde::{Deserialize, Serialize};
 
 use super::coupled::{CoupledLines, Disturbance, Ends, Mate};
@@ -64,6 +66,12 @@ struct Rules {
 }
 
 impl PairKind {
+    /// By its name in files and commands, such as `usb_high`.
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        serde_json::from_value(serde_json::Value::from(name)).ok()
+    }
+
     const fn rules(self) -> Rules {
         let base = Rules {
             name: "",
@@ -142,6 +150,9 @@ pub struct PairQuestion {
     pub net: Option<String>,
     /// If the user says what it carries.
     pub kind: Option<PairKind>,
+    /// What the project says about its nets and the board. What is asked here comes first.
+    #[serde(skip)]
+    pub given: Assumptions,
 }
 
 /// One thing that was looked at.
@@ -714,7 +725,7 @@ fn judge_one(board: &Board, pair: &Pair, said: Option<PairKind>) -> PairReport {
             net: name(leg.nets[0]),
             target_ohm: rules.target_ohm,
             edge_s: Some(rules.edge_ns * 1e-9),
-            measured_edge_s: None,
+            ..ImpedanceQuestion::default()
         };
         let Ok(found) = impedance::judge(board.doc, board.copper, &question) else {
             continue;
@@ -1013,7 +1024,11 @@ pub fn judge(
         if i < PAIRS || asked == Some(i) {
             let said = question
                 .kind
-                .filter(|_| asked.is_none() || asked == Some(i));
+                .filter(|_| asked.is_none() || asked == Some(i))
+                .or_else(|| {
+                    let of = |n: &String| question.given.text(About::Net(n), figure::CARRIES);
+                    PairKind::named(of(&pair.names[0]).or_else(|| of(&pair.names[1]))?)
+                });
             let found = judge_one(&board, pair, said);
             // Names alone, such as those of a supply, make no pair of two nets that go separate ways.
             let is_pair = found.together > 0.5 || board.guess(pair).is_some() || said.is_some();

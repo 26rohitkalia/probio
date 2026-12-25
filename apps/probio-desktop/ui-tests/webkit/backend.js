@@ -83,10 +83,28 @@ const judge = () => limits.map((l) => {
 const limitsReply = () => JSON.parse(JSON.stringify({ limits, results: judge(), file: window.__limitsFile || null, offered: (window.__offered || []).filter((o) => !limits.some((l) => l.expression === o.expression)) }));
 const decades = (a, b, n = 200) => Array.from({ length: n }, (_, i) => a * (b / a) ** (i / (n - 1)));
 
+/** What the user said, as the app fills it into the questions of the tools. */
+window.__assumptions = [];
+const said = (about, key) => window.__assumptions.find((r) => (r.net ?? null) === (about.net ?? null) && (r.part ?? null) === (about.part ?? null) && key in r)?.[key] ?? null;
+const fillIn = (c, a) => {
+  const [q, board] = [a.question, (key) => said({}, key)];
+  const parts = window.__assumptions.filter((r) => r.part);
+  if (c === 'run_board_heat') Object.assign(a, { airC: board('air_c') ?? 25, limitC: board('part_limit_c') ?? 125, watts: Object.fromEntries(parts.filter((r) => 'watts' in r).map((r) => [r.part, r.watts])) });
+  if (c === 'judge_impedance') Object.assign(q, { targetOhm: said({ net: q.net ?? 'USB_DP' }, 'ohms'), edgeS: said({ net: q.net ?? 'USB_DP' }, 'rise_seconds') });
+  if (c === 'judge_crosstalk') Object.assign(q, { limitV: said({ net: q.net ?? 'vout' }, 'may_move_volts'), edgeS: board('neighbour_rise_seconds'), swingV: board('neighbour_volts') });
+  if (c === 'judge_pairs') Object.assign(q, { kind: said({ net: q.net ?? 'USB_DP' }, 'carries') });
+  if (c === 'study_emissions') {
+    const cables = parts.filter((r) => 'cable' in r);
+    const signals = Object.fromEntries(window.__assumptions.filter((r) => r.net).map((r) => [r.net, Object.fromEntries([['hertz', 'hertz'], ['volts', 'volts'], ['rise_seconds', 'edgeS']].filter(([k]) => k in r).map(([k, to]) => [to, r[k]]))]).filter(([, g]) => Object.keys(g).length));
+    Object.assign(q, { standard: board('emission_limit') ?? 'cispr_b', cables: cables.length ? cables.filter((r) => r.cable).map((r) => r.part) : null, signals });
+  }
+};
+
 window.__TAURI__ = {
   event: { listen: async (name, fn) => { (window.__listeners ??= {})[name] = fn; return () => { delete window.__listeners[name]; }; } },
   core: {
-    invoke: async (c, a) => {
+    invoke: async (c, a = {}) => {
+      fillIn(c, a);
       __calls.push([c, a]);
       switch (c) {
         case 'get_environment':
@@ -264,7 +282,17 @@ window.__TAURI__ = {
           window.__widths = a.widths;
           return null;
         case 'load_chip_loads':
-          return [];
+          return window.__chipLoads ?? [];
+        case 'load_assumptions':
+          return [structuredClone(window.__assumptions), window.__assumptionFaults ?? []];
+        case 'set_assumption': {
+          if (window.__assumptionFails) throw window.__assumptionFails;
+          let row = window.__assumptions.find((r) => (r.net ?? null) === a.net && (r.part ?? null) === a.part);
+          if (!row) window.__assumptions.push(row = { ...(a.net && { net: a.net }), ...(a.part && { part: a.part }) });
+          for (const [k, v] of Object.entries(a.figures)) if (v === null) delete row[k]; else row[k] = v;
+          window.__assumptions = window.__assumptions.filter((r) => Object.keys(r).some((k) => !['net', 'part', 'note'].includes(k)));
+          return [structuredClone(window.__assumptions), []];
+        }
         case 'set_chip_load':
           window.__loads = { ...window.__loads, [a.net]: a.amps };
           return [];

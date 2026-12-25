@@ -20,7 +20,6 @@ use probio_kicad::{
     audit_component_parameters, load_hierarchical_schematic, plan_project_patches, ComponentClass,
     ParameterSeverity, ProbioConfig, SymbolPatch,
 };
-use probio_sim::copper::cooling::Surroundings;
 use probio_sim::copper::crosstalk::CrosstalkQuestion;
 use probio_sim::copper::emission::EmissionQuestion;
 use probio_sim::copper::impedance::ImpedanceQuestion;
@@ -199,7 +198,7 @@ fn mcp_tool_definitions() -> Value {
     json!([
         {
             "name": "inspect_schematic",
-            "description": "Parse a KiCad schematic (.kicad_sch or .kicad_pro) natively and return components, nets, and Simulation Readiness status.",
+            "description": "Parse a KiCad schematic (.kicad_sch or .kicad_pro) natively and return components, nets, and Simulation Readiness status. `assumptions` is what the user said about nets, parts and the board in probio.toml (rise times, heat, targets): every analysis uses it unless its arguments say otherwise.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -292,8 +291,8 @@ fn mcp_tool_definitions() -> Value {
                 "type": "object",
                 "properties": {
                     "project": { "type": "string" },
-                    "air_c": { "type": "number", "minimum": -60, "maximum": 150, "default": 25, "description": "Air around the board" },
-                    "limit_c": { "type": "number", "maximum": 300, "default": 125, "description": "What the inside of the parts may reach" },
+                    "air_c": { "type": "number", "minimum": -60, "maximum": 150, "description": "Air around the board. 25 if neither this nor the project says so" },
+                    "limit_c": { "type": "number", "maximum": 300, "description": "What the inside of the parts may reach. 125 if neither this nor the project says so" },
                     "watts": { "type": "object", "additionalProperties": { "type": "number", "minimum": 0 }, "description": "Heat by part, such as {\"U3\": 1.2}, in place of what the simulation gives" },
                     "stop": { "type": "string", "default": "2m", "description": "How long to simulate" },
                     "fixes": { "type": "boolean", "default": true, "description": "Also try what would cool the hottest place" }
@@ -336,7 +335,7 @@ fn mcp_tool_definitions() -> Value {
                 "type": "object",
                 "properties": {
                     "project": { "type": "string" },
-                    "standard": { "type": "string", "enum": ["cispr_b", "cispr_a", "fcc_b", "fcc_a"], "default": "cispr_b" },
+                    "standard": { "type": "string", "enum": ["cispr_b", "cispr_a", "fcc_b", "fcc_a"], "description": "cispr_b if neither this nor the project says so" },
                     "signals": { "type": "object", "additionalProperties": { "type": "object", "properties": {
                         "hertz": { "type": "number", "exclusiveMinimum": 0 },
                         "volts": { "type": "number", "exclusiveMinimum": 0 },
@@ -501,6 +500,7 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
                 "ready": blocking == 0,
                 "components": sim_comps,
                 "nets": nets,
+                "assumptions": crate::assumptions(&sch)?,
             }))
         }
         "audit_parameters" => {
@@ -804,22 +804,18 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
                 .ok_or_else(|| "missing required `project` argument".to_string())?;
             let sch = resolve_sch_path(&resolve_scoped_path(workspace_root, proj)?)?;
             let doc = load_hierarchical_schematic(&sch).map_err(|e| e.to_string())?;
-            let usual = Surroundings::default();
             let number = |key: &str| args.get(key).and_then(Value::as_f64);
             let given = args.get("watts").and_then(Value::as_object);
-            let around = Surroundings {
-                air_c: number("air_c").unwrap_or(usual.air_c),
-                limit_c: number("limit_c").unwrap_or(usual.limit_c),
-                watts: given
-                    .into_iter()
-                    .flatten()
-                    .map(|(part, w)| Some((part.clone(), w.as_f64()?)))
-                    .collect::<Option<_>>()
-                    .ok_or("the watts of a part must be a number")?,
-            };
+            let watts = given
+                .into_iter()
+                .flatten()
+                .map(|(part, w)| Some((part.clone(), w.as_f64()?)))
+                .collect::<Option<_>>()
+                .ok_or("the watts of a part must be a number")?;
+            let around = [number("air_c"), number("limit_c")];
             let stop = args.get("stop").and_then(Value::as_str).unwrap_or("2m");
             let fixes = args.get("fixes").and_then(Value::as_bool).unwrap_or(true);
-            crate::board::heat(&sch, &doc, around, stop, fixes)
+            crate::board::heat(&sch, &doc, around, watts, stop, fixes)
         }
         "analyze_crosstalk" => {
             let text = |key: &str| args.get(key).and_then(Value::as_str);
@@ -831,7 +827,7 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
                 edge_s: number("rise_s"),
                 swing_v: number("swing_v"),
                 limit_v: number("limit_v"),
-                tried: Vec::new(),
+                ..CrosstalkQuestion::default()
             };
             let report = crate::board::crosstalk(&sch, &question)?;
             let mut found = serde_json::to_value(report).map_err(|e| e.to_string())?;
@@ -847,6 +843,7 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
             let question = PairQuestion {
                 net: text("net").map(String::from),
                 kind: text("kind").map(crate::board::pair_kind).transpose()?,
+                ..PairQuestion::default()
             };
             let report = crate::board::pairs(&sch, &question)?;
             let mut found = serde_json::to_value(report).map_err(|e| e.to_string())?;
@@ -861,7 +858,7 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
                 net: text("net").map(String::from),
                 target_ohm: args.get("target_ohm").and_then(Value::as_f64),
                 edge_s: args.get("rise_s").and_then(Value::as_f64),
-                measured_edge_s: None,
+                ..ImpedanceQuestion::default()
             };
             let (report, nets) = crate::board::impedance(&sch, &question)?;
             let mut found = serde_json::to_value(report).map_err(|e| e.to_string())?;

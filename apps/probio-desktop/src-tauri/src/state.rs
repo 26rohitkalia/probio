@@ -16,8 +16,9 @@ use probio_core::signal::{PlotData, TraceValues};
 use probio_core::value::{format_engineering, parse_kicad_component_value};
 use probio_core::ComponentId;
 use probio_kicad::{
-    find_curated_model, harvest_ratings, source_wave, wave_period, ChipLoad, ComponentClass,
-    ImportedSpiceModel, ParameterIssue, SchematicDocument, SheetAnalysis, SpecAssertion,
+    find_curated_model, harvest_ratings, source_wave, wave_period, Assumptions, ChipLoad,
+    ComponentClass, ImportedSpiceModel, ParameterIssue, SchematicDocument, SheetAnalysis,
+    SpecAssertion,
 };
 use probio_mcu::{ChipStates, ElfSymbol, McuRunSpec, McuWatch};
 use probio_sim::copper::wiring::{Effort, Wiring, WiringReport};
@@ -81,6 +82,8 @@ pub struct DesktopRuntime {
     pub limits: Vec<SpecAssertion>,
     /// What chips draw, from the same file.
     pub loads: Vec<ChipLoad>,
+    /// What the user said about a built-in circuit, which has no file to keep it in.
+    pub assumptions: Assumptions,
     /// Battery and modes of a built-in circuit, which has no file to keep them in.
     pub battery: crate::commands::supplies::BatterySetup,
     pub board_file: Option<BoardFile>,

@@ -9,7 +9,10 @@ use probio_core::signal::PlotData;
 use probio_core::value::parse_kicad_component_value;
 use probio_core::{NetId, Unit};
 use probio_kicad::layout::{distance, BoardLayout, Point};
-use probio_kicad::{ComponentClass, PinKind, PlacedPin, SchematicComponent, SchematicDocument};
+use probio_kicad::{
+    figure, About, Assumptions, ComponentClass, PinKind, PlacedPin, SchematicComponent,
+    SchematicDocument,
+};
 use serde::{Deserialize, Serialize};
 
 use super::coupled::{Cell, CoupledLines, Ends, Mate};
@@ -50,6 +53,9 @@ pub struct CrosstalkQuestion {
     pub limit_v: Option<f64>,
     #[serde(default)]
     pub tried: Vec<Change>,
+    /// What the project says about its nets and the board. What is asked here comes first.
+    #[serde(skip)]
+    pub given: Assumptions,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -437,19 +443,28 @@ struct Found {
 impl Study<'_> {
     /// Swing and edge of a neighbour, and which of them are assumed. None if it has no edges.
     fn signal(&self, line: &Line, tried: &[Change]) -> Option<(f64, f64, Vec<&'static str>)> {
-        let swing = line.swing_v;
+        let said = |figure: &str| self.question.given.number(About::Net(&line.name), figure);
+        let on_board = |figure: &str| self.question.given.number(About::Board, figure);
+        let swing = said(figure::VOLTS).or(line.swing_v);
         if swing.is_some_and(|v| v < 0.05) || (swing.is_none() && !line.is_driven) {
             return None;
         }
         let mut assumed = Vec::new();
-        let volts = swing.or(self.question.swing_v).unwrap_or_else(|| {
-            assumed.push("swing");
-            USUAL_SWING_V
-        });
-        let edge = line.edge_s.or(self.question.edge_s).unwrap_or_else(|| {
-            assumed.push("edge");
-            USUAL_EDGE_S
-        });
+        let volts = swing
+            .or(self.question.swing_v)
+            .or_else(|| on_board(figure::NEIGHBOUR_VOLTS))
+            .unwrap_or_else(|| {
+                assumed.push("swing");
+                USUAL_SWING_V
+            });
+        let edge = said(figure::RISE_SECONDS)
+            .or(line.edge_s)
+            .or(self.question.edge_s)
+            .or_else(|| on_board(figure::NEIGHBOUR_RISE_SECONDS))
+            .unwrap_or_else(|| {
+                assumed.push("edge");
+                USUAL_EDGE_S
+            });
         let slowed = tried
             .iter()
             .filter(|c| c.kind == ChangeKind::Slow && c.net == line.name)
@@ -752,7 +767,14 @@ pub fn judge(
         lines,
         question,
     };
-    let limit = question.limit_v.unwrap_or(USUAL_LIMIT_V);
+    // What a net may take, by what is said about it.
+    let limit_said = |net: &str| {
+        let said = question
+            .given
+            .number(About::Net(net), figure::MAY_MOVE_VOLTS);
+        question.limit_v.or(said)
+    };
+    let limit_of = |net: &str| limit_said(net).unwrap_or(USUAL_LIMIT_V);
 
     // Which pairs are worth solving.
     let height: Vec<f64> = (0..layout.layers.len())
@@ -808,16 +830,26 @@ pub fn judge(
     for &(q, l, _) in pairs.iter().take(PAIRS) {
         solved.insert((q, l), study.solve(q, l, &question.tried));
     }
+    // Each net with its worst neighbour, and what all of them give at once, as it is judged by.
     let mut others: Vec<(usize, usize, f64)> = Vec::new();
+    let mut most = 0.0;
     for (&(q, l), found) in &solved {
         let Some(f) = found else { continue };
-        match others.iter_mut().find(|o| o.0 == q) {
-            Some(o) if o.2 < f.volts.abs() => *o = (q, l, f.volts.abs()),
-            Some(_) => {}
-            None => others.push((q, l, f.volts.abs())),
+        let volts = f.volts.abs();
+        // They are in the order of the nets.
+        if let Some(o) = others.last_mut().filter(|o| o.0 == q) {
+            o.2 += volts;
+            if volts > most {
+                (o.1, most) = (l, volts);
+            }
+        } else {
+            others.push((q, l, volts));
+            most = volts;
         }
     }
-    others.sort_by(|a, b| b.2.total_cmp(&a.2));
+    // The worst is the one furthest over what it may take.
+    let share = |o: &(usize, usize, f64)| o.2 / limit_of(&study.lines[o.0].name);
+    others.sort_by(|a, b| share(b).total_cmp(&share(a)));
     let net = asked.or(others.first().map(|o| o.0)).unwrap_or(0);
     let beside: Vec<usize> = pairs.iter().filter(|p| p.0 == net).map(|p| p.1).collect();
     for &l in beside.iter().take(NEIGHBOURS) {
@@ -832,6 +864,7 @@ pub fn judge(
     found.sort_by(|a, b| b.1.volts.abs().total_cmp(&a.1.volts.abs()));
 
     let line = &study.lines[net];
+    let limit = limit_of(&line.name);
     let sum = |found: &[(usize, Found)]| {
         found
             .iter()
@@ -945,7 +978,7 @@ pub fn judge(
     if neighbours.iter().any(|n| n.is_unclear) || line.is_unclear {
         notes.push("Some symbols don’t say which pins are outputs. Any of theirs is taken to be one, which may name a neighbour that never switches.".into());
     }
-    if question.limit_v.is_none() {
+    if limit_said(name).is_none() {
         notes.push("400 mV is what a logic input has to spare. An analog input takes less: give what it may take.".into());
     }
     notes.push("Tracks on the same layer are counted, along the longest way of each net. Those on the next layer without a plane between, and branches, are not.".into());
@@ -974,7 +1007,7 @@ pub fn judge(
                 net: study.lines[q].name.clone(),
                 by: study.lines[l].name.clone(),
                 volts: v,
-                verdict: verdict_of(v, limit),
+                verdict: verdict_of(v, limit_of(&study.lines[q].name)),
             })
             .collect(),
         wave,

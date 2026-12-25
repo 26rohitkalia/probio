@@ -24,8 +24,8 @@ use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_window_state::StateFlags;
 
 use crate::commands::{
-    analyses, blocks, board, crosstalk, emission, heat, impedance, kicad, magnetics, mcu, pairs,
-    share, sim, supplies, supply, sweeps, switching,
+    analyses, assumptions, blocks, board, crosstalk, emission, heat, impedance, kicad, magnetics,
+    mcu, pairs, share, sim, supplies, supply, sweeps, switching,
 };
 use crate::state::AppRuntimeState;
 
@@ -83,7 +83,11 @@ const INSTRUMENTS: &[(&str, &[(&str, &str)])] = &[
     ),
     (
         "Documentation",
-        &[("deck", "Netlist"), ("notes", "Notebook")],
+        &[
+            ("given", "Assumptions"),
+            ("deck", "Netlist"),
+            ("notes", "Notebook"),
+        ],
     ),
 ];
 
@@ -336,6 +340,8 @@ fn main() {
             analyses::load_limits,
             analyses::save_limits,
             analyses::load_chip_loads,
+            assumptions::load_assumptions,
+            assumptions::set_assumption,
             analyses::set_chip_load,
             board::get_board,
             board::get_board_flow,

@@ -1,13 +1,11 @@
 /** Differential Pairs: whether USB, Ethernet and the like are routed as they should be, and the eye at the far end. */
 
+import { PAIR_KINDS } from './assumptions.js';
 import { badge, card, drawPlot, emptyCard, escapeHtml, facts, field, figure, option, select, table, verdict, wire } from './instrument_kit.js';
 import { lineName } from './impedance_view.js';
 
 const TONE = { good: 'ok', risky: 'warn', bad: 'err', open: '' };
 const LEVEL = { good: 'Good', risky: 'Outside', bad: 'Fails', open: 'Unknown' };
-const KINDS = [
-  ['usb_high', 'USB high speed'], ['usb_full', 'USB full speed'], ['ethernet_1000', 'Ethernet 1 Gbit/s'], ['ethernet_100', 'Ethernet 100 Mbit/s'], ['can', 'CAN'], ['lvds', 'LVDS, 400 Mbit/s'],
-];
 const percent = (v) => `${Math.round(v * 100)} %`;
 
 export async function renderPairs(root, state, api, { title, net }) {
@@ -15,14 +13,13 @@ export async function renderPairs(root, state, api, { title, net }) {
     root.innerHTML = emptyCard(title, 'This works from the layout. Save a board with tracks next to the schematic, and it is read by itself.');
     return;
   }
-  // What a pair carries stays as the user said until another project is opened.
   const project = state.projectPath || state.projectTitle;
-  if (state.pairs?.of !== project) state.pairs = { of: project, net: null, kinds: {} };
+  if (state.pairs?.of !== project) state.pairs = { of: project, net: null };
   const mine = state.pairs;
   if (net) mine.net = net;
   root.innerHTML = card(title,
     field('Pair', select('dp-net', option('', 'The worst on the board', true)))
-    + field('Carries', select('dp-kind', option('', 'By its names and parts', true) + KINDS.map(([k, name]) => option(k, name)).join(''))),
+    + field('Carries', select('dp-kind', option('', 'By its names and parts', true) + PAIR_KINDS.map(([k, name]) => option(k, name)).join(''))),
     `<div class="inst-verdict" id="dp-verdict"></div>
      <div class="inst-facts" id="dp-facts"></div>
      <div id="dp-checks"></div>
@@ -35,16 +32,18 @@ export async function renderPairs(root, state, api, { title, net }) {
   let shown = null;
 
   $('dp-net').addEventListener('change', () => { mine.net = $('dp-net').value; again(); });
-  $('dp-kind').addEventListener('change', () => {
+  $('dp-kind').addEventListener('change', async () => {
     if (!shown) return;
-    const kind = $('dp-kind').value;
-    if (kind) mine.kinds[shown] = kind; else delete mine.kinds[shown];
-    mine.net = shown;
+    mine.net = shown.net;
+    const carries = $('dp-kind').value || null;
+    // It may have been said about the other half.
+    if (!carries) await api.given.say({ net: shown.partner }, { carries });
+    await api.given.say({ net: shown.net }, { carries });
     again();
   });
 
   const paint = (r) => {
-    shown = r.net;
+    shown = r;
     mine.net = r.net;
     $('dp-net').innerHTML = r.pairs.map((p) => option(p.net, lineName(p), p.net === r.net)).join('');
     const guess = $('dp-kind').options[0];
@@ -91,7 +90,7 @@ export async function renderPairs(root, state, api, { title, net }) {
     $('dp-notes').innerHTML = r.notes.map((t) => `<p>${escapeHtml(t)}</p>`).join('');
   };
 
-  const ask = (of) => api.judgePairs({ net: of, kind: mine.kinds[of] ?? null });
+  const ask = (of) => api.judgePairs({ net: of });
   await wire(root, async () => {
     const of = mine.net || null;
     try {

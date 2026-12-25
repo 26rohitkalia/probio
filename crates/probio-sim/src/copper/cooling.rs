@@ -7,6 +7,7 @@ use probio_kicad::layout::{distance, is_inside, BoardLayout, Fill, Pad, Point, V
 use probio_kicad::part_data::{inside_heating, package_heating, stands_free};
 use probio_kicad::schematic::is_ground_name;
 use probio_kicad::SchematicDocument;
+use probio_kicad::{figure, About, Assumption, Assumptions};
 use serde::Serialize;
 
 use super::heat::{warm, Air, Heat, HeatMap, Source, Warmth};
@@ -50,6 +51,20 @@ impl Default for Surroundings {
 }
 
 impl Surroundings {
+    /// The usual, with what the project says about its parts and the air.
+    #[must_use]
+    pub fn given(given: &Assumptions) -> Self {
+        let usual = Self::default();
+        let number = |name: &str| given.number(About::Board, name);
+        let watts =
+            |a: &Assumption| Some((a.part.clone()?, given.number(a.about(), figure::WATTS)?));
+        Self {
+            air_c: number(figure::AIR_C).unwrap_or(usual.air_c),
+            limit_c: number(figure::PART_LIMIT_C).unwrap_or(usual.limit_c),
+            watts: given.0.iter().filter_map(watts).collect(),
+        }
+    }
+
     /// An error is for the user to read.
     pub fn checked(self) -> Result<Self, String> {
         if !(-60.0..=150.0).contains(&self.air_c) {

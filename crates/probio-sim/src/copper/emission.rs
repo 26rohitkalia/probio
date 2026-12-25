@@ -15,7 +15,9 @@ use std::fmt::Write as _;
 use probio_core::signal::PlotData;
 use probio_core::Unit;
 use probio_kicad::layout::{distance, BoardLayout, Point};
-use probio_kicad::{is_fitted, ComponentClass, SchematicComponent, SchematicDocument};
+use probio_kicad::{
+    figure, is_fitted, About, Assumptions, ComponentClass, SchematicComponent, SchematicDocument,
+};
 use serde::{Deserialize, Serialize};
 
 use super::planes::{extent, whole as count, Plane, Planes, LOST_MM};
@@ -172,8 +174,8 @@ pub struct GivenSignal {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EmissionQuestion {
-    #[serde(default)]
-    pub standard: Standard,
+    /// CISPR 32 class B if none is named.
+    pub standard: Option<Standard>,
     /// Connectors with a cable. None for all that look like it.
     pub cables: Option<Vec<String>>,
     #[serde(default)]
@@ -181,6 +183,44 @@ pub struct EmissionQuestion {
     /// Changes that are being tried.
     #[serde(default)]
     pub tried: Vec<Change>,
+}
+
+impl EmissionQuestion {
+    /// Fill in what the project says and the question doesn't.
+    #[must_use]
+    pub fn with(mut self, given: &Assumptions, doc: &SchematicDocument) -> Self {
+        let standard = given.text(About::Board, figure::EMISSION_LIMIT);
+        let named = |t: &str| serde_json::from_value(serde_json::Value::from(t)).ok();
+        self.standard = self.standard.or_else(|| standard.and_then(named));
+        let cables: Vec<(&str, bool)> = given
+            .0
+            .iter()
+            .filter_map(|a| Some(a.part.as_deref()?).zip(given.flag(a.about(), figure::CABLE)))
+            .collect();
+        if self.cables.is_none() && !cables.is_empty() {
+            let on = cables.iter().filter(|c| c.1).map(|c| c.0.to_string());
+            self.cables = Some(on.collect());
+        }
+        for net in given.0.iter().filter_map(|a| a.net.as_deref()) {
+            // One that was renamed since says nothing about this board.
+            if !doc.nets.iter().any(|n| n.name == net) {
+                continue;
+            }
+            let number = |name: &str| given.number(About::Net(net), name);
+            let said = [
+                number(figure::HERTZ),
+                number(figure::VOLTS),
+                number(figure::RISE_SECONDS),
+            ];
+            if said.iter().any(Option::is_some) {
+                let g = self.signals.entry(net.to_string()).or_default();
+                g.hertz = g.hertz.or(said[0]);
+                g.volts = g.volts.or(said[1]);
+                g.edge_s = g.edge_s.or(said[2]);
+            }
+        }
+        self
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -813,7 +853,7 @@ impl EmissionStudy {
             .map(|k| layout.layers[k].name.clone());
         Ok(Self {
             layout: layout.clone(),
-            standard: question.standard,
+            standard: question.standard.unwrap_or_default(),
             signals,
             unknown,
             cables,

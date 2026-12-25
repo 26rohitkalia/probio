@@ -21,10 +21,9 @@ use probio_core::signal::{PlotData, TraceValues};
 use probio_core::value::{format_engineering, parse_engineering_value};
 use probio_core::Unit;
 use probio_kicad::{
-    audit_component_parameters, load_hierarchical_schematic, ChipLoad, ParameterSeverity,
-    ProbioConfig, SchematicDocument, SpecAssertion,
+    audit_component_parameters, load_hierarchical_schematic, Assumptions, ChipLoad,
+    ParameterSeverity, ProbioConfig, SchematicDocument, SpecAssertion,
 };
-use probio_sim::copper::cooling::Surroundings;
 use probio_sim::copper::crosstalk::CrosstalkQuestion;
 use probio_sim::copper::emission::EmissionQuestion;
 use probio_sim::copper::impedance::ImpedanceQuestion;
@@ -143,12 +142,12 @@ enum SubCmd {
     Heat {
         /// Path to `.kicad_pro`, `.kicad_sch`, or project directory
         project: PathBuf,
-        /// Temperature of the air around the board, in °C
-        #[arg(long, default_value_t = 25.0, allow_negative_numbers = true)]
-        air: f64,
-        /// What the inside of the parts may reach, in °C
-        #[arg(long, default_value_t = 125.0)]
-        limit: f64,
+        /// Temperature of the air around the board, in °C. 25 if nothing says so
+        #[arg(long, allow_negative_numbers = true)]
+        air: Option<f64>,
+        /// What the inside of the parts may reach, in °C. 125 if nothing says so
+        #[arg(long)]
+        limit: Option<f64>,
         /// Heat of a part in watts, such as `U3=1.2`, in place of what the simulation gives
         #[arg(long = "watts", value_parser = part_watts)]
         watts: Vec<(String, f64)>,
@@ -279,9 +278,9 @@ enum SubCmd {
     Emissions {
         /// Path to `.kicad_pro`, `.kicad_sch`, or project directory
         project: PathBuf,
-        /// Limits to compare with: cispr-b, cispr-a, fcc-b or fcc-a
-        #[arg(long, default_value = "cispr-b")]
-        standard: String,
+        /// Limits to compare with: cispr-b, cispr-a, fcc-b or fcc-a. cispr-b if nothing says so
+        #[arg(long)]
+        standard: Option<String>,
         /// A repeating signal as net=frequency[,volts[,edge]], such as `SCK=8M,3.3,2n`. Can be given
         /// more than once
         #[arg(long = "signal", value_name = "NET=HERTZ")]
@@ -719,6 +718,21 @@ fn warn_about_models(notes: &[ModelNote]) {
 }
 
 /// What the project says its chips draw, and its board.
+/// What the project says about its nets, parts and surroundings. What can't be used is said.
+fn assumptions(sch_path: &Path) -> Result<Assumptions, String> {
+    let config = sch_path.with_file_name("probio.toml");
+    if !config.is_file() {
+        return Ok(Assumptions::default());
+    }
+    let all = ProbioConfig::load(&config)
+        .map_err(|e| format!("{} can't be read: {e}", config.display()))?
+        .assumptions;
+    for fault in all.faults() {
+        eprintln!("warning: {fault}");
+    }
+    Ok(all)
+}
+
 fn board_facts(sch_path: &Path) -> Result<(Vec<ChipLoad>, Option<BoardCopper>), String> {
     let config = sch_path.with_file_name("probio.toml");
     let loads = if config.is_file() {
@@ -1265,7 +1279,7 @@ fn run() -> ExitCode {
                     net,
                     target_ohm: target,
                     edge_s,
-                    measured_edge_s: None,
+                    ..ImpedanceQuestion::default()
                 };
                 board::impedance(&sch, &question)
             });
@@ -1301,7 +1315,7 @@ fn run() -> ExitCode {
                     edge_s: number(rise)?,
                     swing_v: swing,
                     limit_v: number(limit)?,
-                    tried: Vec::new(),
+                    ..CrosstalkQuestion::default()
                 };
                 board::crosstalk(&sch, &question)
             });
@@ -1326,7 +1340,12 @@ fn run() -> ExitCode {
         } => {
             let answer = resolve_sch_path(&project).and_then(|sch| {
                 let kind = kind.as_deref().map(board::pair_kind).transpose()?;
-                board::pairs(&sch, &PairQuestion { net, kind })
+                let question = PairQuestion {
+                    net,
+                    kind,
+                    ..PairQuestion::default()
+                };
+                board::pairs(&sch, &question)
             });
             match answer {
                 Ok(found) if json => println!(
@@ -1351,7 +1370,7 @@ fn run() -> ExitCode {
         } => {
             let answer = resolve_sch_path(&project).and_then(|sch| {
                 let question = EmissionQuestion {
-                    standard: board::standard(&standard)?,
+                    standard: standard.as_deref().map(board::standard).transpose()?,
                     cables: cables.map(|c| {
                         c.split(',')
                             .map(|p| p.trim().to_string())
@@ -1389,12 +1408,8 @@ fn run() -> ExitCode {
         } => {
             let answer = resolve_sch_path(&project).and_then(|sch| {
                 let doc = load_hierarchical_schematic(&sch).map_err(|e| e.to_string())?;
-                let around = Surroundings {
-                    air_c: air,
-                    limit_c: limit,
-                    watts: watts.into_iter().collect(),
-                };
-                board::heat(&sch, &doc, around, &stop, true)
+                let watts = watts.into_iter().collect();
+                board::heat(&sch, &doc, [air, limit], watts, &stop, true)
             });
             match answer {
                 Ok(found) if json => println!(

@@ -1,6 +1,7 @@
 //! Focused Tauri v2 command modules for fast incremental compilation.
 
 pub mod analyses;
+pub mod assumptions;
 pub mod blocks;
 pub mod board;
 pub mod crosstalk;

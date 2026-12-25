@@ -12,8 +12,8 @@ use probio_kicad::{
     apply_symbol_patches_in_memory, audit_component_parameters, compute_contextual_diff,
     layout::write_track_widths, load_hierarchical_schematic, open_in_kicad, parent_dir,
     parse_kicad_sch_str, parse_vendor_lib, patches_for_whole_parts, plan_project_patches,
-    search_curated_models, write_project_patches, DiffLine, ImportedSpiceModel, ParameterIssue,
-    SchematicDocument, SheetAnalysis, SymbolPatch,
+    search_curated_models, write_project_patches, Assumptions, DiffLine, ImportedSpiceModel,
+    ParameterIssue, SchematicDocument, SheetAnalysis, SymbolPatch,
 };
 use probio_sim::{discover_environment, sanitize_spice_deck, SanitizePolicy};
 use serde::{Deserialize, Serialize};
@@ -223,6 +223,7 @@ pub fn load_demo(
     rt.wires = Wires::default();
     rt.limits.clear();
     rt.loads.clear();
+    rt.assumptions = Assumptions::default();
     rt.mcu_firmware_overrides.clear();
     rt.mcu_uart_rx.clear();
     rt.mcu_watch.clear();
@@ -439,6 +440,7 @@ pub fn load_project(
         rt.wires = Wires::default();
         rt.limits.clear();
         rt.loads.clear();
+        rt.assumptions = Assumptions::default();
         rt.mcu_firmware_overrides.clear();
         rt.mcu_uart_rx.clear();
         rt.mcu_watch.clear();

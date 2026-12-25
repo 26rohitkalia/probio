@@ -5,6 +5,7 @@ use probio_sim::copper::impedance::{
 };
 use tauri::State;
 
+use super::assumptions;
 use crate::state::{board_facts, AppRuntimeState};
 
 /// Judge a net of the open board with the widths being tried, and list the nets there are.
@@ -21,6 +22,7 @@ pub async fn judge_impedance(
             .rt
             .lock()
             .map_err(|_| "state lock poisoned".to_string())?;
+        question.given = assumptions::read(&rt)?;
         let doc = rt.doc.clone().ok_or("no schematic loaded")?;
         (doc, rt.last_plot.clone())
     };

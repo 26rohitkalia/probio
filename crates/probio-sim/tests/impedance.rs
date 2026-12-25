@@ -5,6 +5,7 @@
 use std::path::Path;
 
 use probio_kicad::layout::read_layout;
+use probio_kicad::{figure, About, Figure};
 use probio_kicad::{parse_kicad_sch_str, SchematicDocument};
 use probio_sim::copper::impedance::{
     choices, judge, partner_name, ImpedanceQuestion, ImpedanceReport,
@@ -298,4 +299,21 @@ fn halves_of_pairs_and_wrong_questions() {
     ] {
         assert!(judge(&doc, &copper, &q).is_err());
     }
+}
+
+#[test]
+fn a_target_in_the_project_counts_unless_another_is_asked_for() {
+    let copper = board(&[line("SCK", 30.0, 0.2)], &[("In1.Cu", SOLID)], true);
+    let mut q = ImpedanceQuestion::default();
+    let mut say = |name, v| {
+        q.given
+            .set(About::Net("SCK"), name, Some(Figure::Number(v)));
+    };
+    say(figure::OHMS, 50.0);
+    say(figure::RISE_SECONDS, 2e-9);
+    q.measured_edge_s = Some(9e-9);
+    let r = ask(&["SCK"], &copper, &q);
+    assert!(r.target_ohm == Some(50.0) && (r.edge_s - 2e-9).abs() < 1e-15 && !r.is_edge_assumed);
+    q.target_ohm = Some(65.0);
+    assert_eq!(ask(&["SCK"], &copper, &q).target_ohm, Some(65.0));
 }

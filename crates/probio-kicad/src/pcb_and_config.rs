@@ -1,6 +1,7 @@
 //! Git-portable `probio.toml`
 //! (`schema_version = 1`, unknown-field preservation) + sibling `probio-notes.md` persistence.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -66,6 +67,202 @@ pub struct Battery {
     pub net: Option<String>,
 }
 
+/// What an [`Assumption`] can say.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Figure {
+    Flag(bool),
+    Number(f64),
+    Text(String),
+}
+
+/// Something the user knows about a net, a part or, without either, the whole board, that no KiCad
+/// file says. Tools use it in place of what they would assume.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Assumption {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<String>,
+    #[serde(flatten)]
+    pub figures: BTreeMap<String, Figure>,
+}
+
+/// What an assumption is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum About<'a> {
+    Net(&'a str),
+    Part(&'a str),
+    Board,
+}
+
+/// Names of the figures that Probio knows. Others stay in the file untouched.
+pub mod figure {
+    // Of a net.
+    pub const HERTZ: &str = "hertz";
+    pub const VOLTS: &str = "volts";
+    pub const RISE_SECONDS: &str = "rise_seconds";
+    pub const OHMS: &str = "ohms";
+    pub const MAY_MOVE_VOLTS: &str = "may_move_volts";
+    pub const CARRIES: &str = "carries";
+    // Of a part.
+    pub const WATTS: &str = "watts";
+    pub const CABLE: &str = "cable";
+    // Of the board.
+    pub const AIR_C: &str = "air_c";
+    pub const PART_LIMIT_C: &str = "part_limit_c";
+    pub const EMISSION_LIMIT: &str = "emission_limit";
+    pub const NEIGHBOUR_VOLTS: &str = "neighbour_volts";
+    pub const NEIGHBOUR_RISE_SECONDS: &str = "neighbour_rise_seconds";
+    // Of any.
+    pub const NOTE: &str = "note";
+}
+
+impl Figure {
+    /// An error is for the user to read.
+    pub fn check(&self, name: &str) -> Result<(), String> {
+        use figure as f;
+        let is_right = match (name, self) {
+            (f::CABLE, Self::Flag(_)) => true,
+            (f::CARRIES | f::EMISSION_LIMIT | f::NOTE, Self::Text(t)) => !t.trim().is_empty(),
+            (f::AIR_C, Self::Number(v)) => v.is_finite(),
+            (f::WATTS, Self::Number(v)) => v.is_finite() && *v >= 0.0,
+            (
+                f::HERTZ
+                | f::VOLTS
+                | f::RISE_SECONDS
+                | f::OHMS
+                | f::MAY_MOVE_VOLTS
+                | f::PART_LIMIT_C
+                | f::NEIGHBOUR_VOLTS
+                | f::NEIGHBOUR_RISE_SECONDS,
+                Self::Number(v),
+            ) => v.is_finite() && *v > 0.0,
+            _ => false,
+        };
+        if is_right {
+            return Ok(());
+        }
+        let known = [
+            f::HERTZ,
+            f::VOLTS,
+            f::RISE_SECONDS,
+            f::OHMS,
+            f::MAY_MOVE_VOLTS,
+            f::CARRIES,
+            f::WATTS,
+            f::CABLE,
+            f::AIR_C,
+            f::PART_LIMIT_C,
+            f::EMISSION_LIMIT,
+            f::NEIGHBOUR_VOLTS,
+            f::NEIGHBOUR_RISE_SECONDS,
+            f::NOTE,
+        ];
+        Err(if known.contains(&name) {
+            format!("That is no value for `{name}`")
+        } else {
+            format!("`{name}` is not known. Known are {}", known.join(", "))
+        })
+    }
+}
+
+/// All assumptions of a project.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Assumptions(pub Vec<Assumption>);
+
+impl Assumption {
+    #[must_use]
+    pub fn about(&self) -> About<'_> {
+        match (&self.net, &self.part) {
+            (Some(net), _) => About::Net(net),
+            (None, Some(part)) => About::Part(part),
+            (None, None) => About::Board,
+        }
+    }
+}
+
+impl Assumptions {
+    #[must_use]
+    pub fn get(&self, about: About, name: &str) -> Option<&Figure> {
+        let mut rows = self.0.iter().filter(|a| a.about() == about);
+        rows.find_map(|a| a.figures.get(name))
+    }
+
+    /// A number that makes sense. Others are left out, as [`Self::faults`] tells.
+    #[must_use]
+    pub fn number(&self, about: About, name: &str) -> Option<f64> {
+        match self.get(about, name)? {
+            f @ Figure::Number(v) if f.check(name).is_ok() => Some(*v),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn text(&self, about: About, name: &str) -> Option<&str> {
+        match self.get(about, name)? {
+            Figure::Text(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn flag(&self, about: About, name: &str) -> Option<bool> {
+        match self.get(about, name)? {
+            Figure::Flag(on) => Some(*on),
+            _ => None,
+        }
+    }
+
+    /// Say a figure, or forget it.
+    pub fn set(&mut self, about: About, name: &str, to: Option<Figure>) {
+        let at = self.0.iter().position(|a| a.about() == about);
+        match (at, to) {
+            (None, None) => {}
+            (Some(i), Some(f)) => drop(self.0[i].figures.insert(name.to_string(), f)),
+            (Some(_), None) => {
+                for a in self.0.iter_mut().filter(|a| a.about() == about) {
+                    a.figures.remove(name);
+                }
+                // A note about nothing is no use.
+                self.0
+                    .retain(|a| a.about() != about || a.figures.keys().any(|k| k != figure::NOTE));
+            }
+            (None, Some(f)) => {
+                let mut new = Assumption {
+                    figures: BTreeMap::from([(name.to_string(), f)]),
+                    ..Assumption::default()
+                };
+                match about {
+                    About::Net(n) => new.net = Some(n.to_string()),
+                    About::Part(p) => new.part = Some(p.to_string()),
+                    About::Board => {}
+                }
+                self.0.push(new);
+            }
+        }
+    }
+
+    /// What is written in a way that can't be used, for the user to read.
+    #[must_use]
+    pub fn faults(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for a in &self.0 {
+            let whose = match a.about() {
+                About::Net(n) | About::Part(n) => n,
+                About::Board => "the board",
+            };
+            for (name, f) in &a.figures {
+                if let Err(e) = f.check(name) {
+                    out.push(format!("{e}, in the assumptions about {whose}"));
+                }
+            }
+        }
+        out
+    }
+}
+
 /// Named Scope View Preset persisted in `probio.toml` (`SRS §3.10`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ScopeViewPreset {
@@ -95,6 +292,8 @@ pub struct ProbioConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub battery: Option<Battery>,
     #[serde(default)]
+    pub assumptions: Assumptions,
+    #[serde(default)]
     pub view_presets: Vec<ScopeViewPreset>,
     #[serde(flatten)]
     pub extra: toml::Table,
@@ -118,6 +317,7 @@ impl Default for ProbioConfig {
             loads: Vec::new(),
             modes: Vec::new(),
             battery: None,
+            assumptions: Assumptions::default(),
             view_presets: Vec::new(),
             extra: toml::Table::new(),
         }
@@ -194,6 +394,56 @@ impl ProbioConfig {
             file.remove("loads");
         } else {
             file["loads"] = toml_edit::Item::ArrayOfTables(tables);
+        }
+        fs::write(path, file.to_string())?;
+        Ok(())
+    }
+
+    /// Replace only the `[[assumptions]]` in a config file, as [`Self::save_specs`] does the specs.
+    pub fn save_assumptions(path: &Path, all: &Assumptions) -> Result<(), ConfigError> {
+        let mut file = open_for_edit(path)?;
+        let mut old: Vec<toml_edit::Table> = file
+            .get("assumptions")
+            .and_then(toml_edit::Item::as_array_of_tables)
+            .map(|a| a.iter().cloned().collect())
+            .unwrap_or_default();
+        let mut tables = toml_edit::ArrayOfTables::new();
+        for a in &all.0 {
+            let is = |t: &toml_edit::Table, key: &str, name: &Option<String>| {
+                t.get(key).and_then(toml_edit::Item::as_str) == name.as_deref()
+            };
+            let mut t = old
+                .iter()
+                .position(|t| is(t, "net", &a.net) && is(t, "part", &a.part))
+                .map(|i| old.remove(i))
+                .unwrap_or_default();
+            set_text(&mut t, "net", a.net.as_deref());
+            set_text(&mut t, "part", a.part.as_deref());
+            let gone: Vec<String> = t
+                .iter()
+                .map(|(k, _)| k.to_string())
+                .filter(|k| k != "net" && k != "part" && !a.figures.contains_key(k))
+                .collect();
+            for key in gone {
+                t.remove(&key);
+            }
+            for (key, f) in &a.figures {
+                match f {
+                    Figure::Number(v) => set_number(&mut t, key, Some(*v)),
+                    Figure::Text(v) => set_text(&mut t, key, Some(v)),
+                    Figure::Flag(v) => {
+                        if t.get(key).and_then(toml_edit::Item::as_bool) != Some(*v) {
+                            t[key.as_str()] = toml_edit::value(*v);
+                        }
+                    }
+                }
+            }
+            tables.push(t);
+        }
+        if tables.is_empty() {
+            file.remove("assumptions");
+        } else {
+            file["assumptions"] = toml_edit::Item::ArrayOfTables(tables);
         }
         fs::write(path, file.to_string())?;
         Ok(())
@@ -284,6 +534,12 @@ fn set_number(t: &mut toml_edit::Table, key: &str, number: Option<f64>) {
     match number {
         None => drop(t.remove(key)),
         Some(v) if current == Some(v) => {}
+        // 2e-9 instead of 0.000000002.
+        Some(v) if v != 0.0 && !(1e-3..1e6).contains(&v.abs()) => {
+            t[key] = format!("{v:e}")
+                .parse::<toml_edit::Value>()
+                .map_or_else(|_| toml_edit::value(v), toml_edit::Item::Value);
+        }
         Some(v) => t[key] = toml_edit::value(v),
     }
 }
@@ -322,6 +578,59 @@ mod tests {
         ProbioConfig::save_loads(&path, &[]).unwrap();
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains("# mine") && !text.contains("loads"), "{text}");
+        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn assumptions_are_kept_with_their_comments() {
+        let path = std::env::temp_dir().join(format!("probio_given_{}.toml", std::process::id()));
+        fs::write(
+            &path,
+            "schema_version = 1\n[[assumptions]]\nnet = \"SCK\" # the display\nhertz = 8_000_000\nfuture = \"x\"\n\n\
+             [[assumptions]]\npart = \"U3\"\nwatts = -1\n",
+        )
+        .unwrap();
+        let mut a = ProbioConfig::load(&path).unwrap().assumptions;
+        assert_eq!(a.number(About::Net("SCK"), figure::HERTZ), Some(8e6));
+        // Nonsense isn't used, but named, and one of a later version stays.
+        assert_eq!(a.number(About::Part("U3"), figure::WATTS), None);
+        assert_eq!(a.faults().len(), 2, "{:?}", a.faults());
+        a.set(About::Part("U3"), figure::WATTS, None);
+        a.set(
+            About::Net("SCK"),
+            figure::RISE_SECONDS,
+            Some(Figure::Number(2e-9)),
+        );
+        a.set(About::Part("J1"), figure::CABLE, Some(Figure::Flag(false)));
+        a.set(
+            About::Board,
+            figure::EMISSION_LIMIT,
+            Some(Figure::Text("fcc_b".into())),
+        );
+        a.set(About::Net("Nobody"), figure::OHMS, None);
+        ProbioConfig::save_assumptions(&path, &a).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        for part in [
+            "# the display",
+            "8_000_000",
+            "future",
+            "rise_seconds = 2e-9",
+            "cable = false",
+        ] {
+            assert!(text.contains(part), "{text}");
+        }
+        assert!(!text.contains("U3") && !text.contains("Nobody"), "{text}");
+        assert_eq!(ProbioConfig::load(&path).unwrap().assumptions, a);
+        // The last figure takes the note about it along.
+        a.set(
+            About::Part("J1"),
+            figure::NOTE,
+            Some(Figure::Text("a test pad".into())),
+        );
+        a.set(About::Part("J1"), figure::CABLE, None);
+        assert!(!a.0.iter().any(|r| r.part.is_some()));
+        ProbioConfig::save_assumptions(&path, &Assumptions::default()).unwrap();
+        assert!(!fs::read_to_string(&path).unwrap().contains("assumptions"));
         fs::remove_file(&path).unwrap();
     }
 

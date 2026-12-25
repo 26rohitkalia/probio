@@ -1,7 +1,8 @@
 /** Track Impedance: what a net or pair is along its tracks, whether that matters, and the width it needs. */
 
+import { readFigure } from './assumptions.js';
 import {
-  badge, card, emptyCard, escapeHtml, facts, field, option, parseEngNumber, select, table, verdict, wire,
+  badge, card, emptyCard, escapeHtml, facts, field, option, select, table, verdict, wire,
 } from './instrument_kit.js';
 import { formatEngUnit } from './scope_canvas.js';
 
@@ -18,9 +19,8 @@ export async function renderImpedance(root, state, api, { title, net }) {
     root.innerHTML = emptyCard(title, 'This works from the layout. Save a board with tracks next to the schematic, and it is read by itself.');
     return;
   }
-  // What the user said stays until another project is opened.
   const project = state.projectPath || state.projectTitle;
-  if (state.impedance?.of !== project) state.impedance = { of: project, net: null, targets: {}, edges: {} };
+  if (state.impedance?.of !== project) state.impedance = { of: project, net: null };
   const mine = state.impedance;
   if (net) mine.net = net;
   root.innerHTML = card(title,
@@ -38,16 +38,14 @@ export async function renderImpedance(root, state, api, { title, net }) {
   let asked = null;
 
   $('li-net').addEventListener('change', () => { mine.net = $('li-net').value; again(); });
-  for (const [id, kept] of [['li-target', mine.targets], ['li-edge', mine.edges]]) {
+  for (const [id, key] of [['li-target', 'ohms'], ['li-edge', 'rise_seconds']]) {
     const input = $(id);
     input.addEventListener('focus', () => input.select());
-    input.addEventListener('change', () => {
-      const text = input.value.trim();
-      const v = text ? parseEngNumber(text.replace(/\s*(Ω|ohms?)$/i, ''), NaN) : null;
-      const isWrong = v !== null && !(v > 0);
-      input.setAttribute('aria-invalid', String(isWrong));
-      if (isWrong || !asked) return;
-      if (v === null) delete kept[asked]; else kept[asked] = v;
+    input.addEventListener('change', async () => {
+      const v = readFigure(key, input.value);
+      input.setAttribute('aria-invalid', String(v === undefined));
+      if (v === undefined || !asked) return;
+      await api.given.say({ net: asked }, { [key]: v });
       again();
     });
   }
@@ -116,7 +114,7 @@ export async function renderImpedance(root, state, api, { title, net }) {
       .filter(Boolean).map((t) => `<p>${escapeHtml(t)}</p>`).join('');
   };
 
-  const ask = (of) => api.judgeImpedance({ net: of, targetOhm: mine.targets[of] ?? null, edgeS: mine.edges[of] ?? null });
+  const ask = (of) => api.judgeImpedance({ net: of });
   await wire(root, async () => {
     const of = mine.net || null;
     try {

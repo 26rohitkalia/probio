@@ -8,6 +8,7 @@ use std::path::Path;
 
 use probio_field::Complex64;
 use probio_kicad::layout::read_layout;
+use probio_kicad::{figure, About, Assumptions, Figure};
 use probio_kicad::{parse_kicad_sch_str, SchematicDocument};
 use probio_sim::copper::emission::{
     cable_field, Change, ChangeKind, EmissionQuestion, EmissionReport, EmissionStudy, GivenSignal,
@@ -440,4 +441,33 @@ fn limits_are_those_of_the_standards() {
             assert!((standard.limit(f) - w).abs() < 0.2, "{standard:?} {f}");
         }
     }
+}
+
+#[test]
+fn the_project_fills_in_what_the_question_leaves_out() {
+    let doc = schematic("CLK");
+    let mut given = Assumptions::default();
+    for (name, v) in [(figure::HERTZ, 8e6), (figure::RISE_SECONDS, 3e-9)] {
+        given.set(About::Net("CLK"), name, Some(Figure::Number(v)));
+    }
+    // A net that was renamed since doesn't stop the others.
+    given.set(About::Net("OLD"), figure::HERTZ, Some(Figure::Number(1e6)));
+    given.set(About::Part("J1"), figure::CABLE, Some(Figure::Flag(true)));
+    given.set(About::Part("J2"), figure::CABLE, Some(Figure::Flag(false)));
+    let limit = Figure::Text("fcc_a".into());
+    given.set(About::Board, figure::EMISSION_LIMIT, Some(limit));
+    let q = EmissionQuestion::default().with(&given, &doc);
+    assert!(q.signals.len() == 1 && q.signals["CLK"].hertz == Some(8e6));
+    assert!(q.signals["CLK"].edge_s == Some(3e-9) && q.signals["CLK"].volts.is_none());
+    assert!(q.cables == Some(cables(&["J1"])) && q.standard == Some(Standard::FccA));
+    let r = ask(&board("CLK", 30.0, &[SOLID]), &q);
+    assert!((r.nets[0].signal.hertz - 8e6).abs() < 1.0);
+    // What is asked comes first.
+    let own = EmissionQuestion {
+        signals: clock(1e6, 5.0, 1e-9),
+        cables: Some(Vec::new()),
+        ..EmissionQuestion::default()
+    }
+    .with(&given, &doc);
+    assert!(own.signals["CLK"].hertz == Some(1e6) && own.cables == Some(Vec::new()));
 }

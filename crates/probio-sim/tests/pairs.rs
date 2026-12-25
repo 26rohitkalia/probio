@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use probio_kicad::layout::read_layout;
-use probio_kicad::{parse_kicad_sch_str, SchematicDocument};
+use probio_kicad::{figure, parse_kicad_sch_str, About, Figure, SchematicDocument};
 use probio_sim::copper::pairs::{judge, PairKind, PairQuestion, PairReport};
 use probio_sim::copper::switching::LoopVerdict;
 use probio_sim::copper::BoardCopper;
@@ -99,6 +99,7 @@ fn ask(doc: &SchematicDocument, copper: &BoardCopper, kind: PairKind) -> PairRep
     let q = PairQuestion {
         net: Some(USB[1].into()),
         kind: Some(kind),
+        ..PairQuestion::default()
     };
     let r = judge(doc, copper, &q).unwrap();
     println!(
@@ -258,8 +259,16 @@ fn boards_without_a_pair_and_wrong_names_say_so() {
     let q = PairQuestion {
         net: Some("GND".into()),
         kind: None,
+        ..PairQuestion::default()
     };
     assert!(judge(&doc, &copper, &q).is_err());
+    // What the project says about either half counts, and is no guess.
+    let mut q = PairQuestion::default();
+    let full = Figure::Text("usb_full".into());
+    q.given
+        .set(About::Net("USB_DM"), figure::CARRIES, Some(full));
+    let r = judge(&doc, &copper, &q).unwrap();
+    assert!(r.row.kind == PairKind::UsbFull && !r.is_kind_guess);
     // Without a word it is taken to be the fast kind.
     let r = judge(&doc, &copper, &PairQuestion::default()).unwrap();
     assert!(r.row.kind == PairKind::UsbHigh && r.row.net == "USB_DP");

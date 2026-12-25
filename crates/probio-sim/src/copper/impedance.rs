@@ -11,6 +11,7 @@ use probio_core::Unit;
 use probio_field::lines::{Bar, CrossSection, Lines, Material, LIGHT_MM_NS};
 use probio_kicad::layout::{distance, BoardLayout, Point, Track};
 use probio_kicad::SchematicDocument;
+use probio_kicad::{figure, About, Assumptions};
 use serde::{Deserialize, Serialize};
 
 use super::emission::{nets_on_board, read_wave, sounds_like_a_clock, supplies};
@@ -53,6 +54,9 @@ pub struct ImpedanceQuestion {
     /// Of the net in the last simulation, see [`edge_on`].
     #[serde(skip)]
     pub measured_edge_s: Option<f64>,
+    /// What the project says about its nets and the board. What is asked here comes first.
+    #[serde(skip)]
+    pub given: Assumptions,
 }
 
 /// A piece of track with the same impedance all along.
@@ -751,10 +755,18 @@ pub fn judge(
     };
     let partner = net.partner.as_ref().map(|p| p.1);
     let is_pair = partner.is_some();
+    let said = |figure: &str| {
+        let of = |net: &str| question.given.number(About::Net(net), figure);
+        of(&net.name).or_else(|| of(&net.partner.as_ref()?.0))
+    };
     let target = question
         .target_ohm
+        .or_else(|| said(figure::OHMS))
         .or_else(|| is_pair.then(|| usual_target(&net.name)));
-    let known_edge = question.edge_s.or(question.measured_edge_s);
+    let known_edge = question
+        .edge_s
+        .or_else(|| said(figure::RISE_SECONDS))
+        .or(question.measured_edge_s);
     let edge_s = known_edge.unwrap_or(USUAL_EDGE_S);
     let slicer = Slicer::new(layout, &quiet, copper.clearance_mm);
     let looks = looks(&slicer, layout, net.on_board, partner);
