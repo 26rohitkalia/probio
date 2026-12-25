@@ -544,12 +544,13 @@ fn cli_mcp_server_end_to_end_stdio_and_path_traversal_guard() {
     // 2. tools/list has them all
     let tools = lines[1]["result"]["tools"].as_array().unwrap();
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
-    assert_eq!(tools.len(), 12, "{names:?}");
+    assert_eq!(tools.len(), 13, "{names:?}");
     for name in [
         "analyze_copper",
         "analyze_switching",
         "analyze_supply",
         "analyze_heat",
+        "analyze_emissions",
     ] {
         assert!(names.contains(&name), "{name}");
     }

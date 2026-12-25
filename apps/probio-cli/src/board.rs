@@ -3,9 +3,12 @@
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
-use probio_kicad::SchematicDocument;
+use probio_kicad::{load_hierarchical_schematic, SchematicDocument};
 use probio_sim::checks::BoardFlows;
 use probio_sim::copper::cooling::{BoardHeat, Surroundings};
+use probio_sim::copper::emission::{
+    EmissionQuestion, EmissionReport, EmissionStudy, GivenSignal, Standard,
+};
 use probio_sim::copper::supply::{loads, Need, SupplyCopper};
 use probio_sim::copper::switching::{improve, inspect, rail_volts, stages, Given};
 use probio_sim::copper::wiring::{Effort, NetReport, Wiring, WiringReport};
@@ -453,6 +456,81 @@ pub fn yield_of(
         cancel: &AtomicBool::new(false),
     }
     .yield_of(question, |_| {})
+}
+
+/// `fcc-b` as a set of limits.
+pub fn standard(name: &str) -> Result<Standard, String> {
+    let name = name.to_ascii_lowercase().replace('-', "_");
+    serde_json::from_value(Value::String(name.clone()))
+        .map_err(|_| format!("`{name}` is none of cispr-b, cispr-a, fcc-b and fcc-a"))
+}
+
+/// `SCK=8M,3.3,2n` as a net, how often, how much and how fast.
+pub fn signal(text: &str) -> Result<(String, GivenSignal), String> {
+    let wrong = || format!("`{text}` is no signal: write it as SCK=8M,3.3,2n");
+    let (net, figures) = text.rsplit_once('=').ok_or_else(wrong)?;
+    let mut figures = figures.split(',').map(|f| {
+        probio_core::value::parse_engineering_value(f.trim())
+            .map(|v| v.value)
+            .map_err(|_| wrong())
+    });
+    let given = GivenSignal {
+        hertz: figures.next().transpose()?,
+        volts: figures.next().transpose()?,
+        edge_s: figures.next().transpose()?,
+    };
+    Ok((net.trim().to_string(), given))
+}
+
+/// The most the signals of a board can radiate.
+pub fn emissions(
+    sch: &Path,
+    question: &EmissionQuestion,
+    stop: Option<&str>,
+) -> Result<EmissionReport, String> {
+    let doc = load_hierarchical_schematic(sch).map_err(|e| e.to_string())?;
+    let (_, copper) = crate::board_facts(sch)?;
+    let copper = copper.ok_or("there is no board next to this schematic")?;
+    let run = stop
+        .map(|stop| crate::run_sim_for_doc(sch, &doc, &over_time(stop)?, None, false))
+        .transpose()?;
+    let study = EmissionStudy::new(&doc, &copper, run.as_ref().map(|r| &r.plot), question)?;
+    Ok(study.report(&question.tried))
+}
+
+pub fn print_emissions(r: &EmissionReport) {
+    println!("{}", r.headline);
+    for line in [&r.because, &r.todo] {
+        if !line.is_empty() {
+            println!("  {line}");
+        }
+    }
+    for n in r.nets.iter().take(10) {
+        println!(
+            "  {:<20} {:6.1} dBµV/m at {:4.0} MHz, limit {:4.1}, layout adds {:4.1} dB, {:4.0} mm",
+            n.signal.net,
+            n.level_db,
+            n.at_hertz / 1e6,
+            n.limit_db,
+            n.layout_db,
+            n.length_mm
+        );
+        for c in n.causes.iter().filter(|c| c.share > 0.05).take(4) {
+            println!("      {:3.0} %  {}", c.share * 100.0, c.text);
+        }
+    }
+    for f in &r.fixes {
+        println!(
+            "  → {}: {:.1} dBµV/m, limit {:.0}",
+            f.text, f.level_db, f.limit_db
+        );
+    }
+    if !r.unknown.is_empty() {
+        println!("  Not known how fast: {}", r.unknown.join(", "));
+    }
+    for n in &r.notes {
+        println!("  {n}");
+    }
 }
 
 pub fn print_yield(r: &YieldReport) {

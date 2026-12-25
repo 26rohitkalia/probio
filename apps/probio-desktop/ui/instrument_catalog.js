@@ -20,6 +20,9 @@ export const INSTRUMENT_GROUPS = [
     { kind: 'soa', name: 'Component Stress', tag: 'SOA', desc: 'How hard each part is driven, and how hot it gets', icon: '<path d="M10 3V12.5M10 12.5A2.5 2.5 0 1010 17.5A2.5 2.5 0 1010 12.5Z"/>' },
     { kind: 'bh', name: 'Magnetic Core', tag: 'mT', desc: 'Whether an inductor saturates, what it loses, and which core would do', icon: '<path d="M4 15C8 15 9 5 16 5C12 5 11 15 4 15Z"/>' },
   ] },
+  { name: 'EMC', items: [
+    { kind: 'emc', name: 'Radiated Emissions', tag: 'dBµV/m', desc: 'The most the board and its cables can radiate, and the track to blame', icon: '<path d="M10 9.5V17M7 17H13"/><circle cx="10" cy="7.5" r="1.6"/><path d="M6.5 11A5 5 0 016.5 4M13.5 4A5 5 0 0113.5 11M4 13A8.2 8.2 0 014 2M16 2A8.2 8.2 0 0116 13"/>' },
+  ] },
   { name: 'Reliability', items: [
     { kind: 'abuse', name: 'Abuse Tests', tag: 'ESD', desc: 'Reversed supply, plugged in live, shorts and static', icon: '<path d="M11 2.5L4.5 11H9.5L8.5 17.5L15.5 8.5H10.5L11 2.5Z"/>' },
     { kind: 'fmea', name: 'Fault Sweep', tag: 'FMEA', desc: 'What happens when each part fails open or short', icon: '<path d="M10 3L17 16H3L10 3Z"/><path d="M10 8V11.5M10 14H10.01"/>' },

@@ -2063,7 +2063,7 @@ input[type="range"].studio-range:active::-webkit-slider-thumb {
 .inst-field-set { display: contents; }
 .inst-result { display: flex; flex-direction: column; gap: 14px; }
 .inst-result.partial [data-final] { display: none; }
-.inst-actions { display: flex; align-items: center; gap: 8px; }
+.inst-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .inst-table td { font-family: var(--font-mono); }
 .inst-table .link-btn { text-decoration: underline; text-decoration-color: var(--rule-strong); text-underline-offset: 3px; }
 .inst-table .link-btn:hover { text-decoration-color: currentColor; }

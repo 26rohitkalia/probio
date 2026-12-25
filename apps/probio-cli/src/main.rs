@@ -25,6 +25,7 @@ use probio_kicad::{
     ProbioConfig, SchematicDocument, SpecAssertion,
 };
 use probio_sim::copper::cooling::Surroundings;
+use probio_sim::copper::emission::EmissionQuestion;
 use probio_sim::copper::switching::Given;
 use probio_sim::magnetics::Question;
 use probio_sim::yield_bench::YieldQuestion;
@@ -217,6 +218,27 @@ enum SubCmd {
         /// Transient stop time (e.g., `2m`, `500u`)
         #[arg(long, default_value = "2m")]
         stop: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Say the most that the signals of a board can radiate with its cables, against the limits, and
+    /// which track is to blame. An upper bound for what it counts, and no test.
+    Emissions {
+        /// Path to `.kicad_pro`, `.kicad_sch`, or project directory
+        project: PathBuf,
+        /// Limits to compare with: cispr-b, cispr-a, fcc-b or fcc-a
+        #[arg(long, default_value = "cispr-b")]
+        standard: String,
+        /// A repeating signal as net=frequency[,volts[,edge]], such as `SCK=8M,3.3,2n`. Can be given
+        /// more than once
+        #[arg(long = "signal", value_name = "NET=HERTZ")]
+        signals: Vec<String>,
+        /// Connectors with a cable, such as `J1,J2`, or `none`. All that look like it if not given
+        #[arg(long)]
+        cables: Option<String>,
+        /// Simulate for so long first, to find the signals (e.g., `2m`, `500u`)
+        #[arg(long)]
+        stop: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -1149,6 +1171,44 @@ fn main() -> ExitCode {
                     serde_json::to_string_pretty(&found).unwrap_or_else(|_| "{}".to_string())
                 ),
                 Ok(found) => board::print_yield(&found),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(2);
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        SubCmd::Emissions {
+            project,
+            standard,
+            signals,
+            cables,
+            stop,
+            json,
+        } => {
+            let answer = resolve_sch_path(&project).and_then(|sch| {
+                let question = EmissionQuestion {
+                    standard: board::standard(&standard)?,
+                    cables: cables.map(|c| {
+                        c.split(',')
+                            .map(|p| p.trim().to_string())
+                            .filter(|p| !p.is_empty() && p != "none")
+                            .collect()
+                    }),
+                    signals: signals
+                        .iter()
+                        .map(|s| board::signal(s))
+                        .collect::<Result<_, _>>()?,
+                    tried: Vec::new(),
+                };
+                board::emissions(&sch, &question, stop.as_deref())
+            });
+            match answer {
+                Ok(found) if json => println!(
+                    "{}",
+                    serde_json::to_string_pretty(&found).unwrap_or_else(|_| "{}".to_string())
+                ),
+                Ok(found) => board::print_emissions(&found),
                 Err(e) => {
                     eprintln!("error: {e}");
                     return ExitCode::from(2);

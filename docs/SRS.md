@@ -267,6 +267,7 @@ Every animation is strictly GPU-composited (`transform`/`opacity` or Layer-1 Can
 - **FR-SIM-05 (Zero-Mutation Virtual Bench Elements):** Non-destructive schematic overlays (net cut, jumper, `10 pF // 10 MΩ` probe load, per-component `OPEN`/`SHORT` faults, and Tian/Middlebrook AC loop-gain injection probes) modifying only the generated deck.
 - **FR-SIM-06 (Statistical, Reliability & Device Suites):**
   - Parallel yield study (tolerances from KiCad): failure odds with a 95 % confidence interval, rare failures by importance sampling, the worst case, `Cpk`, the share of the spread each part causes, and the tighter tolerances that would do.
+  - Radiated emissions of the board and its cables: an upper bound for each repeating signal against CISPR 32 and FCC limits, the place on its track to blame, and changes with their effect.
   - Timestamped Transient SOA Stress Auditor + Stress BOM CSV export.
   - Parallel Drop-In Part Substitute Shootout Matrix (`2–6` candidate parts side-by-side).
   - Parallel Automated FMEA (`OPEN` / `SHORT` fault sweep).

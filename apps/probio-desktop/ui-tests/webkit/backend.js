@@ -401,6 +401,9 @@ window.__TAURI__ = {
           await new Promise((r) => setTimeout(r, 60));
           return fixes;
         }
+        case 'study_emissions':
+          if (window.__emissionFails) throw window.__emissionFails;
+          return window.__emission(a.question);
         case 'switching_stages':
           return window.__stages || [];
         case 'run_switching_loop': {

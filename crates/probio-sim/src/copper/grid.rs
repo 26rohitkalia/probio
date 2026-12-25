@@ -46,6 +46,48 @@ const fn real(n: usize) -> f64 {
     n as f64
 }
 
+/// The cells of a grid whose middle is inside an outline, as runs along its rows.
+pub(super) fn spans(
+    outline: &[Point],
+    low: Point,
+    pitch: f64,
+    columns: usize,
+    rows: usize,
+    mut found: impl FnMut(usize, std::ops::Range<usize>),
+) {
+    let Some(&end) = outline.last() else {
+        return;
+    };
+    let mut crossings: Vec<Vec<f64>> = vec![Vec::new(); rows];
+    let mut before = end;
+    for &p in outline {
+        let (a, b) = if before[1] < p[1] {
+            (before, p)
+        } else {
+            (p, before)
+        };
+        let first = index(((a[1] - low[1]) / pitch - 0.5).ceil(), rows);
+        for (row, line) in crossings.iter_mut().enumerate().skip(first) {
+            let y = low[1] + (real(row) + 0.5) * pitch;
+            if y >= b[1] {
+                break;
+            }
+            line.push(a[0] + (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]));
+        }
+        before = p;
+    }
+    for (row, line) in crossings.iter_mut().enumerate() {
+        line.sort_by(f64::total_cmp);
+        for pair in line.chunks_exact(2) {
+            let from = index(((pair[0] - low[0]) / pitch - 0.5).ceil(), columns);
+            let to = index(((pair[1] - low[0]) / pitch - 0.5).ceil(), columns);
+            if from < to {
+                found(row, from..to);
+            }
+        }
+    }
+}
+
 impl Sheet {
     /// None if the net has no zone on this layer.
     pub fn draw(board: &BoardLayout, net: usize, layer: usize) -> Option<Self> {
@@ -70,38 +112,10 @@ impl Sheet {
         let columns = index((w / pitch).ceil(), usize::MAX) + 1;
         let rows = index((h / pitch).ceil(), usize::MAX) + 1;
         let mut copper = vec![false; columns * rows];
-        let mut crossings: Vec<Vec<f64>> = vec![Vec::new(); rows];
         for fill in fills() {
-            for line in &mut crossings {
-                line.clear();
-            }
-            let mut before = fill.outline[fill.outline.len() - 1];
-            for &p in &fill.outline {
-                let (a, b) = if before[1] < p[1] {
-                    (before, p)
-                } else {
-                    (p, before)
-                };
-                let first = index(((a[1] - low[1]) / pitch - 0.5).ceil(), rows);
-                for (row, line) in crossings.iter_mut().enumerate().skip(first) {
-                    let y = low[1] + (real(row) + 0.5) * pitch;
-                    if y >= b[1] {
-                        break;
-                    }
-                    line.push(a[0] + (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]));
-                }
-                before = p;
-            }
-            for (row, line) in crossings.iter_mut().enumerate() {
-                line.sort_by(f64::total_cmp);
-                for pair in line.chunks_exact(2) {
-                    let from = index(((pair[0] - low[0]) / pitch - 0.5).ceil(), columns);
-                    let to = index(((pair[1] - low[0]) / pitch - 0.5).ceil(), columns);
-                    if from < to {
-                        copper[row * columns + from..row * columns + to].fill(true);
-                    }
-                }
-            }
+            spans(&fill.outline, low, pitch, columns, rows, |row, run| {
+                copper[row * columns + run.start..row * columns + run.end].fill(true);
+            });
         }
         let mut island = vec![0; copper.len()];
         let mut count = 0;

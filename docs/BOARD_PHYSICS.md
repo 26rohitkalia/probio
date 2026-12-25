@@ -25,7 +25,7 @@ Each is merged on its own, once it passes.
 | 4 | Supply impedance on real planes, and the fewest capacitors that meet a target | step 2 with a loop for each capacitor, greedy search with removal | spreading inductance between planes [9], what ceramics keep at voltage [7, 8], step 2 |
 | 5 | Heat: Joule heating and copper resistance solved together, vias, layers; core loss of real materials | finite volumes, iGSE [4] | closed forms, IPC-2152 trends, packages on the JEDEC board [11 to 14], measured core loss |
 | 6 | Yield: what causes the spread, probability of failure with its confidence | Latin hypercube, sparse polynomial model, importance sampling [23 to 26] | distributions with a known answer |
-| 7 | EMC: the most that board and cables can radiate, and the net to blame | common-mode models [5] | the published examples |
+| 7 | EMC: the most that board and cables can radiate, and the net to blame | common-mode models [5, 27 to 29] | the published algorithm, an antenna solver |
 | 8 | Signal integrity: impedance, loss and crosstalk of the real cross-section | 2D boundary elements | exact stripline, published microstrip, reciprocity |
 
 ## How it is tested
@@ -70,6 +70,10 @@ Each is merged on its own, once it passes.
 24. McKay, Beckman, Conover, *Comparison of three methods for selecting values of input variables*, Technometrics 1979. https://doi.org/10.1080/00401706.1979.10489755
 25. Sudret, *Global sensitivity analysis using polynomial chaos expansions*, Reliability Engineering and System Safety 2008. https://doi.org/10.1016/j.ress.2007.04.002
 26. Blatman, Sudret, *Adaptive sparse polynomial chaos expansion*, Journal of Computational Physics 2011. https://doi.org/10.1016/j.jcp.2010.12.021
+27. Hubing et al., *Maximum radiated emissions calculator: common-mode EMI algorithm*, CVEL-13-051, 2013. https://cecas.clemson.edu/cvel/Reports/CVEL-13-051.pdf
+28. *Differential-mode EMI algorithm*, CVEL-13-045, and *I/O coupling and voltage-driven EMI*, CVEL-13-052, 2013. https://cecas.clemson.edu/cvel/Reports/CVEL-13-045.pdf, https://cecas.clemson.edu/cvel/Reports/CVEL-13-052.pdf
+29. 47 CFR 15.109, radiated emission limits. https://www.law.cornell.edu/cfr/text/47/15.109
+30. EMCCalc, *EN 55032 radiated emission limits*. https://emccalc.com/limits/en55032-class-b-re/, https://emccalc.com/limits/en55032-class-a-re/
 
 ## Validation record
 
@@ -300,3 +304,30 @@ What it leaves out, and what is assumed:
 - Without a tolerance on the schematic, 1 % is assumed for resistors, 10 % for capacitors and 5 % for inductors.
 - What tighter tolerances would give is an estimate of the model until it is tried.
 - A failure that no run came near, such as a circuit that latches up in a corner, can be missed.
+
+### Radiated emissions (`crates/probio-sim/src/copper/emission.rs`)
+
+A repeating signal returns through the plane under its track, and leaves a little voltage between the two ends of the
+board, which drives the cables. How much follows from the track's height, its place between the edges of the board, and
+the inductance of gaps and layer changes that the return current has to go around. The cables are a closed form for
+the worst place, height and turn of 1 m of cable, received 3 m away [27, 28]. The signal is the envelope of a trapezoid,
+so no harmonic is missed. The result is compared with the limits as the most the net can give by these ways.
+
+A level over the limit is only called bad if the layout itself adds 6 dB or more to what the same signal would give on
+a sound track. Otherwise the bound can't tell, and it says so.
+
+| Case | Known answer | Ours |
+|---|---|---|
+| A 60 mm track in the middle of a board, 50, 150 and 400 MHz, a cable on one side or on both | a separate program after [27, 28] | within 0.15 dB |
+| Cable and board of 10 or 20 cm, 40 to 500 MHz, the worst cable up to 1 m | a wire antenna solver (method of moments) | from 2.3 dB below to 20 dB above, 6 to 8 dB above on average |
+| Bridging a gap | the same board without one | within 1.5 dB |
+| Limits | FCC [29], EN 55032 [30] | the same |
+
+What it leaves out, and what is assumed:
+
+- It is no test. The loops of switching regulators, supply noise, crosstalk into cables, inductors and slots in a metal case are not counted, and a chamber can find them.
+- The limits of CISPR 32 at 3 m come from a secondary source [30], as the standard itself is not public.
+- Extra inductance of a gap is an estimate, 0.5 nH for each millimetre of depth. The real figure depends on the shape.
+- Cables hang freely, unshielded and without a filter. A ferrite counts as 150 Ω.
+- Without a simulation or your word, 1 ns is assumed for logic, 2 ns for switching chips and 5 ns for transistors of their own, 5 pF for an input and 1 nF for a gate.
+- Between two planes, a tenth of the voltage is left.

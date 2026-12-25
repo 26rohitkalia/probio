@@ -21,6 +21,7 @@ use probio_kicad::{
     ParameterSeverity, ProbioConfig, SymbolPatch,
 };
 use probio_sim::copper::cooling::Surroundings;
+use probio_sim::copper::emission::EmissionQuestion;
 use probio_sim::copper::supply::{UP_TO_HZ, USUAL_SHARE, USUAL_STEP_A};
 use probio_sim::copper::switching::Given;
 use probio_sim::magnetics::{Question, CORES, MATERIALS};
@@ -293,6 +294,26 @@ fn mcp_tool_definitions() -> Value {
                     "watts": { "type": "object", "additionalProperties": { "type": "number", "minimum": 0 }, "description": "Heat by part, such as {\"U3\": 1.2}, in place of what the simulation gives" },
                     "stop": { "type": "string", "default": "2m", "description": "How long to simulate" },
                     "fixes": { "type": "boolean", "default": true, "description": "Also try what would cool the hottest place" }
+                },
+                "required": ["project"]
+            }
+        },
+        {
+            "name": "analyze_emissions",
+            "description": "Say the most that the repeating signals of a .kicad_pcb can radiate at 3 m with cables on its connectors, against CISPR 32 or FCC part 15, and which track is to blame: gaps in its plane, no plane, the edge of the board, or layer changes without a way for the return current. Gives fixes with what each would do; try them together by passing `tried`. An upper bound for the ways it counts, and no test: it never shows that a board passes. Switching nodes and crystals are found on the schematic. For other nets give `signals`, or `stop` to simulate first; `unknown` lists nets that sound like clocks.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project": { "type": "string" },
+                    "standard": { "type": "string", "enum": ["cispr_b", "cispr_a", "fcc_b", "fcc_a"], "default": "cispr_b" },
+                    "signals": { "type": "object", "additionalProperties": { "type": "object", "properties": {
+                        "hertz": { "type": "number", "exclusiveMinimum": 0 },
+                        "volts": { "type": "number", "exclusiveMinimum": 0 },
+                        "edgeS": { "type": "number", "exclusiveMinimum": 0, "description": "Rise time in seconds" }
+                    } }, "description": "What is known about nets, such as {\"SCK\": {\"hertz\": 8e6, \"volts\": 3.3, \"edgeS\": 2e-9}}" },
+                    "cables": { "type": "array", "items": { "type": "string" }, "description": "Connectors with a cable. All that look like it if not given" },
+                    "tried": { "type": "array", "items": { "type": "object" }, "description": "Changes to try, as given under `change` of a fix" },
+                    "stop": { "type": "string", "description": "Simulate for so long first, to find the signals" }
                 },
                 "required": ["project"]
             }
@@ -754,6 +775,40 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
             let stop = args.get("stop").and_then(Value::as_str).unwrap_or("2m");
             let fixes = args.get("fixes").and_then(Value::as_bool).unwrap_or(true);
             crate::board::heat(&sch, &doc, around, stop, fixes)
+        }
+        "analyze_emissions" => {
+            let text = |key: &str| args.get(key).and_then(Value::as_str);
+            let proj = text("project").ok_or("missing required `project` argument")?;
+            let sch = resolve_sch_path(&resolve_scoped_path(workspace_root, proj)?)?;
+            let question: EmissionQuestion = serde_json::from_value(Value::Object(
+                args.as_object()
+                    .into_iter()
+                    .flatten()
+                    .filter(|(k, _)| {
+                        ["standard", "signals", "cables", "tried"].contains(&k.as_str())
+                    })
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect(),
+            ))
+            .map_err(|e| format!("the question can't be read: {e}"))?;
+            let mut found =
+                serde_json::to_value(crate::board::emissions(&sch, &question, text("stop"))?)
+                    .map_err(|e| e.to_string())?;
+            // Pictures and curves help nobody who reads them as text.
+            if let Some(all) = found.as_object_mut() {
+                for key in ["map", "curve"] {
+                    all.remove(key);
+                }
+                for f in all
+                    .get_mut("fixes")
+                    .and_then(Value::as_array_mut)
+                    .into_iter()
+                    .flatten()
+                {
+                    f.as_object_mut().map(|f| f.remove("outline"));
+                }
+            }
+            Ok(found)
         }
         "analyze_inductor" => {
             let proj = args

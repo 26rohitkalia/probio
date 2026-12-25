@@ -5301,6 +5301,7 @@ const instApi = {
   supplyLoads: () => invoke('supply_loads'),
   runSupplyImpedance: (p) => invoke('run_supply_impedance', p),
   runBoardHeat: (p) => invoke('run_board_heat', p),
+  studyEmissions: (question) => invoke('study_emissions', { question }),
   switchingStages: () => invoke('switching_stages'),
   runSwitchingLoop: (p) => invoke('run_switching_loop', p),
   hasBoard: () => boardView.available,
