@@ -46,9 +46,9 @@ pub use checks::{
 };
 pub use copper::BoardCopper;
 pub use deck::{
-    build_spice_deck, name_traces, resolve_ordered_pin_ids, sanitize_node_name, suggest_tran_step,
-    AcSweepKind, AnalysisConfig, DeckError, DeckOptions, FunctionGenWaveform, GeneratedDeck,
-    ModelNote, NodeFaultMode, Rail, RailSource, SupplyCase, VirtualBenchElement,
+    build_spice_deck, mcu_variant, name_traces, resolve_ordered_pin_ids, sanitize_node_name,
+    suggest_tran_step, AcSweepKind, AnalysisConfig, DeckError, DeckOptions, FunctionGenWaveform,
+    GeneratedDeck, ModelNote, NodeFaultMode, Rail, RailSource, SupplyCase, VirtualBenchElement,
 };
 pub use find_values::{FindValues, FoundValues, ValueChoice, MOST_PARTS};
 pub use instruments::{
