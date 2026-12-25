@@ -9,6 +9,7 @@ import { renderImpedance } from './impedance_view.js';
 import { renderPairs } from './pair_view.js';
 import { renderBoardHeat } from './heat_view.js';
 import { renderMagneticCore } from './magnetics_view.js';
+import { renderReview } from './review_view.js';
 import { renderFindValues } from './find_values.js';
 import { instrumentName } from './instrument_catalog.js';
 import { emptyCard, escapeHtml } from './instrument_kit.js';
@@ -22,6 +23,7 @@ import { renderCorners, renderFaultSweep } from './variation_views.js';
 import { renderMonteCarlo } from './yield_view.js';
 
 const VIEWS = {
+  review: renderReview,
   bode: renderFrequencyResponse,
   loop: renderLoopGain,
   noise: renderNoise,

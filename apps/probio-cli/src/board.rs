@@ -15,8 +15,9 @@ use probio_sim::copper::impedance::{
     choices, judge, ImpedanceQuestion, ImpedanceReport, NetChoice,
 };
 use probio_sim::copper::pairs::{PairKind, PairQuestion, PairReport};
+use probio_sim::copper::review::{rank, review, Area, AreaReview, Reviewed};
 use probio_sim::copper::supply::{loads, Need, SupplyCopper};
-use probio_sim::copper::switching::{improve, inspect, rail_volts, stages, Given};
+use probio_sim::copper::switching::{improve, inspect, rail_volts, stages, Given, LoopVerdict};
 use probio_sim::copper::wiring::{Effort, NetReport, Wiring, WiringReport};
 use probio_sim::magnetics::{loaded_inductors, CoreReport, Question, Winding};
 use probio_sim::yield_bench::{Measure, YieldQuestion, YieldReport};
@@ -301,6 +302,135 @@ pub fn print_supply(found: &Value) {
             text(&o["why"])
         );
     }
+}
+
+/// What every layout tool says about the board next to a schematic, with what a run sent through it.
+pub fn review_layout(
+    sch: &Path,
+    doc: &SchematicDocument,
+    run: Option<&crate::SimRun>,
+) -> Result<Vec<AreaReview>, String> {
+    let (_, copper) = crate::board_facts(sch)?;
+    let copper = copper.ok_or("there is no board next to this schematic")?;
+    let of = Reviewed {
+        doc,
+        copper: &copper,
+        flows: run.map(|r| &r.checks.flows),
+        plot: run.map(|r| &r.plot),
+        given: &crate::assumptions(sch)?,
+    };
+    let all = Area::ALL.into_iter();
+    Ok(all.filter_map(|a| review(a, of, &mut || true)).collect())
+}
+
+pub fn print_layout(areas: &[AreaReview]) {
+    println!("\nLayout:");
+    let mut all: Vec<_> = areas.iter().flat_map(|a| &a.judged).collect();
+    all.sort_by_key(|j| rank(j.verdict));
+    for j in all {
+        println!(
+            "  {:<5} {}  ({})",
+            word(j.verdict),
+            j.headline,
+            j.area.name()
+        );
+        for text in [&j.because, &j.todo] {
+            if !text.is_empty() && j.verdict != LoopVerdict::Good {
+                println!("        {text}");
+            }
+        }
+    }
+    for a in areas {
+        for text in &a.left_out {
+            println!("  Not judged: {}: {text}", a.name);
+        }
+    }
+}
+
+fn word(verdict: LoopVerdict) -> &'static str {
+    match verdict {
+        LoopVerdict::Bad => "BAD",
+        LoopVerdict::Risky => "RISK",
+        LoopVerdict::Open => "?",
+        LoopVerdict::Good => "ok",
+    }
+}
+
+/// The tool that has the details of an area.
+fn tool(area: Area) -> &'static str {
+    match area {
+        Area::Pairs => "analyze_pairs",
+        Area::Crosstalk => "analyze_crosstalk",
+        Area::Emissions => "analyze_emissions",
+        Area::Heat => "analyze_heat",
+        Area::Switching => "analyze_switching",
+        Area::Supplies => "analyze_supply",
+    }
+}
+
+/// The checks of a run and the judgements of the layout in one list, worst first.
+pub fn design_review(sch: &Path, doc: &SchematicDocument, stop: &str) -> Result<Value, String> {
+    let ran = crate::run_sim_for_doc(sch, doc, &over_time(stop)?, None, false);
+    let (run, failed) = match ran {
+        Ok(run) => (Some(run), None),
+        Err(e) => (None, Some(e)),
+    };
+    let (areas, no_layout) = match review_layout(sch, doc, run.as_ref()) {
+        Ok(areas) => (areas, None),
+        Err(e) => (Vec::new(), Some(e)),
+    };
+    if let (Some(e), Some(_)) = (&failed, &no_layout) {
+        return Err(e.clone());
+    }
+    let (mut found, mut fine, mut left_out) = (Vec::new(), Vec::new(), Vec::new());
+    for f in run.iter().flat_map(|r| &r.checks.findings) {
+        let level = match f.severity.as_str() {
+            "ERROR" => LoopVerdict::Bad,
+            "INFO" => continue,
+            _ => LoopVerdict::Risky,
+        };
+        let row = json!({
+            "verdict": level, "part": f.reference, "headline": f.headline,
+            "because": f.explanation, "todo": f.fix, "basis": f.basis, "tool": "run_simulation",
+        });
+        found.push((rank(level), row));
+    }
+    for j in areas.iter().flat_map(|a| &a.judged) {
+        if j.verdict == LoopVerdict::Good {
+            fine.push(j.headline.clone());
+            continue;
+        }
+        let mut row = json!({
+            "verdict": j.verdict, "headline": j.headline, "because": j.because,
+            "todo": j.todo, "tool": tool(j.area),
+        });
+        for (key, v) in [("part", &j.part), ("net", &j.net)] {
+            if let Some(v) = v {
+                row[key] = json!(v);
+            }
+        }
+        found.push((rank(j.verdict), row));
+    }
+    found.sort_by_key(|(rank, _)| *rank);
+    let count = |r: u8| found.iter().filter(|(rank, _)| *rank == r).count();
+    let (bad, risky, open) = (count(0), count(1), count(2));
+    let checks = run.iter().flat_map(|r| &r.checks.coverage);
+    left_out.extend(checks.flat_map(|c| c.skipped.iter().map(|s| format!("{}: {s}", c.title))));
+    left_out.extend(areas.iter().flat_map(|a| {
+        let name = a.name;
+        a.left_out.iter().map(move |s| format!("{name}: {s}"))
+    }));
+    let notes = run
+        .iter()
+        .flat_map(|r| crate::describe_notes(&r.model_notes));
+    Ok(json!({
+        "verdict": if bad > 0 { "bad" } else if risky > 0 { "risky" } else if open > 0 || failed.is_some() || no_layout.is_some() { "open" } else { "good" },
+        "headline": format!("{bad} problems, {risky} risks, {open} that can't be told, {} fine", fine.len()),
+        "found": found.into_iter().map(|(_, row)| row).collect::<Vec<_>>(),
+        "fine": fine, "left_out": left_out,
+        "simulation_failed": failed, "layout_not_judged": no_layout,
+        "parts_not_simulated_as_themselves": notes.collect::<Vec<_>>(),
+    }))
 }
 
 /// How warm the board and its parts get with what a run of `stop` seconds sends through them, and

@@ -342,6 +342,12 @@ fn worst_places(report: &WiringReport) -> Vec<Value> {
 
 pub(super) fn call(workspace_root: &Path, name: &str, args: &Value) -> Result<Value, String> {
     match name {
+        "review_design" => {
+            let sch = project(workspace_root, args)?;
+            let doc = load_hierarchical_schematic(&sch).map_err(|e| e.to_string())?;
+            let stop = args.get("stop").and_then(Value::as_str).unwrap_or("2m");
+            crate::board::design_review(&sch, &doc, stop)
+        }
         "inspect_schematic" => {
             let sch = project(workspace_root, args)?;
             let doc = load_hierarchical_schematic(&sch).map_err(|e| e.to_string())?;

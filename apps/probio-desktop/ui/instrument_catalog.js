@@ -1,5 +1,8 @@
 /** Every instrument, by the discipline it belongs to. The menu bar in `main.rs` has the same groups and names. */
 export const INSTRUMENT_GROUPS = [
+  { name: 'Overview', items: [
+    { kind: 'review', name: 'Design Review', tag: 'All', desc: 'What every check and layout tool finds on this board, worst first', icon: '<path d="M4 3.5H12.5L16 7V16.5H4Z"/><path d="M7 11L9 13L13 8.5"/>' },
+  ] },
   { name: 'Circuit Analysis', items: [
     { kind: 'bode', name: 'Frequency Response', tag: 'Bode', desc: 'Gain and phase from one point to another', icon: '<path d="M2.5 14C6 14 7.5 4.5 11.5 4.5C14.5 4.5 15.5 10.5 17.5 13"/>' },
     { kind: 'loop', name: 'Loop Gain', tag: 'PM', desc: 'Is the feedback stable? Phase and gain margin', icon: '<path d="M4 7H14.5A2.5 2.5 0 0117 9.5V11A2.5 2.5 0 0114.5 13.5H4"/><path d="M6.5 4.5L4 7L6.5 9.5"/>' },

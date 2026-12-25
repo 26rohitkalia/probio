@@ -25,11 +25,12 @@ use tauri_plugin_window_state::StateFlags;
 
 use crate::commands::{
     analyses, assumptions, blocks, board, crosstalk, emission, heat, impedance, kicad, live,
-    magnetics, mcu, pairs, share, sim, supplies, supply, sweeps, switching,
+    magnetics, mcu, pairs, review, share, sim, supplies, supply, sweeps, switching,
 };
 use crate::state::AppRuntimeState;
 
 const INSTRUMENTS: &[(&str, &[(&str, &str)])] = &[
+    ("Overview", &[("review", "Design Review")]),
     (
         "Circuit Analysis",
         &[
@@ -297,6 +298,7 @@ fn main() {
             let _ = app.emit("native-menu-action", id);
         })
         .invoke_handler(tauri::generate_handler![
+            review::review_layout,
             live::look_at_kicad,
             live::show_in_kicad,
             live::add_kicad_button,

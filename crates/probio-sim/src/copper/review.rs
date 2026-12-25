@@ -1,0 +1,331 @@
+//! Design Review: every judgement of the layout that can be made without a question, worst first.
+//! Each is the answer of the tool it names, without what the tool would try as a fix.
+
+use probio_core::signal::PlotData;
+use probio_kicad::{Assumptions, SchematicDocument};
+use serde::{Deserialize, Serialize};
+
+use super::cooling::{BoardHeat, Surroundings};
+use super::crosstalk::{self, CrosstalkQuestion};
+use super::emission::{EmissionQuestion, EmissionStudy};
+use super::pairs::{self, PairQuestion};
+use super::supply::{
+    loads, Need, SupplyCopper, SupplyVerdict, UP_TO_HZ, USUAL_SHARE, USUAL_STEP_A,
+};
+use super::switching::{inspect, rail_volts, stages, Given, LoopVerdict};
+use super::BoardCopper;
+use crate::checks::BoardFlows;
+
+/// Chips whose supply is solved. The first are those with the most supply pins.
+const SUPPLIES: usize = 6;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Area {
+    Switching,
+    Supplies,
+    Heat,
+    Pairs,
+    Crosstalk,
+    Emissions,
+}
+
+impl Area {
+    /// The quick ones first.
+    pub const ALL: [Self; 6] = [
+        Self::Pairs,
+        Self::Crosstalk,
+        Self::Emissions,
+        Self::Heat,
+        Self::Switching,
+        Self::Supplies,
+    ];
+
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Switching => "Switching Loop",
+            Self::Supplies => "Supply Impedance",
+            Self::Heat => "Board Temperature",
+            Self::Pairs => "Differential Pairs",
+            Self::Crosstalk => "Crosstalk",
+            Self::Emissions => "Radiated Emissions",
+        }
+    }
+}
+
+/// One thing that was judged.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Judged {
+    pub area: Area,
+    pub part: Option<String>,
+    pub net: Option<String>,
+    pub verdict: LoopVerdict,
+    pub headline: String,
+    pub because: String,
+    pub todo: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AreaReview {
+    pub area: Area,
+    pub name: &'static str,
+    pub judged: Vec<Judged>,
+    /// What was not judged, and why.
+    pub left_out: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Reviewed<'a> {
+    pub doc: &'a SchematicDocument,
+    pub copper: &'a BoardCopper,
+    /// What a run sent through the board, if there was one.
+    pub flows: Option<&'a BoardFlows>,
+    pub plot: Option<&'a PlotData>,
+    pub given: &'a Assumptions,
+}
+
+/// The worst first. What can't be told comes before what is fine.
+#[must_use]
+pub fn rank(verdict: LoopVerdict) -> u8 {
+    match verdict {
+        LoopVerdict::Bad => 0,
+        LoopVerdict::Risky => 1,
+        LoopVerdict::Open => 2,
+        LoopVerdict::Good => 3,
+    }
+}
+
+/// Judge one area. None if `go_on` said to stop.
+pub fn review(area: Area, of: Reviewed, go_on: &mut dyn FnMut() -> bool) -> Option<AreaReview> {
+    let mut out = AreaReview {
+        area,
+        name: area.name(),
+        judged: Vec::new(),
+        left_out: Vec::new(),
+    };
+    if !go_on() {
+        return None;
+    }
+    match area {
+        Area::Switching => switching(of, &mut out, go_on)?,
+        Area::Supplies => supplies(of, &mut out, go_on)?,
+        Area::Heat => heat(of, &mut out),
+        Area::Pairs => pairs_of(of, &mut out),
+        Area::Crosstalk => crosstalk_of(of, &mut out),
+        Area::Emissions => emissions(of, &mut out),
+    }
+    out.judged.sort_by_key(|j| rank(j.verdict));
+    Some(out)
+}
+
+fn switching(of: Reviewed, out: &mut AreaReview, go_on: &mut dyn FnMut() -> bool) -> Option<()> {
+    let found = stages(of.doc);
+    if found.is_empty() {
+        out.left_out
+            .push("No switching regulator or half bridge was found".into());
+    }
+    for stage in &found {
+        let given = Given {
+            rail_volts: rail_volts(of.doc, stage),
+            ..Given::default()
+        };
+        let r = inspect(of.doc, Some(of.copper), stage, &given, &mut |_| go_on())?;
+        out.judged.push(Judged {
+            area: Area::Switching,
+            part: Some(stage.name.clone()),
+            net: None,
+            verdict: r.verdict,
+            headline: format!("{}: {}", stage.name, r.headline),
+            because: r.because,
+            todo: r.todo,
+        });
+    }
+    Some(())
+}
+
+fn supplies(of: Reviewed, out: &mut AreaReview, go_on: &mut dyn FnMut() -> bool) -> Option<()> {
+    let found = loads(of.doc);
+    if found.is_empty() {
+        out.left_out
+            .push("No chip with a named supply was found".into());
+    }
+    let (known, unknown): (Vec<_>, Vec<_>) = found.iter().partition(|l| l.volts.is_some());
+    let named = |l: &&super::supply::Load| format!("{} on {}", l.part, l.net);
+    for load in known.iter().take(SUPPLIES) {
+        let need = Need::asked(load.volts?, USUAL_SHARE, USUAL_STEP_A, UP_TO_HZ);
+        let need = match need {
+            Ok(need) => need,
+            Err(e) => {
+                out.left_out.push(format!("{}: {e}", named(load)));
+                continue;
+            }
+        };
+        let r = SupplyCopper::new(of.doc, Some(of.copper), load, load.volts, &mut |_| go_on())?
+            .judge(need);
+        out.judged.push(Judged {
+            area: Area::Supplies,
+            verdict: match r.verdict {
+                SupplyVerdict::Good => LoopVerdict::Good,
+                SupplyVerdict::Risky => LoopVerdict::Risky,
+                SupplyVerdict::Bad => LoopVerdict::Bad,
+                SupplyVerdict::Open => LoopVerdict::Open,
+            },
+            headline: format!("{} on {}: {}", r.part, r.net, r.headline),
+            part: Some(r.part),
+            net: Some(r.net),
+            because: r.because,
+            todo: r.todo,
+        });
+    }
+    let mut say = |list: Vec<String>, why: &str| {
+        if !list.is_empty() {
+            out.left_out.push(format!("{}: {why}", list.join(", ")));
+        }
+    };
+    say(
+        known.iter().skip(SUPPLIES).map(named).collect(),
+        "not solved here. Open the tool for them",
+    );
+    say(
+        unknown.iter().map(named).collect(),
+        "the voltage is not known",
+    );
+    Some(())
+}
+
+fn heat(of: Reviewed, out: &mut AreaReview) {
+    let mut around = Surroundings::given(of.given);
+    let parts = &of.copper.layout.footprints;
+    around
+        .watts
+        .retain(|p, _| parts.iter().any(|f| f.reference == *p));
+    if of.flows.is_none() && around.watts.is_empty() {
+        out.left_out
+            .push("Nothing was simulated, so the heat of the parts is not known".into());
+        return;
+    }
+    let around = match around.checked() {
+        Ok(around) => around,
+        Err(e) => return out.left_out.push(e),
+    };
+    let still = BoardFlows::default();
+    let r = BoardHeat::new(of.doc, of.copper, of.flows.unwrap_or(&still), around).report;
+    if !r.unknown.is_empty() {
+        out.left_out.push(format!(
+            "{}: how much heat {} not known",
+            r.unknown.join(", "),
+            if r.unknown.len() == 1 {
+                "it gives off is"
+            } else {
+                "they give off is"
+            },
+        ));
+    }
+    out.judged.push(Judged {
+        area: Area::Heat,
+        part: r.parts.first().map(|p| p.part.clone()),
+        net: None,
+        verdict: r.verdict,
+        headline: r.headline,
+        because: r.because,
+        todo: r.todo,
+    });
+}
+
+fn pairs_of(of: Reviewed, out: &mut AreaReview) {
+    let ask = |net: Option<String>| {
+        let question = PairQuestion {
+            net,
+            given: of.given.clone(),
+            ..PairQuestion::default()
+        };
+        pairs::judge(of.doc, of.copper, &question)
+    };
+    let said = |row: pairs::PairRow, because: String, todo: String| Judged {
+        area: Area::Pairs,
+        part: None,
+        net: Some(row.net),
+        verdict: row.verdict,
+        headline: row.headline,
+        because,
+        todo,
+    };
+    match ask(None) {
+        Ok(first) => {
+            // Each that is not fine gets its own reason.
+            let more = first.pairs.iter().filter(|p| p.net != first.row.net);
+            let more: Vec<pairs::PairRow> = more.cloned().collect();
+            out.judged.push(said(first.row, first.because, first.todo));
+            for row in more {
+                let asked = (row.verdict != LoopVerdict::Good).then(|| ask(Some(row.net.clone())));
+                out.judged.push(match asked {
+                    Some(Ok(r)) => said(r.row, r.because, r.todo),
+                    _ => said(row, String::new(), String::new()),
+                });
+            }
+        }
+        Err(e) => out.left_out.push(e),
+    }
+}
+
+fn crosstalk_of(of: Reviewed, out: &mut AreaReview) {
+    let question = CrosstalkQuestion {
+        given: of.given.clone(),
+        ..CrosstalkQuestion::default()
+    };
+    match crosstalk::judge(of.doc, of.copper, of.plot, &question) {
+        Ok(r) => {
+            let others = r.others.into_iter().filter(|o| {
+                o.net != r.net && matches!(o.verdict, LoopVerdict::Bad | LoopVerdict::Risky)
+            });
+            let others: Vec<Judged> = others
+                .map(|o| Judged {
+                    area: Area::Crosstalk,
+                    part: None,
+                    verdict: o.verdict,
+                    headline: format!("{} disturbs {}", o.by, o.net),
+                    because: format!("It moves by up to {:.0} mV.", o.volts.abs() * 1e3),
+                    net: Some(o.net),
+                    todo: String::new(),
+                })
+                .collect();
+            out.judged.push(Judged {
+                area: Area::Crosstalk,
+                part: None,
+                net: Some(r.net),
+                verdict: r.verdict,
+                headline: r.headline,
+                because: r.because,
+                todo: r.todo,
+            });
+            out.judged.extend(others);
+        }
+        Err(e) => out.left_out.push(e),
+    }
+}
+
+fn emissions(of: Reviewed, out: &mut AreaReview) {
+    let question = EmissionQuestion::default().with(of.given, of.doc);
+    match EmissionStudy::new(of.doc, of.copper, of.plot, &question) {
+        Ok(study) => {
+            let r = study.report(&[]);
+            if !r.unknown.is_empty() {
+                out.left_out.push(format!(
+                    "{}: how fast they switch is not known",
+                    r.unknown.join(", ")
+                ));
+            }
+            out.judged.push(Judged {
+                area: Area::Emissions,
+                part: None,
+                net: r.nets.first().map(|n| n.signal.net.clone()),
+                verdict: r.verdict,
+                headline: r.headline,
+                because: r.because,
+                todo: r.todo,
+            });
+        }
+        Err(e) => out.left_out.push(e),
+    }
+}

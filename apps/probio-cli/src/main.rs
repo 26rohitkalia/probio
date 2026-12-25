@@ -31,7 +31,7 @@ use probio_sim::copper::crosstalk::CrosstalkQuestion;
 use probio_sim::copper::emission::EmissionQuestion;
 use probio_sim::copper::impedance::ImpedanceQuestion;
 use probio_sim::copper::pairs::PairQuestion;
-use probio_sim::copper::switching::Given;
+use probio_sim::copper::switching::{Given, LoopVerdict};
 use probio_sim::magnetics::Question;
 use probio_sim::yield_bench::YieldQuestion;
 use probio_sim::{
@@ -99,6 +99,10 @@ enum SubCmd {
         /// the parts, instead of ideal wires
         #[arg(long)]
         board: bool,
+        /// Also have every layout tool judge the board: pairs, crosstalk, emissions, temperature,
+        /// switching loops and supplies. Only a certain problem fails the review.
+        #[arg(long)]
+        layout: bool,
         #[arg(long)]
         json: bool,
     },
@@ -1084,6 +1088,7 @@ fn run() -> ExitCode {
             analysis,
             stop,
             board,
+            layout,
             json,
         } => {
             let run = resolve_sch_path(&project).and_then(|sch| {
@@ -1099,9 +1104,12 @@ fn run() -> ExitCode {
                     points: 35,
                 })?;
                 let run = run_sim_for_doc(&sch, &doc, &cfg, None, board)?;
-                Ok((run, doc.assumed_ground))
+                let areas = layout
+                    .then(|| board::review_layout(&sch, &doc, Some(&run)))
+                    .transpose()?;
+                Ok((run, doc.assumed_ground, areas))
             });
-            let (run, zero) = match run {
+            let (run, zero, areas) = match run {
                 Ok(r) => r,
                 Err(e) => {
                     eprintln!("error: {e}");
@@ -1109,18 +1117,25 @@ fn run() -> ExitCode {
                 }
             };
             if json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&run.checks).unwrap_or_else(|_| "{}".to_string())
-                );
+                let mut all = serde_json::to_value(&run.checks).unwrap_or_default();
+                if let Some(areas) = &areas {
+                    all["layout"] = serde_json::json!(areas);
+                }
+                println!("{all:#}");
             } else {
                 if let Some(zero) = zero {
                     println!("Voltages are measured against {zero}, because no net is named GND.");
                 }
                 print_checks(&run.checks);
+                if let Some(areas) = &areas {
+                    board::print_layout(areas);
+                }
                 warn_about_models(&run.model_notes);
             }
-            if run.checks.verdict.level == VerdictLevel::Problem {
+            let layout = areas.iter().flatten().flat_map(|a| &a.judged);
+            if run.checks.verdict.level == VerdictLevel::Problem
+                || layout.into_iter().any(|j| j.verdict == LoopVerdict::Bad)
+            {
                 ExitCode::from(1)
             } else {
                 ExitCode::SUCCESS

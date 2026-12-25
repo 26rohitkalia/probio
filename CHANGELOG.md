@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Design Review**: the checks, your limits and every layout tool in one list, worst first, with what is fine and what could not be judged kept apart. Answers come in one by one, each line leads to its tool, and the list can be copied as text. Also `probio review --layout` and the MCP tool `review_design`
 - **Side by side with KiCad** (9 or later, with *Preferences › Plugins › Enable KiCad API* on): coming back to Probio takes over the board as it is open in KiCad, before it is saved, and selects what is selected there. `K` shows the selected part or net on the board in KiCad. Track widths go into the open board as one step that can be undone there. *Help › Add Button to KiCad* puts **Open in Probio** into the board editor
 - **Radiated Emissions**: the most each repeating signal can radiate with cables on the board, against CISPR 32 or FCC limits. It names the net and the place to blame (a gap in its plane, no plane, the edge of the board, a layer change) and gives changes with what each would do, to be tried together and seen on the board. It is an upper bound for what it counts and never says that a board passes. Also as `probio emissions` and the MCP tool `analyze_emissions`.
 - **Track Impedance**: the impedance, delay and loss of a net or pair along its tracks, solved from the cross-section of the board with its planes, ground beside the track and solder mask. It says whether it matters at that length and rise time, and offers a width that can be tried and written to KiCad. Also `probio impedance` and the MCP tool `analyze_impedance`.
@@ -110,6 +111,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Scope Capture and Bring-Up. Probio is for the design, before there is a board to measure.
 
 ### Fixed
+- Crosstalk no longer calls a net quiet because the chip that drives it was left out of the simulation
 - Two supplies joined by a ferrite bead, a fuse or a few ohms, such as `V33` and `AV33`, are no longer both held at their voltage. The larger one now feeds the other, so the bead carries what the parts take instead of amperes that are not there.
 - An odd number of copper loops solved together could end far from the right inductance. A via now stands where it is instead of in the middle of the nearest cell.
 - Stress & Heat added the air temperature to every part twice. It now also says where a part settles once it has warmed up, and against which limit.

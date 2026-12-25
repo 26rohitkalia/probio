@@ -440,6 +440,8 @@ window.__TAURI__ = {
         case 'study_emissions':
           if (window.__emissionFails) throw window.__emissionFails;
           return window.__emission(a.question);
+        case 'review_layout':
+          return window.__review(a.area);
         case 'judge_pairs':
           if (window.__pairsFail) throw window.__pairsFail;
           return window.__pairs(a.question);

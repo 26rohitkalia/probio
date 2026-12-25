@@ -30,6 +30,7 @@ Most circuit simulators either lock you into expensive Windows-only suites or fo
 - **Crosstalk.** How far the edges of neighbouring tracks move a net, solved in time along their real routes, with what drives or holds it. It finds the net that suffers most, names the neighbour and the place, and says what more distance, slower edges or a capacitor would leave.
 - **Differential pairs.** Whether USB, Ethernet, CAN and LVDS are routed as chip makers ask, all the way through their series resistors, and the worst-case eye at the far end that says if it matters.
 - **Assumptions in one place.** What no KiCad file says, such as a clock’s rise time or a chip’s heat, is told once, kept in `probio.toml` with the project, and used by every tool. What a tool assumes by itself is marked with a question mark.
+- **One review of everything.** Design Review runs the checks and every layout tool without a question, and lists what to fix first, what is a risk, and what could not be told.
 - **Side by side with KiCad.** With KiCad 9 or later and its API turned on, Probio judges the board as it is on your screen there, saved or not. What you pick there is picked here, `K` shows a part or net there, and a new track width lands in the open board, where `⌘Z` takes it back.
 - **See it on the board.** Press `G` to swap the schematic for the board, with the same part or net selected. Colour the copper by voltage lost, current or heat, try another track width, and write it to KiCad.
 - **Ask it why.** Select a net to see why it is at its voltage, back to the source, and which parts it depends on most. Open or short a part to see what that does. The Power panel (`⌥E`) shows every supply and what its regulator has to spare.
@@ -105,7 +106,7 @@ In a GitHub workflow, put the report on the page of the run. Fetch the history (
 }
 ```
 
-It has sixteen tools, from the pins on a net to crosstalk and heat. Each answer has a verdict, its evidence, what was assumed, and fixes that were solved again. It sees only the workspace and writes nothing: a change to KiCad comes back as a diff. A misspelt part, net or argument is refused instead of being skipped, so that an answer always belongs to the question.
+It has seventeen tools, from a review of the whole design to the pins on one net. Each answer has a verdict, its evidence, what was assumed, and fixes that were solved again. It sees only the workspace and writes nothing: a change to KiCad comes back as a diff. A misspelt part, net or argument is refused instead of being skipped, so that an answer always belongs to the question.
 
 What you know about a net, a part or the board goes into `probio.toml` next to the project. The app, the command line and the assistant all use it:
 

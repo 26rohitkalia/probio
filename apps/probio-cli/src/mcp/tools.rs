@@ -6,7 +6,8 @@ use serde_json::{json, Value};
 use super::schema::close;
 
 /// The names a person sees, and all the tools there are.
-const TITLES: [(&str, &str); 16] = [
+const TITLES: [(&str, &str); 17] = [
+    ("review_design", "Design Review"),
     ("inspect_schematic", "Inspect Schematic"),
     ("audit_parameters", "Audit Parameters"),
     ("run_simulation", "Simulate and Check"),
@@ -42,6 +43,17 @@ pub(super) fn definitions() -> Value {
 fn list() -> Value {
     let project = json!({ "type": "string", "description": "A .kicad_sch, a .kicad_pro or their folder, inside the workspace. Not needed if there is only one" });
     json!([
+        {
+            "name": "review_design",
+            "description": "Start here to judge a whole design. Simulates it, checks it, and has every layout tool judge the .kicad_pcb next to it: pairs, crosstalk, emissions, temperature, switching loops and chip supplies. `found` lists what is wrong or can't be told, worst first, each with its reason, what to do and the tool that has the details and tried fixes. `fine` lists what is in order, `left_out` what was not judged. Takes some seconds.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project": project.clone(),
+                    "stop": { "type": "string", "default": "2m", "description": "How long to simulate, such as 2m for 2 ms" }
+                }
+            }
+        },
         {
             "name": "inspect_schematic",
             "description": "Parse a KiCad schematic (.kicad_sch or .kicad_pro) natively and return its parts, every net with the pins on it (`U1.3 SCK`), and whether it can be simulated. `assumptions` is what the user said about nets, parts and the board in probio.toml (rise times, heat, targets): every analysis uses it unless its arguments say otherwise.",

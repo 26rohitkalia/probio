@@ -370,6 +370,7 @@ export function createBoardView(invoke, hooks) {
     get on() { return on; },
     get canvas() { return canvas; },
     get available() { return !!board; },
+    get hash() { return board?.hash ?? ''; },
     /** The board has changes that are not saved in KiCad yet. */
     markUnsaved(unsaved) {
       $('view-board').classList.toggle('unsaved', unsaved);
