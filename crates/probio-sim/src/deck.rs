@@ -31,7 +31,7 @@ use crate::parts;
 use crate::regulators::{design_card, plan as plan_regulators};
 use crate::sanitizer::{sanitize_spice_deck, sanitize_spice_token, SanitizeError, SanitizePolicy};
 use crate::small_signal::{LoopInjection, LoopProbe, LOOP_PIN_NODE};
-use crate::supply_names::named_supplies;
+use crate::supply_names::{self, named_supplies};
 use crate::{AnalysisKind, FaultMode};
 
 /// What a capacitor has in series at the least when the board's copper is simulated. No real one has
@@ -1653,6 +1653,20 @@ pub fn build_spice_deck(
             _ => None,
         })
         .collect();
+    // `AV33` behind a ferrite bead gets its power from `V33`. Held on its own as well, it would take
+    // nothing from there, and the two sources would push a current round through the bead.
+    let driven: HashSet<NetId> = doc
+        .nets
+        .iter()
+        .filter(|n| {
+            net_map
+                .get(&n.name)
+                .is_some_and(|sp| driven_power_nets.contains(sp))
+        })
+        .map(|n| n.id)
+        .chain(outside.iter().map(|(net, ..)| *net))
+        .collect();
+    let passed_on = supply_names::fed_by_another(doc, &supplies, &driven);
     let mut rails: Vec<Rail> = Vec::new();
     for (net, volts, part) in outside {
         let net = &doc.nets[net.0 as usize].name;
@@ -1681,6 +1695,8 @@ pub fn build_spice_deck(
             (None, RailSource::Schematic)
         } else if let Some(v) = added.get(net_name.as_str()) {
             (Some(*v), RailSource::Added)
+        } else if passed_on.contains(&net) {
+            (None, RailSource::Schematic)
         } else if by_name.is_some() {
             (by_name, RailSource::Name)
         } else {

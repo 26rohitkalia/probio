@@ -5,8 +5,9 @@
 
 use std::collections::{HashMap, HashSet};
 
+use probio_core::value::parse_engineering_value;
 use probio_core::NetId;
-use probio_kicad::{is_fitted, PinKind, SchematicDocument};
+use probio_kicad::{is_fitted, ComponentClass, PinKind, SchematicComponent, SchematicDocument};
 
 use crate::deck::power_name_volts;
 use crate::regulators::{is_ground, pins_of, stated_volts};
@@ -92,6 +93,70 @@ pub(crate) fn named_supplies(doc: &SchematicDocument) -> Vec<(NetId, Option<f64>
         add(net, volts);
     }
     out
+}
+
+/// Supplies that get their power from another one of the same voltage, through a ferrite bead, an
+/// inductor, a fuse or a few ohms. `driven` are those that something holds already. Of those that
+/// only have a name, the one with the most on it feeds the others.
+pub(crate) fn fed_by_another(
+    doc: &SchematicDocument,
+    supplies: &[(NetId, Option<f64>)],
+    driven: &HashSet<NetId>,
+) -> HashSet<NetId> {
+    let volts: HashMap<NetId, f64> = supplies
+        .iter()
+        .filter_map(|(net, v)| Some((*net, (*v)?)))
+        .collect();
+    let mut joined: HashMap<NetId, Vec<NetId>> = HashMap::new();
+    for comp in &doc.components {
+        if !is_fitted(comp) || comp.exclude_from_sim || !passes_power(comp) {
+            continue;
+        }
+        let nets: Vec<NetId> = pins_of(doc, comp).filter_map(|p| p.net).collect();
+        let [a, b] = nets[..] else { continue };
+        let same =
+            matches!((volts.get(&a), volts.get(&b)), (Some(x), Some(y)) if (x - y).abs() < 1e-6);
+        if a != b && same {
+            joined.entry(a).or_default().push(b);
+            joined.entry(b).or_default().push(a);
+        }
+    }
+    let size = |n: &NetId| doc.nets.get(n.0 as usize).map_or(0, |n| n.pins.len());
+    let mut starts: Vec<NetId> = joined.keys().copied().collect();
+    starts.sort_by_key(|n| (!driven.contains(n), std::cmp::Reverse(size(n)), n.0));
+    let mut seen: HashSet<NetId> = starts
+        .iter()
+        .copied()
+        .filter(|n| driven.contains(n))
+        .collect();
+    let mut fed = HashSet::new();
+    for start in starts {
+        if !driven.contains(&start) && !seen.insert(start) {
+            continue;
+        }
+        let mut next = vec![start];
+        while let Some(net) = next.pop() {
+            for &other in &joined[&net] {
+                if seen.insert(other) {
+                    fed.insert(other);
+                    next.push(other);
+                }
+            }
+        }
+    }
+    fed
+}
+
+fn passes_power(comp: &SchematicComponent) -> bool {
+    match ComponentClass::classify(comp) {
+        ComponentClass::Inductor => true,
+        ComponentClass::Resistor => {
+            crate::parts::conducts(comp)
+                || parse_engineering_value(comp.short_value.as_ref().unwrap_or(&comp.value))
+                    .is_ok_and(|v| (0.0..=10.0).contains(&v.value))
+        }
+        _ => crate::parts::conducts(comp),
+    }
 }
 
 /// `+3V3`, `-12V`, and with the side it belongs to: `+12V_PRI`, `VCC_1V8`.

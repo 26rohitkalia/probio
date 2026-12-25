@@ -229,3 +229,51 @@ fn a_chip_drawn_as_one_box_has_all_its_amplifiers() {
         ["IN LOW V33 0 A LM393", "IN HIGH V33 0 B LM393"]
     );
 }
+
+#[test]
+fn a_supply_behind_a_bead_is_fed_through_it() {
+    let two = |name,
+               a,
+               b|
+     -> (
+        &'static str,
+        &'static str,
+        [(&'static str, &'static str, &'static str); 2],
+    ) {
+        (
+            name,
+            if name == "R9" { "10k" } else { "0R" },
+            [("1", "~", a), ("2", "~", b)],
+        )
+    };
+    let held = |parts: &[(&str, &str, [(&str, &str, &str); 2])]| -> Vec<String> {
+        let parts: Vec<Part> = parts.iter().map(|(r, v, p)| (*r, *v, &p[..])).collect();
+        deck(&sheet(&parts))
+            .spice_deck
+            .lines()
+            .filter_map(|l| l.strip_prefix("V_PWR_")?.split_whitespace().next())
+            .map(str::to_string)
+            .collect()
+    };
+    let load = |r, net| (r, "1k", [("1", "~", net), ("2", "~", "GND")]);
+    let bead = |r, a, b| (r, "600R@100MHz", [("1", "~", a), ("2", "~", b)]);
+    // Whichever way round, the one with the most on it gives the power.
+    let much = [load("R1", "V33"), load("R2", "V33"), load("R3", "AV33")];
+    for (a, b) in [("V33", "AV33"), ("AV33", "V33")] {
+        assert_eq!(held(&[&much[..], &[bead("FB1", a, b)]].concat()), ["V33"]);
+    }
+    // Through one to the next, and through a jumper.
+    let chain = [
+        &much[..],
+        &[bead("FB1", "V33", "3V3"), two("R8", "3V3", "AV33")],
+    ]
+    .concat();
+    assert_eq!(held(&chain), ["V33"]);
+    // Ten kiloohms feed nothing, and neither does another voltage.
+    assert_eq!(
+        held(&[&much[..], &[two("R9", "V33", "AV33")]].concat()).len(),
+        2
+    );
+    let other = [&much[..], &[load("R4", "V5"), bead("FB1", "V33", "V5")]].concat();
+    assert_eq!(held(&other).len(), 3);
+}

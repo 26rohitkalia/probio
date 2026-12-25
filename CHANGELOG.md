@@ -108,6 +108,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Scope Capture and Bring-Up. Probio is for the design, before there is a board to measure.
 
 ### Fixed
+- Two supplies joined by a ferrite bead, a fuse or a few ohms, such as `V33` and `AV33`, are no longer both held at their voltage. The larger one now feeds the other, so the bead carries what the parts take instead of amperes that are not there.
 - An odd number of copper loops solved together could end far from the right inductance. A via now stands where it is instead of in the middle of the nearest cell.
 - Stress & Heat added the air temperature to every part twice. It now also says where a part settles once it has warmed up, and against which limit.
 - Instruments say so when there is nothing to measure, instead of showing -300 dB, an eye diagram of rounding errors or the distortion of a steady voltage. Frequency Response and Noise offer to add a signal, and use the one you add.
