@@ -4,7 +4,7 @@
 //! that little is added to it. After that, each set of currents takes milliseconds, which matters
 //! because the board stays the same while the circuit is tuned.
 
-use crate::Point;
+use crate::{Complex64, Point};
 
 const NONE: usize = usize::MAX;
 /// Groups of nodes this small are not split any further.
@@ -244,19 +244,35 @@ impl Network {
     }
 
     /// Voltages for currents that add up to nothing in every piece of metal, each relative to one
-    /// node of its piece. `work` is room to compute in, kept between calls.
-    pub fn solve_all(&self, inject: &[f64], volts: &mut [f64], work: &mut Vec<f64>) {
-        work.clear();
-        work.resize(self.pivots.len(), 0.0);
+    /// node of its piece. The two halves of the numbers are two problems, solved in one pass.
+    #[must_use]
+    pub fn solve_pair(&self, inject: &[Complex64]) -> Vec<Complex64> {
+        let mut x = vec![Complex64::new(0.0, 0.0); self.pivots.len()];
         for (&i, &amps) in self.place.iter().zip(inject) {
             if i != NONE {
-                work[i] = amps;
+                x[i] = amps;
             }
         }
-        self.substitute(work);
-        for (v, &i) in volts.iter_mut().zip(&self.place) {
-            *v = if i == NONE { 0.0 } else { work[i] };
+        for j in 0..x.len() {
+            let xj = x[j];
+            let column = self.start[j]..self.start[j + 1];
+            for (&row, &l) in self.rows[column.clone()].iter().zip(&self.values[column]) {
+                x[row as usize] -= xj * l;
+            }
         }
+        for j in (0..x.len()).rev() {
+            let mut xj = x[j] / self.pivots[j];
+            let column = self.start[j]..self.start[j + 1];
+            for (&row, &l) in self.rows[column.clone()].iter().zip(&self.values[column]) {
+                xj -= x[row as usize] * l;
+            }
+            x[j] = xj;
+        }
+        let zero = Complex64::new(0.0, 0.0);
+        self.place
+            .iter()
+            .map(|&i| if i == NONE { zero } else { x[i] })
+            .collect()
     }
 
     fn substitute(&self, x: &mut [f64]) {

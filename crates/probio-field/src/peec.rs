@@ -8,6 +8,7 @@
 //! Each layer is two sheets, one near each face. At high frequency current keeps to the faces, and
 //! to the one that looks at its way back; at low frequency both carry the same.
 
+use std::collections::HashMap;
 use std::f64::consts::{PI, TAU};
 
 use crate::convolution::Convolution;
@@ -17,7 +18,7 @@ use crate::raster::{Conductors, Link, FINE};
 use crate::{Complex64, NH_PER_MM};
 
 const ZERO: Complex64 = Complex64::new(0.0, 0.0);
-/// Sheets per layer.
+/// Most sheets per layer.
 const FACES: usize = 2;
 /// Geometric mean distance of a square with itself, for its side.
 const SQUARE: f64 = 0.447;
@@ -40,7 +41,7 @@ struct Near {
 
 impl Near {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    fn new(metal: &Conductors, faces: &[(f64, f64)]) -> Self {
+    fn new(metal: &Conductors, faces: &[(f64, f64)], each: usize) -> Self {
         let g = &metal.grid;
         let h = g.pitch;
         let mut link_from = vec![[u32::MAX; 2]; metal.nodes.len()];
@@ -56,7 +57,7 @@ impl Near {
             (eighths * (2 * FINE + 1) + place) as u32
         };
         let depth = |l: usize| metal.layers[l].depth;
-        let mut known = std::collections::HashMap::new();
+        let mut known = HashMap::new();
         let mut near = Self {
             start: vec![0],
             ..Self::default()
@@ -86,8 +87,11 @@ impl Near {
                             let key = (layer, other, ahead as i8, beside as i8, look(a), look(b));
                             let at = *known.entry(key).or_insert_with(|| {
                                 let value = |k: usize| {
-                                    let z = faces[FACES * layer + k / FACES].0
-                                        - faces[FACES * other + k % FACES].0;
+                                    if k / FACES >= each || k % FACES >= each {
+                                        return 0.0;
+                                    }
+                                    let z = faces[each * layer + k / FACES].0
+                                        - faces[each * other + k % FACES].0;
                                     let real = mean_inverse_of_two(
                                         ahead * h,
                                         (beside + b.aside - a.aside) * h,
@@ -113,17 +117,18 @@ impl Near {
 
     fn add(&self, amps: &[Complex64], volts: &mut [Complex64], jw: Complex64) {
         let count = self.start.len() - 1;
-        let (up, down) = volts.split_at_mut(count);
-        for (n, (up, down)) in up.iter_mut().zip(down).enumerate() {
-            let (mut a, mut b) = (ZERO, ZERO);
-            for &(to, k) in &self.to[self.start[n]..self.start[n + 1]] {
-                let v = &self.values[k as usize];
-                let i = [amps[to as usize], amps[to as usize + count]];
-                a += i[0] * v[0] + i[1] * v[1];
-                b += i[0] * v[2] + i[1] * v[3];
+        let each = amps.len() / count.max(1);
+        for (face, volts) in volts.chunks_exact_mut(count.max(1)).enumerate() {
+            for (n, v) in volts.iter_mut().enumerate() {
+                let mut sum = ZERO;
+                for &(to, k) in &self.to[self.start[n]..self.start[n + 1]] {
+                    let values = &self.values[k as usize][FACES * face..];
+                    for (other, nh) in values[..each].iter().enumerate() {
+                        sum += amps[to as usize + other * count] * *nh;
+                    }
+                }
+                *v += jw * sum;
             }
-            *up += jw * a;
-            *down += jw * b;
         }
     }
 }
@@ -161,11 +166,27 @@ impl Impedance {
     }
 }
 
+/// What a set of ports looks like to fast edges.
+#[derive(Debug, Clone)]
+pub struct Fast {
+    pub nanohenries: Vec<Vec<f64>>,
+    /// With the current where inductance puts it, at the frequency of the [`Field`].
+    pub ohms: Vec<Vec<f64>>,
+    /// For every port at one ampere, the current in every branch and the flux it goes against, in
+    /// nanohenry-amperes. Half of their product is the energy that branch answers for.
+    pub amps: Vec<Vec<f64>>,
+    pub flux: Vec<Vec<f64>>,
+    pub steps: usize,
+    pub unsettled: f64,
+}
+
 /// How the copper couples, which only depends on where it is and at what frequency.
 #[derive(Debug)]
 pub struct Field<'a> {
     metal: &'a Conductors,
     hertz: f64,
+    /// Sheets per layer.
+    each: usize,
     /// Ohms and nanohenries of every branch by itself: links on the upper face, links on the lower
     /// face, risers.
     ohms: Vec<f64>,
@@ -175,7 +196,7 @@ pub struct Field<'a> {
     /// Risers of one hole, with what the grid gets wrong between each two of them.
     holes: Vec<(Vec<usize>, Vec<f64>)>,
     /// One over the size of each branch's own impedance.
-    ease: Vec<f64>,
+    ease: Vec<[f64; 2]>,
     network: Network,
 }
 
@@ -211,6 +232,22 @@ fn own(long: f64, wide: f64) -> f64 {
 impl<'a> Field<'a> {
     #[must_use]
     pub fn new(metal: &'a Conductors, hertz: f64) -> Self {
+        Self::with_sheets(metal, hertz, FACES)
+    }
+
+    /// For [`Self::fast`]. On a board of two layers well apart, current at fast edges is on the
+    /// faces that look at each other, which is half the work.
+    #[must_use]
+    pub fn for_edges(metal: &'a Conductors, hertz: f64) -> Self {
+        let one = match &metal.layers[..] {
+            [_] => true,
+            [a, b] => (b.depth - a.depth) > 15.0 * a.thickness.max(b.thickness),
+            _ => false,
+        };
+        Self::with_sheets(metal, hertz, if one { 1 } else { FACES })
+    }
+
+    fn with_sheets(metal: &'a Conductors, hertz: f64, each: usize) -> Self {
         let h = metal.grid.pitch;
         let size = (metal.grid.nx, metal.grid.ny);
         let omega_nh = TAU * hertz * 1e-9;
@@ -220,9 +257,19 @@ impl<'a> Field<'a> {
         let faces: Vec<(f64, f64)> = metal
             .layers
             .iter()
-            .flat_map(|l| {
+            .enumerate()
+            .flat_map(|(n, l)| {
                 let (thick, deep) = face(l.thickness, skin_depth(l.ohm_mm, hertz));
-                [-1.0, 1.0].map(|s| (l.depth + s * (l.thickness / 2.0 - deep), thick))
+                let sides: &[f64] = match (each, metal.layers.len(), n) {
+                    (1, 1, _) => &[0.0],
+                    (1, _, 0) => &[1.0],
+                    (1, _, _) => &[-1.0],
+                    _ => &[-1.0, 1.0],
+                };
+                // One sheet stands for both faces, which carry about as much with nothing close by.
+                let thick = if each == 1 { 2.0 * thick } else { thick };
+                let at = move |s: &f64| (l.depth + s * (l.thickness / 2.0 - deep), thick);
+                sides.iter().map(at).collect::<Vec<_>>()
             })
             .collect();
         let mut apart: Vec<f64> = Vec::new();
@@ -242,11 +289,11 @@ impl<'a> Field<'a> {
             NH_PER_MM * h * h * mean_inverse(i as f64 * h, j as f64 * h, apart[k], h, h)
         });
 
-        let mut ohms = Vec::with_capacity(FACES * count + metal.risers.len());
-        for face in 0..FACES {
+        let mut ohms = Vec::with_capacity(each * count + metal.risers.len());
+        for face in 0..each {
             for l in &metal.links {
                 let layer = metal.nodes[l.from as usize].layer as usize;
-                ohms.push(metal.layers[layer].ohm_mm / (faces[FACES * layer + face].1 * l.share));
+                ohms.push(metal.layers[layer].ohm_mm / (faces[each * layer + face].1 * l.share));
             }
         }
         let gap = |l: usize| (metal.layers[l].depth, metal.layers[l + 1].depth);
@@ -282,16 +329,33 @@ impl<'a> Field<'a> {
             })
         });
 
-        let ease: Vec<f64> = (0..ohms.len())
+        // The two faces of a foil are so close that they all but share their field, so the pair is
+        // answered for as a whole: `i = own·v − other·v'`, exact but for resistance.
+        let mut mutual = HashMap::new();
+        let ease: Vec<[f64; 2]> = (0..ohms.len())
             .map(|b| {
-                let nh = if b < FACES * count {
+                let nh = if b < each * count {
                     NH_PER_MM * h * h * own(h, metal.links[b % count].share * h)
                 } else {
-                    let r = &metal.risers[b - FACES * count];
-                    let g = gap(level(b - FACES * count));
+                    let r = &metal.risers[b - each * count];
+                    let g = gap(level(b - each * count));
                     NH_PER_MM * between_lines(g, g, r.radius)
                 };
-                1.0 / ohms[b].hypot(omega_nh * nh)
+                let alone = ohms[b].hypot(omega_nh * nh);
+                if each == 1 || b >= each * count {
+                    return [1.0 / alone, 0.0];
+                }
+                let link = &metal.links[b % count];
+                let layer = metal.nodes[link.from as usize].layer as usize;
+                let with = *mutual
+                    .entry((layer, link.share.to_bits()))
+                    .or_insert_with(|| {
+                        let z = faces[each * layer].0 - faces[each * layer + 1].0;
+                        let size = [h, link.share * h];
+                        omega_nh * NH_PER_MM * h * h * mean_inverse_of_two(0.0, 0.0, z, size, size)
+                    });
+                let all = alone * alone - with * with;
+                [alone / all, with / all]
             })
             .collect();
         let at: Vec<crate::Point> = metal
@@ -299,15 +363,16 @@ impl<'a> Field<'a> {
             .iter()
             .map(|n| metal.grid.middle(n.x as usize, n.y as usize))
             .collect();
-        let edges: Vec<(usize, usize, f64)> = Self::ends_of(metal)
+        let edges: Vec<(usize, usize, f64)> = Self::ends_of(metal, each)
             .zip(&ease)
-            .map(|((a, b), &g)| (a, b, g))
+            .map(|((a, b), &[own, other])| (a, b, own - other))
             .collect();
         Self {
             metal,
             hertz,
+            each,
             ohms,
-            near: Near::new(metal, &faces),
+            near: Near::new(metal, &faces, each),
             flat,
             upright,
             holes,
@@ -316,52 +381,65 @@ impl<'a> Field<'a> {
         }
     }
 
-    fn ends_of(metal: &Conductors) -> impl Iterator<Item = (usize, usize)> + '_ {
-        let links = || metal.links.iter().map(|l| (l.from as usize, l.to as usize));
+    fn ends_of(metal: &Conductors, each: usize) -> impl Iterator<Item = (usize, usize)> + '_ {
+        let links = metal
+            .links
+            .iter()
+            .cycle()
+            .take(each * metal.links.len())
+            .map(|l| (l.from as usize, l.to as usize));
         let risers = metal
             .risers
             .iter()
             .map(|r| (r.from as usize, r.to as usize));
-        links().chain(links()).chain(risers)
+        links.chain(risers)
     }
 
     /// Voltage along every branch for a current in every branch.
     fn voltages(&self, amps: &[Complex64]) -> Vec<Complex64> {
+        let resist: Vec<Complex64> = amps.iter().zip(&self.ohms).map(|(i, r)| i * *r).collect();
+        let jw = Complex64::new(0.0, TAU * self.hertz * 1e-9);
+        self.couple(amps, resist, jw)
+    }
+
+    /// Add what every current induces in every branch, `jw` for each nanohenry.
+    fn couple(&self, amps: &[Complex64], mut out: Vec<Complex64>, jw: Complex64) -> Vec<Complex64> {
         let m = self.metal;
         let (nx, ny) = (m.grid.nx, m.grid.ny);
         let count = m.links.len();
-        let jw = Complex64::new(0.0, TAU * self.hertz * 1e-9);
-        let mut out: Vec<Complex64> = amps.iter().zip(&self.ohms).map(|(i, r)| i * *r).collect();
         if self.hertz <= 0.0 {
             return out;
         }
         let place = |b: usize| {
             let l = &m.links[b % count];
             let n = &m.nodes[l.from as usize];
-            let sheet = FACES * n.layer as usize + b / count;
+            let sheet = self.each * n.layer as usize + b / count;
             (l.along_x, (sheet * ny + n.y as usize) * nx + n.x as usize)
         };
-        let mut sheets = vec![ZERO; nx * ny * m.layers.len() * FACES];
+        let mut sheets = vec![ZERO; nx * ny * m.layers.len() * self.each];
         for along_x in [true, false] {
             sheets.fill(ZERO);
-            for (b, i) in amps[..FACES * count].iter().enumerate() {
+            for (b, i) in amps[..self.each * count].iter().enumerate() {
                 let (way, at) = place(b);
                 if way == along_x {
                     sheets[at] += i;
                 }
             }
             self.flat.apply(&mut sheets);
-            for (b, v) in out[..FACES * count].iter_mut().enumerate() {
+            for (b, v) in out[..self.each * count].iter_mut().enumerate() {
                 let (way, at) = place(b);
                 if way == along_x {
                     *v += jw * sheets[at];
                 }
             }
         }
-        self.near
-            .add(&amps[..FACES * count], &mut out[..FACES * count], jw);
+        self.near.add(
+            &amps[..self.each * count],
+            &mut out[..self.each * count],
+            jw,
+        );
         if let Some(upright) = &self.upright {
-            let start = FACES * count;
+            let start = self.each * count;
             let place = |k: usize| {
                 let n = &m.nodes[m.risers[k].from as usize];
                 (n.layer as usize * ny + n.y as usize) * nx + n.x as usize
@@ -387,33 +465,38 @@ impl<'a> Field<'a> {
 
     /// The currents that answer some voltages if branches did not couple, with `push` going into
     /// the nodes. What goes into every node comes out of it again.
-    fn answer(&self, volts: &[Complex64], push: Option<&[f64]>) -> Vec<Complex64> {
-        let nodes = self.metal.nodes.len();
-        let mut into = [vec![0.0; nodes], vec![0.0; nodes]];
-        if let Some(push) = push {
-            into[0].copy_from_slice(push);
-        }
-        for (((a, b), v), g) in Self::ends_of(self.metal).zip(volts).zip(&self.ease) {
-            let i = v * *g;
-            into[0][a] -= i.re;
-            into[0][b] += i.re;
-            into[1][a] -= i.im;
-            into[1][b] += i.im;
-        }
-        let mut found = [vec![0.0; nodes], vec![0.0; nodes]];
-        std::thread::scope(|s| {
-            for (into, found) in into.iter().zip(&mut found) {
-                s.spawn(|| self.network.solve_all(into, found, &mut Vec::new()));
-            }
-        });
-        Self::ends_of(self.metal)
-            .zip(volts)
-            .zip(&self.ease)
-            .map(|(((a, b), v), g)| {
-                let drop = Complex64::new(found[0][a] - found[0][b], found[1][a] - found[1][b]);
-                (v + drop) * *g
+    fn answer(&self, volts: &[Complex64], push: Option<[&[f64]; 2]>) -> Vec<Complex64> {
+        let mut into = match push {
+            Some([a, b]) => a
+                .iter()
+                .zip(b)
+                .map(|(a, b)| Complex64::new(*a, *b))
+                .collect(),
+            None => vec![ZERO; self.metal.nodes.len()],
+        };
+        // Branches on the faces come in two halves, the upper faces first.
+        let (count, flat) = (self.metal.links.len(), self.each * self.metal.links.len());
+        let mut amps: Vec<Complex64> = (0..volts.len())
+            .map(|b| {
+                let [own, other] = self.ease[b];
+                let twin = if self.each == 1 || b >= flat {
+                    b
+                } else {
+                    (b + count) % flat
+                };
+                volts[b] * own - volts[twin] * other
             })
-            .collect()
+            .collect();
+        for ((a, b), i) in Self::ends_of(self.metal, self.each).zip(&amps) {
+            into[a] -= i;
+            into[b] += i;
+        }
+        let found = self.network.solve_pair(&into);
+        let ends = Self::ends_of(self.metal, self.each);
+        for (((a, b), i), [own, other]) in ends.zip(&mut amps).zip(&self.ease) {
+            *i += (found[a] - found[b]) * (own - other);
+        }
+        amps
     }
 
     /// Some copper joins both ends of the port, so that current can get from one to the other.
@@ -431,6 +514,120 @@ impl<'a> Field<'a> {
                 .all(|n| island(n) == home)
     }
 
+    /// One ampere through a port, as what goes into every node.
+    fn push(&self, port: Option<&Port>) -> Vec<f64> {
+        let mut push = vec![0.0; self.metal.nodes.len()];
+        if let Some(port) = port {
+            for (side, sign) in [(&port.plus, 1.0), (&port.minus, -1.0)] {
+                for &n in side {
+                    push[n as usize] += sign / side.len() as f64;
+                }
+            }
+        }
+        push
+    }
+
+    /// What ports look like to edges so fast that resistance has no say in where current flows,
+    /// which is above a few megahertz on a board. Two ports take the work of one in [`Self::solve`].
+    /// `done` is told how many ports are finished, and stops the work by returning false.
+    #[must_use]
+    pub fn fast(
+        &self,
+        ports: &[Port],
+        accuracy: f64,
+        done: &mut dyn FnMut(usize) -> bool,
+    ) -> Option<Fast> {
+        if ports.is_empty() || !ports.iter().all(|p| self.joins(p)) {
+            return None;
+        }
+        // The two halves of a complex number are two ports that know nothing of each other.
+        let dot = |a: &[Complex64], b: &[Complex64]| {
+            a.iter().zip(b).fold([0.0; 2], |s, (a, b)| {
+                [s[0] + a.re * b.re, s[1] + a.im * b.im]
+            })
+        };
+        let ratio = |a: [f64; 2], b: [f64; 2]| {
+            [0, 1].map(|k| if b[k] > 1e-300 { a[k] / b[k] } else { 0.0 })
+        };
+        let each = |k: [f64; 2], v: &Complex64| Complex64::new(k[0] * v.re, k[1] * v.im);
+        let nil = vec![ZERO; self.ohms.len()];
+        // `ease` is in siemens at this frequency, so the couplings are in ohms as well.
+        let omega = Complex64::new(TAU * self.hertz * 1e-9, 0.0);
+        let mut out = Fast {
+            nanohenries: vec![vec![0.0; ports.len()]; ports.len()],
+            ohms: vec![vec![0.0; ports.len()]; ports.len()],
+            amps: Vec::with_capacity(ports.len()),
+            flux: Vec::with_capacity(ports.len()),
+            steps: 0,
+            unsettled: 0.0,
+        };
+        for pair in ports.chunks(2) {
+            let push = [self.push(pair.first()), self.push(pair.get(1))];
+            let mut amps = self.answer(&nil, Some([&push[0], &push[1]]));
+            let mut volts = self.couple(&amps, nil.clone(), omega);
+            let mut left: Vec<Complex64> = volts.iter().map(|v| -v).collect();
+            let mut better = self.answer(&left, None);
+            let mut way = better.clone();
+            let mut size = dot(&left, &better);
+            let mut off = f64::INFINITY;
+            for _ in 0..MOST_STEPS {
+                let shares = ratio(size, dot(&amps, &volts));
+                off = shares[0].max(shares[1]);
+                if off < accuracy * 0.1 {
+                    break;
+                }
+                let push = self.couple(&way, nil.clone(), omega);
+                let k = ratio(size, dot(&way, &push));
+                for (((i, v), r), (w, p)) in amps
+                    .iter_mut()
+                    .zip(&mut volts)
+                    .zip(&mut left)
+                    .zip(way.iter().zip(&push))
+                {
+                    *i += each(k, w);
+                    *v += each(k, p);
+                    *r -= each(k, p);
+                }
+                better = self.answer(&left, None);
+                let next = dot(&left, &better);
+                let keep = ratio(next, size);
+                size = next;
+                for (w, z) in way.iter_mut().zip(&better) {
+                    *w = z + each(keep, w);
+                }
+                out.steps += 1;
+            }
+            out.unsettled = out.unsettled.max(off);
+            for k in 0..pair.len() {
+                let part = |c: &Complex64| if k == 0 { c.re } else { c.im };
+                out.amps.push(amps.iter().map(part).collect());
+                out.flux
+                    .push(volts.iter().map(|v| part(v) / omega.re).collect());
+            }
+            if !done(out.amps.len()) {
+                return None;
+            }
+        }
+        for a in 0..ports.len() {
+            for b in 0..=a {
+                let sum =
+                    |x: &[f64], y: &[f64]| -> f64 { x.iter().zip(y).map(|(x, y)| x * y).sum() };
+                let nh = (sum(&out.amps[a], &out.flux[b]) + sum(&out.amps[b], &out.flux[a])) / 2.0;
+                let ohms = out.amps[a]
+                    .iter()
+                    .zip(&out.amps[b])
+                    .zip(&self.ohms)
+                    .map(|((x, y), r)| x * y * r)
+                    .sum();
+                for (i, j) in [(a, b), (b, a)] {
+                    out.nanohenries[i][j] = nh;
+                    out.ohms[i][j] = ohms;
+                }
+            }
+        }
+        Some(out)
+    }
+
     /// Impedances of ports, to `accuracy` as a share. None if a port has nothing between its ends.
     #[must_use]
     pub fn solve(&self, ports: &[Port], accuracy: f64) -> Option<Impedance> {
@@ -445,13 +642,9 @@ impl<'a> Field<'a> {
         let mut voltages = Vec::with_capacity(ports.len());
         let (mut steps, mut unsettled) = (0, 0.0_f64);
         for port in ports {
-            let mut push = vec![0.0; self.metal.nodes.len()];
-            for (side, sign) in [(&port.plus, 1.0), (&port.minus, -1.0)] {
-                for &n in side {
-                    push[n as usize] += sign / side.len() as f64;
-                }
-            }
-            let mut amps = self.answer(&vec![ZERO; self.ohms.len()], Some(&push));
+            let push = self.push(Some(port));
+            let none = self.push(None);
+            let mut amps = self.answer(&vec![ZERO; self.ohms.len()], Some([&push, &none]));
             let mut volts = self.voltages(&amps);
             let mut left: Vec<Complex64> = volts.iter().map(|v| -v).collect();
             let mut better = self.answer(&left, None);

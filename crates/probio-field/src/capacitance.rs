@@ -105,13 +105,13 @@ impl Near {
         }
         let partial = |n: &Node| n.fill < 0.999;
         // Shapes that differ by less than this share of a cell are taken for the same.
-        let round = |v: f64| (v * 32.0).round();
+        let round = |v: f64| (v * 16.0).round();
         let look =
             |n: &Node| [n.aside[0], n.aside[1], n.sides[0], n.sides[1]].map(|v| round(v) as i8);
         let shape = |n: &Node| {
             (
-                n.aside.map(|v| round(v) / 32.0),
-                n.sides.map(|v| round(v).max(1.0) / 32.0 * h),
+                n.aside.map(|v| round(v) / 16.0),
+                n.sides.map(|v| round(v).max(1.0) / 16.0 * h),
             )
         };
         let mut known = HashMap::new();
@@ -142,7 +142,7 @@ impl Near {
                                     let wrong: f64 = images[c.sheet]
                                         .iter()
                                         .map(|(z, weight)| (z - depths[sheet], weight))
-                                        .filter(|(z, _)| z.abs() < 2.0 * h)
+                                        .filter(|(z, w)| z.abs() < 2.0 * h && w.abs() > 1e-3)
                                         .map(|(z, weight)| {
                                             let (rx, ry) = (dx + mb[0] - ma[0], dy + mb[1] - ma[1]);
                                             let real =

@@ -2,14 +2,19 @@
 //!
 //! On a uniform grid the coupling between two cells only depends on how far apart they are, so
 //! adding it all up is a convolution: `n log n` work where a matrix would take `n²`.
+//!
+//! In single precision, which is good to a part in a million here and takes half the time.
 
 use std::sync::Arc;
 
+use rustfft::num_complex::Complex32;
 use rustfft::{Fft, FftPlanner};
 
 use crate::{threads, Complex64};
 
-const ZERO: Complex64 = Complex64::new(0.0, 0.0);
+const ZERO: Complex32 = Complex32::new(0.0, 0.0);
+/// Columns that are moved together, so that memory is read in the order it lies in.
+const TOGETHER: usize = 16;
 
 /// The next size a Fourier transform is quick at: only factors 2, 3 and 5.
 fn quick_size(least: usize) -> usize {
@@ -36,9 +41,9 @@ pub struct Convolution {
     /// Which spectrum couples sheet `a` to sheet `b`, at `a * sheets + b`.
     which: Vec<usize>,
     /// Transformed kernels, a quarter of each: the rest mirrors it. By `kx`, then `ky`.
-    spectra: Vec<Vec<f64>>,
-    forward: [Arc<dyn Fft<f64>>; 2],
-    back: [Arc<dyn Fft<f64>>; 2],
+    spectra: Vec<Vec<f32>>,
+    forward: [Arc<dyn Fft<f32>>; 2],
+    back: [Arc<dyn Fft<f32>>; 2],
 }
 
 impl std::fmt::Debug for Convolution {
@@ -47,6 +52,7 @@ impl std::fmt::Debug for Convolution {
     }
 }
 
+#[allow(clippy::cast_possible_truncation)]
 impl Convolution {
     /// `which(a, b)` names the kernel between two sheets, and `kernel(name, i, j)` is its value for
     /// cells `i` columns and `j` rows apart, the same in all four directions.
@@ -62,9 +68,13 @@ impl Convolution {
         let mut planner = FftPlanner::new();
         let forward = [mx, my].map(|m| planner.plan_fft_forward(m));
         let back = [mx, my].map(|m| planner.plan_fft_inverse(m));
+        // The kernels are the same for a whole solution, so they are transformed in full precision.
+        let mut planner = FftPlanner::<f64>::new();
+        let exact = [mx, my].map(|m| planner.plan_fft_forward(m));
+        let zero = Complex64::new(0.0, 0.0);
         let spectrum = |name: usize| {
             // Real and even in both directions, so its transform is too.
-            let mut lines = vec![ZERO; mx * ny];
+            let mut lines = vec![zero; mx * ny];
             for (j, line) in lines.chunks_exact_mut(mx).enumerate() {
                 for i in 0..nx {
                     let v = Complex64::new(kernel(name, i, j), 0.0);
@@ -74,26 +84,26 @@ impl Convolution {
                     }
                 }
             }
-            forward[0].process(&mut lines);
+            exact[0].process(&mut lines);
             let half = my / 2 + 1;
             let mut out = vec![0.0; (mx / 2 + 1) * half];
-            let mut column = vec![ZERO; my];
+            let mut column = vec![zero; my];
             for (kx, out) in out.chunks_exact_mut(half).enumerate() {
-                column.fill(ZERO);
+                column.fill(zero);
                 for j in 0..ny {
                     column[j] = lines[j * mx + kx];
                     if j > 0 {
                         column[my - j] = column[j];
                     }
                 }
-                forward[1].process(&mut column);
+                exact[1].process(&mut column);
                 for (o, c) in out.iter_mut().zip(&column) {
-                    *o = c.re / (mx * my) as f64;
+                    *o = (c.re / (mx * my) as f64) as f32;
                 }
             }
             out
         };
-        let mut spectra: Vec<Vec<f64>> = Vec::with_capacity(kernels);
+        let mut spectra: Vec<Vec<f32>> = Vec::with_capacity(kernels);
         let names: Vec<usize> = (0..kernels).collect();
         for some in names.chunks(threads()) {
             std::thread::scope(|s| {
@@ -136,8 +146,10 @@ impl Convolution {
                 s.spawn(move || {
                     let mut scratch = vec![ZERO; self.forward[0].get_inplace_scratch_len()];
                     for (row, v) in rows.chunks_exact_mut(mx).zip(values.chunks_exact(nx)) {
-                        if v.iter().any(|c| *c != ZERO) {
-                            row[..nx].copy_from_slice(v);
+                        if v.iter().any(|c| c.re != 0.0 || c.im != 0.0) {
+                            for (r, v) in row.iter_mut().zip(v) {
+                                *r = Complex32::new(v.re as f32, v.im as f32);
+                            }
                             self.forward[0].process_with_scratch(row, &mut scratch);
                         }
                     }
@@ -159,29 +171,47 @@ impl Convolution {
                             .get_inplace_scratch_len()
                             .max(self.back[1].get_inplace_scratch_len())
                     ];
-                    let mut from = vec![ZERO; my * sheets];
+                    let mut from = vec![ZERO; my * sheets * TOGETHER];
                     let mut to = vec![ZERO; my];
-                    for (k, out) in columns.chunks_exact_mut(ny * sheets).enumerate() {
-                        let kx = part * size + k;
+                    for (group, out) in columns.chunks_mut(ny * sheets * TOGETHER).enumerate() {
+                        let start = part * size + group * TOGETHER;
+                        let count = out.len() / (ny * sheets);
                         from.fill(ZERO);
                         for a in 0..sheets {
                             for j in 0..ny {
-                                from[a * my + j] = rows[(a * ny + j) * mx + kx];
-                            }
-                        }
-                        self.forward[1].process_with_scratch(&mut from, &mut scratch);
-                        let line = kx.min(mx - kx) * half;
-                        for (b, out) in out.chunks_exact_mut(ny).enumerate() {
-                            to.fill(ZERO);
-                            for (a, from) in from.chunks_exact(my).enumerate() {
-                                let h =
-                                    &self.spectra[self.which[a * sheets + b]][line..line + half];
-                                for (ky, f) in from.iter().enumerate() {
-                                    to[ky] += f * h[ky.min(my - ky)];
+                                let row = &rows[(a * ny + j) * mx + start..][..count];
+                                for (k, r) in row.iter().enumerate() {
+                                    from[(k * sheets + a) * my + j] = *r;
                                 }
                             }
-                            self.back[1].process_with_scratch(&mut to, &mut scratch);
-                            out.copy_from_slice(&to[..ny]);
+                        }
+                        self.forward[1]
+                            .process_with_scratch(&mut from[..count * sheets * my], &mut scratch);
+                        for ((k, out), from) in out
+                            .chunks_exact_mut(ny * sheets)
+                            .enumerate()
+                            .zip(from.chunks_exact(sheets * my))
+                        {
+                            let kx = start + k;
+                            let line = kx.min(mx - kx) * half;
+                            for (b, out) in out.chunks_exact_mut(ny).enumerate() {
+                                to.fill(ZERO);
+                                for (a, from) in from.chunks_exact(my).enumerate() {
+                                    let h = &self.spectra[self.which[a * sheets + b]]
+                                        [line..line + half];
+                                    let (low, high) = from.split_at(half);
+                                    let (to_low, to_high) = to.split_at_mut(half);
+                                    for ((t, f), h) in to_low.iter_mut().zip(low).zip(h) {
+                                        *t += f * *h;
+                                    }
+                                    let mirror = h[1..=high.len()].iter().rev();
+                                    for ((t, f), h) in to_high.iter_mut().zip(high).zip(mirror) {
+                                        *t += f * *h;
+                                    }
+                                }
+                                self.back[1].process_with_scratch(&mut to, &mut scratch);
+                                out.copy_from_slice(&to[..ny]);
+                            }
                         }
                     }
                 });
@@ -199,17 +229,23 @@ impl Convolution {
             {
                 s.spawn(move || {
                     let mut scratch = vec![ZERO; self.back[0].get_inplace_scratch_len()];
-                    for (k, (row, v)) in rows
-                        .chunks_exact_mut(mx)
-                        .zip(values.chunks_exact_mut(nx))
-                        .enumerate()
-                    {
-                        let line = part * size + k;
-                        for (kx, r) in row.iter_mut().enumerate() {
-                            *r = columns[kx * ny * sheets + line];
+                    let lines = rows
+                        .chunks_mut(TOGETHER * mx)
+                        .zip(values.chunks_mut(TOGETHER * nx));
+                    for (group, (rows, values)) in lines.enumerate() {
+                        let line = part * size + group * TOGETHER;
+                        let count = rows.len() / mx;
+                        for (kx, column) in columns.chunks_exact(ny * sheets).enumerate() {
+                            for (k, c) in column[line..line + count].iter().enumerate() {
+                                rows[k * mx + kx] = *c;
+                            }
                         }
-                        self.back[0].process_with_scratch(row, &mut scratch);
-                        v.copy_from_slice(&row[..nx]);
+                        self.back[0].process_with_scratch(rows, &mut scratch);
+                        for (row, v) in rows.chunks_exact(mx).zip(values.chunks_exact_mut(nx)) {
+                            for (v, r) in v.iter_mut().zip(row) {
+                                *v = Complex64::new(r.re.into(), r.im.into());
+                            }
+                        }
                     }
                 });
             }
@@ -246,7 +282,7 @@ mod tests {
                     v * kernel(a * 3 + b, p.abs_diff(x), q.abs_diff(y))
                 })
                 .sum();
-            assert!((g - want).norm() < 1e-9, "{g} {want}");
+            assert!((g - want).norm() < 1e-4, "{g} {want}");
         }
     }
 }

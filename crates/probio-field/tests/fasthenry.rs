@@ -92,6 +92,21 @@ fn loops_over_a_plane_that_nothing_is_joined_to() {
     agree(&z, 0, 0, 5.065, 0.03);
     agree(&z, 1, 1, 5.064, 0.03);
     agree(&z, 0, 1, 0.197, 0.05);
+
+    // Without resistance the answer is all but the same, for less work.
+    let field = Field::new(&c, 1e8);
+    let fast = field
+        .fast(&[port(1, 0.0), port(2, 7.0)], 1e-4, &mut |_| true)
+        .unwrap();
+    println!(
+        "fast {:?} {:?} in {}",
+        fast.nanohenries, fast.ohms, fast.steps
+    );
+    for (a, b) in [(0, 0), (1, 1), (0, 1)] {
+        assert!((fast.nanohenries[a][b] - z.inductance(a, b)).abs() < 0.03);
+    }
+    assert!((fast.ohms[0][0] / z.resistance(0, 0) - 1.0).abs() < 0.05);
+    assert!(field.fast(&[port(1, 0.0)], 1e-4, &mut |_| false).is_none());
 }
 
 #[test]
@@ -121,4 +136,35 @@ fn a_trace_that_returns_through_a_plane() {
         0.03,
     );
     agree(&check(&c, &[port], 1e8), 0, 0, 3.382, 0.03);
+}
+
+#[test]
+fn one_sheet_a_layer_is_enough_when_layers_are_far_apart() {
+    let grid = Grid::over([-3.125, -5.0], [23.125, 5.0], PITCH, 1 << 20);
+    let shapes = [
+        rect(1, 0, [-0.125, -0.5], [20.5, 0.5]),
+        rect(1, 1, [-3.0, -5.0], [23.0, 5.0]),
+    ];
+    let hole = Barrel {
+        net: 1,
+        at: [20.0, 0.01],
+        radius: 0.15,
+        wall: 0.15,
+        layers: (0, 1),
+    };
+    let mut layers = stack(2);
+    layers[1].depth = 1.55;
+    let c = Conductors::new(grid, layers, &shapes, &[hole]);
+    let port = [Port {
+        plus: end(&c, 1, 0, 0.0, 0.0),
+        minus: end(&c, 1, 1, 0.0, 0.0),
+    }];
+    let [one, two] = [Field::for_edges(&c, 1e8), Field::new(&c, 1e8)]
+        .map(|f| f.fast(&port, 1e-3, &mut |_| true).unwrap());
+    println!(
+        "{:?} {:?} {:?} {:?}",
+        one.nanohenries, two.nanohenries, one.ohms, two.ohms
+    );
+    assert!((one.nanohenries[0][0] / two.nanohenries[0][0] - 1.0).abs() < 0.02);
+    assert!((one.ohms[0][0] / two.ohms[0][0] - 1.0).abs() < 0.2);
 }

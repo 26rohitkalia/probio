@@ -239,6 +239,15 @@ fn ten_layers_in_seconds() {
         z.inductance(0, 0),
         start.elapsed()
     );
+    let begun = Instant::now();
+    let p = port(&c, 1, (0, [2.0, 5.0]), (1, [2.0, 5.0]));
+    let fast = field.fast(&[p.clone(), p], 1e-3, &mut |_| true).unwrap();
+    println!(
+        "two fast ports: {} steps, {:.3} nH in {:?}",
+        fast.steps,
+        fast.nanohenries[0][0],
+        begun.elapsed()
+    );
     assert!(z.unsettled < 1e-3);
     assert!(start.elapsed().as_secs() < 60);
 }

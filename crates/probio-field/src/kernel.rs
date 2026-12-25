@@ -32,7 +32,7 @@ fn fourth_integral(x: f64, y: f64, z: f64) -> f64 {
 pub fn mean_inverse(x: f64, y: f64, z: f64, long: f64, wide: f64) -> f64 {
     let r2 = x * x + y * y + z * z;
     let size = long.max(wide);
-    if r2 > (14.0 * size).powi(2) {
+    if r2 > (8.0 * size).powi(2) {
         // Far away the exact form loses its digits. A point and the first correction do better.
         let r = r2.sqrt();
         let bend = |a: f64| (3.0 * a * a - r2) / (r2 * r2 * r);

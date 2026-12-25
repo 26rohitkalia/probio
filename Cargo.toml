@@ -51,3 +51,9 @@ too_many_lines = "allow"
 lto = "fat"
 codegen-units = 1
 strip = true
+
+# The field solver is arithmetic from end to end. Unoptimised, its tests take minutes.
+[profile.dev.package.probio-field]
+opt-level = 3
+[profile.dev.package.rustfft]
+opt-level = 3
