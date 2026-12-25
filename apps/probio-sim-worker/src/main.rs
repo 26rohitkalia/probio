@@ -32,7 +32,7 @@ mod ngspice_ffi {
     use probio_core::signal::{PlotData, SignalDatabase, Trace, TraceValues};
     use probio_core::{TraceId, Unit};
     use probio_mcu::{
-        is_mcu_gpio_pin, resolve_symbol_for_pc, ElfSymbol, McuCore, McuMoment, McuRunSpec,
+        is_mcu_gpio_pin, resolve_symbol_for_pc, ElfSymbol, McuCore, McuMoment, McuPin, McuRunSpec,
         McuTelemetry, McuWatch,
     };
 
@@ -111,6 +111,11 @@ mod ngspice_ffi {
     struct ActiveMcuInstance {
         reference: String,
         mcu: McuCore,
+        /// The chip as it will be at a time the solver is trying out. It asks for each pin on its own.
+        ahead: Option<(f64, McuCore)>,
+        /// The pins that are in the circuit.
+        pins: Vec<McuPin>,
+        typed: String,
         /// Lowercased SPICE node name -> list of canonical MCU pin names (`"VCC"`, `"PC0"`, `"PA6"`, `"GPIO6"`, ...)
         node_to_pins: HashMap<String, Vec<String>>,
         watched_pins: Vec<String>,
@@ -120,10 +125,18 @@ mod ngspice_ffi {
         watched: Option<(f64, f64)>,
         moments: Vec<McuMoment>,
         moment_count: usize,
+        short_steps: usize,
     }
 
     /// So many moments are kept. A net that passes its level all the time would fill the memory.
     const MOST_MOMENTS: usize = 50;
+
+    /// How wide the edge of a pin is in the circuit.
+    const EDGE_S: f64 = 125e-9;
+
+    /// A chip that switches a pin all the time, as on a fast SPI bus, would take forever. After so
+    /// many edges they are only as sharp as the solver's steps.
+    const MOST_SHORT_STEPS: usize = 100_000;
 
     impl ActiveMcuInstance {
         /// Run the chip up to `t`, stopping on the way to look at it if the watched net passed its level.
@@ -142,12 +155,70 @@ mod ngspice_ffi {
                     self.moment_count += 1;
                     if self.moments.len() < MOST_MOMENTS {
                         self.mcu.advance_to_time(at);
+                        // If it was the chip that did it, its pin may only switch a moment later in
+                        // this step: the solver draws a slope from one end of a step to the other.
+                        let end = self.at(t).clone();
+                        let differs = |mcu: &McuCore| {
+                            self.pins.iter().any(|p| mcu.drive(*p) != end.drive(*p))
+                        };
+                        for k in 1..=16 {
+                            if !differs(&self.mcu) {
+                                break;
+                            }
+                            self.mcu
+                                .advance_to_time(at + (t - at) * f64::from(k) / 16.0);
+                        }
                         let state = self.mcu.telemetry(&self.reference, &self.watched_pins);
                         self.moments.push(McuMoment::new(at, state, &self.symbols));
                     }
                 }
             }
             self.mcu.advance_to_time(t);
+            self.ahead = None;
+        }
+
+        /// How long the next step from `t` may be, so that no pin switches within it but right at
+        /// its start. Without this, an edge would be as wide as a step.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        fn until_a_pin_switches(&mut self, t: f64, step: f64) -> f64 {
+            let slices = (step / EDGE_S).ceil().min(64.0);
+            if slices < 2.0 || self.short_steps >= MOST_SHORT_STEPS {
+                return step;
+            }
+            let mut ahead = self.mcu.clone();
+            let before: Vec<_> = self.pins.iter().map(|p| ahead.drive(*p)).collect();
+            for k in 1..=slices as u32 {
+                let after = step * f64::from(k) / slices;
+                ahead.advance_to_time(t + after);
+                let mut now = self.pins.iter().map(|p| ahead.drive(*p));
+                if !now.by_ref().eq(before.iter().copied()) {
+                    self.short_steps += 1;
+                    return step * f64::from(k.max(2) - 1) / slices;
+                }
+            }
+            self.ahead = Some((t + step, ahead));
+            step
+        }
+
+        /// The chip at a time that may still be rejected.
+        fn at(&mut self, t: f64) -> &McuCore {
+            if t <= self.mcu.sim_time_s() + 1e-12 {
+                return &self.mcu;
+            }
+            if self
+                .ahead
+                .as_ref()
+                .is_some_and(|(at, _)| at.to_bits() != t.to_bits())
+            {
+                self.ahead = None;
+            }
+            let mcu = &self.mcu;
+            let (_, ahead) = self.ahead.get_or_insert_with(|| {
+                let mut ahead = mcu.clone();
+                ahead.advance_to_time(t);
+                (t, ahead)
+            });
+            ahead
         }
     }
 
@@ -160,7 +231,7 @@ mod ngspice_ffi {
         hb_suspect: String,
         mcus: Vec<ActiveMcuInstance>,
         /// Lowercased external source name (`v_mcu_v_u1_pd6`) -> `(mcu_idx, pin_name, is_conductance)`
-        vsrc_map: HashMap<String, (usize, String, bool)>,
+        vsrc_map: HashMap<String, (usize, McuPin, bool)>,
     }
 
     extern "C" fn cb_send_char(msg: *mut c_char, _id: c_int, user: *mut c_void) -> c_int {
@@ -295,6 +366,7 @@ mod ngspice_ffi {
                     if let Some(pins) = inst.node_to_pins.get(node) {
                         for pin in pins {
                             inst.mcu.set_analog_pin_voltage(pin, *volts);
+                            inst.ahead = None;
                         }
                     }
                 }
@@ -324,22 +396,17 @@ mod ngspice_ffi {
                 .to_string_lossy()
                 .to_ascii_lowercase();
             let state = unsafe { &*(user.cast::<Mutex<CallbackState>>()) };
-            let Ok(guard) = state.lock() else {
+            let Ok(mut guard) = state.lock() else {
                 return;
             };
-            let Some(&(mcu_idx, ref pin, is_conductance)) = guard.vsrc_map.get(&name) else {
+            let CallbackState { mcus, vsrc_map, .. } = &mut *guard;
+            let Some(&(mcu_idx, pin, is_conductance)) = vsrc_map.get(&name) else {
                 return;
             };
-            let Some(inst) = guard.mcus.get(mcu_idx) else {
+            let Some(inst) = mcus.get_mut(mcu_idx) else {
                 return;
             };
-            let drive = if actual_time > inst.mcu.sim_time_s() + 1e-12 {
-                let mut preview = inst.mcu.clone();
-                preview.advance_to_time(actual_time);
-                preview.pin_drive(pin)
-            } else {
-                inst.mcu.pin_drive(pin)
-            };
+            let drive = inst.at(actual_time).drive(pin);
             unsafe {
                 *v_out = if is_conductance {
                     drive.conductance_s
@@ -351,12 +418,10 @@ mod ngspice_ffi {
         0
     }
 
-    /// Synchronization hook invoked by `libngspice` around each transient step.
-    /// We let `.tran`'s `tmax` control timestep cleanly (avoiding end-of-tran negative timestep bugs)
-    /// and use accepted `actual_time` (when `loc == 0 && redostep == 0`) as a secondary commit trigger.
+    /// Asked before each step how long it may be. The time so far is settled (`loc` 0, no redo).
     extern "C" fn cb_get_sync_data(
         actual_time: f64,
-        _delta_time: *mut f64,
+        delta_time: *mut f64,
         _old_delta: f64,
         redostep: c_int,
         _id: c_int,
@@ -372,6 +437,16 @@ mod ngspice_ffi {
                 for inst in &mut guard.mcus {
                     if actual_time > inst.mcu.sim_time_s() {
                         inst.mcu.advance_to_time(actual_time);
+                        inst.ahead = None;
+                    }
+                }
+                if !delta_time.is_null() {
+                    let step = unsafe { *delta_time };
+                    let shorter = guard.mcus.iter_mut().fold(step, |step, inst| {
+                        inst.until_a_pin_switches(actual_time, step)
+                    });
+                    if shorter > 0.0 && shorter < step {
+                        unsafe { *delta_time = shorter };
                     }
                 }
             }
@@ -684,6 +759,7 @@ mod ngspice_ffi {
                     .map_err(|e| format!("MCU `{}` Intel HEX load error: {e}", spec.reference))?;
                 let mut node_to_pins: HashMap<String, Vec<String>> = HashMap::new();
                 let mut watched_pins = Vec::new();
+                let mut pins = Vec::new();
                 let safe_ref = probio_sim::sanitize_node_name(&spec.reference).to_ascii_lowercase();
                 for (pin, node) in &spec.pin_nodes {
                     let node_l = node.to_ascii_lowercase();
@@ -691,19 +767,18 @@ mod ngspice_ffi {
                     watched_pins.push(pin.clone());
                     if is_mcu_gpio_pin(pin) {
                         let pin_l = pin.to_ascii_lowercase();
-                        vsrc_map.insert(
-                            format!("v_mcu_v_{safe_ref}_{pin_l}"),
-                            (idx, pin.clone(), false),
-                        );
-                        vsrc_map.insert(
-                            format!("v_mcu_g_{safe_ref}_{pin_l}"),
-                            (idx, pin.clone(), true),
-                        );
+                        let id = mcu.pin(pin);
+                        pins.push(id);
+                        vsrc_map.insert(format!("v_mcu_v_{safe_ref}_{pin_l}"), (idx, id, false));
+                        vsrc_map.insert(format!("v_mcu_g_{safe_ref}_{pin_l}"), (idx, id, true));
                     }
                 }
                 mcus.push(ActiveMcuInstance {
                     reference: spec.reference.clone(),
                     mcu,
+                    ahead: None,
+                    pins,
+                    typed: spec.uart_rx_input.clone(),
                     node_to_pins,
                     watched_pins,
                     symbols: spec.symbols.clone(),
@@ -711,6 +786,7 @@ mod ngspice_ffi {
                     watched: None,
                     moments: Vec::new(),
                     moment_count: 0,
+                    short_steps: 0,
                 });
             }
             if let Ok(mut g) = self.cb_state.lock() {
@@ -724,9 +800,12 @@ mod ngspice_ffi {
             if let Ok(mut g) = self.cb_state.lock() {
                 for inst in &mut g.mcus {
                     inst.mcu.reset_epoch();
+                    inst.mcu.queue_uart_rx(inst.typed.as_bytes());
+                    inst.ahead = None;
                     inst.watched = None;
                     inst.moments.clear();
                     inst.moment_count = 0;
+                    inst.short_steps = 0;
                 }
             }
         }
@@ -742,6 +821,12 @@ mod ngspice_ffi {
                         }
                         t.moments.clone_from(&i.moments);
                         t.moment_count = i.moment_count;
+                        if i.short_steps >= MOST_SHORT_STEPS {
+                            t.not_simulated.push(
+                                "Sharp edges on its pins, after the first 100000. Run a shorter time to see them"
+                                    .to_string(),
+                            );
+                        }
                         t
                     })
                     .collect()
