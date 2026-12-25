@@ -11,9 +11,9 @@ use probio_kicad::{
     parent_dir, ChipLoad, ComponentClass, ProbioConfig, SchematicDocument, SpecAssertion,
 };
 use probio_sim::{
-    loop_break_points, run_dc_sweep, run_loop_gain, run_noise, source_references, DcSweepResult,
-    DeckOptions, LoopBreakPoint, LoopGainResult, NoiseResult, SpecResult, SweepVariable,
-    WarmWorkerClient,
+    bench_signals, loop_break_points, run_dc_sweep, run_loop_gain, run_noise, source_references,
+    DcSweepResult, DeckOptions, LoopBreakPoint, LoopGainResult, NoiseResult, SpecResult,
+    SweepVariable, WarmWorkerClient,
 };
 use serde::Serialize;
 use tauri::State;
@@ -90,13 +90,21 @@ pub fn analysis_inputs(state: State<'_, AppRuntimeState>) -> Result<AnalysisInpu
         .lock()
         .map_err(|_| "state lock poisoned".to_string())?;
     let doc = rt.doc.as_ref().ok_or("no schematic loaded")?;
+    let bench: Vec<_> = rt
+        .virtual_stimuli
+        .iter()
+        .map(|s| s.element.clone())
+        .collect();
     let is = |class| {
         doc.components
             .iter()
             .filter(move |c| ComponentClass::classify(c) == class)
     };
     Ok(AnalysisInputs {
-        sources: source_references(doc),
+        sources: source_references(doc)
+            .into_iter()
+            .chain(bench_signals(&bench).into_iter().map(|(name, _)| name))
+            .collect(),
         resistors: is(ComponentClass::Resistor)
             .map(|c| c.reference.clone())
             .collect(),

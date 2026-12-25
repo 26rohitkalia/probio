@@ -15,7 +15,9 @@ use probio_core::signal::TraceValues;
 use probio_core::value::parse_engineering_value;
 use probio_core::ComponentId;
 use probio_kicad::schema::CURATED_MODELS;
-use probio_kicad::{ComponentClass, SchematicDocument, SpecAssertion};
+use probio_kicad::{
+    find_curated_model, match_model, ComponentClass, ModelMatch, SchematicDocument, SpecAssertion,
+};
 use probio_sim::{
     build_spice_deck, extract_real_component_vi, harvest_toleranced_parts, name_traces,
     run_bh_core_spice_with_config, run_device_curve_tracer_with_card, run_electro_thermal_spice,
@@ -80,6 +82,9 @@ pub struct ElectroThermalSpicePayload {
     pub reference: String,
     pub package: String,
     pub t_ambient_c: f64,
+    /// Inside the part once it has warmed up, if it goes on like in this run.
+    pub settled_c: f64,
+    pub limit_c: f64,
     pub time_s: Vec<f64>,
     pub trajectory: ThermalTrajectory,
     pub elapsed_ms: f64,
@@ -178,6 +183,9 @@ pub fn list_curve_tracer_devices(
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or(&comp.value)
                     .to_string();
+                if card_for_device(&d, &mname).is_none() {
+                    continue; // not simulated, so there is nothing to trace
+                }
                 let key = mname.to_ascii_uppercase();
                 if !mname.is_empty() && seen.insert(key) {
                     out.push(CurveTracerDeviceOption {
@@ -986,6 +994,35 @@ pub async fn run_pvt_suite(
     .map_err(|e| e.to_string())?
 }
 
+/// The `.model` a part is simulated with: from the sheet, the library, or the one that stands in for it.
+fn card_for_device(doc: &SchematicDocument, name: &str) -> Option<String> {
+    let written = doc.spice_directives.iter().find(|dir| {
+        dir.lines().any(|l| {
+            let mut words = l.split_whitespace();
+            words
+                .next()
+                .is_some_and(|w| w.eq_ignore_ascii_case(".model"))
+                && words.next().is_some_and(|w| w.eq_ignore_ascii_case(name))
+        })
+    });
+    if let Some(dir) = written {
+        return Some(dir.clone());
+    }
+    if let Some(m) = find_curated_model(name) {
+        return Some(m.spice_card.to_string());
+    }
+    let comp = doc.components.iter().find(|c| {
+        c.prop("Sim.Name").unwrap_or(&c.value) == name || c.value.eq_ignore_ascii_case(name)
+    })?;
+    let device = comp.prop("Sim.Device").unwrap_or("");
+    let class = ComponentClass::classify(comp);
+    match match_model(class, &comp.value, &comp.lib_id, device, &comp.about) {
+        ModelMatch::Exact(m) => Some(m.spice_card.to_string()),
+        ModelMatch::StandIn { card, .. } => Some(card),
+        ModelMatch::LeftOut { .. } => None,
+    }
+}
+
 #[tauri::command]
 pub async fn run_curve_tracer_spice(
     app: AppHandle,
@@ -999,21 +1036,11 @@ pub async fn run_curve_tracer_spice(
             .rt
             .lock()
             .map_err(|_| "state lock poisoned".to_string())?;
-        rt.doc.as_ref().and_then(|d| {
-            d.spice_directives.iter().find_map(|dir| {
-                dir.lines().find_map(|l| {
-                    let toks: Vec<&str> = l.split_whitespace().collect();
-                    if toks.len() >= 3
-                        && toks[0].eq_ignore_ascii_case(".model")
-                        && toks[1].eq_ignore_ascii_case(&model_name)
-                    {
-                        Some(dir.clone())
-                    } else {
-                        None
-                    }
-                })
-            })
-        })
+        // A curated model goes by its name, which also says what kind of device it is.
+        rt.doc
+            .as_ref()
+            .filter(|_| find_curated_model(&model_name).is_none())
+            .and_then(|d| card_for_device(d, &model_name))
     };
 
     tauri::async_runtime::spawn_blocking(move || {
@@ -1026,12 +1053,13 @@ pub async fn run_curve_tracer_spice(
             false,
         );
         let mut worker = spawn_fresh_worker_for(None)?;
-        let res = run_device_curve_tracer_with_card(
-            &mut worker,
-            &model_name,
-            custom_card.as_deref(),
-            v_max,
-        )?;
+        // A part traced by the model that stands in for it goes by that model's name.
+        let traced = custom_card
+            .as_deref()
+            .and_then(|c| c.split_whitespace().nth(1))
+            .unwrap_or(&model_name);
+        let res =
+            run_device_curve_tracer_with_card(&mut worker, traced, custom_card.as_deref(), v_max)?;
         emit_progress(
             &app,
             "Curve Tracer",
@@ -1110,6 +1138,7 @@ pub async fn run_electro_thermal_cmd(
             false,
         );
         let pkg = ThermalPackageModel::from_footprint(&resolved_pkg_label);
+        let settled_c = pkg.settled_c(&time_s, &power_w, t_ambient_c);
         let mut worker = spawn_fresh_worker_for(None)?;
         let (trajectory, t_out, elapsed_ms) =
             run_electro_thermal_spice(&mut worker, &time_s, &power_w, t_ambient_c, pkg)?;
@@ -1128,6 +1157,8 @@ pub async fn run_electro_thermal_cmd(
             reference,
             package: resolved_pkg_label,
             t_ambient_c,
+            settled_c,
+            limit_c: pkg.tj_max_c,
             time_s: t_out,
             trajectory,
             elapsed_ms,

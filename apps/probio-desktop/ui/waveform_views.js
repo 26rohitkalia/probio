@@ -42,7 +42,8 @@ export async function renderEye(root, state, api, { title, net }) {
   const was = root.querySelector('#eye-sig')?.value;
   const typed = root.querySelector('#eye-rate')?.value;
   // Signals that switch, or the list is mostly supplies.
-  const alive = w.signals.filter((s) => guessBit(w.x, s.y));
+  const swings = (ys) => { let [lo, hi] = [Infinity, -Infinity]; for (const v of ys) { if (v < lo) lo = v; if (v > hi) hi = v; } return hi - lo; };
+  const alive = w.signals.filter((s) => swings(s.y) > (s.unit === 'V' ? 1e-3 : 1e-6) && guessBit(w.x, s.y)); // less than that is rounding
   if (!alive.length) { root.innerHTML = emptyCard(title, 'No signal switched in the last run, so there is no eye to draw.'); return; }
   const chosen = [was, net].find((n) => alive.some((s) => s.name === n)) ?? alive[0].name;
   root.innerHTML = card(title,

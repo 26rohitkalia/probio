@@ -3454,7 +3454,7 @@ function formatCompactComponentValue(raw) {
 
 function formatEngShort(v, unit) {
   const a = Math.abs(v);
-  if (a === 0) return `0 ${unit}`;
+  if (a < 0.5e-9) return `0 ${unit}`;
   if (a >= 1e3) return `${(v / 1e3).toFixed(1)} k${unit}`;
   if (a >= 1) return `${v.toFixed(2)} ${unit}`;
   if (a >= 1e-3) return `${(v * 1e3).toFixed(1)} m${unit}`;
@@ -3462,7 +3462,6 @@ function formatEngShort(v, unit) {
   return `${(v * 1e9).toFixed(0)} n${unit}`;
 }
 
-/** The arc from `a` to `b` through `m`, or null when the three points are in a line. */
 /** Text that KiCad has beside a symbol stays beside it when it can't shrink along with the symbol. */
 function keepOutside(r, body) {
   const x = r.x + r.w / 2;
@@ -3492,6 +3491,7 @@ function keepApart(a, b, cx, cy) {
   else down.y = up.y + up.h;
 }
 
+/** The arc from `a` to `b` through `m`, or null when the three points are in a line. */
 function circleThrough([x1, y1], [x2, y2], [x3, y3]) {
   const d = 2 * (x1 * (y2 - y3) + x2 * (y3 - y1) + x3 * (y1 - y2));
   if (Math.abs(d) < 1e-6) return null;

@@ -1,12 +1,16 @@
 /** Frequency response, spectrum and supply impedance. */
 
 import {
-  baselineButtons, card, defaultTargetNet, drawPlot, facts, field, figure, netSelectOptions, number, option, range, readNumber,
+  baselineButtons, card, defaultRail, defaultTargetNet, drawPlot, needsSignal, facts, field, figure, netSelectOptions, number, option, range, readNumber,
   readRange, select, verdict, wire, wireBaseline,
 } from './instrument_kit.js';
 import { formatEngUnit } from './scope_canvas.js';
 
 export async function renderFrequencyResponse(root, state, api, { title, net }) {
+  if (!(await api.analysisInputs()).sources.length) {
+    needsSignal(root, api, title, 'This follows a signal through the circuit, and nothing feeds one in.');
+    return;
+  }
   root.innerHTML = card(title,
     field('Output', select('bode-out-sel', netSelectOptions(state, defaultTargetNet(state, net))))
       + field('Relative to', select('bode-in-sel', option('', 'The 1 V AC source') + netSelectOptions(state, '')))
@@ -36,6 +40,7 @@ export async function renderFrequencyResponse(root, state, api, { title, net }) 
   });
 }
 
+const STEADY_DB = -100; // 10 µV
 const ORDINAL = { 2: '2nd', 3: '3rd' };
 
 const WINDOW_KINDS = { hann: 'Hann', blackman: 'BlackmanHarris', flattop: 'FlatTop', rect: 'Rectangular' };
@@ -58,6 +63,7 @@ export async function renderSpectrum(root, state, api, { title, net }) {
     settlingFrac: 0.1,
   }), (r) => {
     const f = r.fft;
+    if (Math.max(...f.mag_db.slice(1)) < STEADY_DB) throw `V(${r.trace_name}) stays steady, so it has no spectrum. Choose a net that carries a signal.`;
     root.querySelector('#fft-facts').innerHTML = facts([
       ['Fundamental', formatEngUnit(f.fundamental_hz, 'Hz')],
       ['Distortion, THD', `${f.thd_pct.toFixed(2)} %`],
@@ -84,7 +90,7 @@ export async function renderSpectrum(root, state, api, { title, net }) {
 
 export async function renderSupplyImpedance(root, state, api, { title, net }) {
   root.innerHTML = card(title,
-    field('Rail', select('pdn-rail-sel', netSelectOptions(state, defaultTargetNet(state, net))))
+    field('Rail', select('pdn-rail-sel', netSelectOptions(state, defaultRail(state, net))))
       + field('Stay below', number('pdn-ztarget', '10 Ω', 'Target impedance'))
       + range('pdn', '100', '100Meg'),
     `<div class="inst-verdict" id="pdn-verdict"></div>
@@ -97,7 +103,8 @@ export async function renderSupplyImpedance(root, state, api, { title, net }) {
     ...readRange(root, 'pdn'),
   }), (r) => {
     const target = formatEngUnit(r.z_target_ohm, 'Ω');
-    root.querySelector('#pdn-verdict').innerHTML = verdict(r.pass ? 'ok' : 'err', r.pass ? 'Below target' : 'Above target',
+    root.querySelector('#pdn-verdict').innerHTML = r.peak_z_ohm < 1e-6 ? verdict('', 'Ideal supply',
+      `${r.rail_net} is held at its voltage no matter what, so it has no impedance to show. Draw what feeds it, or choose a rail behind a regulator, a ferrite or a trace.`) : verdict(r.pass ? 'ok' : 'err', r.pass ? 'Below target' : 'Above target',
       `${r.rail_net} peaks at ${formatEngUnit(r.peak_z_ohm, 'Ω')}, at ${formatEngUnit(r.peak_freq_hz, 'Hz')}. The target is ${target}.`);
     const curve = { xs: r.freqs_hz, ys: r.z_mag_ohm };
     wireBaseline(root, 'pdn', state, r.rail_net, { z: curve }, (baseline) => {

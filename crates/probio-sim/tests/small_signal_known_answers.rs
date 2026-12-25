@@ -2,8 +2,9 @@
 
 use probio_kicad::{parse_kicad_sch_str, SchematicDocument};
 use probio_sim::{
-    build_spice_deck, discover_environment, loop_break_points, run_dc_sweep, run_loop_gain,
-    run_noise, AnalysisConfig, DeckOptions, SweepVariable, WarmWorkerClient,
+    bench_signals, build_spice_deck, discover_environment, loop_break_points, run_dc_sweep,
+    run_loop_gain, run_noise, AcSweepKind, AnalysisConfig, DeckOptions, FunctionGenWaveform,
+    SweepVariable, VirtualBenchElement, WarmWorkerClient,
 };
 
 /// `(reference, lib id, value, unit, [(pin number, pin name, net)])`
@@ -318,4 +319,47 @@ fn sweep_variables_are_read_from_json() {
         read(r#"{"kind":"temperature"}"#),
         SweepVariable::Temperature
     );
+}
+
+#[test]
+fn a_signal_from_the_bench_drives_noise_and_frequency_response() {
+    let Some(mut w) = worker() else { return };
+    // R1 from `in` to `out`, R2 from there to ground: half of the signal, whatever its size or shape.
+    let doc = circuit(&[
+        ("R1", R, "1k", 1, &[("1", "~", "in"), ("2", "~", "out")]),
+        ("R2", R, "1k", 1, &[("1", "~", "out"), ("2", "~", "0")]),
+    ]);
+    for waveform in [FunctionGenWaveform::Sine, FunctionGenWaveform::Chirp] {
+        let opts = DeckOptions {
+            virtual_bench: vec![VirtualBenchElement::VirtualFunctionGen {
+                net_name: "in".into(),
+                waveform,
+                v_offset: 0.0,
+                v_amp: 0.2,
+                freq_hz: 1e3,
+                f_stop_hz: None,
+                duty: None,
+                r_series_ohm: Some(1e-3),
+            }],
+            ..DeckOptions::default()
+        };
+        let (name, _) = bench_signals(&opts.virtual_bench).remove(0);
+        let r = run_noise(&mut w, &doc, &opts, "out", &name, (10.0, 1e5), None).unwrap();
+        // 500 Ω seen from the output.
+        close(r.output_density[0], (FOUR_K_T * 500.0).sqrt(), 0.01);
+
+        let ac = AnalysisConfig::AcSmallSignal {
+            sweep: AcSweepKind::Decade,
+            points: 5,
+            f_start_hz: 10.0,
+            f_stop_hz: 1e4,
+        };
+        let deck = build_spice_deck(&doc, &ac, &opts).unwrap();
+        let (db, _, _) = w.run_deck(&deck.spice_deck, "bench_ac").unwrap();
+        close(
+            db.plots[0].find_trace("out").unwrap().values.magnitude()[0],
+            0.5,
+            1e-3,
+        );
+    }
 }

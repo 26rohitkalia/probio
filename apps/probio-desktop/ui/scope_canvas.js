@@ -3328,9 +3328,12 @@ export function decodeBinaryPlotBuffer(arrayBuffer) {
   };
 }
 
+/** Below these, a number is what is left of the solver's rounding, not a reading. */
+const ROUNDING = { V: 1e-12, A: 1e-15, W: 1e-12 };
+
 export function formatEngUnit(v, unit, sigDigits = 3) {
   const abs = Math.abs(v);
-  if (abs === 0) return `0${unit ? ' ' + unit : ''}`;
+  if (abs === 0 || abs < (ROUNDING[unit] ?? 0)) return `0${unit ? ' ' + unit : ''}`;
   const table = [
     [1e12, 'T'], [1e9, 'G'], [1e6, 'M'], [1e3, 'k'], [1, ''],
     [1e-3, 'm'], [1e-6, 'µ'], [1e-9, 'n'], [1e-12, 'p'], [1e-15, 'f'],

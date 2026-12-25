@@ -602,6 +602,19 @@ pub struct ThermalPackageModel {
 }
 
 impl ThermalPackageModel {
+    /// Where the inside of the part ends up if it goes on taking this power, on average, for good.
+    #[must_use]
+    pub fn settled_c(&self, time_s: &[f64], power_w: &[f64], t_ambient_c: f64) -> f64 {
+        let (mut energy, mut span) = (0.0, 0.0);
+        for (t, p) in time_s.windows(2).zip(power_w.windows(2)) {
+            let dt = (t[1] - t[0]).max(0.0);
+            energy += 0.5 * (p[0].abs() + p[1].abs()) * dt;
+            span += dt;
+        }
+        let mean = if span > 0.0 { energy / span } else { 0.0 };
+        t_ambient_c + mean * (self.r_th_jc + self.r_th_ca)
+    }
+
     #[must_use]
     pub const fn sot23() -> Self {
         Self {

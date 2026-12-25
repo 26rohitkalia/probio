@@ -129,7 +129,7 @@ mode(1, 0, '120 mA');
 $('#bl-more').click();
 check('adding a mode keeps what was typed', root.querySelector('[data-mode="1"][data-cell="0"]').value.startsWith('120'));
 $('#bl-less').click();
-window.__inputs = ['vdd', 'vusb'];
+window.__batteryInputs = ['vdd', 'vusb'];
 await run();
 check('battery life names what takes the charge', text('#bl-verdict').includes('days') && text('#bl-verdict').includes('Sleep takes') && text('#bl-notes').includes('what U2 takes itself'), text('#bl-verdict') + text('#bl-notes'));
 await screenshot('battery-life');

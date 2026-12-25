@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::deck::{
     build_spice_deck, sanitize_node_name, AcSweepKind, AnalysisConfig, DeckOptions, GeneratedDeck,
+    VirtualBenchElement,
 };
 use crate::worker_client::WarmWorkerClient;
 
@@ -57,6 +58,24 @@ pub fn source_references(doc: &SchematicDocument) -> Vec<String> {
         .collect()
 }
 
+/// Name of a signal the user feeds into a net from the bench.
+#[must_use]
+pub fn bench_signal_name(net: &str) -> String {
+    format!("Signal into {net}")
+}
+
+/// Name and SPICE element of each signal generator on the bench.
+#[must_use]
+pub fn bench_signals(bench: &[VirtualBenchElement]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (i, b) in bench.iter().enumerate() {
+        if let VirtualBenchElement::VirtualFunctionGen { net_name, .. } = b {
+            out.push((bench_signal_name(net_name), format!("V_VFG_{i}")));
+        }
+    }
+    out
+}
+
 // ---------------------------------------------------------------------------------------------
 // Noise
 // ---------------------------------------------------------------------------------------------
@@ -96,11 +115,18 @@ pub fn run_noise(
     (f_start_hz, f_stop_hz): (f64, f64),
     cancel: Option<&AtomicBool>,
 ) -> Result<NoiseResult, String> {
-    let src = find_source(doc, source)
-        .ok_or_else(|| format!("noise needs an input source to refer to; `{source}` is not one"))?;
+    let on_bench = bench_signals(&opts.virtual_bench)
+        .into_iter()
+        .find_map(|(name, element)| (name == source).then_some(element));
+    let src = find_source(doc, source);
+    if src.is_none() && on_bench.is_none() {
+        return Err(format!(
+            "noise needs an input source to refer to; `{source}` is not one"
+        ));
+    }
     let mut opts = opts.clone();
     opts.inject_ammeters = false;
-    opts.ac_source_ref = Some(src.reference.clone());
+    opts.ac_source_ref = src.map(|s| s.reference.clone());
     let config = |node: String, element: String| AnalysisConfig::Noise {
         output_node: node,
         input_source: element,
@@ -112,10 +138,8 @@ pub fn run_noise(
     let draft =
         build_spice_deck(doc, &AnalysisConfig::OperatingPoint, &opts).map_err(|e| e.to_string())?;
     let node = node_of(&draft, output_net)?;
-    let element = draft
-        .source_elements
-        .get(&src.reference)
-        .cloned()
+    let element = on_bench
+        .or_else(|| draft.source_elements.get(&src?.reference).cloned())
         .ok_or_else(|| format!("`{source}` is not connected"))?;
     let is_current = element.starts_with(['I', 'i']);
     let deck = build_spice_deck(doc, &config(node, element), &opts).map_err(|e| e.to_string())?;
@@ -188,7 +212,7 @@ pub fn run_noise(
     contributors.sort_by(|a, b| b.share.total_cmp(&a.share));
 
     Ok(NoiseResult {
-        source: src.reference.clone(),
+        source: source.to_string(),
         freqs_hz,
         output_density,
         input_density,

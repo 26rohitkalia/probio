@@ -171,7 +171,7 @@ window.__TAURI__ = {
             power: window.__power || [],
             spice_deck: '* deck',
             console_log: 'ok',
-            node_dc_voltages: { vin: 0, vgate: 0, vout: 12, vdd: 12 },
+            node_dc_voltages: window.__dc || { vin: 0, vgate: 0, vout: 12, vdd: 12 },
             chips: { mcus: window.__mcu ? [{ ...window.__mcu, ...(window.__watch ? { moments: window.__moments, moment_count: 73 } : {}) }] : [], devices: window.__devices || [] }, model_notes: window.__modelNotes || [], rails: window.__rails || [], has_signal: window.__hasSignal !== false, limits: judge(),
           };
         case 'step_live_chunk': {
@@ -364,7 +364,7 @@ window.__TAURI__ = {
           const charge = a.modes.reduce((s, m, i) => s + m.seconds * amps[i], 0);
           const mean = charge / a.modes.reduce((s, m) => s + m.seconds, 0);
           return {
-            net: a.battery.net ?? 'vdd', inputs: window.__inputs || ['vdd'], volts: 3.7, amps: mean, hours: a.battery.amp_hours / mean, regulators: [['U1', 0.005], ['U2', null]],
+            net: a.battery.net ?? 'vdd', inputs: window.__batteryInputs || ['vdd'], volts: 3.7, amps: mean, hours: a.battery.amp_hours / mean, regulators: [['U1', 0.005], ['U2', null]],
             modes: a.modes.map((m, i) => ({ name: m.name, seconds: m.seconds, amps: amps[i], share: m.seconds * amps[i] / charge, unknown: m.loads.length ? [] : ['U3'] })),
           };
         }
@@ -380,7 +380,7 @@ window.__TAURI__ = {
             { test: 'static', net: 'vin', outcome: 'unknown', headline: 'Static on vin: no solution', details: [] },
           ];
         case 'run_electro_thermal_cmd':
-          return { reference: a.reference, package: '0603', t_ambient_c: a.tAmbientC, time_s: X, elapsed_ms: 4, trajectory: { tj_c: X.map((t) => a.tAmbientC + 30 * (1 - Math.exp(-t / 5e-4))), peak_tj_c: a.tAmbientC + 29.5, thermal_runaway: false } };
+          return { reference: a.reference, package: '0603', t_ambient_c: a.tAmbientC, settled_c: a.tAmbientC + 30, limit_c: 150, time_s: X, elapsed_ms: 4, trajectory: { tj_c: X.map((t) => a.tAmbientC + 30 * (1 - Math.exp(-t / 5e-4))), peak_tj_c: a.tAmbientC + 29.5, thermal_runaway: false } };
         case 'list_curve_tracer_devices':
           return [{ model_name: '2N7002', label: '2N7002 (M1 · in schematic)', from_schematic: true }, { model_name: 'BC547B', label: 'BC547B (NPN 45 V)', from_schematic: false }];
         case 'run_curve_tracer_spice': {

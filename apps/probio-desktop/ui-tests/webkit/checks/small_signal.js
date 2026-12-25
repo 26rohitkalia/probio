@@ -46,7 +46,7 @@ window.__inputs = { sources: [], resistors: ['R1'], loop_points: [], has_op_amps
 await open('loop');
 check('a circuit without a loop says so', root.innerText.includes('no loop to open'));
 await open('noise');
-check('noise without a source says so', root.innerText.includes('no voltage or current source'));
+check('noise without a source says so', root.innerText.includes('nothing feeds one'));
 window.__inputs = null;
 
 await open('noise');

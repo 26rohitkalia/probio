@@ -1,7 +1,7 @@
 /** Loop gain, noise and DC sweep. */
 
 import {
-  UNIT_SYMBOL, card, defaultTargetNet, drawPlot, emptyCard, escapeHtml, facts, field, figure, getSchematicNets, netSelectOptions,
+  UNIT_SYMBOL, card, defaultTargetNet, drawPlot, emptyCard, needsSignal, escapeHtml, facts, field, figure, getSchematicNets, netSelectOptions,
   number, option, parseEngNumber, plotColor, range, readRange, select, verdict, wire,
 } from './instrument_kit.js';
 import { formatEngUnit } from './scope_canvas.js';
@@ -76,7 +76,7 @@ export async function renderLoopGain(root, state, api, { title }) {
 export async function renderNoise(root, state, api, { title, net }) {
   const inputs = await api.analysisInputs();
   if (!inputs.sources.length) {
-    root.innerHTML = emptyCard(title, 'Noise is measured against an input signal, and this circuit has no voltage or current source.');
+    needsSignal(root, api, title, 'Noise is measured against an input signal, and nothing feeds one into this circuit.');
     return;
   }
   root.innerHTML = card(title,

@@ -2,7 +2,7 @@
 
 import {
   badge, card, chips, drawPlot, emptyCard, escapeHtml, facts, field, figure, linkParts, number, option, partLink,
-  readNumber, select, table, wire,
+  readNumber, select, table, verdict, wire,
 } from './instrument_kit.js';
 import { formatEngUnit } from './scope_canvas.js';
 
@@ -10,7 +10,8 @@ const STRESS = { SAFE: ['ok', 'Safe'], 'DERATING WARN': ['warn', 'Close to its l
 const PACKAGES = [['auto', 'From its footprint'], ...['0402', '0603', '0805', '1206', 'SOT-23', 'SOIC-8', 'DPAK', 'TO-220', 'TO-247'].map((p) => [p, p])];
 
 export async function renderStress(root, state, api, { title, part }) {
-  const parts = state.simSummary?.soa || [];
+  // A source is whatever feeds the board, not a part that gets hot.
+  const parts = (state.simSummary?.soa || []).filter((r) => !/^[VI]\d/.test(r.reference)).sort((a, b) => b.max_stress_pct - a.max_stress_pct);
   if (!parts.length) {
     root.innerHTML = emptyCard(title, 'Run a transient simulation to see how hard each part is driven.');
     return;
@@ -21,7 +22,7 @@ export async function renderStress(root, state, api, { title, part }) {
     field('Part', select('tj-comp-sel', parts.map((r) => option(r.reference, `${r.reference}, ${formatEngUnit(r.peak_p_w, 'W')} peak`, r.reference === start)).join('')))
       + field('Package', select('tj-pkg-sel', PACKAGES.map(([v, l]) => option(v, l)).join('')))
       + field('Ambient °C', number('tj-amb-in', '25', 'Air temperature')),
-    `<div class="inst-facts" id="tj-facts"></div>${figure('tj-plot', 'Inside the part, over the last run')}`)
+    `<div class="inst-verdict" id="tj-verdict"></div><div class="inst-facts" id="tj-facts"></div>${figure('tj-plot', 'Inside the part, over the last run')}`)
     + `<div class="inst-card"><h3><span>Every part at its worst</span></h3>${table(['Part', 'Peak voltage', 'Peak current', 'Peak power', 'Of its limit', 'Verdict'], parts.map((r) => [
       partLink(r.reference), formatEngUnit(r.peak_v, 'V'), formatEngUnit(r.peak_i, 'A'), formatEngUnit(r.peak_p_w, 'W'), `${r.max_stress_pct.toFixed(1)}%`,
       badge(...(STRESS[r.status] || ['warn', r.status])),
@@ -35,11 +36,17 @@ export async function renderStress(root, state, api, { title, part }) {
   }), (r) => {
     const t = r.trajectory;
     root.querySelector('#tj-facts').innerHTML = facts([
-      ['Hottest', `${t.peak_tj_c.toFixed(1)} °C`],
-      ['Above ambient', `${(t.peak_tj_c - r.t_ambient_c).toFixed(1)} °C`],
-      ['Package', r.package],
-      ['Runs away', t.thermal_runaway ? 'Yes' : 'No'],
+      ['Hottest in this run', `${t.peak_tj_c.toFixed(1)} °C`],
+      ['Once warmed up', `${r.settled_c.toFixed(1)} °C`],
+      ['Package', r.package.split(':').pop()],
+      ['Limit', `${r.limit_c.toFixed(0)} °C`],
     ]);
+    const worst = Math.max(t.peak_tj_c, r.settled_c);
+    const say = (c) => `${Math.round(c)} °C`;
+    root.querySelector('#tj-verdict').innerHTML = worst > r.limit_c
+      ? verdict('err', 'Too hot', `${r.reference} reaches ${say(worst)} if it goes on like this. Its package stands ${say(r.limit_c)}`)
+      : worst > r.limit_c - 25 ? verdict('warn', 'Close to its limit', `${r.reference} reaches ${say(worst)} of the ${say(r.limit_c)} its package stands`)
+        : verdict('ok', 'Cool enough', worst - r.t_ambient_c < 1 ? `${r.reference} stays at the temperature of the air` : `${r.reference} settles at ${say(worst)}, ${say(worst - r.t_ambient_c)} above the air`);
     drawPlot('tj-plot', { series: [{ name: r.reference, color: 5, xs: r.time_s, ys: t.tj_c }], xUnit: 's', yUnit: '°C' });
   });
 }

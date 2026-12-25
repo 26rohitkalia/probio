@@ -39,7 +39,15 @@ const VIEWS = {
 
 /** `focus` names the `net` or `part` the instrument was opened for, if any. */
 export async function renderInstrumentView(kind, root, state, api, focus = {}) {
-  await VIEWS[kind]?.(root, state, api, { ...focus, title: escapeHtml(instrumentName(kind)) });
+  // Each instrument has a place of its own, so one that is late can't draw over the one opened after it.
+  let place = root.firstElementChild;
+  if (place?.dataset.kind !== kind) {
+    place = document.createElement('div');
+    place.className = 'inst-place';
+    place.dataset.kind = kind;
+    root.replaceChildren(place);
+  }
+  await VIEWS[kind]?.(place, state, api, { ...focus, title: escapeHtml(instrumentName(kind)) });
 }
 
 function renderNetlist(root, state, api, { title }) {

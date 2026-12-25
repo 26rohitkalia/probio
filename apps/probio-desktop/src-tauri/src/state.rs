@@ -829,14 +829,10 @@ pub fn compute_readiness_summary(
     }
 
     let mapped_components = total_sim_components.saturating_sub(blocking_comp_ids.len());
-    let headline = if missing_required == 0 {
-        format!(
-            "{mapped_components}/{total_sim_components} parts ready · real SPICE models verified"
-        )
-    } else {
-        format!(
-            "{mapped_components}/{total_sim_components} mapped · {missing_required} blocking item(s)"
-        )
+    let headline = match blocking_comp_ids.len() {
+        0 => format!("All {total_sim_components} parts can be read"),
+        1 => "1 part has a value that can't be read".to_string(),
+        n => format!("{n} parts have a value that can't be read"),
     };
     SimulationReadinessSummary {
         total_sim_components,

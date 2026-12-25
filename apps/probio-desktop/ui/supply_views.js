@@ -104,7 +104,7 @@ export async function renderBatteryLife(root, state, api, { title }) {
       silent.length && `Not counted: what ${silent.join(', ')} ${silent.length === 1 ? 'takes' : 'take'} itself. Add it under “Also always drawn”; in sleep it can be most of it.`,
       'A real battery gives less when it is cold, old or asked for a lot at once.',
     ].filter(Boolean).map((t) => `<p>${escapeHtml(t)}</p>`).join('');
-  }, { hint: supplies.length ? 'Say what each chip draws in each mode, from its datasheet. An empty field stands for what it always draws.' : 'Run the simulation first to list the chips that draw from the supplies. Everything else on the board is simulated.' });
+  }, { hint: supplies.length ? 'Say what each chip draws in each mode, from its datasheet. An empty field stands for what it always draws.' : state.simSummary ? 'No chip on this board needs its current typed in. What the parts draw is taken from the simulation.' : 'Run the simulation first to list the chips that draw from the supplies. Everything else on the board is simulated.' });
 }
 
 // ---------------------------------------------------------------------------------------------

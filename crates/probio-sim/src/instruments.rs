@@ -240,7 +240,7 @@ pub fn run_electro_thermal_spice(
          C_TH_J tj tc {cj:e}\n\
          R_TH_CA tc amb {rca:e}\n\
          C_TH_C tc amb {cc:e}\n\
-         .ic v(tj)={t_ambient_c:.3} v(tc)={t_ambient_c:.3}\n\
+         .ic v(amb)={t_ambient_c:.3} v(tj)={t_ambient_c:.3} v(tc)={t_ambient_c:.3}\n\
          .tran {t_step:e} {t_stop:e} 0 {t_step:e} uic\n\
          .end\n",
         rjc = pkg.r_th_jc,

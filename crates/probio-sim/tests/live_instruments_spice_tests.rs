@@ -134,6 +134,19 @@ fn electro_thermal_foster_rc_and_bh_hysteresis_solve_in_live_libngspice() {
         tj_sot.peak_tj_c
     );
 
+    // Without power it stays at the temperature of the air, from the first moment on.
+    let (idle, _, _) = run_electro_thermal_spice(
+        &mut worker,
+        &t_vec,
+        &vec![0.0; t_vec.len()],
+        25.0,
+        ThermalPackageModel::sot23(),
+    )
+    .expect("live libngspice idle thermal solve");
+    assert!((idle.peak_tj_c - 25.0).abs() < 0.1, "{:.1}", idle.peak_tj_c);
+    let settled = ThermalPackageModel::sot23().settled_c(&t_vec, &p_vec, 25.0);
+    assert!((settled - 275.0).abs() < 0.5, "{settled:.1}");
+
     // Same 1.0 W on TO-220 (Rth_ja = 46.5 C/W) stays cool (~71 C, no thermal runaway!)
     let (tj_to220, _, _) = run_electro_thermal_spice(
         &mut worker,

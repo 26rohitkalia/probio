@@ -2002,6 +2002,9 @@ input[type="range"].studio-range:active::-webkit-slider-thumb {
   gap: 16px;
 }
 
+/* One per open instrument; its cards are laid out by the view. */
+.inst-place { display: contents; }
+
 .inst-card {
   background: var(--surface);
   border: 1px solid var(--rule);

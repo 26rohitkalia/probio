@@ -34,6 +34,19 @@ export function defaultTargetNet(state, wanted) {
   return nets[0].name;
 }
 
+/** The supply to start with, the heaviest first, or any net if the board names none. */
+export function defaultRail(state, wanted) {
+  const rails = (state.simSummary?.rails || []).filter((r) => Number.isFinite(r.volts)).map((r) => r.net);
+  return defaultTargetNet(state, wanted ?? rails[0]);
+}
+
+/** Says that nothing feeds a signal into the circuit, with a way to add one. */
+export function needsSignal(root, api, title, why) {
+  root.innerHTML = emptyCard(title, why);
+  root.querySelector('.inst-card, .inst-note')?.insertAdjacentHTML('beforeend', '<div class="inst-actions"><button type="button" class="btn-flat accent" data-add-signal>Add a Signal…</button></div>');
+  root.querySelector('[data-add-signal]')?.addEventListener('click', () => api.addSignal());
+}
+
 export function netSelectOptions(state, selected) {
   const nets = getSchematicNets(state);
   if (!nets.length) return '<option value="">(no nets)</option>';

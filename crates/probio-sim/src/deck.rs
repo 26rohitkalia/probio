@@ -1760,6 +1760,15 @@ pub fn build_spice_deck(
                     let v_lo = v_offset - v_amp;
                     let v_hi = v_offset + v_amp;
                     match waveform {
+                        // How it moves over time does not matter here: only what it does to the rest.
+                        _ if matches!(
+                            analysis,
+                            AnalysisConfig::AcSmallSignal { .. } | AnalysisConfig::Noise { .. }
+                        ) =>
+                        {
+                            let _ =
+                                writeln!(body_lines, "V_VFG_{i} {src_node} 0 dc {v_offset:e} ac 1");
+                        }
                         FunctionGenWaveform::Sine => {
                             let _ = writeln!(
                                 body_lines,

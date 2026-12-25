@@ -758,7 +758,13 @@ pub fn format_engineering(value: f64, unit: Unit) -> String {
         };
     }
 
-    if value == 0.0 {
+    // Below these it is what is left of the solver's rounding, not a reading.
+    let rounding = match unit {
+        Unit::Volt | Unit::Watt => 1e-12,
+        Unit::Ampere => 1e-15,
+        _ => 0.0,
+    };
+    if value == 0.0 || value.abs() < rounding {
         return if unit_sym.is_empty() {
             "0".to_string()
         } else {

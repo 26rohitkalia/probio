@@ -1849,7 +1849,8 @@ async function applySimulationSummary(summary, isWarm, setup = null) {
     renderCandidateList();
   }
 
-  if (state.dockTab === 'instrument' && state.activeInstrument && ['soa', 'deck', 'notes', 'xy', 'eye'].includes(state.activeInstrument)) {
+  const waiting = document.querySelector('#instrument-root [data-add-signal]'); // for a signal, which may be there now
+  if (state.dockTab === 'instrument' && state.activeInstrument && (waiting || ['soa', 'deck', 'notes', 'xy', 'eye'].includes(state.activeInstrument))) {
     renderInstrumentView(state.activeInstrument, document.getElementById('instrument-root'), state, instApi);
   }
 }
@@ -2632,25 +2633,30 @@ function renderPhysicsReview() {
   const rDot = document.getElementById('readiness-dot');
   const badge = document.getElementById('audit-badge');
 
+  // What a part is simulated as has a section of its own, and ratings nobody writes down are not a fault.
+  const quiet = { Tolerance: 'tolerance', Power_Rating: 'power rating' };
+  const shown = state.issues.filter((i) => !quiet[i.field] && i.field !== 'Sim.Name');
+  const unrated = Object.entries(quiet).map(([field, name]) => [state.issues.filter((i) => i.field === field).length, name]).filter(([n]) => n);
   const blocking = state.issues.filter((i) => i.severity === 'RequiredBeforeRun').length;
   if (state.readiness) {
     rText.textContent = state.readiness.headline;
-    rDot.className = `st-dot ${blocking ? 'err' : state.readiness.missing_optional ? 'warn' : ''}`;
+    rDot.className = `st-dot ${blocking ? 'err' : shown.length ? 'warn' : ''}`;
   } else {
     rText.textContent = 'No project loaded';
     rDot.className = 'st-dot muted';
   }
 
   const auditEl = document.getElementById('step-audit-list');
-  document.getElementById('review-param-count').textContent = state.issues.length ? `${state.issues.length} item${state.issues.length === 1 ? '' : 's'}` : '';
-  auditEl.innerHTML = state.issues.length
-    ? state.issues
-        .map((iss) => `<div class="hrow" data-spot-comp="${iss.component}" title="${escapeHtml(iss.message)}">
+  document.getElementById('review-param-count').textContent = shown.length ? `${shown.length} item${shown.length === 1 ? '' : 's'}` : '';
+  auditEl.innerHTML = (shown.length
+    ? shown
+        .map((iss) => `<div class="hrow model-note" data-spot-comp="${iss.component}">
           <strong class="mono ${iss.severity === 'RequiredBeforeRun' ? 't-bad' : 't-warn'}">${escapeHtml(iss.reference)}</strong>
-          <span class="ellipsis t-soft grow">${escapeHtml(iss.field)}</span>
+          <span class="t-soft grow">${escapeHtml(iss.message.replace(`${iss.reference}: `, '').replace(`${iss.reference} `, ''))}</span>
         </div>`)
         .join('')
-    : `<div class="t-ok t-sm">Every part has what it needs.</div>`;
+    : '<div class="t-ok t-sm">Every value can be read.</div>')
+    + unrated.map(([n, name]) => `<div class="t-dim t-sm">${n} part${n === 1 ? '' : 's'} without a ${name}. Usual ones are assumed.</div>`).join('');
 
   const bypEl = document.getElementById('review-bypass-list');
   const bypEntries = [...state.faults.entries()];
@@ -2669,8 +2675,8 @@ function renderPhysicsReview() {
 
   const hasErr = blocking > 0;
   const hasWarn = !hasErr && (circuitNeedsAttention() || bypEntries.length > 0);
-  badge.textContent = blocking ? `${blocking} to fix` : state.issues.length ? 'Worth a look' : 'Ready';
-  badge.className = `tag-flat ${blocking ? 'err' : state.issues.length ? 'warn' : 'ok'}`;
+  badge.textContent = blocking ? `${blocking} to fix` : shown.length ? 'Worth a look' : 'Ready';
+  badge.className = `tag-flat ${blocking ? 'err' : shown.length ? 'warn' : 'ok'}`;
   const railDot = document.getElementById('rail-diag-dot');
   if (railDot) {
     railDot.classList.toggle('hidden', !hasErr && !hasWarn);
@@ -3360,7 +3366,6 @@ async function addStimulus(entry, message, opts) {
   await changeStimulus(entry.id, entry, opts);
 }
 
-/** Hold a supply net at a voltage. */
 /** Hold a net at a voltage, or without one, let the user pick which. */
 function openSupplyModal(fixedNet) {
   const choices = fixedNet ? [] : signalInputs(state.schematic, []);
@@ -5256,6 +5261,7 @@ function openShortcutsModal() {
 }
 
 const instApi = {
+  addSignal: () => openVirtualFuncGenModal(null),
   analysisInputs: () => invoke('analysis_inputs'),
   runLoopGain: (p) => invoke('run_loop_gain_spice', p),
   runNoise: (p) => invoke('run_noise_spice', p),
@@ -6333,11 +6339,6 @@ window.addEventListener('resize', () => {
   renderInstrumentLauncher();
   syncMenuCheckmarks();
   scheduleSyncSegmentedThumbs();
-  const { last } = loadSession(localStorage);
-  if (last?.path && await loadLocalProject(last.path)) return;
-  const firstDemo = state.demos.find((d) => d.id === last?.demo)?.id || state.demos[0]?.id || 'rc-mosfet';
-  await loadDemoById(firstDemo);
-})();
   // A board opened from Finder, KiCad or a terminal comes before the last one.
   const openAsked = async () => {
     const path = await invoke('take_asked_file').catch(() => null);
@@ -6345,3 +6346,8 @@ window.addEventListener('resize', () => {
   };
   if (!isPopout) listenEvent('open-file', openAsked);
   if (await openAsked()) return;
+  const { last } = loadSession(localStorage);
+  if (last?.path && await loadLocalProject(last.path)) return;
+  const firstDemo = state.demos.find((d) => d.id === last?.demo)?.id || state.demos[0]?.id || 'rc-mosfet';
+  await loadDemoById(firstDemo);
+})();

@@ -589,7 +589,8 @@ pub fn audit_component_parameters(components: &[SchematicComponent]) -> Vec<Para
                     reference: comp.reference.clone(),
                     class,
                     field: "Sim.Name".to_string(),
-                    severity: ParameterSeverity::RequiredBeforeRun,
+                    // The simulation runs without it, and says what it did instead.
+                    severity: ParameterSeverity::RequiredForMcSoa,
                     message: format!(
                         "{} (`{}`) has no assigned SPICE model in Sim.Name/Sim.Library{outcome}",
                         comp.reference, comp.value

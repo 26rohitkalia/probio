@@ -95,6 +95,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sweeps run one simulation per physical core and leave room for the app. Release builds are optimised across crates.
 
 ### Fixed
+- Stress & Heat added the air temperature to every part twice. It now also says where a part settles once it has warmed up, and against which limit.
+- Instruments say so when there is nothing to measure, instead of showing -300 dB, an eye diagram of rounding errors or the distortion of a steady voltage. Frequency Response and Noise offer to add a signal, and use the one you add.
+- The Circuit panel no longer lists a missing tolerance and power rating for every part, or asks you to fix parts that are simulated by a stand-in.
+- Schematics open from the command line and with “Open With”.
+- The Curve Tracer draws parts that are simulated by a stand-in.
 - Schematics look as they do in KiCad: names, values and labels are where you put them, and notes, headings, frames, supply names, pin names and numbers, inverted and clock pins, no-connect crosses and unfitted parts are drawn. The SVG export matches.
 - A drawing without a net named `GND` was refused. Probio now measures against its return (`PRI0`, `SEC_RET`, `BAT_NEG`, or the net that most looks like one) and says which it took. The zero of an isolated side stays near 0 V, so its voltages read as expected.
 - Supplies named by an ordinary label (`V33`, `5V`, `+12V_PRI`) are recognised, not only power symbols. A circuit without any supply offers to add one.
