@@ -14,13 +14,12 @@ use probio_kicad::layout::read_layout;
 mod grid;
 pub mod heat;
 pub mod room;
-mod solve;
 pub mod view;
 
 use probio_kicad::layout::{distance, BoardLayout, Pad, Point, Track};
 
 use grid::Sheet;
-use solve::Network;
+use probio_field::network::Network;
 
 /// A board and the nets of it that were needed so far.
 #[derive(Debug, Default)]

@@ -6,7 +6,7 @@
 
 use probio_kicad::layout::{distance, BoardLayout, Point};
 
-use super::solve::Network;
+use probio_field::network::Network;
 
 /// Copper and glass-epoxy laminate, in watts per millimetre and kelvin.
 const COPPER: f64 = 0.385;

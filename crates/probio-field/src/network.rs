@@ -4,7 +4,7 @@
 //! that little is added to it. After that, each set of currents takes milliseconds, which matters
 //! because the board stays the same while the circuit is tuned.
 
-use probio_kicad::layout::Point;
+use crate::Point;
 
 const NONE: usize = usize::MAX;
 /// Groups of nodes this small are not split any further.
@@ -112,7 +112,7 @@ fn elimination_order(links: &Links, at: &[Point]) -> Vec<usize> {
 
 /// A factored network, ready for any currents.
 #[derive(Debug)]
-pub(super) struct Network {
+pub struct Network {
     /// Number of the separate piece of metal each node is in.
     island: Vec<usize>,
     /// Position of each node in the factor. The first node of an island has none: it is held at 0 V.
@@ -126,6 +126,7 @@ pub(super) struct Network {
 
 impl Network {
     /// `at` is where on the board each node is.
+    #[must_use]
     pub fn new(at: &[Point], edges: &[(usize, usize, f64)]) -> Self {
         let size = at.len();
         let links = Links::new(size, edges);
@@ -231,25 +232,34 @@ impl Network {
         }
     }
 
+    #[must_use]
     pub fn size(&self) -> usize {
         self.place.len()
     }
 
-    /// Voltages relative to `ground`, which takes up what the currents put in don't add up to.
-    /// None for nodes that nothing joins to it.
-    pub fn solve(&self, inject: &[f64], ground: usize) -> Vec<Option<f64>> {
-        let here = |n: usize| self.island[n] == self.island[ground];
-        let mut x = vec![0.0; self.pivots.len()];
-        let mut sum = 0.0;
-        for (n, &amps) in inject.iter().enumerate().filter(|(n, _)| here(*n)) {
-            sum += amps;
-            if self.place[n] != NONE {
-                x[self.place[n]] = amps;
+    /// Number of the separate piece of metal a node is in.
+    #[must_use]
+    pub fn island(&self, node: usize) -> usize {
+        self.island[node]
+    }
+
+    /// Voltages for currents that add up to nothing in every piece of metal, each relative to one
+    /// node of its piece. `work` is room to compute in, kept between calls.
+    pub fn solve_all(&self, inject: &[f64], volts: &mut [f64], work: &mut Vec<f64>) {
+        work.clear();
+        work.resize(self.pivots.len(), 0.0);
+        for (&i, &amps) in self.place.iter().zip(inject) {
+            if i != NONE {
+                work[i] = amps;
             }
         }
-        if self.place[ground] != NONE {
-            x[self.place[ground]] -= sum;
+        self.substitute(work);
+        for (v, &i) in volts.iter_mut().zip(&self.place) {
+            *v = if i == NONE { 0.0 } else { work[i] };
         }
+    }
+
+    fn substitute(&self, x: &mut [f64]) {
         let column = |j: usize| self.start[j]..self.start[j + 1];
         for j in 0..x.len() {
             let xj = x[j];
@@ -264,6 +274,25 @@ impl Network {
             }
             x[j] = xj;
         }
+    }
+
+    /// Voltages relative to `ground`, which takes up what the currents put in don't add up to.
+    /// None for nodes that nothing joins to it.
+    #[must_use]
+    pub fn solve(&self, inject: &[f64], ground: usize) -> Vec<Option<f64>> {
+        let here = |n: usize| self.island[n] == self.island[ground];
+        let mut x = vec![0.0; self.pivots.len()];
+        let mut sum = 0.0;
+        for (n, &amps) in inject.iter().enumerate().filter(|(n, _)| here(*n)) {
+            sum += amps;
+            if self.place[n] != NONE {
+                x[self.place[n]] = amps;
+            }
+        }
+        if self.place[ground] != NONE {
+            x[self.place[ground]] -= sum;
+        }
+        self.substitute(&mut x);
         let volts = |n: usize| match self.place[n] {
             NONE => 0.0,
             i => x[i],

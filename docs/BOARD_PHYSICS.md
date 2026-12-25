@@ -52,4 +52,25 @@ Each is merged on its own, once it passes.
 
 ## Validation record
 
-Filled in as each step lands.
+### Field engine (`crates/probio-field`)
+
+Every line is a test that fails if the engine drifts from it.
+
+| Case | Known answer | Ours | Difference |
+|---|---|---|---|
+| Bar 40 × 2 × 0.035 mm, inductance | Grover | | under 0.5 % |
+| The same, resistance | ρ·l/A | | under 0.01 % |
+| Strips 30 × 20 mm, 0.2 mm apart, 1 GHz | 0.371 nH without fringes | 0.365 nH | −1.5 % |
+| Loop 10 × 5 mm on one layer, 100 MHz | FastHenry 12.85 nH | 12.80 nH | −0.4 % |
+| The same at 1 kHz | FastHenry 13.48 nH | 13.27 nH | −1.5 % |
+| The same over a plane, 100 MHz | FastHenry 5.065 nH | 5.063 nH | −0.0 % |
+| Coupling to a loop beside it | FastHenry 0.197 nH | 0.200 nH | +1.5 % |
+| Trace back through a plane by a via, 100 MHz | FastHenry 3.38 nH | 3.47 nH | +2.5 % |
+| The same at 1 kHz | FastHenry 7.85 nH | 7.75 nH | −1.3 % |
+| Square plate alone, capacitance | 0.408 pF | 0.406 pF | −0.4 % |
+| Plates 30 × 30 mm, 0.2 mm apart, εr 4.4 | 175.3 pF without fringes | 176.7 pF | +0.8 % |
+| Microstrip, four shapes, εr 3.6 to 10 | Hammerstad and Jensen | | under 3 % |
+
+Where the grid starts, how the board is turned and how its tracks are cut up change an inductance by at
+most 3 %, which is what putting the ends of a port in whole cells costs. A trace needs three cells across for
+these figures; with two, its capacitance comes out 5 % low.
