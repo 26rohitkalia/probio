@@ -1666,7 +1666,12 @@ pub fn build_spice_deck(
         .map(|n| n.id)
         .chain(outside.iter().map(|(net, ..)| *net))
         .collect();
-    let passed_on = supply_names::fed_by_another(doc, &supplies, &driven);
+    let known: Vec<(NetId, Option<f64>)> = supplies
+        .iter()
+        .copied()
+        .chain(outside.iter().map(|&(net, volts, ..)| (net, Some(volts))))
+        .collect();
+    let passed_on = supply_names::fed_by_another(doc, &known, &driven);
     let mut rails: Vec<Rail> = Vec::new();
     for (net, volts, part) in outside {
         let net = &doc.nets[net.0 as usize].name;

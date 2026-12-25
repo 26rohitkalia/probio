@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::library::{amplifier_kind, battery_volts, class_in_library, is_battery};
 use crate::model_match::{curated_model_for_part, is_78xx, match_model, ModelMatch};
-use crate::part_data::{is_known_regulator, resistor_watts, written_ratings};
+use crate::part_data::{bead_ohms, is_known_regulator, resistor_watts, written_ratings};
 use crate::schematic::SchematicComponent;
 use crate::sim_fields::{model_from_params, sim_params, value_in_params};
 
@@ -484,10 +484,12 @@ pub fn audit_component_parameters(components: &[SchematicComponent]) -> Vec<Para
                     suggested_fix: Some(default_fix.to_string()),
                 });
             } else {
-                match parse_kicad_component_value(
-                    value_in_params(comp).as_ref().unwrap_or(&comp.value),
-                    false,
-                ) {
+                let params = value_in_params(comp);
+                let value = params.as_ref().unwrap_or(&comp.value);
+                let is_bead = class == ComponentClass::Inductor && bead_ohms(comp, value).is_some();
+                // As the simulation reads it: `1M` on a resistor is a megaohm.
+                match parse_kicad_component_value(value, class == ComponentClass::Resistor) {
+                    _ if is_bead => {}
                     Ok(p) if p.spice_milli_mega_hazard => {
                         issues.push(ParameterIssue {
                             component: comp.id,
@@ -504,7 +506,7 @@ pub fn audit_component_parameters(components: &[SchematicComponent]) -> Vec<Para
                             suggested_fix: p.suggested_fix,
                         });
                     }
-                    Err(e) => {
+                    Err(_) => {
                         issues.push(ParameterIssue {
                             component: comp.id,
                             reference: comp.reference.clone(),
@@ -512,7 +514,7 @@ pub fn audit_component_parameters(components: &[SchematicComponent]) -> Vec<Para
                             field: "Value".to_string(),
                             severity: ParameterSeverity::RequiredBeforeRun,
                             message: format!(
-                                "{}: invalid value `{}` ({e})",
+                                "{}: can't read a value from `{}`, so it is left out of a simulation",
                                 comp.reference, comp.value
                             ),
                             suggested_fix: None,

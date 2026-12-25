@@ -420,7 +420,7 @@ pub fn written_ratings(comp: &SchematicComponent) -> WrittenRatings {
 }
 
 /// Impedance at 100 MHz of a ferrite bead, which is what its value states: `600R`, `120Ω@100MHz`,
-/// `FB0805/600R/2A`. None for a coil, whose value is in henries.
+/// `FB0805/600R/2A`, `FB_120Z_3A`. None for a coil, whose value is in henries.
 #[must_use]
 pub fn bead_ohms(comp: &SchematicComponent, value: &str) -> Option<f64> {
     let named_bead = comp.lib_id.to_ascii_uppercase().contains("FERRITE")
@@ -436,6 +436,8 @@ pub fn bead_ohms(comp: &SchematicComponent, value: &str) -> Option<f64> {
     words()
         .find_map(|w| {
             let number = w.strip_suffix("OHM").or_else(|| w.strip_suffix('R'));
+            // `120Z`: some libraries write an impedance so.
+            let number = number.or_else(|| w.strip_suffix('Z'));
             let number = number.or(named_bead.then_some(w))?;
             let (number, scale) = number.strip_suffix('K').map_or((number, 1.0), |n| (n, 1e3));
             number.parse::<f64>().ok().map(|v| v * scale)
@@ -641,6 +643,7 @@ mod tests {
         assert_eq!(ohms("L5", "FB0805/600R/2A"), Some(600.0));
         assert_eq!(ohms("FB1", "120Ω@100MHz"), Some(120.0));
         assert_eq!(ohms("FB1", "600"), Some(600.0));
+        assert_eq!(ohms("L7", "FB_120Z_3A_Murata-BLM18SG_0603"), Some(120.0));
         assert_eq!(ohms("L1", "33uH/2.1A/DCR=0.1R/20%"), None);
         assert_eq!(ohms("L1", "10u"), None);
         assert_eq!(ohms("FB2", "1uH"), None);

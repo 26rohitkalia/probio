@@ -12,6 +12,7 @@ use crate::regulators::{
     feedback_design, is_ground, neighbours, net_of_pin, ohms, pins_of, regulator_input,
     regulator_output, stated_volts, FeedbackDesign, RegulatorShape,
 };
+use crate::supply_names::is_signal;
 
 /// Air inside a closed case, which is what a part really sits in.
 pub(super) const AMBIENT_C: f64 = 40.0;
@@ -422,7 +423,7 @@ fn supplies(board: &mut Board, explained: &[NetId]) {
             }
             continue;
         }
-        let Some(named) = stated_volts(&net.name) else {
+        let Some(named) = stated_volts(&net.name).filter(|_| !is_signal(&net.name)) else {
             continue;
         };
         let Some(level) = board.simulated(net.id) else {

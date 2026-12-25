@@ -84,7 +84,8 @@ pub(crate) fn named_supplies(doc: &SchematicDocument) -> Vec<(NetId, Option<f64>
             continue;
         }
         let upper = name.trim().to_ascii_uppercase();
-        let volts = label_volts(&upper, counted);
+        let volts = label_volts(&upper, counted)
+            .or_else(|| fed.contains(&net).then(|| rail_with_side(&upper)).flatten());
         if volts.is_some() || (SUPPLY_WORDS.contains(&upper.as_str()) && fed.contains(&net)) {
             from_labels.push((net, volts));
         }
@@ -170,6 +171,27 @@ fn signed_with_side(name: &str) -> Option<f64> {
     power_name_volts(name.trim().split('_').next()?)
 }
 
+/// `5V_FB` and `3V3_EN` belong to a supply, but are not at its voltage.
+pub(crate) fn is_signal(name: &str) -> bool {
+    const SIGNALS: [&str; 34] = [
+        "EN", "ENABLE", "PG", "PGOOD", "OK", "FB", "SW", "BOOT", "BST", "SNS", "SENSE", "SS",
+        "COMP", "PHASE", "MODE", "ILIM", "ISET", "FSW", "GATE", "VDRV", "DET", "DIV", "ADC", "MON",
+        "FAULT", "PEN", "SDA", "SCL", "TX", "RX", "TXD", "RXD", "INT", "RST",
+    ];
+    name.to_ascii_uppercase()
+        .split(['_', '-', '/', ' '])
+        .any(|w| SIGNALS.contains(&w))
+}
+
+/// `3V3_SYS`, `VREG_1V8`: a label that chips take their power from. The same with `_EN` or `_SDA` is
+/// a signal at that voltage.
+fn rail_with_side(upper: &str) -> Option<f64> {
+    if is_signal(upper) {
+        return None;
+    }
+    stated_volts(upper)
+}
+
 fn label_volts(upper: &str, counted: bool) -> Option<f64> {
     if upper.starts_with(['+', '-']) {
         return signed_with_side(upper);
@@ -226,6 +248,16 @@ mod tests {
             assert_eq!(label_volts(name, false), None, "{name}");
         }
         assert_eq!(label_volts("V5", true), None);
+        for (name, volts) in [
+            ("3V3_SYS", Some(3.3)),
+            ("VREG_S4A_1V8", Some(1.8)),
+            ("VDD_5V_DCDC", Some(5.0)),
+            ("5V_EN", None),
+            ("I2C10_SDA_3V3", None),
+            ("3V3_5V_SELECT", None),
+        ] {
+            assert_eq!(rail_with_side(name), volts, "{name}");
+        }
         assert_eq!(symbol_volts("-12V_PRI"), Some(-12.0));
         assert_eq!(symbol_volts("VCC_1V8"), Some(1.8));
         assert_eq!(symbol_volts("VCC"), None);

@@ -152,6 +152,15 @@ fn parse_leading_r(token: &str) -> Option<ParsedValue> {
     })
 }
 
+/// `330R` from `4x330R`, an array of equal parts.
+fn each_of_several(token: &str) -> Option<&str> {
+    let (count, each) = token.split_once(['x', 'X'])?;
+    let is_count = matches!(count.parse::<u8>(), Ok(2..=16));
+    // `4x4` is a size.
+    let is_value = each.contains(|c: char| c.is_ascii_alphabetic());
+    (is_count && is_value && parse_single_literal(each).is_ok()).then_some(each)
+}
+
 /// A voltage capacitors are sold for, written without its unit as in `100n/50`.
 fn is_voltage_rating(token: &str) -> bool {
     matches!(
@@ -243,6 +252,9 @@ fn extract_kicad_primary_token(norm: &str) -> String {
             let t = tok.trim();
             if t.is_empty() {
                 continue;
+            }
+            if let Some(each) = each_of_several(t) {
+                return each.to_string();
             }
             if let Ok(p) = parse_single_literal(t) {
                 if matches!(p.unit, Some(Unit::Ohm | Unit::Farad | Unit::Henry)) {
@@ -959,6 +971,16 @@ impl ESeries {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_array_is_worth_one_of_its_parts() {
+        let of = |raw| parse_kicad_component_value(raw, true).map(|p| p.value);
+        assert_eq!(of("R_4x330R_0402_array"), Ok(330.0));
+        assert_eq!(of("R_4x2k2_0201_array"), Ok(2200.0));
+        assert_eq!(of("R_4x0R_0201_array"), Ok(0.0));
+        assert_eq!(of("R_1M_0402"), Ok(1e6));
+        assert!(of("L_4x4_NR4018").is_err());
+    }
 
     #[test]
     fn a_rating_after_a_spaced_slash_is_not_a_division() {

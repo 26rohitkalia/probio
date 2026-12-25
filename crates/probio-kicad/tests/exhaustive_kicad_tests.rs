@@ -296,13 +296,13 @@ fn schema_enforcement_curated_search_vendor_lib_pcb_and_probio_toml() {
     let doc = parse_kicad_sch_str(sch, Path::new("audit.kicad_sch")).unwrap();
     let issues = audit_component_parameters(&doc.components);
 
-    // R1 missing value (blocking), R2 10M hazard (blocking), Q1 unassigned model (blocking), TP1 ignored!
+    // R1 missing value (blocking), R2 10M is what the simulation takes it for, 10 megaohms, Q1 unassigned model (blocking), TP1 ignored!
     assert!(issues
         .iter()
         .any(|i| i.reference == "R1" && i.severity == ParameterSeverity::RequiredBeforeRun));
-    assert!(issues
+    assert!(!issues
         .iter()
-        .any(|i| i.reference == "R2" && i.suggested_fix.as_deref() == Some("10Meg")));
+        .any(|i| i.reference == "R2" && i.field == "Value"));
     assert!(issues
         .iter()
         .any(|i| i.reference == "Q1" && i.class == ComponentClass::Mosfet));
