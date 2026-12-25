@@ -8,6 +8,7 @@
 
 pub mod arm;
 pub mod avr;
+mod avr_chip;
 mod avr_timer;
 pub mod devices;
 pub mod elf;

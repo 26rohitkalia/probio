@@ -4257,7 +4257,7 @@ function isMcuComponent(comp) {
   if (dev === 'MCU' || dev === 'AVR' || dev === 'ARM' || dev === 'RISCV' || dev === 'RV32') return true;
   if (props['Sim.Firmware']) return true;
   const hay = `${comp.lib_id || ''} ${comp.value || ''}`.toUpperCase();
-  return /ATMEGA|ATTINY|STM32F0|STM32G0|RP2040|CORTEX-M0|RV32|RISCV|RISC-V|MCU_/.test(hay);
+  return /ATMEGA|ATTINY|STM32F0|STM32G0|RP2040|CORTEX-M0|RV32|RISCV|RISC-V|MCU_|ARDUINO|GENUINO|32U4|RASPBERRY|\bPICO( W)?$/.test(hay.trim());
 }
 
 function isPotComponent(comp) {

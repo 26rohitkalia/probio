@@ -2,6 +2,7 @@
 # Builds each program here with real compilers for the three kinds of chip, and says what it prints
 # on this computer. The results are checked in: only whoever changes a program needs the compilers.
 #   CLANG=clang with the avr, riscv32 and thumb targets, LLD=ld.lld, ARM_GCC=arm-none-eabi-gcc
+#   AVR_GCC=avr-gcc for the two bigger AVRs, with avr-libc's names for their registers
 #   build.sh [folder] writes .elf files for every optimisation level there and changes nothing here
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -35,6 +36,9 @@ for f in arm riscv avr; do
   "$f" buses Os "$here/buses-$f.elf"
 done
 tiny tiny Os "$here/tiny.elf"
+for chip in 2560 32u4; do
+  "${AVR_GCC:-avr-gcc}" "-mmcu=atmega$chip" -Os $flags -T "$here/big.ld" -o "$here/big-$chip.elf" "$here/big.c" -lgcc
+done
 # With PICO_SDK_PATH, and PICO_TOOLCHAIN_PATH for a compiler that has a C library.
 if [ -n "${PICO_SDK_PATH:-}" ]; then
   cat > "$work/CMakeLists.txt" <<END

@@ -69,6 +69,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Chips that firmware talks to: sensors, memories, displays, converters, port expanders and shift registers on I²C, SPI, 1-Wire and plain pins, such as BME280, MPU-6050, 24LC256, W25Q, SSD1306, MCP3008, DS18B20, DHT22, WS2812 and 74HC595. Compiled drivers talk to them over the simulated wires, so a missing pull-up or a slow edge breaks the conversation as it would on the board.
 - `probio-desktop`: the inspector of such a chip has sliders for what it measures, draws its display, and says how often it was called. What was set is offered to KiCad as `Sim.Params`.
 - Raspberry Pi Pico and RP2040: programs built with the maker's SDK run as they are, from `.uf2` or `.elf`. Both cores, PIO, DMA, PWM, the converter, timers, UART, SPI, I²C and the functions in the ROM are simulated. USB, the date clock and the interpolators are not, and a program that uses them is told so.
+- Arduino Mega, Leonardo and Micro, and the ATmega2560 and ATmega32U4 on them: programs from the Arduino IDE run as they are, with all their timers, PWM pins, serial ports and converter inputs. Each serial port's text is shown on its own. `Serial` on a Leonardo goes over USB, which is not simulated; `Serial1` is.
 - Installers for macOS, Linux and Windows that need nothing else: ngspice, the program that simulates and the command line are inside.
 - The verdict names two chips at one I²C address, and a program that calls an address where nobody is.
 
@@ -91,6 +92,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sweeps run one simulation per physical core and leave room for the app. Release builds are optimised across crates.
 
 ### Fixed
+- A board that brings a pin out twice, such as the I²C pins of an Arduino Uno R3, can be simulated with a program. A Molex PicoBlade connector is no Raspberry Pi Pico, and an ATmega4809 no ATmega48.
+- Chips with many unconnected pins simulate up to twice as fast.
 - `probio` finds the firmware and models beside a schematic that is named without its folder, and KiCad's own ngspice and `kicad-cli` where its Mac installer puts them. Output cut short by `head` is no crash.
 - Chips with firmware, on all three architectures: interrupts, SysTick or the machine timer, sleep, every timer with its PWM modes, and serial ports that take the time they take. Programs built with ordinary compilers for the ATmega328P, ATtiny85, STM32F0/G0 and RISC-V now run as on the chip; before, one that waited for a millisecond tick waited forever.
 - ATtiny85: it has its own registers, memory and interrupts instead of those of an ATmega328P.

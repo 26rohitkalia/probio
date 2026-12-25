@@ -313,6 +313,22 @@ pub enum VirtualBenchElement {
     },
 }
 
+impl VirtualBenchElement {
+    /// Whether it is connected to this net directly.
+    fn is_on(&self, net: &str) -> bool {
+        match self {
+            Self::ScopeProbeLoad { net_name }
+            | Self::VirtualFunctionGen { net_name, .. }
+            | Self::DynamicStepLoad { net_name, .. }
+            | Self::Supply { net_name, .. }
+            | Self::NodeFaultSwitch { net_name, .. } => net_name == net,
+            Self::Jumper { net_a, net_b } => net_a == net || net_b == net,
+            // They come with parts, which have pins on their nets.
+            Self::Fault { .. } | Self::ChipLoad(_) => false,
+        }
+    }
+}
+
 /// What the steady supplies do. Sources that change with time by themselves are left alone.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub enum SupplyCase {
@@ -1471,6 +1487,8 @@ pub fn build_spice_deck(
                     }
                 };
 
+                // Either may say that it is an Arduino, which numbers its pins itself.
+                let symbol = format!("{} {}", comp.lib_id, comp.value);
                 let mut pin_nodes: HashMap<String, String> = HashMap::new();
                 let mut vcc_node = "0".to_string();
                 let mut gnd_node = "0".to_string();
@@ -1488,7 +1506,7 @@ pub fn build_spice_deck(
                         .get(&net.name)
                         .cloned()
                         .unwrap_or_else(|| sanitize_node_name(&net.name));
-                    let canon = variant.pin_named(&comp.lib_id, &pin.name);
+                    let canon = variant.pin_named(&symbol, &pin.name);
                     if matches!(canon.as_str(), "VCC" | "AVCC" | "VDD") {
                         vcc_node.clone_from(&sp_node);
                         pin_nodes.insert("VCC".to_string(), sp_node);
@@ -1498,6 +1516,27 @@ pub fn build_spice_deck(
                     } else if matches!(canon.as_str(), "AREF" | "RESET" | "NRST") {
                         pin_nodes.insert(canon, sp_node);
                     } else if firmware_hex.is_some() && is_mcu_gpio_pin(&canon) {
+                        // Boards such as the Arduino Uno R3 bring some pins out twice.
+                        if let Some(first) = pin_nodes.get(&canon) {
+                            if *first != sp_node {
+                                let _ = writeln!(
+                                    body_lines,
+                                    "R_MCU_{safe_ref}_{canon}_{sp_node} {first} {sp_node} 1m"
+                                );
+                            }
+                            continue;
+                        }
+                        if net.pins.len() < 2
+                            && !opts.virtual_bench.iter().any(|b| b.is_on(&net.name))
+                        {
+                            // Nothing loads this pin: it has the voltage the chip gives it.
+                            let _ = writeln!(
+                                body_lines,
+                                "V_MCU_V_{safe_ref}_{canon} {sp_node} 0 dc 0 external"
+                            );
+                            pin_nodes.insert(canon, sp_node);
+                            continue;
+                        }
                         let pin_l = canon.to_ascii_lowercase();
                         let ref_l = safe_ref.to_ascii_lowercase();
                         let v_node = format!("mcu_v_{ref_l}_{pin_l}");

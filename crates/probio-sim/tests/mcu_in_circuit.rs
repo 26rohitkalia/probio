@@ -109,7 +109,11 @@ fn schematic(chip: &Chip) -> String {
 }
 
 fn deck(chip: &Chip, watch: Option<McuWatch>) -> GeneratedDeck {
-    let doc = parse_kicad_sch_str(&schematic(chip), Path::new("chip.kicad_sch")).unwrap();
+    deck_of(&schematic(chip), watch)
+}
+
+fn deck_of(text: &str, watch: Option<McuWatch>) -> GeneratedDeck {
+    let doc = parse_kicad_sch_str(text, Path::new("chip.kicad_sch")).unwrap();
     let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../probio-mcu/tests/firmware");
     let id = doc
         .components
@@ -211,6 +215,30 @@ fn compiled_firmware_drives_a_real_circuit() {
 }
 
 /// A crash is a problem of the board, not a detail to be found in the inspector.
+#[test]
+fn a_pin_that_comes_out_twice_is_one_and_a_lone_one_needs_no_load() {
+    let text = schematic(&Chip {
+        value: "Arduino Uno R3",
+        firmware: "interrupts-avr.elf",
+        volts: 5.0,
+        pins: ["A4", "SDA/A4", "D7"],
+    });
+    // R4 goes elsewhere, which leaves D7 alone on its net.
+    let label = |net: &str| format!("(global_label \"{net}\" (at {} ", 25.4 * 7.0);
+    assert!(text.contains(&label("vtx")));
+    let deck = deck_of(&text.replace(&label("vtx"), &label("elsewhere")), None);
+    let elements = |start: &str| {
+        let lines = deck.spice_deck.lines().filter(|l| l.starts_with(start));
+        lines.map(ToString::to_string).collect::<Vec<_>>()
+    };
+    assert_eq!(elements("B_MCU_").len(), 1, "{}", deck.spice_deck);
+    assert_eq!(elements("R_MCU_U1_PC4"), ["R_MCU_U1_PC4_vpwm vadc vpwm 1m"]);
+    assert_eq!(
+        elements("V_MCU_V_U1_PD7"),
+        ["V_MCU_V_U1_PD7 vtx 0 dc 0 external"]
+    );
+}
+
 #[test]
 fn a_crash_is_in_the_verdict() {
     let doc = parse_kicad_sch_str(&schematic(&CHIPS[1]), Path::new("chip.kicad_sch")).unwrap();

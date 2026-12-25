@@ -211,6 +211,57 @@ fn a_riscv_works_by_interrupts() {
 }
 
 #[test]
+fn the_bigger_avrs_reach_further_and_have_more() {
+    let duties = |core: &mut McuCore, pins: [&str; 2]| {
+        watch(core, [0.05, 0.06], pins, |_, _| {}).map(|(on, _)| (on * 100.0).round() as i32)
+    };
+    // The program runs for 40 ms and then says what it counted.
+    let run = |elf: &[u8], variant, volts: [(&str, f64); 2], change: &str| {
+        let mut core = load(elf, variant, 16e6);
+        for (pin, v) in volts {
+            core.set_analog_pin_voltage(pin, v);
+        }
+        for pin in ["PE6", change] {
+            core.set_analog_pin_voltage(pin, 0.0);
+        }
+        core.set_analog_pin_voltage("PJ0", 5.0);
+        core.advance_to_time(0.005);
+        // Three pulses, for the interrupts on a rising edge and on any change.
+        for step in 0..6 {
+            let v = if step % 2 == 0 { 5.0 } else { 0.0 };
+            core.set_analog_pin_voltage("PE6", v);
+            core.set_analog_pin_voltage(change, v);
+            core.advance_to_time(0.0051 + f64::from(step) * 1e-4);
+        }
+        // An `a` at 1 Mbaud.
+        core.advance_to_time(0.006);
+        for bit in 0..10 {
+            let high = (0x61_u16 << 1 | 0x200) >> bit & 1 != 0;
+            core.set_analog_pin_voltage("PJ0", if high { 5.0 } else { 0.0 });
+            core.advance_to_time(0.006 + f64::from(bit + 1) * 1e-6);
+        }
+        core.advance_to_time(0.05);
+        core
+    };
+
+    let mega = include_bytes!("firmware/big-2560.elf");
+    let volts = [("PF0", 1.25), ("PK1", 4.0)];
+    let mut core = run(mega, McuVariant::ATmega2560, volts, "PK5");
+    // Calls to beyond 128 KB and a byte from there, then the counts, the byte and the ADC.
+    assert_eq!(printed(&core), "42 15 7 40 3 6 97 256 819 225 .");
+    assert_eq!(duties(&mut core, ["PL4", "PG5"]), [25, 75]);
+
+    let small = include_bytes!("firmware/big-32u4.elf");
+    let volts = [("PF7", 1.25), ("PD6", 4.0)];
+    let mut core = run(small, McuVariant::ATmega32U4, volts, "PB5");
+    let text = printed(&core);
+    let ends = text.starts_with("40 3 6 ") && text.ends_with(" 256 819 225 .");
+    assert!(ends, "{text}");
+    // Its own Timer4, with 10 bits.
+    assert_eq!(duties(&mut core, ["PC7", "PD7"]), [75, 25]);
+}
+
+#[test]
 fn an_attiny85_has_its_own_registers() {
     let mut core = load(
         include_bytes!("firmware/tiny.elf"),
