@@ -22,7 +22,7 @@ Each is merged on its own, once it passes.
 | 1 | Instruments by discipline | | names and menu agree |
 | 2 | Field engine: resistance, inductance, capacitance of real copper; “Ideal / Board” switch | PEEC on a uniform grid with FFT [1, 2] | agrees with closed forms, FastHenry and published measurements |
 | 3 | Switching: loop inductance, ringing, peak voltage, which copper causes it | step 2 on the loop alone, a damped LC with a finite edge | loop inductance of published layouts |
-| 4 | Supply impedance on real planes, and the fewest capacitors that meet a target | multilayer finite differences [3], greedy search with removal | plane resonances, spreading inductance, step 2 |
+| 4 | Supply impedance on real planes, and the fewest capacitors that meet a target | step 2 with a loop for each capacitor, greedy search with removal | spreading inductance between planes [9], what ceramics keep at voltage [7, 8], step 2 |
 | 5 | Heat: Joule heating and copper resistance solved together, vias, layers; core loss of real materials | finite volumes, iGSE [4] | closed forms, IPC-2152 trends, published via arrays, MagNet |
 | 6 | Yield: what causes the spread, probability of failure with its confidence | low-discrepancy sampling, variance-based sensitivity | distributions with a known answer |
 | 7 | EMC: the most that board and cables can radiate, and the net to blame | common-mode models [5] | the published examples |
@@ -50,6 +50,9 @@ Each is merged on its own, once it passes.
 4. K. Venkatachalam et al., “Accurate prediction of ferrite core loss with nonsinusoidal waveforms using only Steinmetz parameters”, COMPEL 2002; M. Chen et al., “MagNet Challenge for data-driven power magnetics modeling”, IEEE Open J. Power Electron., 2025.
 5. H. Zhu, T. Hubing, “MREMC common-mode EMI calculator”, Clemson CVEL-13-051, 2013.
 6. H. Shi et al., “An experimental procedure for characterizing interconnects to the DC power bus on a multilayer printed circuit board”, IEEE Trans. EMC 39 (4), 1997. https://cecas.clemson.edu/cvel/pdf/EMCT97-279.pdf
+7. Analog Devices, “Temperature and voltage variation of ceramic capacitors”. https://www.analog.com/en/resources/technical-articles/temperature-and-voltage-variation-ceramic-capacitor.html
+8. European Passive Components Institute, “High CV MLCC DC bias and ageing capacitance loss explained”. https://passive-components.eu/high-cv-mlcc-dc-bias-and-ageing-capacitance-loss-explained-2/
+9. M. Xu, Y. Ji, T. Hubing and others, power bus models of planes as a cavity, IEEE Trans. Advanced Packaging 26 (1), 2003. https://cecas.clemson.edu/cvel/pdf/ADVP03-073.pdf
 
 ## Validation record
 
@@ -144,3 +147,38 @@ called estimates and shown as a range:
 
 Every change it suggests was put on a copy of the board, with clearance to its surroundings, and solved again. Only
 those that help by a tenth or more are shown. Nothing is written to KiCad.
+
+### Supply impedance (`crates/probio-sim/src/copper/supply.rs`)
+
+A chip looks into its supply through all capacitors at once. Each is a loop over the board, from the chip to the
+capacitor and back through ground, and all loops are solved together, so that capacitors side by side share their
+field as they do in reality. The impedance follows from the matrix of these loops at every frequency.
+
+| Case | Known answer | Ours |
+|---|---|---|
+| Current that spreads between two planes, 40 × 30 mm, 0.2 mm apart | cavity series [9], 0.339 nH | 0.327 nH |
+| A capacitor 30 mm away instead of 3 mm, over planes 0.53 mm apart | cavity series, 0.57 nH more | 0.49 nH more |
+| The same board moved over the grid | no change | within 6 % |
+| One capacitor, two coupled ones | worked out by hand | equal |
+| 4.7 µF X7R 0805 at 12 V | 33 % left [7] | 22 to 47 % |
+| 4.7 µF X7R 1206 at 12 V | 73 % left [7] | 49 to 76 % |
+| 4.7 µF X7R 1210 at 12 V | 88 % left [7] | 75 to 91 % |
+| 4.7 µF X7R 1812 at 12 V | 89 % left [7] | 87 to 96 % |
+| 10 µF X7R 0805 at 6.3 V | 35 to 65 % left [8] | 35 to 64 % |
+| 10 µF X7R 0805 at 3.3 V | 68 to 88 % left [8] | 75 to 91 % |
+
+What it leaves out, and what is assumed:
+
+- What a ceramic keeps at its voltage is a fit to stored energy per volume over the parts above, given as a range
+  that covers makers. The worst of the least, a middle and the most counts. Without a case or a voltage the printed
+  value is used.
+- The part that feeds the supply is taken for 20 mΩ and 100 nH. If this decides, the report says so and calls it
+  risky at most.
+- Up to twelve capacitors within 35 mm are solved. Those further away are estimated and marked.
+- The capacitance between planes is one capacitor at the chip. Resonances of planes, from a few hundred megahertz on
+  boards of 10 cm, are not in it, which is why 50 MHz is the usual limit.
+- Judged from 100 kHz. Below that it is up to the control loop of the regulator.
+- Spare capacitors are spare for this chip only, and the report says so.
+
+Capacitors to add are 0603, put next to supply pins on a copy of the board where there is room, and solved with
+the rest. Nothing is written to KiCad.

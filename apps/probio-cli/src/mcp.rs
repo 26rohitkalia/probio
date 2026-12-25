@@ -20,6 +20,7 @@ use probio_kicad::{
     audit_component_parameters, load_hierarchical_schematic, plan_project_patches, ComponentClass,
     ParameterSeverity, ProbioConfig, SymbolPatch,
 };
+use probio_sim::copper::supply::{UP_TO_HZ, USUAL_SHARE, USUAL_STEP_A};
 use probio_sim::copper::switching::Given;
 use probio_sim::{
     build_spice_deck, check_board, check_spec, discover_environment, explain_net, name_traces,
@@ -255,6 +256,24 @@ fn mcp_tool_definitions() -> Value {
                     "edge_ns": { "type": "number", "exclusiveMinimum": 0, "description": "Time its switch takes, in nanoseconds" },
                     "node_pf": { "type": "number", "exclusiveMinimum": 0, "description": "Capacitance of its switch node, in picofarads" },
                     "fixes": { "type": "boolean", "default": true, "description": "Also try changes to the layout" }
+                },
+                "required": ["project"]
+            }
+        },
+        {
+            "name": "analyze_supply",
+            "description": "Judge what each chip sees when it looks into its supply: impedance from 100 kHz up against a target from ripple and current step, with every capacitor at the end of its solved way over the .kicad_pcb and with what is left of it at its DC voltage. Gives a verdict with its reason, the capacitors with their inductance and share of the current, which are spare, and the fewest to add with the result of each. Solves up to 3 chips a call; name part and net for others.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project": { "type": "string" },
+                    "part": { "type": "string", "description": "Only this chip, such as U1" },
+                    "net": { "type": "string", "description": "Only this supply, such as +3V3" },
+                    "volts": { "type": "number", "exclusiveMinimum": 0, "description": "Its voltage, if its name doesn't say" },
+                    "ripple_percent": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 100, "default": 5, "description": "How far the supply may move" },
+                    "step_ma": { "type": "number", "exclusiveMinimum": 0, "default": 250, "description": "Largest sudden change in the current of the chip" },
+                    "up_to_mhz": { "type": "number", "minimum": 1, "maximum": 1000, "default": 50 },
+                    "fixes": { "type": "boolean", "default": true, "description": "Also try more capacitors next to the chip" }
                 },
                 "required": ["project"]
             }
@@ -632,6 +651,27 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
             let fixes = args.get("fixes").and_then(Value::as_bool).unwrap_or(true);
             let loops = crate::board::switching(&doc, copper.as_ref(), stage, &given, fixes)?;
             Ok(json!({ "stages": loops }))
+        }
+        "analyze_supply" => {
+            let proj = args
+                .get("project")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "missing required `project` argument".to_string())?;
+            let sch = resolve_sch_path(&resolve_scoped_path(workspace_root, proj)?)?;
+            let doc = load_hierarchical_schematic(&sch).map_err(|e| e.to_string())?;
+            let (_, copper) = crate::board_facts(&sch)?;
+            let number = |key: &str| args.get(key).and_then(Value::as_f64);
+            let ask = crate::board::SupplyAsk {
+                part: args.get("part").and_then(Value::as_str),
+                net: args.get("net").and_then(Value::as_str),
+                volts: number("volts"),
+                share: number("ripple_percent").unwrap_or(100.0 * USUAL_SHARE) / 100.0,
+                amps: number("step_ma").unwrap_or(1e3 * USUAL_STEP_A) / 1e3,
+                up_to_hz: number("up_to_mhz").map_or(UP_TO_HZ, |m| m * 1e6),
+                fixes: args.get("fixes").and_then(Value::as_bool).unwrap_or(true),
+                most: 3,
+            };
+            crate::board::supply(&doc, copper.as_ref(), &ask)
         }
         "verify_specs" => {
             let proj = args

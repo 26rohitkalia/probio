@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Supply Impedance** at a chip: every capacitor with what is left of it at its voltage and with its solved way over the board, judged against a target from ripple and current step. It names the cause, the capacitors that are spare and the fewest to add, which can be tried on the board. Also as `probio supply` and as the MCP tool `analyze_supply`.
 - **Switching Loop**: finds every switching regulator and half bridge, solves the inductance of its loop on the board, says which copper and capacitors it comes from, and estimates how high it may ring. Changes to the layout that help are solved too and can be compared on the board before anything is moved. Without a layout it gives the inductance to stay under. Also `probio switching`, and `analyze_switching` in the MCP server.
 - **Ideal / Board**: simulate the schematic with ideal wires, or with the copper of the board between its parts. Resistance, inductance with its couplings, and capacitance are solved from the tracks, zones, vias and stackup in the `.kicad_pcb`, on one to ten layers. Selecting a net shows what its copper is worth to each part. Also `probio copper`, `--board` on `probio run` and `review`, and `analyze_copper` in the MCP server. [How close it comes](docs/BOARD_PHYSICS.md) to textbooks, FastHenry and published measurements is tested and listed.
 - `probio-core`: double-precision (`f64`) engineering SI/RKM/Unicode/math value parser, E-series (`E12`/`E24`/`E96`/`E192`) snapper, multi-plot binary/ASCII `.raw` reader, `< 2 ms` glitch-preserving 1M-point envelope decimator, uniform `.tran` resampling, Radix-2 FFT/THD/SFDR/SNR/ENOB, `.meas` `TRIG`/`TARG`, Bode stability, SMPS/PDN/diff-pair/Yield-Cpk analytics, mandatory `tanh` audio limiter, and unit-aware expression evaluator.
@@ -99,6 +100,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Scope Capture and Bring-Up. Probio is for the design, before there is a board to measure.
 
 ### Fixed
+- An odd number of copper loops solved together could end far from the right inductance. A via now stands where it is instead of in the middle of the nearest cell.
 - Stress & Heat added the air temperature to every part twice. It now also says where a part settles once it has warmed up, and against which limit.
 - Instruments say so when there is nothing to measure, instead of showing -300 dB, an eye diagram of rounding errors or the distortion of a steady voltage. Frequency Response and Noise offer to add a signal, and use the one you add.
 - The Circuit panel no longer lists a missing tolerance and power rating for every part, or asks you to fix parts that are simulated by a stand-in.

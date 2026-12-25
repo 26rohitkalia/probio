@@ -104,6 +104,33 @@ enum SubCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Judge what each chip sees when it looks into its supply: its capacitors with what is left of
+    /// them at their voltage, each at the end of its own way over the board, and which are missing.
+    Supply {
+        /// Path to `.kicad_pro`, `.kicad_sch`, or project directory
+        project: PathBuf,
+        /// Only this chip, such as `U1`
+        #[arg(long)]
+        part: Option<String>,
+        /// Only this supply, such as `+3V3`
+        #[arg(long)]
+        net: Option<String>,
+        /// Its voltage, if its name doesn't say
+        #[arg(long)]
+        volts: Option<f64>,
+        /// How far the supply may move, in percent
+        #[arg(long, default_value_t = 5.0)]
+        ripple: f64,
+        /// Largest sudden change in the current of the chip, in milliamperes
+        #[arg(long, default_value_t = 250.0)]
+        step_ma: f64,
+        /// Highest frequency to judge, in megahertz
+        #[arg(long, default_value_t = 50.0)]
+        up_to_mhz: f64,
+        /// Output full structured JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// Solve the switching loop of every regulator and half bridge on the board: its inductance, how
     /// far it may ring, and what would make it smaller.
     Switching {
@@ -904,6 +931,44 @@ fn main() -> ExitCode {
                     serde_json::to_string_pretty(&r).unwrap_or_else(|_| "{}".to_string())
                 ),
                 Ok(r) => board::print(&r),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(2);
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        SubCmd::Supply {
+            project,
+            part,
+            net,
+            volts,
+            ripple,
+            step_ma,
+            up_to_mhz,
+            json,
+        } => {
+            let answer = resolve_sch_path(&project).and_then(|sch| {
+                let doc = load_hierarchical_schematic(&sch).map_err(|e| e.to_string())?;
+                let (_, copper) = board_facts(&sch)?;
+                let ask = board::SupplyAsk {
+                    part: part.as_deref(),
+                    net: net.as_deref(),
+                    volts,
+                    share: ripple / 100.0,
+                    amps: step_ma / 1e3,
+                    up_to_hz: up_to_mhz * 1e6,
+                    fixes: true,
+                    most: usize::MAX,
+                };
+                board::supply(&doc, copper.as_ref(), &ask)
+            });
+            match answer {
+                Ok(found) if json => println!(
+                    "{}",
+                    serde_json::to_string_pretty(&found).unwrap_or_else(|_| "{}".to_string())
+                ),
+                Ok(found) => board::print_supply(&found),
                 Err(e) => {
                     eprintln!("error: {e}");
                     return ExitCode::from(2);

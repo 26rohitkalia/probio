@@ -385,13 +385,8 @@ impl Wiring {
                 asked.extend(on_board(c.net).map(|b| (c.net, b)));
             }
         }
-        let (Some(top), Some(bottom)) = (layout.layers.first(), layout.layers.last()) else {
+        let Some(laminate) = laminate_of(layout) else {
             return;
-        };
-        let laminate = Laminate {
-            top: top.depth_mm + top.thickness_mm / 2.0,
-            bottom: (bottom.depth_mm - bottom.thickness_mm / 2.0).max(top.depth_mm + 0.05),
-            permittivity: permittivity(layout),
         };
         let nets: Vec<u32> = asked.iter().map(|a| a.1).collect();
         let found = capacitance::solve(metal, laminate, &nets, ACCURACY);
@@ -703,6 +698,33 @@ fn area(points: &[Point]) -> f64 {
         .map(|(a, b)| a[0] * b[1] - b[0] * a[1])
         .sum();
     twice.abs() / 2.0
+}
+
+fn laminate_of(layout: &BoardLayout) -> Option<Laminate> {
+    let (top, bottom) = (layout.layers.first()?, layout.layers.last()?);
+    Some(Laminate {
+        top: top.depth_mm + top.thickness_mm / 2.0,
+        bottom: (bottom.depth_mm - bottom.thickness_mm / 2.0).max(top.depth_mm + 0.05),
+        permittivity: permittivity(layout),
+    })
+}
+
+/// Picofarads between one net and some others, as far as the grid goes.
+pub(super) fn capacitance_to_ground(
+    layout: &BoardLayout,
+    metal: &Conductors,
+    net: u32,
+    grounds: &[u32],
+) -> f64 {
+    let Some(laminate) = laminate_of(layout) else {
+        return 0.0;
+    };
+    let found = capacitance::solve(metal, laminate, &[net], ACCURACY);
+    let row = found.picofarads.first().into_iter().flatten();
+    row.zip(&found.others)
+        .filter(|(_, other)| grounds.contains(other))
+        .map(|(pf, _)| -pf)
+        .sum()
 }
 
 /// All copper that matters up to `margin` around some pads, on a grid.

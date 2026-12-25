@@ -6,6 +6,7 @@ pub mod analyses;
 pub mod battery;
 pub mod bench;
 pub mod bundled;
+pub mod capacitors;
 pub mod checks;
 pub mod copper;
 pub mod deck;

@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use probio_kicad::SchematicDocument;
+use probio_sim::copper::supply::{loads, Need, SupplyCopper};
 use probio_sim::copper::switching::{improve, inspect, rail_volts, stages, Given};
 use probio_sim::copper::wiring::{Effort, NetReport, Wiring, WiringReport};
 use probio_sim::BoardCopper;
@@ -160,5 +161,127 @@ pub fn print_switching(loops: &[Value]) {
             let nh = f["nanohenries"].as_f64().unwrap_or_default();
             println!("  → {}: {nh:.1} nH", text(&f["do"]));
         }
+    }
+}
+
+/// Which supplies to judge, and by what.
+pub struct SupplyAsk<'a> {
+    pub part: Option<&'a str>,
+    pub net: Option<&'a str>,
+    pub volts: Option<f64>,
+    pub share: f64,
+    pub amps: f64,
+    pub up_to_hz: f64,
+    /// Also try more capacitors.
+    pub fixes: bool,
+    /// Solve no more than this many. The rest is only named.
+    pub most: usize,
+}
+
+/// What each chip sees of its supply, and which capacitors would help.
+pub fn supply(
+    doc: &SchematicDocument,
+    copper: Option<&BoardCopper>,
+    ask: &SupplyAsk,
+) -> Result<Value, String> {
+    Need::asked(ask.volts.unwrap_or(1.0), ask.share, ask.amps, ask.up_to_hz)?;
+    let found: Vec<_> = loads(doc)
+        .into_iter()
+        .filter(|l| ask.part.map_or(true, |p| p == l.part) && ask.net.map_or(true, |n| n == l.net))
+        .collect();
+    if found.is_empty() && (ask.part.is_some() || ask.net.is_some()) {
+        let known: Vec<String> = loads(doc)
+            .iter()
+            .map(|l| format!("{} on {}", l.part, l.net))
+            .collect();
+        return Err(format!(
+            "no such chip on a supply. Found: {}",
+            if known.is_empty() {
+                "none".to_string()
+            } else {
+                known.join(", ")
+            }
+        ));
+    }
+    let (mut supplies, mut others) = (Vec::new(), Vec::new());
+    for load in &found {
+        let volts = ask.volts.or(load.volts);
+        let why = if volts.is_none() {
+            Some("its voltage is not known: give it as volts")
+        } else if supplies.len() >= ask.most {
+            Some("not solved yet: ask for it by part and net")
+        } else {
+            None
+        };
+        let (Some(volts), None) = (volts, why) else {
+            others.push(json!({ "part": load.part, "net": load.net, "why": why }));
+            continue;
+        };
+        let need = Need::asked(volts, ask.share, ask.amps, ask.up_to_hz)?;
+        let solved = SupplyCopper::new(doc, copper, load, Some(volts), &mut |_| true)
+            .ok_or("the supply could not be solved")?;
+        let r = solved.judge(need);
+        let fixes: Vec<Value> = copper
+            .filter(|_| ask.fixes)
+            .and_then(|c| solved.improve(c, need, &mut |_| true))
+            .unwrap_or_default()
+            .iter()
+            .map(|f| {
+                json!({
+                    "do": f.text, "farads": f.farads, "verdict": f.verdict,
+                    "highest": f.weakest, "pads_mm": f.outline,
+                })
+            })
+            .collect();
+        supplies.push(json!({
+            "part": r.part, "net": r.net, "volts": volts, "verdict": r.verdict,
+            "headline": r.headline, "because": r.because, "todo": r.todo,
+            "target_ohm": r.target_ohm, "band_hz": r.band_hz, "highest": r.weakest,
+            "holds_to_hz": r.holds_to_hz, "capacitors": r.capacitors,
+            "unrouted": r.unrouted, "source": r.source, "plane_pf": r.plane_pf,
+            "chip_at_mm": r.middle, "fixes": fixes,
+        }));
+    }
+    Ok(json!({
+        "supplies": supplies,
+        "others": others,
+        "assumed": {
+            "ripple": ask.share, "step_a": ask.amps,
+            "source": "20 mΩ and 100 nH for the part that feeds a supply",
+            "capacitors": "what is left at voltage from value, case and rating, for several makers",
+        },
+    }))
+}
+
+pub fn print_supply(found: &Value) {
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    let all = |key: &str| found[key].as_array().cloned().unwrap_or_default();
+    if all("supplies").is_empty() && all("others").is_empty() {
+        println!("No chip on a named supply was found.");
+    }
+    for s in all("supplies") {
+        println!(
+            "{} on {}: {}",
+            text(&s["part"]),
+            text(&s["net"]),
+            text(&s["headline"])
+        );
+        for key in ["because", "todo"] {
+            if !text(&s[key]).is_empty() {
+                println!("  {}", text(&s[key]));
+            }
+        }
+        for f in s["fixes"].as_array().into_iter().flatten() {
+            let times = f["highest"]["times"].as_f64().unwrap_or_default();
+            println!("  → {}: {times:.1} times the target", text(&f["do"]));
+        }
+    }
+    for o in all("others") {
+        println!(
+            "{} on {}: {}",
+            text(&o["part"]),
+            text(&o["net"]),
+            text(&o["why"])
+        );
     }
 }
