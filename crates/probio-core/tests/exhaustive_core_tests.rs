@@ -1,8 +1,8 @@
 use std::time::Instant;
 
 use probio_core::dsp::{
-    analyze_pdn, analyze_smps, compute_fft, compute_yield_cpk, decompose_diff_pair,
-    measure_waveform, soft_limit_audio, WindowKind,
+    analyze_pdn, analyze_smps, compute_fft, decompose_diff_pair, measure_waveform,
+    soft_limit_audio, WindowKind,
 };
 use probio_core::expr::{evaluate_expression, ExprError, SignalEnv};
 use probio_core::signal::{compute_safe_y_bounds, decimate_envelope, decimate_envelope_window};
@@ -163,10 +163,6 @@ fn smps_pdn_diff_pair_and_audio_safety_invariants() {
 
     let fft = compute_fft(&t, &v_out, 512, WindowKind::BlackmanHarris).unwrap();
     assert!((fft.fundamental_hz - 50e3).abs() < 3000.0);
-
-    let yld = compute_yield_cpk(&[1.0, 1.01, 0.99, 1.02, 0.98], Some(0.95), Some(1.05));
-    assert!((yld.yield_pct - 100.0).abs() < 1e-9);
-    assert!(yld.cp.unwrap() > 0.8);
 
     // Formatting sanity
     assert_eq!(

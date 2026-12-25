@@ -24,6 +24,7 @@ use probio_sim::copper::cooling::Surroundings;
 use probio_sim::copper::supply::{UP_TO_HZ, USUAL_SHARE, USUAL_STEP_A};
 use probio_sim::copper::switching::Given;
 use probio_sim::magnetics::{Question, CORES, MATERIALS};
+use probio_sim::yield_bench::YieldQuestion;
 use probio_sim::{
     build_spice_deck, check_board, check_spec, discover_environment, explain_net, name_traces,
     required_analysis, stress_reports, suggest_tran_step, AcSweepKind, AnalysisConfig, CheckInput,
@@ -314,6 +315,25 @@ fn mcp_tool_definitions() -> Value {
                     "stop": { "type": "string", "default": "2m", "description": "How long to simulate" }
                 },
                 "required": ["project"]
+            }
+        },
+        {
+            "name": "analyze_yield",
+            "description": "Say how many boards miss a limit on a net when resistors, capacitors and inductors vary within their tolerances. Gives the failure odds with a 95 % confidence interval (rare failures are searched for by importance sampling, not extrapolated), the worst case, the share of the spread each part causes, and which tighter tolerances would do. Try a fix by passing `tolerances`. Chips, diodes, transistors and supplies are not varied.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project": { "type": "string" },
+                    "net": { "type": "string", "description": "Net that is judged" },
+                    "measure": { "type": "string", "enum": ["rms", "avg", "vpp", "max", "min"], "default": "rms" },
+                    "allow_pct": { "type": "number", "exclusiveMinimum": 0, "description": "How far from the nominal result still passes. 10 if no limit is given" },
+                    "low": { "type": "number", "description": "Lowest result that passes, in volts" },
+                    "high": { "type": "number", "description": "Highest result that passes, in volts" },
+                    "tolerances": { "type": "object", "additionalProperties": { "type": "number", "minimum": 0, "maximum": 90 }, "description": "Other tolerances to try, in percent by reference, such as {\"R1\": 0.1}" },
+                    "runs": { "type": "integer", "minimum": 20, "maximum": 2000, "default": 60 },
+                    "stop": { "type": "string", "default": "2m", "description": "How long to simulate" }
+                },
+                "required": ["project", "net"]
             }
         },
         {
@@ -769,6 +789,41 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
             // A curve of thousands of points helps nobody who reads it as text.
             if let Some(all) = found.as_object_mut() {
                 all.remove("flux");
+            }
+            Ok(found)
+        }
+        "analyze_yield" => {
+            let text = |key: &str| args.get(key).and_then(Value::as_str);
+            let proj = text("project").ok_or("missing required `project` argument")?;
+            let sch = resolve_sch_path(&resolve_scoped_path(workspace_root, proj)?)?;
+            let doc = load_hierarchical_schematic(&sch).map_err(|e| e.to_string())?;
+            let number = |key: &str| args.get(key).and_then(Value::as_f64);
+            let question = YieldQuestion {
+                net: text("net").ok_or("missing required `net` argument")?.into(),
+                measure: crate::board::measure(text("measure").unwrap_or("rms"))?,
+                allow_pct: number("allow_pct"),
+                low: number("low"),
+                high: number("high"),
+                runs: args
+                    .get("runs")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| usize::try_from(n).ok()),
+                seed: None,
+                tolerances: match args.get("tolerances") {
+                    None | Some(Value::Null) => std::collections::BTreeMap::new(),
+                    Some(given) => serde_json::from_value(given.clone())
+                        .map_err(|_| "the tolerances must be numbers by reference")?,
+                },
+            };
+            let stop = text("stop").unwrap_or("2m");
+            let mut found =
+                serde_json::to_value(crate::board::yield_of(&sch, &doc, &question, stop)?)
+                    .map_err(|e| e.to_string())?;
+            // The curves and every single result help nobody who reads them as text.
+            if let Some(all) = found.as_object_mut() {
+                for key in ["waves", "waves_x", "samples"] {
+                    all.remove(key);
+                }
             }
             Ok(found)
         }

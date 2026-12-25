@@ -10,6 +10,8 @@ use probio_kicad::{
     layout::read_layout, load_hierarchical_schematic, parse_kicad_sch_str, ChipLoad, PowerMode,
     SchematicDocument, SpecAssertion,
 };
+use probio_sim::copper::switching::LoopVerdict;
+use probio_sim::yield_bench::{Measure, YieldQuestion, YieldReport, YieldStep};
 use probio_sim::{
     build_spice_deck, check_board, discover_environment, explain_net, sanitize_node_name,
     stress_reports, Abuse, AbuseOutcome, AbuseResult, AcSweepKind, AnalysisConfig, Basis, Bench,
@@ -1286,4 +1288,158 @@ fn a_bad_day_hurts_what_is_not_protected() {
         short.details.iter().any(|(_, t)| t.contains("stay up")),
         "{short:#?}"
     );
+}
+
+const ROUGH_DIVIDER: &str = "V1 Simulation_SPICE:VDC 10 1=IN 2=GND
+     R1 Device:R 1k 1=IN 2=OUT
+     R2 Device:R 1k 1=OUT 2=GND field:Tolerance=5%
+     R3 Device:R 1k 1=IN 2=GND";
+
+fn yield_of(lines: &str, q: &YieldQuestion) -> Option<(YieldReport, Vec<YieldStep>)> {
+    let steps = std::sync::Mutex::new(Vec::new());
+    let report = on_bench(&sheet(lines), &over(1e-5, 1e-3), &[], |b| {
+        b.yield_of(q, |s| steps.lock().unwrap().push(s))
+    })?;
+    Some((report, steps.into_inner().unwrap()))
+}
+
+#[test]
+fn the_yield_of_a_divider_is_what_its_formula_says() {
+    // Brute force over the formula, with the same parts.
+    let mut rng = probio_sim::DeterministicRng::new(7);
+    let mut part = || loop {
+        let z = rng.next_normal();
+        if z.abs() <= 3.0 {
+            break z / 3.0;
+        }
+    };
+    let n = 400_000_u32;
+    let out = |a: f64, b: f64| 10.0 * (1.0 + 0.05 * b) / (2.0 + 0.01 * a + 0.05 * b);
+    let fails = (0..n)
+        .filter(|_| (out(part(), part()) - 5.0).abs() > 0.1)
+        .count();
+    let want = f64::from(u32::try_from(fails).unwrap()) / f64::from(n);
+
+    let ask = |tolerances: &[(&str, f64)]| YieldQuestion {
+        net: "OUT".into(),
+        measure: Measure::Avg,
+        allow_pct: Some(2.0),
+        tolerances: tolerances
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), *v))
+            .collect(),
+        ..YieldQuestion::default()
+    };
+    let Some((r, steps)) = yield_of(ROUGH_DIVIDER, &ask(&[])) else {
+        return;
+    };
+    let s = &r.study;
+    println!(
+        "{want}: {:?} {} {} {}",
+        s.odds, s.headline, s.because, s.todo
+    );
+    assert!((s.nominal - 5.0).abs() < 1e-6 && s.explained > 0.999 && s.unsolved == 0);
+    assert!(s.odds.low <= want && want <= s.odds.high);
+    assert!((s.odds.likely / want).ln().abs() < 0.5);
+    assert!(s.blame[0].reference == "R2" && (s.blame[0].share - 25.0 / 26.0).abs() < 0.01);
+    assert!((s.worst[0] - out(1.0, -1.0)).abs() < 1e-6);
+    assert!((s.worst[1] - out(-1.0, 1.0)).abs() < 1e-6);
+    assert_eq!(s.idle, ["R3"]);
+    assert_eq!(r.assumed, ["R1", "R3"]);
+    assert_eq!(s.fixes.last().unwrap().parts, [("R2".to_string(), 0.01)]);
+    // Every run is reported once, and only production boards show their result.
+    assert_eq!(steps.len(), s.runs);
+    assert_eq!(steps.iter().filter(|p| p.sample.is_some()).count(), 36);
+    assert!(r.waves.len() == 24 && r.waves.iter().all(|w| w.len() == r.waves_x.len()));
+
+    // Trying what it suggests keeps the promise.
+    let (tried, _) = yield_of(ROUGH_DIVIDER, &ask(&[("R2", 1.0)])).unwrap();
+    assert_eq!(tried.study.headline, "No board fails");
+    assert_eq!(tried.study.verdict, LoopVerdict::Good);
+
+    // One limit, and the other side is free.
+    let one = YieldQuestion {
+        net: "OUT".into(),
+        measure: Measure::Avg,
+        low: Some(4.9),
+        ..YieldQuestion::default()
+    };
+    let (half, _) = yield_of(ROUGH_DIVIDER, &one).unwrap();
+    let odds = half.study.odds;
+    assert!((odds.likely / want * 2.0).ln().abs() < 0.6, "{odds:?}");
+    let json = serde_json::to_value(&half).unwrap();
+    assert!(json["limits"]["high"].is_null() && json["limits"]["low"] == 4.9);
+}
+
+#[test]
+fn questions_about_yield_that_make_no_sense_are_refused() {
+    let base = YieldQuestion {
+        net: "OUT".into(),
+        ..YieldQuestion::default()
+    };
+    let refused = |q: YieldQuestion| {
+        let doc = sheet(ROUGH_DIVIDER);
+        let (bin, lib) = worker_files()?;
+        let pool = WarmWorkerPool::spawn(&bin, Some(&lib), None, &[], Some(2)).unwrap();
+        Bench {
+            doc: &doc,
+            opts: &DeckOptions::default(),
+            analysis: &over(1e-5, 1e-3),
+            pool: &pool,
+            cancel: &AtomicBool::new(false),
+        }
+        .yield_of(&q, |_| {})
+        .err()
+    };
+    if worker_files().is_none() {
+        return;
+    }
+    for (q, says) in [
+        (
+            YieldQuestion {
+                net: "NOWHERE".into(),
+                ..base.clone()
+            },
+            "no net called NOWHERE",
+        ),
+        (
+            YieldQuestion {
+                net: "GND".into(),
+                ..base.clone()
+            },
+            "GND was not simulated",
+        ),
+        (
+            YieldQuestion {
+                low: Some(5.0),
+                high: Some(4.0),
+                ..base.clone()
+            },
+            "below the highest",
+        ),
+        (
+            YieldQuestion {
+                allow_pct: Some(-1.0),
+                ..base.clone()
+            },
+            "more than 0 %",
+        ),
+        (
+            YieldQuestion {
+                tolerances: [("R99".to_string(), 1.0)].into(),
+                ..base.clone()
+            },
+            "R99 is not a part",
+        ),
+        (
+            YieldQuestion {
+                tolerances: [("R1".to_string(), 200.0)].into(),
+                ..base
+            },
+            "from 0 to 90 %",
+        ),
+    ] {
+        let e = refused(q).unwrap();
+        assert!(e.contains(says), "{e}");
+    }
 }

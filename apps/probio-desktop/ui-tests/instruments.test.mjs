@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { INSTRUMENT_GROUPS } from '../ui/instrument_catalog.js';
 import { describeMetric } from '../ui/instrument_kit.js';
-import { histogram } from '../ui/variation_views.js';
+import { cpk, failing, histogram } from '../ui/yield_view.js';
 
 test('the menu bar has the groups and names of the launcher, in the same order', () => {
   const rust = readFileSync(new URL('../src-tauri/src/main.rs', import.meta.url), 'utf8');
@@ -24,4 +24,16 @@ test('a histogram counts every sample once, whatever they are', () => {
 test('a measured quantity is put in words', () => {
   assert.equal(describeMetric('V(out) VPP'), 'Peak to peak of V(out)');
   assert.equal(describeMetric('V(out) THD'), 'V(out) THD');
+});
+
+test('the capability looks at the nearer limit, and a free side has none', () => {
+  const at = (low, high, sigma = 0.1) => cpk({ mean: 5, sigma, limits: { low, high } });
+  assert.ok(Math.abs(at(4.7, 5.6) - 1) < 1e-9);
+  assert.ok(Math.abs(at(null, 5.6) - 2) < 1e-9);
+  assert.equal(at(null, null), null);
+  assert.equal(at(4, 6, 0), null);
+});
+
+test('few failures are one in so many', () => {
+  assert.deepEqual([0.27, 0.016, 0.00042, 0].map(failing), ['27 %', '1 in 63', '1 in 2,400', 'Next to none']);
 });

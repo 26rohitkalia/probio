@@ -1,8 +1,8 @@
-/** What changes when parts do: Monte Carlo, corners and faults. */
+/** What changes when parts do: corners and faults. */
 
 import {
-  badge, card, defaultTargetNet, describeMetric, drawPlot, escapeHtml, facts, field, figure, linkParts, metricOptions,
-  netSelectOptions, number, option, partLink, readNumber, select, table, verdict, wire, withProgress,
+  badge, card, defaultTargetNet, describeMetric, escapeHtml, field, linkParts, metricOptions, netSelectOptions,
+  number, option, partLink, readNumber, select, table, verdict, wire, withProgress,
 } from './instrument_kit.js';
 import { formatEngUnit } from './scope_canvas.js';
 
@@ -12,69 +12,6 @@ const output = (id, state, net) => field('Output', select(id, netSelectOptions(s
 
 /** Many simulations of a large board take a while, so those wait for a click unless a net was dropped on them. */
 const waits = (state, net, most, hint) => (!net && (state.schematic?.components.length || 0) > most ? { hint } : {});
-
-/** Group samples into equal steps: { xs: middle of each step, ys: how many }. */
-export function histogram(samples) {
-  const good = samples.filter(Number.isFinite);
-  if (!good.length) return { xs: [], ys: [] };
-  const lo = good.reduce((a, b) => Math.min(a, b));
-  const hi = good.reduce((a, b) => Math.max(a, b));
-  const bins = hi > lo ? Math.min(24, Math.max(6, Math.ceil(Math.sqrt(good.length) * 1.6))) : 1;
-  const step = (hi - lo) / bins || Math.abs(lo) * 0.01 || 1;
-  const start = hi > lo ? lo : lo - step / 2;
-  const ys = new Array(bins).fill(0);
-  for (const v of good) ys[Math.min(bins - 1, Math.floor((v - start) / step))]++;
-  return { xs: ys.map((_, i) => start + (i + 0.5) * step), ys };
-}
-
-export async function renderMonteCarlo(root, state, api, { title, net }) {
-  root.innerHTML = card(title,
-    output('mc-net-sel', state, net)
-      + field('Measure', select('mc-metric-sel', metricOptions()))
-      + field('Allow ±%', number('mc-tol-pct', '10', 'How far from the nominal result still passes'))
-      + field('Runs', select('mc-runs-sel', [20, 35, 60].map((n) => option(n, n, n === 35)).join(''))),
-    `<div class="inst-verdict" id="mc-verdict" data-final></div>
-     <div class="inst-facts" id="mc-facts" data-final></div>
-     <div class="inst-grid-2">${figure('mc-hist', 'How the results spread')}<div data-final>${figure('mc-waves', 'Every run')}</div></div>
-     <figure data-final><figcaption>What each part does on its own, at the ends of its tolerance</figcaption><div id="mc-parts"></div></figure>`);
-  const drawSpread = (samples) => drawPlot('mc-hist', { series: [{ name: 'Runs', color: 0, bars: true, ...histogram(samples) }], xUnit: 'V', yUnit: '' });
-
-  await wire(root, ({ say, result }) => {
-    const samples = [];
-    const request = {
-      runs: Number(root.querySelector('#mc-runs-sel').value),
-      targetNet: root.querySelector('#mc-net-sel').value || null,
-      metric: root.querySelector('#mc-metric-sel').value,
-      specTolPct: readNumber(root, 'mc-tol-pct', 'The allowed change', { above: 0 }),
-      stopS: state.stopS,
-    };
-    return withProgress(root, 'mc-trial-progress', (p) => {
-      if (Number.isFinite(p.sample)) samples.push(p.sample);
-      say(`${p.completed} of ${p.total} runs done`);
-      if (samples.length < 2) return;
-      result.classList.remove('hidden');
-      result.classList.add('partial');
-      drawSpread(samples);
-    }, () => api.runMonteCarlo(request));
-  }, (r) => {
-    const y = r.mc.yield_summary;
-    const what = describeMetric(r.metric_label);
-    root.querySelector('#mc-verdict').innerHTML = verdict(y.yield_pct >= 99.95 ? 'ok' : y.yield_pct >= 90 ? 'warn' : 'err', `${+y.yield_pct.toFixed(1)}% pass`,
-      `${what} within ±${+r.spec_tol_pct.toFixed(1)}%, over ${r.mc.samples.length} runs`);
-    root.querySelector('#mc-facts').innerHTML = facts([
-      ['Average', volts(y.mean)],
-      ['Spread, 1σ', `±${volts(y.sigma)}`],
-      ['Cp', y.cp && y.cp.toFixed(2)],
-      ['Cpk', y.cpk && y.cpk.toFixed(2)],
-      ['Matters most', r.mc.top_leverage_part],
-    ]);
-    drawSpread(r.mc.samples);
-    drawPlot('mc-waves', { series: r.spaghetti_runs.map((ys) => ({ name: '', color: 0, faint: true, xs: r.spaghetti_x, ys })), xUnit: 's', yUnit: 'V', quiet: true });
-    root.querySelector('#mc-parts').innerHTML = table(['Part', 'At its lowest', 'At its highest', 'Change'],
-      r.tornado.map((t) => [partLink(t.reference), volts(t.metric_at_low), volts(t.metric_at_high), volts(t.span)]));
-    linkParts(root, api);
-  }, waits(state, net, 16, 'Every run solves the whole circuit with parts moved inside their tolerances. Press Run to start.'));
-}
 
 const SILICON = { TT: 'Typical', FF: 'Fast', SS: 'Slow' };
 const CORNER_HEADS = ['Silicon', 'Supply', 'Temperature', 'Result', 'Verdict'];

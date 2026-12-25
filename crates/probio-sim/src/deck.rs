@@ -673,7 +673,7 @@ fn format_volts(v: f64) -> String {
 }
 
 /// The SPICE node of every net. ngspice ignores case, so `SDA` and `sda` need different ones.
-fn node_names(doc: &SchematicDocument) -> HashMap<String, String> {
+pub(crate) fn node_names(doc: &SchematicDocument) -> HashMap<String, String> {
     let mut taken = HashSet::new();
     let mut out = HashMap::new();
     for net in &doc.nets {

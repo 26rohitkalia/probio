@@ -1,7 +1,7 @@
 /** Instruments about the supplies and what they go through: Battery Life, Power-Up and Abuse Tests. */
 
 import { parseAmps } from './chip_loads.js';
-import { badge, card, chips, drawPlot, escapeHtml, field, figure, linkParts, number, option, parseEngNumber, partLink, readNumber, select, table, verdict, wire, withProgress } from './instrument_kit.js';
+import { badge, card, chips, drawPlot, escapeHtml, field, figure, linkParts, number, option, parseEngNumber, partLink, readNumber, select, shareBar, table, verdict, wire, withProgress } from './instrument_kit.js';
 import { formatEngUnit } from './scope_canvas.js';
 
 const amps = (a) => formatEngUnit(a, 'A', 3);
@@ -91,7 +91,7 @@ export async function renderBatteryLife(root, state, api, { title }) {
       `${amps(r.amps)} on average from ${r.net}. ${most.name} takes ${Math.round(most.share * 100)}% of the charge`);
     root.querySelector('#bl-uses').innerHTML = table(['Mode', 'Current', 'Part of the charge', ''], r.modes.map((m) => [
       `<span class="t-ink">${escapeHtml(m.name)}</span>`, escapeHtml(amps(m.amps)), `${(m.share * 100).toFixed(m.share < 0.1 ? 1 : 0)}%`,
-      `<span class="effect-bar share-bar"><i style="width:${(m.share * 100).toFixed(1)}%"></i></span>`,
+      shareBar(m.share),
     ]));
     const own = r.regulators.filter(([, a]) => a != null).map(([p, a]) => `${p} ${amps(a)}`);
     const silent = r.regulators.filter(([, a]) => a == null).map(([p]) => p);

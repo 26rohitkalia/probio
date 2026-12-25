@@ -329,17 +329,25 @@ window.__TAURI__ = {
           const z_mag_ohm = freqs_hz.map((f) => 0.05 + 4 / Math.hypot(1, Math.log10(f / 1e5) * 4));
           return { rail_net: a.railNet, freqs_hz, z_mag_ohm, peak_z_ohm: 4.05, peak_freq_hz: 1e5, z_target_ohm: a.zTargetOhm, pass: a.zTargetOhm > 4.05, elapsed_ms: 5 };
         }
-        case 'run_monte_carlo_suite': {
-          const samples = Array.from({ length: a.runs }, (_, i) => 5 + 0.3 * Math.sin(i * 12.9) * Math.cos(i * 4.1));
-          for (const [i, sample] of samples.entries()) {
-            window.__listeners['mc-trial-progress']?.({ payload: { sample, completed: i + 1, total: a.runs } });
+        case 'study_yield': {
+          const { question: q } = a;
+          const r1 = q.tolerances.R1 ?? 5;
+          const samples = Array.from({ length: Math.round(q.runs * 0.6) }, (_, i) => 5 + 0.06 * r1 * Math.sin(i * 12.9) * Math.cos(i * 4.1));
+          for (let i = 0; i < q.runs; i++) {
+            window.__listeners['mc-trial-progress']?.({ payload: { sample: samples[i] ?? null, completed: i + 1, total: q.runs } });
             if (window.__slow) await new Promise((r) => setTimeout(r, window.__slow));
           }
+          const free = q.low == null && q.high == null;
+          const good = r1 <= 1;
           return {
-            mc: { samples, yield_summary: { count: a.runs, mean: 5, sigma: 0.15, cp: 1.11, cpk: 1.08, yield_pct: 97.1, ppm_defects: 28571 }, top_leverage_part: 'R1' },
-            tornado: [{ reference: 'R1', metric_at_low: 4.8, metric_at_high: 5.2, span: 0.4 }, { reference: 'R2', metric_at_low: 4.95, metric_at_high: 5.05, span: 0.1 }],
-            target_trace: a.targetNet, metric_label: `V(${a.targetNet}) ${a.metric.toUpperCase()}`, spec_tol_pct: a.specTolPct, spice_runs_executed: a.runs, elapsed_ms: 80, worker_pool_size: 4,
-            spaghetti_x: X, spaghetti_runs: samples.slice(0, 20).map((s) => T.vout.map((v) => v * s / 5)),
+            verdict: good ? 'good' : 'bad', headline: good ? 'No board fails' : 'About 1 in 34 fails',
+            because: good ? 'Even with every part at the bad end of its tolerance it stays within the limits. 90 % of the spread comes from R1.' : 'At most 1 in 21, with 95 % confidence, from runs with the parts that bring it closest to the limits. 90 % of the spread comes from R1.',
+            todo: good ? '' : 'R1 at 1 % would do.', nominal: 5, limits: free ? { low: 5 - 5 * q.allowPct / 100, high: 5 + 5 * q.allowPct / 100 } : { low: q.low, high: q.high },
+            mean: 5, sigma: 0.03 * r1, worst: [5 - 0.12 * r1, 5 + 0.12 * r1], odds: { likely: good ? 0 : 0.029, low: 0, high: good ? 0 : 0.047, is_searched: true },
+            blame: [{ reference: 'R1', tolerance: r1 / 100, share: 0.9, swing: 0.24 * r1 }, { reference: 'R2', tolerance: (q.tolerances.R2 ?? 1) / 100, share: 0.1, swing: -0.1 }, { reference: 'C1', tolerance: 0.1, share: 0, swing: 0 }],
+            explained: 0.99, fixes: good ? [] : [{ text: 'R1 at 1 %', parts: [['R1', 0.01]], fails: 0, sigma: 0.03, verdict: 'good' }], idle: ['C1'],
+            samples, runs: q.runs + 3, unsolved: 0, net: q.net, measure: q.measure, waves_x: X, waves: samples.slice(0, 20).map((s) => T.vout.map((v) => v * s / 5)),
+            assumed: ['R2'], notes: ['Resistors, capacitors and inductors vary, independently of each other. Chips, diodes, transistors and supplies stay as they are.'],
           };
         }
         case 'run_pvt_suite': {

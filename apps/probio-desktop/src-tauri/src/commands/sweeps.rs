@@ -1,5 +1,5 @@
 //! Async parallelized SPICE verification & instrument sweeps powered by `WarmWorkerPool`
-//! (Monte Carlo + Tornado, 27-corner PVT, Automated FMEA, value search, AC Bode, FFT,
+//! (yield, 27-corner PVT, Automated FMEA, value search, AC Bode, FFT,
 //! Curve Tracer, Foster RC Electro-Thermal, Magnetic B–H, and PDN Z(f)).
 
 use std::path::PathBuf;
@@ -8,8 +8,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use probio_core::dsp::{
-    analyze_bode_stability, compute_fft, compute_yield_cpk, measure_waveform, BodeStability,
-    FftResult, WindowKind,
+    analyze_bode_stability, compute_fft, measure_waveform, BodeStability, FftResult, WindowKind,
 };
 use probio_core::signal::TraceValues;
 use probio_core::value::parse_engineering_value;
@@ -18,44 +17,22 @@ use probio_kicad::schema::CURATED_MODELS;
 use probio_kicad::{
     find_curated_model, match_model, ComponentClass, ModelMatch, SchematicDocument, SpecAssertion,
 };
+use probio_sim::yield_bench::{YieldQuestion, YieldReport};
 use probio_sim::{
     build_spice_deck, extract_real_component_vi, harvest_toleranced_parts, name_traces,
     run_device_curve_tracer_with_card, run_electro_thermal_spice, run_pdn_impedance_spice_range,
     sanitize_node_name, suggest_tran_step, AcSweepKind, AnalysisConfig, Bench, DeckOptions,
-    DeterministicRng, FaultMode, FindValues, FoundValues, MonteCarloReport, MultiDeviceCurveResult,
-    PartsThatMatter, PdnSpiceResult, PvtCornerResult, ThermalPackageModel, ThermalTrajectory,
-    TornadoBar, VirtualBenchElement, WorkerError,
+    FaultMode, FindValues, FoundValues, MultiDeviceCurveResult, PartsThatMatter, PdnSpiceResult,
+    PvtCornerResult, ThermalPackageModel, ThermalTrajectory, VirtualBenchElement, WorkerError,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
 use crate::state::{
-    downsample_uniform, emit_progress, extract_waveform_metric, infer_default_stop_s,
-    resolve_target_trace_name, AppRuntimeState,
+    emit_progress, extract_waveform_metric, infer_default_stop_s, resolve_target_trace_name,
+    AppRuntimeState,
 };
 use crate::worker_pool::{spawn_fresh_worker_for, spawn_worker_pool_for};
-
-#[derive(Debug, Serialize)]
-pub struct MonteCarloBundle {
-    pub mc: MonteCarloReport,
-    pub tornado: Vec<TornadoBar>,
-    pub target_trace: String,
-    pub metric_label: String,
-    pub spec_tol_pct: f64,
-    pub spice_runs_executed: usize,
-    pub elapsed_ms: f64,
-    pub spaghetti_x: Vec<f64>,
-    pub spaghetti_runs: Vec<Vec<f64>>,
-    pub worker_pool_size: usize,
-}
-
-#[derive(Debug, Clone, Serialize)]
-struct McTrialStreamEvent {
-    trial_index: usize,
-    completed: usize,
-    total: usize,
-    sample: f64,
-}
 
 #[derive(Debug, Serialize)]
 pub struct BodeSweepPayload {
@@ -505,226 +482,35 @@ pub async fn find_parts_that_matter(
     .map_err(|e| e.to_string())?
 }
 
-/// Parallelized REAL SPICE Monte Carlo & OAT Tornado Sensitivity across `WarmWorkerPool`
-/// with live per-trial progress streaming!
+/// How often a net misses its limits when the parts vary, which are to blame and what would help.
 #[tauri::command]
-#[allow(clippy::too_many_arguments)]
-pub async fn run_monte_carlo_suite(
+pub async fn study_yield(
     app: AppHandle,
-    runs: usize,
-    target_net: Option<String>,
-    metric: Option<String>,
-    spec_tol_pct: Option<f64>,
+    question: YieldQuestion,
     stop_s: Option<f64>,
-    seed: Option<u64>,
     state: State<'_, AppRuntimeState>,
-) -> Result<MonteCarloBundle, String> {
+) -> Result<YieldReport, String> {
+    const JOB: &str = "Monte Carlo";
     state.cancel_flag.store(false, Ordering::SeqCst);
-    let cancel_arc = Arc::clone(&state.cancel_flag);
-    let (doc, bench, current_path, active_stop) = {
-        let rt = state
-            .rt
-            .lock()
-            .map_err(|_| "state lock poisoned".to_string())?;
-        let (d, bench) = rt.bench()?;
-        let s = if rt.last_stop_s > 0.0 {
-            rt.last_stop_s
-        } else {
-            infer_default_stop_s(&d)
-        };
-        (d, bench, rt.current_path.clone(), s)
-    };
-
+    let cancel = Arc::clone(&state.cancel_flag);
+    let (doc, opts, path, stop) = bench_of(&state)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let t0 = Instant::now();
-        let parts = harvest_toleranced_parts(&doc.components);
-        if parts.is_empty() {
-            return Err("no toleranced passive components found in schematic".to_string());
+        let runs = question.runs.unwrap_or(60);
+        emit_progress(&app, JOB, 0, runs, "Starting", false);
+        let found = Bench {
+            doc: &doc,
+            opts: &opts,
+            analysis: &over_time(stop_s.unwrap_or(stop).max(1e-7)),
+            pool: &spawn_worker_pool_for(path.as_deref(), runs)?,
+            cancel: cancel.as_ref(),
         }
-        let n_runs = runs.clamp(10, 200);
-        let metric_kind = metric.unwrap_or_else(|| "rms".to_string());
-        let tol_pct = spec_tol_pct.unwrap_or(10.0).clamp(0.5, 50.0);
-        let stop = stop_s.unwrap_or(active_stop).max(1e-7);
-        let total_steps = n_runs + parts.len() * 2;
-        emit_progress(
-            &app,
-            "Monte Carlo",
-            0,
-            total_steps,
-            "Spawning parallel WarmWorkerPool…",
-            false,
-        );
-
-        let analysis = AnalysisConfig::Transient {
-            step_s: suggest_tran_step(stop, None),
-            stop_s: stop,
-            start_s: 0.0,
-            max_step_s: None,
-            uic: false,
-        };
-        let pool = spawn_worker_pool_for(current_path.as_deref(), total_steps)?;
-        let pool_size = pool.size();
-
-        // Nominal baseline run
-        let base_opts = bench.clone();
-        let base_gen = build_spice_deck(&doc, &analysis, &base_opts).map_err(|e| e.to_string())?;
-        let mut base_res = pool
-            .execute_batch(
-                &[base_gen.spice_deck],
-                cancel_arc.as_ref(),
-                |w, _, deck, c| w.run_deck_with_chips_cancellable(deck, &probio_mcu::Chips::default(), "mc_base", Some(c)),
-                |_, _, _| {},
-            )
-            .map_err(|e| e.to_string())?;
-        name_traces(&doc, &mut base_res[0].0.plots[0]);
-        let base_plot = &base_res[0].0.plots[0];
-        let target_trace = resolve_target_trace_name(base_plot, target_net.as_deref());
-        let base_ys = base_plot
-            .find_trace(&target_trace)
-            .map_or_else(Vec::new, |t| t.values.magnitude());
-        let base_metric =
-            extract_waveform_metric(&base_plot.x, &base_ys, &metric_kind).unwrap_or(1.0);
-
-        // Pre-build deterministic trial decks so parallel execution is 100% reproducible!
-        let mut rng = DeterministicRng::new(seed.unwrap_or(42));
-        let mut trial_decks = Vec::with_capacity(n_runs);
-        for _ in 0..n_runs {
-            let mut opts = bench.clone();
-            for p in &parts {
-                let z = rng.next_normal().clamp(-3.0, 3.0);
-                let val = (p.nominal * (1.0 + z * (p.tolerance_frac / 3.0))).max(1e-12);
-                opts.value_overrides.insert(p.id, format!("{val:e}"));
-            }
-            let gen = build_spice_deck(&doc, &analysis, &opts).map_err(|e| e.to_string())?;
-            trial_decks.push(gen.spice_deck);
-        }
-
-        // Parallel MC trials across WarmWorkerPool with live streaming progress events!
-        let trial_outputs = pool
-            .execute_batch(
-                &trial_decks,
-                cancel_arc.as_ref(),
-                |w, idx, deck, c| {
-                    let (db, _, _, _) =
-                        w.run_deck_with_chips_cancellable(deck, &probio_mcu::Chips::default(), &format!("mc_{idx}"), Some(c))?;
-                    let plot = &db.plots[0];
-                    let Some(tr) = plot.find_trace(&target_trace) else {
-                        return Ok((None, None));
-                    };
-                    let ys = tr.values.magnitude();
-                    let sample = extract_waveform_metric(&plot.x, &ys, &metric_kind).ok();
-                    let wave = if idx < 24 && plot.x.len() >= 16 {
-                        Some(downsample_uniform(&plot.x, &ys, 120))
-                    } else {
-                        None
-                    };
-                    Ok((sample, wave))
-                },
-                |idx, done_n, (sample_opt, _)| {
-                    if let Some(s) = *sample_opt {
-                        let _ = app.emit(
-                            "mc-trial-progress",
-                            McTrialStreamEvent {
-                                trial_index: idx,
-                                completed: done_n,
-                                total: n_runs,
-                                sample: s,
-                            },
-                        );
-                    }
-                    if done_n % 2 == 0 || done_n == n_runs {
-                        emit_progress(
-                            &app,
-                            "Monte Carlo",
-                            done_n,
-                            total_steps,
-                            &format!(
-                                "Parallel ({pool_size} workers) trial {done_n}/{n_runs} · V({target_trace}) {}",
-                                metric_kind.to_ascii_uppercase()
-                            ),
-                            false,
-                        );
-                    }
-                },
-            )
-            .map_err(|e| format!("SPICE Monte Carlo failed: {e}"))?;
-
-        let mut samples = Vec::with_capacity(n_runs);
-        let mut spaghetti_x: Vec<f64> = Vec::new();
-        let mut spaghetti_runs: Vec<Vec<f64>> = Vec::new();
-        for (sample_opt, wave_opt) in trial_outputs {
-            if let Some(s) = sample_opt {
-                samples.push(s);
-            }
-            if let Some((dx, dy)) = wave_opt {
-                if spaghetti_x.is_empty() {
-                    spaghetti_x = dx;
-                }
-                spaghetti_runs.push(dy);
-            }
-        }
-
-        let tornado = Bench {
-                doc: &doc,
-                opts: &bench,
-                analysis: &analysis,
-                pool: &pool,
-                cancel: cancel_arc.as_ref(),
-            }
-            .one_at_a_time(
-            &parts,
-            |plot| {
-                let ys = plot
-                    .find_trace(&target_trace)
-                    .map_or_else(Vec::new, |t| t.values.magnitude());
-                extract_waveform_metric(&plot.x, &ys, &metric_kind)
-            },
-            |done| {
-                emit_progress(
-                    &app,
-                    "Monte Carlo",
-                    n_runs + done,
-                    total_steps,
-                    &format!("Each part on its own, {done} of {}", parts.len() * 2),
-                    false,
-                );
-            },
-        )?;
-
-        let executed = 1 + n_runs + parts.len() * 2;
-        let frac = tol_pct / 100.0;
-        let band = base_metric.abs().max(1e-3) * frac;
-        let yield_summary =
-            compute_yield_cpk(&samples, Some(base_metric - band), Some(base_metric + band));
-        let top_leverage_part = tornado.first().map(|t| t.reference.clone());
-        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        emit_progress(
-            &app,
-            "Monte Carlo",
-            total_steps,
-            total_steps,
-            &format!(
-                "Completed {executed} parallel libngspice runs ({pool_size} workers) in {elapsed_ms:.0} ms"
-            ),
-            true,
-        );
-
-        Ok(MonteCarloBundle {
-            mc: MonteCarloReport {
-                samples,
-                yield_summary,
-                top_leverage_part,
-            },
-            tornado,
-            target_trace: target_trace.clone(),
-            metric_label: format!("V({target_trace}) {}", metric_kind.to_ascii_uppercase()),
-            spec_tol_pct: tol_pct,
-            spice_runs_executed: executed,
-            elapsed_ms,
-            spaghetti_x,
-            spaghetti_runs,
-            worker_pool_size: pool_size,
-        })
+        .yield_of(&question, |step| {
+            let _ = app.emit("mc-trial-progress", step);
+            let doing = format!("{} of {} runs", step.completed, step.total);
+            emit_progress(&app, JOB, step.completed, step.total, &doing, false);
+        });
+        emit_progress(&app, JOB, runs, runs, "Done", true);
+        found
     })
     .await
     .map_err(|e| e.to_string())?

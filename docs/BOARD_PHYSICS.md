@@ -24,7 +24,7 @@ Each is merged on its own, once it passes.
 | 3 | Switching: loop inductance, ringing, peak voltage, which copper causes it | step 2 on the loop alone, a damped LC with a finite edge | loop inductance of published layouts |
 | 4 | Supply impedance on real planes, and the fewest capacitors that meet a target | step 2 with a loop for each capacitor, greedy search with removal | spreading inductance between planes [9], what ceramics keep at voltage [7, 8], step 2 |
 | 5 | Heat: Joule heating and copper resistance solved together, vias, layers; core loss of real materials | finite volumes, iGSE [4] | closed forms, IPC-2152 trends, packages on the JEDEC board [11 to 14], measured core loss |
-| 6 | Yield: what causes the spread, probability of failure with its confidence | low-discrepancy sampling, variance-based sensitivity | distributions with a known answer |
+| 6 | Yield: what causes the spread, probability of failure with its confidence | Latin hypercube, sparse polynomial model, importance sampling [23 to 26] | distributions with a known answer |
 | 7 | EMC: the most that board and cables can radiate, and the net to blame | common-mode models [5] | the published examples |
 | 8 | Signal integrity: impedance, loss and crosstalk of the real cross-section | 2D boundary elements | exact stripline, published microstrip, reciprocity |
 
@@ -66,6 +66,10 @@ Each is merged on its own, once it passes.
 20. TDK, “Ferrites and accessories, application notes”, thermal resistance of core shapes. https://www.tdk-electronics.tdk.com/download/531536/133c4190b4d8aac6ea08cc21352bf2d8/pdf-applicationnotes.pdf
 21. NETL, “MnZn Ferrite Material (EPCOS N87)”, 2018. https://netl.doe.gov/projects/files/MnZnFerriteMaterialEPCOSN87_093018.pdf
 22. Ferroxcube, ETD29/16/10 datasheet. https://web.eecs.utk.edu/~dcostine/ECE482/components/magnetics/etd29.pdf
+23. Clopper, Pearson, *The use of confidence or fiducial limits illustrated in the case of the binomial*, Biometrika 1934. https://doi.org/10.1093/biomet/26.4.404
+24. McKay, Beckman, Conover, *Comparison of three methods for selecting values of input variables*, Technometrics 1979. https://doi.org/10.1080/00401706.1979.10489755
+25. Sudret, *Global sensitivity analysis using polynomial chaos expansions*, Reliability Engineering and System Safety 2008. https://doi.org/10.1016/j.ress.2007.04.002
+26. Blatman, Sudret, *Adaptive sparse polynomial chaos expansion*, Journal of Computational Physics 2011. https://doi.org/10.1016/j.jcp.2010.12.021
 
 ## Validation record
 
@@ -267,3 +271,32 @@ What it leaves out, and what is assumed:
 - Copper takes 30 % of the window. Warming follows the thermal resistance that TDK gives for the shape [20], in still air.
 - The gap includes the field that spreads around it, to first order. An inductor needs its inductance measured anyway.
 - Of a finished inductor only its current is judged, against the saturation current that is typed in or written in its value.
+
+### Yield (`crates/probio-sim/src/yield_odds.rs`)
+
+Parts vary like a normal distribution that ends at their tolerance, which is three standard deviations. The runs are
+spread evenly over that [24]. A sum of the few terms that matter (parts, their squares, and pairs of them) is fitted to
+the runs, and it stops growing when it no longer predicts runs it has not seen [26]. Its variance, split among the
+parts, is the share of the spread each one causes [25].
+
+If fewer than five runs fail and the model explains at least 90 %, it says where the likeliest failures are. Further
+simulations are made there and weighted by how likely such parts are in production, so the odds come from the circuit
+and the model is only a guide. Otherwise failures are counted, with the exact interval of [23].
+
+| Case | Known answer | Ours |
+|---|---|---|
+| Sum of four parts, failing 1 in 260, 2 500 and 56 000, about 65 runs | a million boards | inside the interval in 20 of 20 studies each |
+| A squared part and a pair, failing 1 in 150 | a million boards | within 4 % |
+| A filter corner; a comparator; a peak that clips just past its limit | a million boards | inside in 20, 20 and 18 of 20 |
+| Shares of three parts, 16 : 4 : 1 | the variance | within 1 % |
+| 60 parts, three of which matter, 100 runs | those three, failing 1 in 2 000 | those three, 1 in 2 100 |
+| A divider in ngspice with 1 % and 5 %, limits of 2 % | 1.60 % from its formula | 1.60 % |
+| 0 of 30 and 5 of 50 failing | up to 9.5 %; 3.3 to 21.8 % | the same |
+
+What it leaves out, and what is assumed:
+
+- Only resistors, capacitors and inductors vary, each on its own. Parts from one reel are alike, and that is not counted.
+- Chips, diodes, transistors, supplies and the temperature stay as they are. Corners covers those roughly.
+- Without a tolerance on the schematic, 1 % is assumed for resistors, 10 % for capacitors and 5 % for inductors.
+- What tighter tolerances would give is an estimate of the model until it is tried.
+- A failure that no run came near, such as a circuit that latches up in a corner, can be missed.

@@ -1168,21 +1168,6 @@ pub fn build_time_frame(
     })
 }
 
-pub fn downsample_uniform(x: &[f64], y: &[f64], max_pts: usize) -> (Vec<f64>, Vec<f64>) {
-    let n = x.len().min(y.len());
-    if n <= max_pts {
-        return (x[..n].to_vec(), y[..n].to_vec());
-    }
-    let mut ox = Vec::with_capacity(max_pts);
-    let mut oy = Vec::with_capacity(max_pts);
-    for i in 0..max_pts {
-        let idx = i * (n - 1) / (max_pts - 1);
-        ox.push(x[idx]);
-        oy.push(y[idx]);
-    }
-    (ox, oy)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

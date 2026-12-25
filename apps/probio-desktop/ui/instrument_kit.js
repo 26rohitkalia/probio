@@ -110,6 +110,9 @@ export const facts = (rows) => rows.map(([name, value]) => `<div><span>${name}</
 export const badge = (tone, text) => `<span class="step-badge ${tone}">${escapeHtml(text)}</span>`;
 export const verdict = (tone, title, text) => `${badge(tone, title)}<span>${escapeHtml(text)}</span>`;
 
+/** How much of a whole, from 0 to 1. */
+export const shareBar = (share) => `<span class="effect-bar share-bar"><i style="width:${(Math.max(0, Math.min(1, share)) * 100).toFixed(1)}%"></i></span>`;
+
 /** Table of ready-made cells. */
 export const table = (heads, rows) => `<table class="data-table inst-table"><thead><tr>${heads.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
 
@@ -308,6 +311,13 @@ function paintPlot(cv, hoverPx = null, hoverPy = 0) {
   y1 += margin;
   const barWidth = bars && bars.xs.length > 1 ? bars.xs[1] - bars.xs[0] : 0;
   x0 -= barWidth / 2; x1 += barWidth / 2;
+  // Limits belong in the picture unless they would squeeze the bars into a line.
+  if (bars) {
+    const [from, to, room] = [x0, x1, (x1 - x0) * 1.5];
+    for (const { x } of spec.marks || []) {
+      if (x > from - room && x < to + room) { x0 = Math.min(x0, x - room * 0.05); x1 = Math.max(x1, x + room * 0.05); }
+    }
+  }
   if (x1 <= x0) x1 = x0 + 1;
   const px = (v) => pad.l + ((fx(v) - x0) / (x1 - x0)) * pw;
   const py = (v) => pad.t + ((y1 - fy(v)) / (y1 - y0)) * ph;

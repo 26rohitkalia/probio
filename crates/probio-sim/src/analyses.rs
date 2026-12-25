@@ -6,7 +6,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use probio_core::dsp::{compute_yield_cpk, YieldReport};
 use probio_core::value::{parse_engineering_value, parse_kicad_component_value};
 use probio_core::ComponentId;
 use probio_kicad::{harvest_ratings, ComponentClass, SchematicComponent, SchematicDocument};
@@ -258,6 +257,9 @@ pub struct TolerancedPart {
     pub reference: String,
     pub nominal: f64,
     pub tolerance_frac: f64,
+    /// The schematic does not say it.
+    #[serde(default)]
+    pub is_assumed: bool,
 }
 
 /// Harvest all passive components with numeric values and tolerances (or sensible class defaults).
@@ -266,6 +268,9 @@ pub fn harvest_toleranced_parts(components: &[SchematicComponent]) -> Vec<Tolera
     let mut out = Vec::new();
     for c in components {
         let class = ComponentClass::classify(c);
+        if c.exclude_from_sim {
+            continue;
+        }
         if !matches!(
             class,
             ComponentClass::Resistor | ComponentClass::Capacitor | ComponentClass::Inductor
@@ -277,7 +282,15 @@ pub fn harvest_toleranced_parts(components: &[SchematicComponent]) -> Vec<Tolera
         else {
             continue;
         };
-        let tol = harvest_ratings(c).tolerance_frac.unwrap_or(match class {
+        // Every unit of a pack is the same part.
+        if out
+            .iter()
+            .any(|p: &TolerancedPart| p.reference == c.reference)
+        {
+            continue;
+        }
+        let known = harvest_ratings(c).tolerance_frac;
+        let tol = known.unwrap_or(match class {
             ComponentClass::Resistor => 0.01,
             ComponentClass::Capacitor => 0.10,
             _ => 0.05,
@@ -287,91 +300,10 @@ pub fn harvest_toleranced_parts(components: &[SchematicComponent]) -> Vec<Tolera
             reference: c.reference.clone(),
             nominal: parsed.value,
             tolerance_frac: tol,
+            is_assumed: known.is_none(),
         });
     }
     out
-}
-
-/// Result of a Monte Carlo + Manufacturing Yield (`Cp`/`Cpk`/PPM) run.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MonteCarloReport {
-    pub samples: Vec<f64>,
-    pub yield_summary: YieldReport,
-    pub top_leverage_part: Option<String>,
-}
-
-/// Run `n_runs` Monte Carlo trials over a caller-supplied scalar metric evaluator `eval_metric`.
-pub fn run_monte_carlo<F>(
-    parts: &[TolerancedPart],
-    n_runs: usize,
-    seed: u64,
-    lsl: Option<f64>,
-    usl: Option<f64>,
-    mut eval_metric: F,
-) -> MonteCarloReport
-where
-    F: FnMut(&HashMap<ComponentId, f64>) -> f64,
-{
-    let mut rng = DeterministicRng::new(seed);
-    let mut samples = Vec::with_capacity(n_runs);
-    let mut part_draws: Vec<Vec<f64>> = vec![Vec::with_capacity(n_runs); parts.len()];
-
-    for _ in 0..n_runs {
-        let mut map = HashMap::with_capacity(parts.len());
-        for (idx, p) in parts.iter().enumerate() {
-            // 3-sigma = tolerance_frac (standard manufacturing Gaussian)
-            let z = rng.next_normal().clamp(-3.5, 3.5);
-            let val = p.nominal * (1.0 + z * (p.tolerance_frac / 3.0));
-            part_draws[idx].push(val);
-            map.insert(p.id, val);
-        }
-        samples.push(eval_metric(&map));
-    }
-
-    let yield_summary = compute_yield_cpk(&samples, lsl, usl);
-
-    // Highest-leverage BOM part via Pearson |r| correlation with output metric
-    let top_leverage_part = parts
-        .iter()
-        .enumerate()
-        .map(|(idx, p)| {
-            let r = pearson_corr(&part_draws[idx], &samples).abs();
-            (p.reference.clone(), r)
-        })
-        .max_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(name, _)| name);
-
-    MonteCarloReport {
-        samples,
-        yield_summary,
-        top_leverage_part,
-    }
-}
-
-fn pearson_corr(x: &[f64], y: &[f64]) -> f64 {
-    let n = x.len().min(y.len());
-    if n < 2 {
-        return 0.0;
-    }
-    let nf = u32::try_from(n).map_or(1.0, f64::from);
-    let mx = x.iter().take(n).sum::<f64>() / nf;
-    let my = y.iter().take(n).sum::<f64>() / nf;
-    let mut num = 0.0;
-    let mut dx2 = 0.0;
-    let mut dy2 = 0.0;
-    for i in 0..n {
-        let dx = x[i] - mx;
-        let dy = y[i] - my;
-        num += dx * dy;
-        dx2 += dx * dx;
-        dy2 += dy * dy;
-    }
-    let denom = (dx2 * dy2).sqrt();
-    if denom < 1e-18 {
-        0.0
-    } else {
-        num / denom
-    }
 }
 
 /// One bar of a One-At-A-Time Tornado Sensitivity chart (`FR-SIM-06`).
@@ -381,30 +313,6 @@ pub struct TornadoBar {
     pub metric_at_low: f64,
     pub metric_at_high: f64,
     pub span: f64,
-}
-
-pub fn run_tornado_sensitivity<F>(parts: &[TolerancedPart], mut eval_metric: F) -> Vec<TornadoBar>
-where
-    F: FnMut(&HashMap<ComponentId, f64>) -> f64,
-{
-    let base: HashMap<ComponentId, f64> = parts.iter().map(|p| (p.id, p.nominal)).collect();
-    let mut bars = Vec::with_capacity(parts.len());
-    for p in parts {
-        let mut lo = base.clone();
-        lo.insert(p.id, p.nominal * (1.0 - p.tolerance_frac));
-        let mut hi = base.clone();
-        hi.insert(p.id, p.nominal * (1.0 + p.tolerance_frac));
-        let m_lo = eval_metric(&lo);
-        let m_hi = eval_metric(&hi);
-        bars.push(TornadoBar {
-            reference: p.reference.clone(),
-            metric_at_low: m_lo,
-            metric_at_high: m_hi,
-            span: (m_hi - m_lo).abs(),
-        });
-    }
-    bars.sort_by(|a, b| b.span.total_cmp(&a.span));
-    bars
 }
 
 /// PVT Corner Matrix entry (`Process × Supply × Temp`, `FR-SIM-11`).

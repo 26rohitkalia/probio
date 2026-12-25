@@ -1,6 +1,6 @@
 /** Switching Loop: how far a regulator or half bridge may ring, the copper that causes it, and what helps. */
 
-import { badge, card, emptyCard, escapeHtml, facts, field, linkParts, number, option, parseEngNumber, partLink, select, table, verdict, wire, withProgress } from './instrument_kit.js';
+import { badge, card, emptyCard, escapeHtml, facts, field, linkParts, number, option, parseEngNumber, partLink, select, shareBar, table, verdict, wire, withProgress } from './instrument_kit.js';
 import { formatEngUnit } from './scope_canvas.js';
 
 const KIND = { step_down: 'step-down', step_up: 'step-up', half_bridge: 'half bridge' };
@@ -10,7 +10,6 @@ const between = ([a, b], unit) => {
   const show = (v) => (v < 10 ? +v.toFixed(1) : Math.round(v));
   return show(a) === show(b) ? `${show(a)} ${unit}` : `${show(a)} – ${show(b)} ${unit}`;
 };
-const bar = (share) => `<span class="effect-bar share-bar"><i style="width:${(Math.max(0, Math.min(1, share)) * 100).toFixed(1)}%"></i></span>`;
 
 /** What was typed, in units of `scale`. Null if the field was left empty. */
 function given(root, id, name, scale) {
@@ -82,8 +81,8 @@ export async function renderSwitchingLoop(root, state, api, { title, part }) {
     root.querySelectorAll('[data-try]').forEach((b) => b.addEventListener('click', () => api.showLoop(loops(fixes), Number(b.dataset.try))));
 
     const most = copper ? Math.max(...copper.pieces.map((p) => p.nanohenries)) : 0;
-    $('sw-parts').innerHTML = !copper ? '' : table(['Where it comes from', 'Loop', ''], copper.pieces.map((p) => [`<span class="t-ink">${escapeHtml(p.net)}</span>`, nh(p.nanohenries), bar(p.nanohenries / most)]))
-      + table(['Capacitor', 'Its own way', 'Part of the current', ''], copper.capacitors.map((c) => [partLink(c.part), nh(c.nanohenries), `${Math.round(c.share * 100)}%`, bar(c.share)]));
+    $('sw-parts').innerHTML = !copper ? '' : table(['Where it comes from', 'Loop', ''], copper.pieces.map((p) => [`<span class="t-ink">${escapeHtml(p.net)}</span>`, nh(p.nanohenries), shareBar(p.nanohenries / most)]))
+      + table(['Capacitor', 'Its own way', 'Part of the current', ''], copper.capacitors.map((c) => [partLink(c.part), nh(c.nanohenries), `${Math.round(c.share * 100)}%`, shareBar(c.share)]));
     linkParts($('sw-parts'), api);
     const guessed = [switches.edge_assumed && `switches in ${between(switches.edge_ns, 'ns')}`, switches.node_assumed && `${between(switches.node_pf, 'pF')} at its node`].filter(Boolean);
     $('sw-notes').innerHTML = [

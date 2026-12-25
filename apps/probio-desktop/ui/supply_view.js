@@ -1,9 +1,6 @@
 /** Supply Impedance: whether the capacitors of a chip hold its supply steady, and which it lacks. */
 
-import {
-  badge, baselineButtons, card, chips, defaultRail, drawPlot, emptyCard, escapeHtml, facts, field, figure, linkParts, netSelectOptions, number, option,
-  parseEngNumber, partLink, range, readNumber, readRange, select, table, verdict, wire, wireBaseline, withProgress,
-} from './instrument_kit.js';
+import { badge, baselineButtons, card, chips, defaultRail, drawPlot, emptyCard, escapeHtml, facts, field, figure, linkParts, netSelectOptions, number, option, parseEngNumber, partLink, range, readNumber, readRange, select, shareBar, table, verdict, wire, wireBaseline, withProgress } from './instrument_kit.js';
 import { formatEngUnit } from './scope_canvas.js';
 
 const TONE = { good: 'ok', risky: 'warn', bad: 'err', open: '' };
@@ -13,7 +10,6 @@ const SIMULATED = 'simulated';
 const ohm = (v) => formatEngUnit(v, 'Ω', 2);
 const farad = (v) => formatEngUnit(v, 'F', 2);
 const nh = (v) => `${v.toFixed(v < 10 ? 1 : 0)} nH`;
-const bar = (share) => `<span class="effect-bar share-bar"><i style="width:${(Math.max(0, Math.min(1, share)) * 100).toFixed(1)}%"></i></span>`;
 /** `6 – 8 µF`, or one figure if both read the same. */
 const left = ([a, b]) => (farad(a) === farad(b) ? farad(a) : `${farad(a)} – ${farad(b)}`);
 
@@ -95,7 +91,7 @@ export async function renderSupplyImpedance(root, state, api, { title, net, part
       partLink(c.part),
       farad(c.nominal_f) === left(c.farads) ? farad(c.nominal_f) : `<span class="t-ink">${left(c.farads)}</span> of ${farad(c.nominal_f)}`,
       `${c.estimated ? '≈ ' : ''}${nh(c.nanohenries)}`,
-      `${Math.round(c.share * 100)}% ${bar(c.share)}`,
+      `${Math.round(c.share * 100)}% ${shareBar(c.share)}`,
       c.spare ? badge('', 'Spare here') : '',
     ]));
     linkParts($('pdn-parts'), api);

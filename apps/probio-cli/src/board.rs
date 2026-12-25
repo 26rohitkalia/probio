@@ -1,6 +1,7 @@
 //! What the copper of a board adds to the circuit on it, on the command line and over MCP.
 
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 
 use probio_kicad::SchematicDocument;
 use probio_sim::checks::BoardFlows;
@@ -9,7 +10,11 @@ use probio_sim::copper::supply::{loads, Need, SupplyCopper};
 use probio_sim::copper::switching::{improve, inspect, rail_volts, stages, Given};
 use probio_sim::copper::wiring::{Effort, NetReport, Wiring, WiringReport};
 use probio_sim::magnetics::{loaded_inductors, CoreReport, Question, Winding};
-use probio_sim::BoardCopper;
+use probio_sim::yield_bench::{Measure, YieldQuestion, YieldReport};
+use probio_sim::{
+    discover_environment, Bench, BoardCopper, DeckOptions, SanitizePolicy, VirtualBenchElement,
+    WarmWorkerPool,
+};
 use serde_json::{json, Value};
 
 /// The board next to a schematic, as part of its circuit.
@@ -388,6 +393,98 @@ pub fn print_inductor(r: &CoreReport) {
     }
     for w in &r.choices {
         println!("  → {}", line(w));
+    }
+}
+
+pub fn measure(name: &str) -> Result<Measure, String> {
+    serde_json::from_value(Value::from(name.to_ascii_lowercase()))
+        .map_err(|_| format!("`{name}` can't be measured: use rms, avg, vpp, max or min"))
+}
+
+/// `R1=0.1`
+pub fn tolerance(text: &str) -> Result<(String, f64), String> {
+    text.split_once('=')
+        .and_then(|(part, pct)| {
+            let pct = pct.trim().trim_end_matches('%').trim().parse().ok()?;
+            Some((part.trim().to_string(), pct))
+        })
+        .ok_or_else(|| format!("`{text}` is no tolerance: write it as R1=0.1"))
+}
+
+/// How many boards miss a limit, over simulations with varied parts.
+pub fn yield_of(
+    sch: &Path,
+    doc: &SchematicDocument,
+    question: &YieldQuestion,
+    stop: &str,
+) -> Result<YieldReport, String> {
+    let env = discover_environment();
+    let worker = env
+        .worker_bin_path
+        .ok_or("probio-sim-worker binary not found (run `probio doctor`)")?;
+    let project_dir = sch.parent().map(Path::to_path_buf);
+    let roots: Vec<_> = project_dir.iter().cloned().collect();
+    let (loads, _) = crate::board_facts(sch)?;
+    let opts = DeckOptions {
+        virtual_bench: loads
+            .into_iter()
+            .map(VirtualBenchElement::ChipLoad)
+            .collect(),
+        sanitize_policy: SanitizePolicy {
+            allowed_roots: roots.clone(),
+            project_dir: project_dir.clone(),
+            allow_osdi: false,
+        },
+        ..DeckOptions::default()
+    };
+    let pool = WarmWorkerPool::spawn(
+        &worker,
+        env.libngspice_path.as_deref(),
+        project_dir.as_deref(),
+        &roots,
+        None,
+    )
+    .map_err(|e| e.to_string())?;
+    Bench {
+        doc,
+        opts: &opts,
+        analysis: &over_time(stop)?,
+        pool: &pool,
+        cancel: &AtomicBool::new(false),
+    }
+    .yield_of(question, |_| {})
+}
+
+pub fn print_yield(r: &YieldReport) {
+    let s = &r.study;
+    println!("{}", s.headline);
+    for line in [&s.because, &s.todo] {
+        if !line.is_empty() {
+            println!("  {line}");
+        }
+    }
+    println!(
+        "  {:.5} V with every part at its value, ±{:.2e} V (1σ), at worst {:.5} V to {:.5} V, {} runs",
+        s.nominal, s.sigma, s.worst[0], s.worst[1], s.runs
+    );
+    for b in s.blame.iter().filter(|b| b.share >= 0.001).take(10) {
+        println!(
+            "  {:<8} ±{:<6} {:>5.1} % of the spread{}",
+            b.reference,
+            format!("{} %", (b.tolerance * 1e5).round() / 1e3),
+            b.share * 100.0,
+            if r.assumed.contains(&b.reference) {
+                "  (tolerance assumed)"
+            } else {
+                ""
+            }
+        );
+    }
+    for f in &s.fixes {
+        println!("  → {}: about {:.3} % would fail", f.text, f.fails * 100.0);
+    }
+    for n in &r.notes {
+        println!("  {n}");
     }
 }
 

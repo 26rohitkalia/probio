@@ -34,7 +34,7 @@ for (const kind of kinds) {
   await open(kind);
   const name = $(`[data-inst="${kind}"] .inst-tile-name`).textContent;
   const titles = [...root.querySelectorAll('h3')].map((h) => h.textContent.trim());
-  const styled = [...root.querySelectorAll('[style]')].filter((e) => e.getAttribute('style').trim() && !e.closest('.inst-chip, .noise-bar') && e.tagName !== 'CANVAS').length;
+  const styled = [...root.querySelectorAll('[style]')].filter((e) => e.getAttribute('style').trim() && !e.closest('.inst-chip, .noise-bar, .share-bar') && e.tagName !== 'CANVAS').length;
   check(`${name} uses the shared layout`, titles.includes(name) && !styled && $('#active-instrument-tab').textContent === name && !/libngspice|WarmWorker|Real /.test(root.innerText), `${titles} / ${styled} inline styles`);
   await screenshot(`inst-${kind}`);
 }
@@ -71,17 +71,6 @@ await open('pdn');
 check('supply impedance passes', text('#pdn-verdict').includes('Below target') && drawn('pdn-plot'));
 await run({ 'pdn-ztarget': '1' });
 check('and fails', text('#pdn-verdict').includes('Above target') && text('#pdn-verdict').includes('4.05 Ω'), text('#pdn-verdict'));
-
-window.__slow = 15;
-$('[data-inst="mc"]').click();
-for (let i = 0; i < 100 && !(/ of 35 runs done/.test(message()?.textContent) && drawn('mc-hist')); i++) await pause(10);
-check('Monte Carlo shows its progress', /\d+ of 35 runs done/.test(message().textContent) && root.querySelector('.inst-result').classList.contains('partial') && drawn('mc-hist') && !root.querySelector('#mc-facts').offsetParent, message().textContent);
-for (let i = 0; i < 60 && !message().classList.contains('hidden'); i++) await pause(50);
-window.__slow = 0;
-check('then the verdict, the runs and each part', text('#mc-verdict').includes('97.1% pass') && text('#mc-verdict').includes('RMS of V(') && drawn('mc-waves') && root.querySelectorAll('#mc-parts tbody tr').length === 2 && message().classList.contains('hidden'), text('#mc-verdict'));
-root.querySelector('#mc-parts [data-ref="R1"]').click();
-await wait(300);
-check('a part in a table leads to the schematic', state.selectedComp?.reference === 'R1');
 
 await open('pvt');
 check('corners count what fails', text('#pvt-verdict').includes('3 of 27 fail') && root.querySelectorAll('#pvt-corners tbody tr').length === 27 && text('#pvt-corners').includes('Slow'), text('#pvt-verdict'));

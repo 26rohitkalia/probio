@@ -266,7 +266,7 @@ Every animation is strictly GPU-composited (`transform`/`opacity` or Layer-1 Can
 - **FR-SIM-04 (Warm-Worker Bench Knobs):** Interactive logarithmic sliders / `⌥+Scroll` E24 tuning backed by a reserved warm `probio-sim-worker` slot (`< 50 ms` re-sim for small/medium circuits) with E12/E24/E96 snapping and KiCad write-back.
 - **FR-SIM-05 (Zero-Mutation Virtual Bench Elements):** Non-destructive schematic overlays (net cut, jumper, `10 pF // 10 MΩ` probe load, per-component `OPEN`/`SHORT` faults, and Tian/Middlebrook AC loop-gain injection probes) modifying only the generated deck.
 - **FR-SIM-06 (Statistical, Reliability & Device Suites):**
-  - Parallel Monte Carlo (harvesting tolerances from KiCad), OAT Tornado Sensitivity, Extreme Value Worst-Case Analysis (WCA), and Manufacturing Yield / `Cp`/`Cpk`/PPM Analysis identifying the single highest-leverage BOM tolerance upgrade.
+  - Parallel yield study (tolerances from KiCad): failure odds with a 95 % confidence interval, rare failures by importance sampling, the worst case, `Cpk`, the share of the spread each part causes, and the tighter tolerances that would do.
   - Timestamped Transient SOA Stress Auditor + Stress BOM CSV export.
   - Parallel Drop-In Part Substitute Shootout Matrix (`2–6` candidate parts side-by-side).
   - Parallel Automated FMEA (`OPEN` / `SHORT` fault sweep).

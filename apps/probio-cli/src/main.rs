@@ -27,6 +27,7 @@ use probio_kicad::{
 use probio_sim::copper::cooling::Surroundings;
 use probio_sim::copper::switching::Given;
 use probio_sim::magnetics::Question;
+use probio_sim::yield_bench::YieldQuestion;
 use probio_sim::{
     build_spice_deck, check_board, check_spec, discover_environment, explain_net, name_traces,
     required_analysis, stress_reports, suggest_tran_step, AcSweepKind, AnalysisConfig, Basis,
@@ -181,6 +182,38 @@ enum SubCmd {
         /// How warm the core may get, in °C
         #[arg(long, default_value_t = 100.0)]
         limit: f64,
+        /// Transient stop time (e.g., `2m`, `500u`)
+        #[arg(long, default_value = "2m")]
+        stop: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Say how many boards miss a limit when their parts vary, which parts are to blame, and which
+    /// are worth buying with a tighter tolerance.
+    Yield {
+        /// Path to `.kicad_pro`, `.kicad_sch`, or project directory
+        project: PathBuf,
+        /// Net that is judged
+        #[arg(long)]
+        net: String,
+        /// What is measured on it: rms, avg, vpp, max or min
+        #[arg(long, default_value = "rms")]
+        measure: String,
+        /// How far from the nominal result still passes, in percent. 10 without any limit
+        #[arg(long)]
+        allow: Option<f64>,
+        /// Lowest result that passes, in volts
+        #[arg(long, allow_negative_numbers = true)]
+        low: Option<f64>,
+        /// Highest result that passes, in volts
+        #[arg(long, allow_negative_numbers = true)]
+        high: Option<f64>,
+        /// Another tolerance in percent, such as `R1=0.1`. Can be given more than once
+        #[arg(long = "tolerance", value_name = "PART=PERCENT")]
+        tolerances: Vec<String>,
+        /// About how many simulations to run
+        #[arg(long, default_value_t = 60)]
+        runs: usize,
         /// Transient stop time (e.g., `2m`, `500u`)
         #[arg(long, default_value = "2m")]
         stop: String,
@@ -1074,6 +1107,48 @@ fn main() -> ExitCode {
                     serde_json::to_string_pretty(&found).unwrap_or_else(|_| "{}".to_string())
                 ),
                 Ok(found) => board::print_inductor(&found),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(2);
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        SubCmd::Yield {
+            project,
+            net,
+            measure,
+            allow,
+            low,
+            high,
+            tolerances,
+            runs,
+            stop,
+            json,
+        } => {
+            let answer = resolve_sch_path(&project).and_then(|sch| {
+                let doc = load_hierarchical_schematic(&sch).map_err(|e| e.to_string())?;
+                let question = YieldQuestion {
+                    net,
+                    measure: board::measure(&measure)?,
+                    allow_pct: allow,
+                    low,
+                    high,
+                    runs: Some(runs),
+                    seed: None,
+                    tolerances: tolerances
+                        .iter()
+                        .map(|t| board::tolerance(t))
+                        .collect::<Result<_, _>>()?,
+                };
+                board::yield_of(&sch, &doc, &question, &stop)
+            });
+            match answer {
+                Ok(found) if json => println!(
+                    "{}",
+                    serde_json::to_string_pretty(&found).unwrap_or_else(|_| "{}".to_string())
+                ),
+                Ok(found) => board::print_yield(&found),
                 Err(e) => {
                     eprintln!("error: {e}");
                     return ExitCode::from(2);

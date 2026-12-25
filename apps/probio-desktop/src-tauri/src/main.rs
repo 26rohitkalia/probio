@@ -336,7 +336,7 @@ fn main() {
             board::get_wiring,
             sweeps::run_bode_spice,
             sweeps::run_fft_spice,
-            sweeps::run_monte_carlo_suite,
+            sweeps::study_yield,
             sweeps::find_parts_that_matter,
             sweeps::run_pvt_suite,
             sweeps::run_curve_tracer_spice,

@@ -1,11 +1,10 @@
 /** Board Temperature: which part or track gets hottest on the board, why, and what would cool it. */
 
-import { badge, card, escapeHtml, facts, field, linkParts, number, option, parseEngNumber, partLink, readNumber, select, table, verdict, wire, withProgress } from './instrument_kit.js';
+import { badge, card, escapeHtml, facts, field, linkParts, number, option, parseEngNumber, partLink, readNumber, select, shareBar, table, verdict, wire, withProgress } from './instrument_kit.js';
 import { formatEngUnit } from './scope_canvas.js';
 
 const TONE = { good: 'ok', risky: 'warn', bad: 'err', open: '' };
 const c = (v) => (v == null ? '—' : `${Math.round(v)} °C`);
-const bar = (share) => `<span class="effect-bar share-bar"><i style="width:${(Math.max(0, Math.min(1, share)) * 100).toFixed(1)}%"></i></span>`;
 const PARTS_SHOWN = 12;
 
 export async function renderBoardHeat(root, state, api, { title, part }) {
@@ -93,7 +92,7 @@ export async function renderBoardHeat(root, state, api, { title, part }) {
       partLink(p.part), `${heatOf(p)}${p.is_given ? ` ${badge('', 'Yours')}` : ''}`,
       p.watts == null ? '—' : p.board_c == null ? 'Stands free' : c(p.board_c),
       p.watts == null ? '—' : p.inside_c == null ? 'Package not known' : c(p.inside_c),
-      p.inside_c == null ? '' : bar((p.inside_c - r.air_c) / (p.limit_c - r.air_c)),
+      p.inside_c == null ? '' : shareBar((p.inside_c - r.air_c) / (p.limit_c - r.air_c)),
     ])) : '';
     linkParts($('bt-parts'), api);
     const others = (state.schematic?.components ?? []).map((k) => k.part ?? k.reference).filter((n) => !listed.has(n) && !n.startsWith('#'));

@@ -867,81 +867,6 @@ pub fn decompose_diff_pair(v_pos: &[f64], v_neg: &[f64]) -> (Vec<f64>, Vec<f64>)
     (v_dm, v_cm)
 }
 
-/// Manufacturing Process Capability & Yield report (`FR-SIM-06`).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct YieldReport {
-    pub count: usize,
-    pub mean: f64,
-    pub sigma: f64,
-    pub cp: Option<f64>,
-    pub cpk: Option<f64>,
-    pub yield_pct: f64,
-    pub ppm_defects: f64,
-}
-
-#[must_use]
-pub fn compute_yield_cpk(
-    samples: &[f64],
-    spec_min: Option<f64>,
-    spec_max: Option<f64>,
-) -> YieldReport {
-    let valid: Vec<f64> = samples.iter().copied().filter(|v| v.is_finite()).collect();
-    let n = valid.len();
-    if n == 0 {
-        return YieldReport {
-            count: 0,
-            mean: 0.0,
-            sigma: 0.0,
-            cp: None,
-            cpk: None,
-            yield_pct: 0.0,
-            ppm_defects: 1_000_000.0,
-        };
-    }
-    let nf = u32::try_from(n).map_or(1.0, f64::from);
-    let mean = valid.iter().sum::<f64>() / nf;
-    let var = if n > 1 {
-        valid.iter().map(|&x| (x - mean).powi(2)).sum::<f64>()
-            / u32::try_from(n - 1).map_or(1.0, f64::from)
-    } else {
-        0.0
-    };
-    let sigma = var.sqrt();
-    let passed = valid
-        .iter()
-        .filter(|&&v| spec_min.map_or(true, |lo| v >= lo) && spec_max.map_or(true, |hi| v <= hi))
-        .count();
-    let yield_pct = (u32::try_from(passed).map_or(0.0, f64::from) / nf) * 100.0;
-    let ppm_defects = ((100.0 - yield_pct) / 100.0) * 1_000_000.0;
-
-    let cp = match (spec_min, spec_max) {
-        (Some(lo), Some(hi)) if sigma > 1e-18 => Some((hi - lo) / (6.0 * sigma)),
-        _ => None,
-    };
-    let cpk = if sigma > 1e-18 {
-        match (spec_min, spec_max) {
-            (Some(lo), Some(hi)) => {
-                Some(((hi - mean) / (3.0 * sigma)).min((mean - lo) / (3.0 * sigma)))
-            }
-            (Some(lo), None) => Some((mean - lo) / (3.0 * sigma)),
-            (None, Some(hi)) => Some((hi - mean) / (3.0 * sigma)),
-            (None, None) => None,
-        }
-    } else {
-        None
-    };
-
-    YieldReport {
-        count: n,
-        mean,
-        sigma,
-        cp,
-        cpk,
-        yield_pct,
-        ppm_defects,
-    }
-}
-
 /// Mandatory soft audio output limiter (`tanh` soft clip at `ceiling <= 0.95`) so an oscillating
 /// circuit can never emit full-scale ear-damaging square waves during Dry/Wet Audition (`SRS §3.8`).
 #[must_use]
@@ -1653,14 +1578,6 @@ mod tests {
             .collect();
         let bode = analyze_bode_stability(&freqs, &mag, &ph);
         assert!((bode.cutoff_minus_3db_hz.unwrap() - 1000.0).abs() < 25.0);
-
-        let yld = compute_yield_cpk(
-            &[3.28, 3.30, 3.31, 3.29, 3.32, 3.30],
-            Some(3.25),
-            Some(3.35),
-        );
-        assert!((yld.yield_pct - 100.0).abs() < 1e-9);
-        assert!(yld.cpk.unwrap() > 1.0);
 
         let (limited, clipped) = soft_limit_audio(&[0.2, 50.0, -100.0, f64::NAN], 1.0, 0.9);
         assert!(clipped);

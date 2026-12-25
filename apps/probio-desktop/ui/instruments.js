@@ -13,7 +13,8 @@ import { renderSwitchingLoop } from './switching_view.js';
 import { renderSubstitute } from './substitute.js';
 import { renderAbuse, renderBatteryLife, renderPowerUp } from './supply_views.js';
 import { renderEye, renderXY } from './waveform_views.js';
-import { renderCorners, renderFaultSweep, renderMonteCarlo } from './variation_views.js';
+import { renderCorners, renderFaultSweep } from './variation_views.js';
+import { renderMonteCarlo } from './yield_view.js';
 
 const VIEWS = {
   bode: renderFrequencyResponse,
