@@ -20,7 +20,6 @@ use std::sync::Arc;
 use probio_core::signal::PlotData;
 use probio_core::value::part_value_text;
 use probio_core::{ComponentId, NetId};
-use probio_kicad::layout::BoardLayout;
 use probio_kicad::{
     is_fitted, ChipLoad, ComponentClass, PinKind, PlacedPin, SchematicComponent, SchematicDocument,
 };
@@ -30,8 +29,8 @@ use serde::{Deserialize, Serialize};
 use crate::analyses::{
     audit_mcu_pin_stress, audit_soa_stress, CircuitLintFinding, SoaComponentReport, ValueChange,
 };
-use crate::copper::heat::{heat_map, HeatMap, Source};
-use crate::copper::{track_ohms, BoardCopper, NetDrop};
+use crate::copper::heat::{warm, Air, Heat, Source, Warmth};
+use crate::copper::{BoardCopper, NetDrop};
 use crate::deck::{sanitize_node_name, ModelNote, Rail, RailSource};
 use crate::instruments::extract_real_component_vi;
 pub use abuse::{Abuse, AbuseResult, Outcome as AbuseOutcome};
@@ -100,27 +99,39 @@ pub struct PinDrop {
 pub struct BoardFlows {
     pub nets: Vec<NetFlow>,
     pub heat: Vec<PartHeat>,
+    /// Chips whose current, and so whose heat, is not known.
+    pub unknown: Vec<String>,
 }
 
 impl BoardFlows {
-    /// How warm all of this makes the board.
+    /// Everything that warms the board.
     #[must_use]
-    pub fn heat_map(&self, board: &BoardLayout) -> Option<HeatMap> {
-        let parts = self.heat.iter().filter_map(|h| {
-            let place = board.footprints.iter().find(|f| f.reference == h.part)?;
-            Some(Source {
-                watts: h.watts,
-                at: place.corners.to_vec(),
-            })
-        });
-        let tracks = self.nets.iter().flat_map(|n| &n.drop.tracks).map(|f| {
-            let t = &board.tracks[f.index];
-            Source {
-                watts: f.rms * f.rms * track_ohms(board, t),
-                at: vec![t.from, t.to],
+    pub fn heat_in(&self, copper: &BoardCopper) -> Heat {
+        let board = &copper.layout;
+        let parts = self
+            .heat
+            .iter()
+            .filter_map(|h| Source::of_part(board, &h.part, h.watts));
+        let mut heat = Heat {
+            parts: parts.collect(),
+            ..Heat::default()
+        };
+        for n in &self.nets {
+            heat.tracks
+                .extend(n.drop.tracks.iter().map(|f| (f.index, f.rms)));
+            heat.vias
+                .extend(n.drop.vias.iter().map(|f| (f.index, f.rms)));
+            if let Some(c) = copper.net(n.net).as_ref() {
+                heat.zones.extend(c.zone_heat(&n.drop));
             }
-        });
-        heat_map(board, &parts.chain(tracks).collect::<Vec<_>>())
+        }
+        heat
+    }
+
+    /// How warm all of this makes the board in still air of so many °C.
+    #[must_use]
+    pub fn warmth(&self, copper: &BoardCopper, air_c: f64) -> Option<Warmth> {
+        warm(&copper.layout, &self.heat_in(copper), Air::Still(air_c))
     }
 }
 

@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use probio_kicad::layout::{distance, set_track_widths as widths_in, BoardLayout, Point};
 use probio_kicad::{compute_contextual_diff, content_hash_fnv64, SchematicDocument};
+use probio_sim::copper::heat::{Warmth, AIR_C};
 use probio_sim::copper::room::{room_for, stretch, width_for};
 use probio_sim::copper::view::point_size;
 use probio_sim::copper::wiring::WiringReport;
@@ -275,17 +276,20 @@ fn flow_message(run: Option<&BoardRun>) -> Result<Vec<u8>, String> {
             .as_ref()
             .map_or_else(String::new, |f| f.1.to_string());
         let finest = point_size(board);
+        let warmth = run.flows.warmth(&run.copper, AIR_C);
+        let warm: HashMap<usize, f64> = warmth.iter().flat_map(|w| w.tracks.clone()).collect();
         for flow in &run.flows.nets {
             let copper = run.copper.net(flow.net);
             let Some(copper) = copper.as_ref() else {
                 continue;
             };
-            let view = copper.view(board, &flow.drop, finest);
+            let view = copper.view(&flow.drop, finest);
             let tracks_at = numbers.len();
             for t in &view.tracks {
                 #[allow(clippy::cast_precision_loss)]
                 let index = t.index as f64;
-                numbers.extend([index, t.volts[0], t.volts[1], t.rms, t.warming_c]);
+                let warming = warm.get(&t.index).copied().unwrap_or(0.0);
+                numbers.extend([index, t.volts[0], t.volts[1], t.rms, warming]);
             }
             let zones = view
                 .zones
@@ -316,7 +320,7 @@ fn flow_message(run: Option<&BoardRun>) -> Result<Vec<u8>, String> {
                 zones,
             });
         }
-        header.heat = run.flows.heat_map(board).map(|map| {
+        header.heat = warmth.map(|Warmth { map, .. }| {
             let at = numbers.len();
             let parts = run.flows.heat.iter().map(|h| {
                 let place = board.footprints.iter().find(|f| f.reference == h.part);
@@ -385,7 +389,6 @@ pub fn get_track_advice(
     let tracks = stretch(board, track);
     let mut sources: Vec<usize> = tracks.iter().map(|&t| board.tracks[t].source).collect();
     sources.dedup();
-    let outside = first.layer == 0 || first.layer + 1 == board.layers.len();
     let thickness = board.layers[first.layer].thickness_mm;
     let room = room_for(board, &tracks, copper.clearance_mm);
     Ok(TrackAdvice {
@@ -395,7 +398,7 @@ pub fn get_track_advice(
             .sum(),
         enough_mm: amps
             .filter(|a| *a > 0.0)
-            .map(|a| width_for(a, COMFORTABLE_C, thickness, outside)),
+            .map(|a| width_for(a, COMFORTABLE_C, thickness)),
         comfortable_c: COMFORTABLE_C,
         room_mm: room.as_ref().map(|r| r.width),
         beside: room.map(|r| r.beside),

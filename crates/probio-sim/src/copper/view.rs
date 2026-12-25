@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use probio_kicad::layout::{BoardLayout, Point};
 
-use super::{warming_c, NetCopper, NetDrop, Piece};
+use super::{NetCopper, NetDrop, Piece};
 
 /// Voltage at both ends of a track, relative to where its net gets its current, and what it carries.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -12,7 +12,6 @@ pub struct TrackView {
     pub index: usize,
     pub volts: [f64; 2],
     pub rms: f64,
-    pub warming_c: f64,
 }
 
 /// A zone of a net on one layer, as rows of square points. NaN where it has no copper.
@@ -47,7 +46,7 @@ const fn real(n: usize) -> f64 {
 impl NetCopper {
     /// `finest` is the size of a point in the pictures of the zones, in mm.
     #[must_use]
-    pub fn view(&self, board: &BoardLayout, drop: &NetDrop, finest: f64) -> NetView {
+    pub fn view(&self, drop: &NetDrop, finest: f64) -> NetView {
         let volts = |n: usize| drop.volts.get(n).copied().flatten();
         let mut ends: BTreeMap<usize, [f64; 2]> = BTreeMap::new();
         for (piece, a, b, _) in &self.pieces {
@@ -55,18 +54,14 @@ impl NetCopper {
                 ends.entry(*i).or_insert([from, to])[1] = to;
             }
         }
-        let last = board.layers.len().saturating_sub(1);
         let tracks = drop
             .tracks
             .iter()
             .filter_map(|f| {
-                let t = &board.tracks[f.index];
-                let area = t.width * board.layers[t.layer].thickness_mm;
                 Some(TrackView {
                     index: f.index,
                     volts: *ends.get(&f.index)?,
                     rms: f.rms,
-                    warming_c: warming_c(f.rms, area, t.layer == 0 || t.layer == last),
                 })
             })
             .collect();
@@ -74,6 +69,29 @@ impl NetCopper {
             tracks,
             zones: self.zone_views(&drop.volts, finest),
         }
+    }
+
+    /// Watts that the average current loses in the zones, by layer and place.
+    #[must_use]
+    pub fn zone_heat(&self, drop: &NetDrop) -> Vec<(usize, Point, f64)> {
+        let mut watts: Vec<f64> = vec![0.0; drop.volts.len()];
+        for &(a, b, siemens) in &self.links {
+            if let (Some(p), Some(q)) = (drop.volts[a], drop.volts[b]) {
+                let half = (p - q) * (p - q) * siemens / 2.0;
+                watts[a] += half;
+                watts[b] += half;
+            }
+        }
+        // Joined cells share a node.
+        let mut cells = vec![0.0_f64; drop.volts.len()];
+        for c in &self.cells {
+            cells[c.node] += 1.0;
+        }
+        self.cells
+            .iter()
+            .filter(|c| watts[c.node] > 0.0)
+            .map(|c| (c.layer, c.at, watts[c.node] / cells[c.node]))
+            .collect()
     }
 
     fn zone_views(&self, volts: &[Option<f64>], finest: f64) -> Vec<ZoneView> {

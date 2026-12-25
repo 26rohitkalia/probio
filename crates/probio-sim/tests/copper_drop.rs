@@ -163,10 +163,6 @@ fn a_track_joins_fills_that_almost_meet() {
     assert!(ohms(&items).is_some());
 }
 
-fn edge(w: f64, h: f64) -> String {
-    format!(r#"(gr_rect (start 0 0) (end {w} {h}) (layer "Edge.Cuts"))"#)
-}
-
 #[test]
 fn a_zone_is_drawn_with_its_voltage_and_current() {
     // 2 A along a strip 10 mm wide, 50 mm long.
@@ -177,7 +173,7 @@ fn a_zone_is_drawn_with_its_voltage_and_current() {
     );
     let copper = NetCopper::build(&layout, 0).unwrap();
     let drop = copper.solve(&[(1, -2.0)], 0).unwrap();
-    let view = copper.view(&layout, &drop, 0.5);
+    let view = copper.view(&drop, 0.5);
     let zone = &view.zones[0];
     assert_eq!((zone.columns, zone.rows, zone.layer), (100, 20, 0));
     let middle = 10 * zone.columns + 50;
@@ -191,51 +187,12 @@ fn a_zone_is_drawn_with_its_voltage_and_current() {
 }
 
 #[test]
-fn heat_that_enters_the_board_leaves_to_the_air() {
-    use probio_sim::copper::heat::{heat_map, Source};
-    let plate = |copper: &str| {
-        let layout = board(&(edge(100.0, 80.0) + copper));
-        heat_map(
-            &layout,
-            &[Source {
-                watts: 2.0,
-                at: vec![[48.0, 38.0], [52.0, 42.0]],
-            }],
-        )
-        .unwrap()
-    };
-    let bare = plate("");
-    let covered = plate(&fill(&[
-        (0.0, 0.0),
-        (100.0, 0.0),
-        (100.0, 80.0),
-        (0.0, 80.0),
-    ]));
-    for map in [&bare, &covered] {
-        let out: f64 = map
-            .warming_c
-            .iter()
-            .filter(|w| w.is_finite())
-            .map(|w| w * 2.0e-5 * map.pitch * map.pitch)
-            .sum();
-        assert!((out - 2.0).abs() < 1e-6, "{out} W");
-    }
-    let hot = |m: &probio_sim::copper::heat::HeatMap| m.near(&[[50.0, 40.0]]).unwrap();
-    // A wide sheet cooled over its area gets to P / 2πkt · K₀(r √(2h / kt)): 58 °C here, and this
-    // plate is not quite wide.
-    assert!((58.0..70.0).contains(&hot(&covered)), "{}", hot(&covered));
-    assert!(hot(&bare) > 2.0 * hot(&covered), "{}", hot(&bare));
-}
-
-#[test]
 fn a_width_is_found_that_fits_and_stays_cool() {
     use probio_sim::copper::room::{room_for, stretch, width_for};
     use probio_sim::copper::warming_c;
-    for outside in [true, false] {
-        let w = width_for(3.0, 10.0, 0.035, outside);
-        assert!(warming_c(3.0, w * 0.035, outside) <= 10.0);
-        assert!(warming_c(3.0, (w - 0.05) * 0.035, outside) > 10.0);
-    }
+    let w = width_for(3.0, 10.0, 0.035);
+    assert!(warming_c(3.0, w, 0.035) <= 10.0);
+    assert!(warming_c(3.0, w - 0.05, 0.035) > 10.0);
     let layout = board(
         &(track(0.0, 0.0, 10.0, 0.0, 0.3, "F.Cu")
             + &track(10.0, 0.0, 20.0, 0.0, 0.3, "F.Cu")

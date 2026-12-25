@@ -685,16 +685,21 @@ pub fn track_ohms(board: &BoardLayout, t: &Track) -> f64 {
     RHO_MM * distance(t.from, t.to) / (t.width * board.layers[t.layer].thickness_mm)
 }
 
-/// How much a conductor of this cross-section warms up, by the usual IPC-2221 formula.
+/// How much a long track alone on a board warms up, in still air. Fitted to the measurements of
+/// IPC-2152 by Brooks and Adam, “Trace Currents and Temperatures Revisited”, 2015. Tracks on inner
+/// layers are no warmer, and copper around any track makes it cooler.
 #[must_use]
-pub fn warming_c(amps: f64, area_mm2: f64, outside: bool) -> f64 {
-    const MIL2_PER_MM2: f64 = 1550.0;
-    let k = if outside { 0.048 } else { 0.024 };
-    (amps / (k * (area_mm2 * MIL2_PER_MM2).powf(0.725))).powf(1.0 / 0.44)
+pub fn warming_c(amps: f64, width_mm: f64, thickness_mm: f64) -> f64 {
+    const MILS: f64 = 1.0 / 0.0254;
+    215.3 * amps * amps / ((width_mm * MILS).powf(1.15) * thickness_mm * MILS)
 }
 
-/// Copper on the wall of a via, for [`warming_c`].
+/// [`warming_c`] for a via, as if its wall was unrolled.
 #[must_use]
-pub fn via_area_mm2(drill: f64) -> f64 {
-    std::f64::consts::PI * (drill + PLATING_MM) * PLATING_MM
+pub fn via_warming_c(amps: f64, drill: f64) -> f64 {
+    warming_c(
+        amps,
+        std::f64::consts::PI * (drill + PLATING_MM),
+        PLATING_MM,
+    )
 }

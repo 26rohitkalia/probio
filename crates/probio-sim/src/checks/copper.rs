@@ -13,7 +13,8 @@ use super::{
     amps, list, volts, Basis, Board, BoardFlows, ChipSupply, Draft, NetFlow, PartHeat, PinDrop,
     PROBLEM, RISK,
 };
-use crate::copper::{via_area_mm2, warming_c, BoardCopper, NetDrop};
+use crate::copper::heat::{Warmth, AIR_C};
+use crate::copper::{via_warming_c, warming_c, BoardCopper, NetDrop};
 use crate::deck::resolve_ordered_pin_ids;
 use crate::instruments::extract_real_component_vi;
 use crate::regulators::{
@@ -446,7 +447,7 @@ struct Source<'a> {
 struct Solved<'a> {
     on_board: OnBoard<'a>,
     source: Source<'a>,
-    drop: NetDrop,
+    drop: Arc<NetDrop>,
 }
 
 impl<'a> Solved<'a> {
@@ -519,7 +520,7 @@ fn solve<'a>(
     Some(Solved {
         on_board,
         source,
-        drop,
+        drop: Arc::new(drop),
     })
 }
 
@@ -795,7 +796,6 @@ pub(super) fn check(board: &mut Board) -> (Vec<PinDrop>, BoardFlows) {
                 });
             }
         }
-        drafts.extend(warmest(board, copper, solved));
     }
     let heat = pushes
         .heat
@@ -807,15 +807,28 @@ pub(super) fn check(board: &mut Board) -> (Vec<PinDrop>, BoardFlows) {
         })
         .collect();
     let nets = supplies
-        .into_iter()
-        .chain(grounds.into_iter().map(|(n, s)| (NetId(n), s)))
+        .iter()
+        .map(|(n, s)| (*n, s))
+        .chain(grounds.iter().map(|(n, s)| (NetId(*n), s)))
         .map(|(net, s)| NetFlow {
             net: s.on_board.net,
             name: board.net_name(net).to_string(),
             source: s.source.part.to_string(),
-            drop: Arc::new(s.drop),
+            drop: Arc::clone(&s.drop),
         })
         .collect();
+    let flows = BoardFlows {
+        nets,
+        heat,
+        unknown: unknown.iter().map(ToString::to_string).collect(),
+    };
+    // Few boards have a track that could get hot. Only those are worth solving.
+    let all = || supplies.iter().map(|(_, s)| s).chain(grounds.values());
+    if all().any(|s| could_get_warm(copper, &s.drop)) {
+        if let Some(warmth) = flows.warmth(copper, AIR_C) {
+            drafts.extend(all().filter_map(|s| warmest(board, copper, s, &warmth)));
+        }
+    }
     drafts.sort_by(|a, b| b.0.total_cmp(&a.0));
     for (_, draft, place) in drafts {
         match place {
@@ -830,7 +843,7 @@ pub(super) fn check(board: &mut Board) -> (Vec<PinDrop>, BoardFlows) {
         ));
     }
     board.cover("Voltage lost in the board's copper", checked, skipped);
-    (drops, BoardFlows { nets, heat })
+    (drops, flows)
 }
 
 /// The kind of track that most of the loss is in, if one stands out.
@@ -862,14 +875,30 @@ fn narrowest(copper: &BoardCopper, solved: &Solved) -> Option<String> {
     })
 }
 
-/// The track or via of a net that gets warmest, if it is worth a word.
+/// Warmer than this above the air is worth a word.
+const WARM_C: f64 = 20.0;
+
+/// Something in a net would get warm if it was alone on the board, which is the worst case.
+fn could_get_warm(copper: &BoardCopper, drop: &NetDrop) -> bool {
+    let layout = &copper.layout;
+    drop.tracks.iter().any(|f| {
+        let t = &layout.tracks[f.index];
+        warming_c(f.rms, t.width, layout.layers[t.layer].thickness_mm) > WARM_C
+    }) || drop
+        .vias
+        .iter()
+        .any(|f| via_warming_c(f.rms, layout.vias[f.index].drill) > WARM_C)
+}
+
+/// The track or via of a net that gets warmest, if it is worth a word and it is the current in it
+/// that warms it, not a part beside it.
 fn warmest<'a>(
     board: &Board<'a>,
     copper: &BoardCopper,
     solved: &Solved<'a>,
+    warmth: &Warmth,
 ) -> Option<(f64, Draft<'a>, Option<Point>)> {
     let layout = &copper.layout;
-    let last = layout.layers.len().saturating_sub(1);
     let long_enough = |width: f64, amps: f64| {
         // A short neck is cooled by the copper at its ends.
         let length: f64 = solved
@@ -884,9 +913,9 @@ fn warmest<'a>(
     };
     let tracks = solved.drop.tracks.iter().filter_map(|f| {
         let (t, a) = (&layout.tracks[f.index], f.rms);
-        let outside = t.layer == 0 || t.layer == last;
-        let warm = warming_c(a, t.width * layout.layers[t.layer].thickness_mm, outside);
-        (warm > 20.0 && long_enough(t.width, a)).then(|| {
+        let alone = warming_c(a, t.width, layout.layers[t.layer].thickness_mm);
+        let warm = warmth.track(f.index)?.min(alone * 1.5);
+        (alone > WARM_C && warm > WARM_C && long_enough(t.width, a)).then(|| {
             let what = format!("{} mm track on {}", t.width, layout.layers[t.layer].name);
             (
                 warm,
@@ -898,8 +927,10 @@ fn warmest<'a>(
     });
     let vias = solved.drop.vias.iter().filter_map(|f| {
         let (v, a) = (&layout.vias[f.index], f.rms);
-        let warm = warming_c(a, via_area_mm2(v.drill), true);
-        (warm > 20.0).then(|| (warm, a, format!("via with a {} mm hole", v.drill), v.at))
+        let known = warmth.vias.iter().find(|w| w.0 == f.index)?.1;
+        let warm = known.min(via_warming_c(a, v.drill) * 1.5);
+        (via_warming_c(a, v.drill) > WARM_C && warm > WARM_C)
+            .then(|| (warm, a, format!("via with a {} mm hole", v.drill), v.at))
     });
     let (warm, current, what, at) = tracks.chain(vias).max_by(|a, b| a.0.total_cmp(&b.0))?;
     let pin = solved.on_board.pads.first()?.0;

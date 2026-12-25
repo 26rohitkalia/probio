@@ -26,13 +26,12 @@ pub fn clearance_beside(board: &Path) -> f64 {
     read().filter(|mm| *mm > 0.0).unwrap_or(USUAL_CLEARANCE_MM)
 }
 
-/// The narrowest width, in steps of 0.05 mm, that keeps a track's warming within `limit_c`.
+/// The narrowest width, in steps of 0.05 mm, that keeps the warming of a track that is alone on its
+/// board within `limit_c`. See [`super::warming_c`].
 #[must_use]
-pub fn width_for(amps: f64, limit_c: f64, thickness_mm: f64, outside: bool) -> f64 {
-    const MIL2_PER_MM2: f64 = 1550.0;
-    let k = if outside { 0.048 } else { 0.024 };
-    let area = (amps / (k * limit_c.powf(0.44))).powf(1.0 / 0.725) / MIL2_PER_MM2;
-    (area / thickness_mm * STEPS_PER_MM - 1e-9).ceil().max(1.0) / STEPS_PER_MM
+pub fn width_for(amps: f64, limit_c: f64, thickness_mm: f64) -> f64 {
+    let width = (super::warming_c(amps, 1.0, thickness_mm) / limit_c).powf(1.0 / 1.15);
+    (width * STEPS_PER_MM - 1e-9).ceil().max(1.0) / STEPS_PER_MM
 }
 
 /// The widest a track can be, and what is in the way of more.
