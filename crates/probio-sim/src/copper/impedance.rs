@@ -767,7 +767,7 @@ pub fn judge(
     let mean = {
         let all = looks.iter().filter_map(|l| Some((l.mm, of_look(l)?[0])));
         let (mm, sum) = all.fold((0.0, 0.0), |m, (mm, z)| (m.0 + mm, m.1 + mm * z));
-        (mm > 0.0).then(|| sum / mm)
+        (mm > 0.0).then_some(sum / mm)
     };
     let around = target.or(mean).unwrap_or(50.0);
     let usual_speed = LIGHT_MM_NS / (0.7 * USUAL_PERMITTIVITY).sqrt();
