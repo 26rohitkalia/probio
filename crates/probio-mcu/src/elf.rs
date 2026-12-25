@@ -18,7 +18,11 @@ pub const EM_AVR: u16 = 83;
 pub const EM_RISCV: u16 = 243;
 const PT_LOAD: u32 = 1;
 const SHT_SYMTAB: u32 = 2;
+const STT_NOTYPE: u8 = 0;
 const STT_FUNC: u8 = 2;
+/// Sections of symbols that are nowhere, or plain numbers and not addresses.
+const SHN_UNDEF: u16 = 0;
+const SHN_ABS: u16 = 0xFFF1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ElfArch {
@@ -39,6 +43,8 @@ pub enum ElfError {
     WrongMachine(u16),
     #[error("no loadable Flash program segments found in ELF image")]
     NoFlashSegments,
+    #[error("the program needs {needed} bytes of flash, and this chip has {max_bytes}")]
+    TooLarge { needed: usize, max_bytes: usize },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,11 +168,17 @@ pub fn parse_mcu_elf(bytes: &[u8], max_bytes: usize) -> Result<LoadedMcuElf, Elf
     let mut max_written = 0_usize;
     for &(addr, src) in &segs {
         let rel = addr.saturating_sub(base_addr) as usize;
-        let end = rel.saturating_add(src.len()).min(max_bytes);
+        let end = rel.saturating_add(src.len());
         max_written = max_written.max(end);
     }
     if max_written == 0 {
         return Err(ElfError::NoFlashSegments);
+    }
+    if max_written > max_bytes {
+        return Err(ElfError::TooLarge {
+            needed: max_written,
+            max_bytes,
+        });
     }
 
     let mut image_bytes = vec![0xFF_u8; max_written];
@@ -218,7 +230,11 @@ pub fn parse_mcu_elf(bytes: &[u8], max_bytes: usize) -> Result<LoadedMcuElf, Elf
                 let st_size = rd_u32(bytes, eb + 8)?;
                 let st_info = bytes[eb + 12];
                 let st_type = st_info & 0x0F;
-                if st_name == 0 {
+                let section = rd_u16(bytes, eb + 14)?;
+                if st_name == 0
+                    || !matches!(st_type, STT_NOTYPE | STT_FUNC)
+                    || matches!(section, SHN_UNDEF | SHN_ABS)
+                {
                     continue;
                 }
                 if arch == ElfArch::Avr && st_value >= 0x0080_0000 {
@@ -277,21 +293,22 @@ pub fn parse_avr_elf(bytes: &[u8], max_words: usize) -> Result<LoadedAvrElf, Elf
     })
 }
 
-/// Resolve the closest enclosing C/Rust function or label symbol for a Flash halfword PC.
+/// The function that the program is in at a halfword address, and how far into it. Labels in
+/// assembly have no length: one counts up to the next, where no function does.
 #[must_use]
 pub fn resolve_symbol_for_pc(symbols: &[ElfSymbol], pc_word: u32) -> Option<String> {
-    let mut best: Option<&ElfSymbol> = None;
-    for s in symbols {
-        if s.word_addr <= pc_word {
-            let within =
-                s.size_bytes == 0 || pc_word < s.word_addr.saturating_add(s.size_bytes.div_ceil(2));
-            if within || s.is_func {
-                best = Some(s);
-            }
-        } else {
-            break;
-        }
-    }
+    let end = |s: &ElfSymbol| s.word_addr.saturating_add(s.size_bytes.div_ceil(2));
+    let before = &symbols[..symbols.partition_point(|s| s.word_addr <= pc_word)];
+    let inside = before
+        .iter()
+        .rev()
+        .find(|s| s.is_func && s.size_bytes > 0 && pc_word < end(s));
+    let best = inside.or_else(|| {
+        let nearest = before.iter().rev().find(|s| s.size_bytes == 0)?;
+        // What comes after a function that has ended is not part of the label before it.
+        let ended = |s: &ElfSymbol| s.size_bytes > 0 && s.word_addr > nearest.word_addr;
+        (!before.iter().rev().any(ended)).then_some(nearest)
+    });
     best.map(|s| {
         let delta = pc_word.saturating_sub(s.word_addr);
         if delta == 0 {
@@ -324,6 +341,7 @@ pub(crate) fn build_test_elf(
     symtab[20..24].copy_from_slice(&func_addr.to_le_bytes());
     symtab[24..28].copy_from_slice(&(code.len() as u32).to_le_bytes());
     symtab[28] = STT_FUNC | (1 << 4); // STB_GLOBAL | STT_FUNC
+    symtab[30] = 1; // Of some section
 
     let shoff: u32 = symtab_off + symtab.len() as u32;
     let mut out = vec![0_u8; 52];

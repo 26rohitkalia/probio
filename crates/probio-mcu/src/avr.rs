@@ -1,30 +1,28 @@
-//! Pure-Rust cycle-accurate AVR8 microcontroller core (ATmega328P & ATtiny85) designed for
-//! synchronous co-simulation with `libngspice` (`ngSpice_Init_Sync` + `SendData`).
+//! An AVR (ATmega328P or ATtiny85) that runs in step with the circuit.
 //!
-//! Real Hardware Features Modeled (zero mocks):
-//! - 32×8-bit GPRs, SREG (`I T H S V N Z C`), SP, PC, 32 KB Flash, 2 KB SRAM, full I/O space
-//! - Core AVR instruction set (ALU, immediate, bit-ops, shifts, LD/ST/LDD/STD/LDS/STS/LPM,
-//!   IN/OUT, PUSH/POP, CP/CPC/CPI/CPSE, all 16 conditional branches, RJMP/JMP/RCALL/CALL/RET/RETI)
-//! - Physical GPIO electrical driver (`OUTPUT` 30 Ω to VCC/GND, `INPUT_PULLUP` 35 kΩ, Hi-Z 10 MΩ),
-//!   Schmitt-trigger input hysteresis (`0.3·VCC` / `0.6·VCC`), and `PINx` toggle-on-write
-//! - Brown-Out Reset (BOR when `VCC < 2.2 V`)
-//! - Timer/Counter0 (8-bit, Normal/CTC/Fast PWM on `PD6`/`PD5` or ATtiny `PB0`/`PB1`) and
-//!   Timer/Counter1 (16-bit, Normal/CTC/Fast PWM on `PB1`/`PB2`) with real prescalers & interrupts
-//! - 10-bit ADC (`ADMUX`, `ADCSRA`, `ADCL`, `ADCH`) reading exact continuous SPICE node voltages
-//! - USART0 (`UDR0`, `UCSR0A/B/C`) capturing real serial TX characters into `uart_tx`
+//! Simulated: every instruction, interrupts, the pins with their pull-ups and input thresholds,
+//! brown-out and the reset pin, Timer0, Timer1 and Timer2, the ADC, USART0, SPI and TWI as the
+//! controlling side, sleep, pin and external interrupts.
+//! Not simulated, and said so if a program uses it: the watchdog, the comparator, writing to flash,
+//! and on an ATtiny85 its Timer1 and USI.
 
 #![allow(
+    clippy::verbose_bit_mask,
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     clippy::cast_possible_wrap,
     clippy::manual_checked_ops
 )]
 
-use crate::McuMoment;
-use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
+
+use crate::avr_timer::{Setup, Timer};
 use crate::ihex::{parse_ihex_to_avr_flash, IHexError};
+use crate::serial::{I2c, Log, Spi, Uart};
+use crate::McuMoment;
 
 // ATmega328P / ATtiny85 standard I/O register addresses (data memory space = 0x20 + io_addr)
 const PINB: usize = 0x23;
@@ -39,6 +37,7 @@ const PORTD: usize = 0x2B;
 
 const TIFR0: usize = 0x35;
 const TIFR1: usize = 0x36;
+const TIFR2: usize = 0x37;
 const PCIFR: usize = 0x3B;
 const EIFR: usize = 0x3C;
 const EIMSK: usize = 0x3D;
@@ -59,21 +58,26 @@ const SPCR: usize = 0x4C;
 const SPSR: usize = 0x4D;
 const SPDR: usize = 0x4E;
 
+const SMCR: usize = 0x53;
 const SPL: usize = 0x5D;
 const SPH: usize = 0x5E;
 const SREG: usize = 0x5F;
 
+const WDTCSR: usize = 0x60;
 const PCICR: usize = 0x68;
 const EICRA: usize = 0x69;
 const PCMSK0: usize = 0x6B;
 const PCMSK1: usize = 0x6C;
 const PCMSK2: usize = 0x6D;
 const TIMSK0: usize = 0x6E;
+const TIMSK1: usize = 0x6F;
+const TIMSK2: usize = 0x70;
 
 // 10-bit ADC
 const ADCL: usize = 0x78;
 const ADCH: usize = 0x79;
 const ADCSRA: usize = 0x7A;
+const ADCSRB: usize = 0x7B;
 const ADMUX: usize = 0x7C;
 
 // Timer1 (16-bit)
@@ -87,6 +91,13 @@ const OCR1AL: usize = 0x88;
 const OCR1AH: usize = 0x89;
 const OCR1BL: usize = 0x8A;
 const OCR1BH: usize = 0x8B;
+
+// Timer2
+const TCCR2A: usize = 0xB0;
+const TCCR2B: usize = 0xB1;
+const TCNT2: usize = 0xB2;
+const OCR2A: usize = 0xB3;
+const OCR2B: usize = 0xB4;
 
 // TWI (I2C)
 const TWBR: usize = 0xB8;
@@ -102,10 +113,41 @@ const UBRR0L: usize = 0xC4;
 const UBRR0H: usize = 0xC5;
 const UDR0: usize = 0xC6;
 
-// ATtiny85 I/O remapping (for ATtiny85 binaries using 0x16..0x18 for PINB/DDRB/PORTB)
-const TINY_PINB: usize = 0x36;
-const TINY_DDRB: usize = 0x37;
-const TINY_PORTB: usize = 0x38;
+/// Registers of an ATtiny85 that work like one of an ATmega328P at another address.
+const TINY: [(usize, usize); 17] = [
+    (0x23, ADCSRB),
+    (0x24, ADCL),
+    (0x25, ADCH),
+    (0x26, ADCSRA),
+    (0x27, ADMUX),
+    (0x35, PCMSK0),
+    (0x36, PINB),
+    (0x37, DDRB),
+    (0x38, PORTB),
+    (0x3C, EECR),
+    (0x3D, EEDR),
+    (0x3E, EEARL),
+    (0x3F, EEARH),
+    (0x48, OCR0B),
+    (0x49, OCR0A),
+    (0x4A, TCCR0A),
+    (0x52, TCNT0),
+];
+const TINY_TCCR0B: usize = 0x53;
+const TINY_MCUCR: usize = 0x55;
+const TINY_TIFR: usize = 0x58;
+const TINY_TIMSK: usize = 0x59;
+const TINY_GIFR: usize = 0x5A;
+const TINY_GIMSK: usize = 0x5B;
+/// Where the registers of an ATtiny85 are kept that have no counterpart: after the memory.
+const TINY_REST: usize = 0x0900;
+
+/// Where in the registers of an ATmega328P those of a port start: B, C and D.
+const PORTS: [(usize, usize, usize); 3] = [
+    (PINB, DDRB, PORTB),
+    (PINC, DDRC, PORTC),
+    (PIND, DDRD, PORTD),
+];
 
 const SREG_C: u8 = 1 << 0;
 const SREG_Z: u8 = 1 << 1;
@@ -181,6 +223,26 @@ impl McuVariant {
         }
     }
 
+    /// What to know about a program for the chip `name` that runs on this one, if they differ.
+    #[must_use]
+    pub fn difference_from(self, name: &str) -> Option<&'static str> {
+        let up = name.to_ascii_uppercase();
+        match self {
+            Self::Stm32F0 if up.contains("STM32") && !up.contains("STM32F0") => {
+                Some("simulated as an STM32F0, whose registers and pin functions may differ")
+            }
+            Self::Rp2040 => Some(
+                "simulated as a Cortex-M0+ with the RP2040's pins but the registers of an STM32: \
+                 programs built for an RP2040 don't reach the pins",
+            ),
+            Self::Rv32Imac if !up.contains("RV32") => Some(
+                "simulated as a RISC-V chip with Probio's own peripherals: \
+                 programs that use those of this chip don't reach the pins",
+            ),
+            _ => None,
+        }
+    }
+
     #[must_use]
     pub const fn arch(self) -> McuArch {
         match self {
@@ -200,7 +262,7 @@ impl McuVariant {
         match self {
             Self::ATmega328P => 16_384,
             Self::ATtiny85 => 4_096,
-            Self::Stm32F0 | Self::Stm32G0 | Self::Rp2040 | Self::Rv32Imac => 65_536,
+            Self::Stm32F0 | Self::Stm32G0 | Self::Rp2040 | Self::Rv32Imac => 262_144,
         }
     }
 
@@ -221,9 +283,10 @@ impl McuVariant {
     #[must_use]
     pub const fn default_clock_hz(self) -> f64 {
         match self {
-            Self::ATmega328P | Self::Stm32F0 | Self::Stm32G0 | Self::Rv32Imac => 16_000_000.0,
+            Self::ATmega328P | Self::Stm32G0 | Self::Rv32Imac => 16_000_000.0,
             Self::Rp2040 => 12_000_000.0,
-            Self::ATtiny85 => 8_000_000.0,
+            // The clock inside, which it starts with.
+            Self::ATtiny85 | Self::Stm32F0 => 8_000_000.0,
         }
     }
 
@@ -326,6 +389,12 @@ pub struct McuTelemetry {
     /// How often it happened in all.
     #[serde(default)]
     pub moment_count: usize,
+    /// Parts of the chip that the program uses and that do nothing here.
+    #[serde(default)]
+    pub not_simulated: Vec<String>,
+    /// Why the program stopped, if it crashed.
+    #[serde(default)]
+    pub fault: Option<String>,
 }
 
 /// Complete pure-Rust AVR microcontroller runtime state (clonable for SPICE step rollback!).
@@ -333,45 +402,40 @@ pub struct McuTelemetry {
 pub struct AvrMcu {
     pub variant: McuVariant,
     pub f_cpu_hz: f64,
-    flash: Vec<u16>,
+    flash: Arc<[u16]>,
     /// Unified data address space: `0x00..0x1F` GPRs, `0x20..0xFF` I/O & Ext I/O, `0x100..0x8FF` SRAM.
     data: Vec<u8>,
     eeprom: Vec<u8>,
     pc: usize,
     cycles: u64,
     sei_delay: bool,
-    t0_prescale_acc: u32,
-    t1_prescale_acc: u32,
+    timers: [Timer; 3],
+    /// The upper half of a 16-bit register, held between the two accesses to it.
+    held_byte: u8,
+    sleeping: bool,
     adc_cycles_left: u32,
     adc_last: u16,
-    /// Latest continuous analog SPICE voltages sampled on pins (normalized uppercase pin name -> Volts).
-    analog_inputs: HashMap<String, f64>,
-    /// Hysteresis-filtered digital input latch per pin (`PB0`..`PD7`).
-    digital_in_latch: HashMap<String, bool>,
-    /// Hardware PWM override states (`PD6`, `PD5`, `PB1`, `PB2`).
-    pwm_override: HashMap<String, bool>,
-    /// Physical 8N1 UART0 TX shifter driving `PD1` onto the SPICE wire!
-    tx_fifo: VecDeque<u8>,
-    tx_shift_reg: u16,
-    tx_bits_left: u8,
-    tx_bit_cycles_left: u32,
-    tx_line_high: bool,
-    /// Interactive + serial-pin UART0 RX FIFO feeding `UDR0` + `RXC0` + `USART_RX_vect`!
-    rx_fifo: VecDeque<u8>,
-    rx_byte_latched: u8,
-    rx_delivery_cycles_left: u32,
-    /// Open-drain TWI/I2C overrides (`PC4/SDA`, `PC5/SCL`: `Some(false)` pulls low, `None` releases to pull-up)
-    twi_sda_low: bool,
-    twi_scl_low: bool,
-    twi_cycles_left: u32,
-    /// SPI active shift state (`PB5/SCK`, `PB3/MOSI`)
-    spi_cycles_left: u32,
+    /// Voltages of the pins of the ports B, C and D.
+    analog: [[f64; 8]; 3],
+    /// Pins that are in the circuit, and those of them that read high.
+    wired: [u8; 3],
+    high: [u8; 3],
+    uart: Uart,
+    /// What the user sends to it.
+    typed: VecDeque<u8>,
+    log: Log,
+    spi: Spi,
+    i2c: I2c,
+    /// What the bus does: a status for `TWSR` once it is over.
+    i2c_status: u8,
+    missing: BTreeSet<&'static str>,
     vcc_v: f64,
     gnd_v: f64,
     aref_v: Option<f64>,
     in_brownout_reset: bool,
     in_pin_reset: bool,
-    uart_tx: String,
+    /// Cycles that passed in reset.
+    held_cycles: u64,
     /// Committed simulation timestamp (`s`) matching `self.cycles`.
     sim_time_s: f64,
 }
@@ -397,65 +461,49 @@ impl AvrMcu {
         let mut mcu = Self {
             variant,
             f_cpu_hz: f_cpu_hz.clamp(1e3, 32e6),
-            flash,
-            data: vec![0_u8; 0x0900],
+            flash: flash.into(),
+            data: vec![0_u8; TINY_REST + 0x40],
             eeprom: vec![0xFF_u8; 1024],
             pc: 0,
             cycles: 0,
             sei_delay: false,
-            t0_prescale_acc: 0,
-            t1_prescale_acc: 0,
+            timers: Default::default(),
+            held_byte: 0,
+            sleeping: false,
             adc_cycles_left: 0,
             adc_last: 0,
-            analog_inputs: HashMap::new(),
-            digital_in_latch: HashMap::new(),
-            pwm_override: HashMap::new(),
-            tx_fifo: VecDeque::new(),
-            tx_shift_reg: 0x3FF,
-            tx_bits_left: 0,
-            tx_bit_cycles_left: 0,
-            tx_line_high: true,
-            rx_fifo: VecDeque::new(),
-            rx_byte_latched: 0,
-            rx_delivery_cycles_left: 0,
-            twi_sda_low: false,
-            twi_scl_low: false,
-            twi_cycles_left: 0,
-            spi_cycles_left: 0,
+            analog: [[0.0; 8]; 3],
+            wired: [0; 3],
+            high: [0; 3],
+            uart: Uart::default(),
+            typed: VecDeque::new(),
+            log: Log::default(),
+            spi: Spi::default(),
+            i2c: I2c::default(),
+            i2c_status: 0,
+            missing: BTreeSet::new(),
             vcc_v: 5.0,
             gnd_v: 0.0,
             aref_v: None,
             in_brownout_reset: false,
             in_pin_reset: false,
-            uart_tx: String::new(),
+            held_cycles: 0,
             sim_time_s: 0.0,
         };
         mcu.reset();
         mcu
     }
 
-    /// Queue incoming serial bytes for the AVR's `USART0` receiver (`UDR0` + `RXC0` + `USART_RX_vect`).
+    /// Queue incoming serial bytes for `USART0`.
     pub fn queue_uart_rx(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            if self.rx_fifo.len() < 1024 {
-                self.rx_fifo.push_back(b);
-            }
-        }
-        if self.rx_delivery_cycles_left == 0 && !self.rx_fifo.is_empty() {
-            self.rx_delivery_cycles_left = self.uart_bit_cycles() * 10;
-        }
+        self.typed.extend(bytes);
+        self.typed.truncate(1024);
     }
 
     fn uart_bit_cycles(&self) -> u32 {
         let ubrr = u32::from(self.data[UBRR0L]) | (u32::from(self.data[UBRR0H] & 0x0F) << 8);
-        let u2x = (self.data[UCSR0A] & (1 << 1)) != 0;
-        let div = if u2x { 8 } else { 16 };
-        if ubrr == 0 {
-            // Default to 115200 baud when firmware writes UDR0 without configuring UBRR0
-            ((self.f_cpu_hz / 115_200.0).round() as u32).max(16)
-        } else {
-            ((ubrr + 1) * div).max(16)
-        }
+        let twice = (self.data[UCSR0A] & (1 << 1)) != 0;
+        (ubrr + 1) * if twice { 8 } else { 16 }
     }
 
     pub fn reset(&mut self) {
@@ -469,30 +517,28 @@ impl AvrMcu {
         self.data[TWSR] = 0xF8;
         self.pc = 0;
         self.sei_delay = false;
-        self.t0_prescale_acc = 0;
-        self.t1_prescale_acc = 0;
+        self.timers = Default::default();
+        self.sleeping = false;
         self.adc_cycles_left = 0;
-        self.tx_fifo.clear();
-        self.tx_shift_reg = 0x3FF;
-        self.tx_bits_left = 0;
-        self.tx_bit_cycles_left = 0;
-        self.tx_line_high = true;
-        self.twi_sda_low = false;
-        self.twi_scl_low = false;
-        self.twi_cycles_left = 0;
-        self.spi_cycles_left = 0;
-        self.pwm_override.clear();
+        self.uart = Uart::default();
+        self.spi = Spi::default();
+        self.i2c = I2c::default();
     }
 
     /// Full simulation-epoch reset (used before warm `alterparam` reruns at `t = 0`).
     pub fn reset_epoch(&mut self) {
         self.reset();
+        self.typed.clear();
+        self.eeprom.fill(0xFF);
         self.cycles = 0;
+        self.held_cycles = 0;
         self.sim_time_s = 0.0;
         self.adc_last = 0;
-        self.uart_tx.clear();
-        self.analog_inputs.clear();
-        self.digital_in_latch.clear();
+        self.log.clear();
+        self.analog = [[0.0; 8]; 3];
+        self.wired = [0; 3];
+        self.high = [0; 3];
+        self.missing.clear();
         self.aref_v = None;
         self.in_brownout_reset = false;
         self.in_pin_reset = false;
@@ -509,8 +555,8 @@ impl AvrMcu {
     }
 
     #[must_use]
-    pub fn uart_tx(&self) -> &str {
-        &self.uart_tx
+    pub fn uart_tx(&self) -> String {
+        self.log.text()
     }
 
     #[must_use]
@@ -531,10 +577,9 @@ impl AvrMcu {
         } else if up == "AREF" {
             self.aref_v = Some(volts);
         } else {
-            self.analog_inputs.insert(up.clone(), volts);
             let v_rail = (self.vcc_v - self.gnd_v).max(0.5);
             let rel = volts - self.gnd_v;
-            if up == "RESET" || (self.variant == McuVariant::ATmega328P && up == "PC6") {
+            if up == "RESET" || up == if self.is_tiny() { "PB5" } else { "PC6" } {
                 if rel < 0.25 * v_rail {
                     if !self.in_pin_reset {
                         self.in_pin_reset = true;
@@ -544,19 +589,16 @@ impl AvrMcu {
                     self.in_pin_reset = false;
                 }
             }
-            let prev = self.digital_in_latch.get(&up).copied().unwrap_or(false);
-            let next = if rel > 0.6 * v_rail {
-                true
-            } else if rel < 0.3 * v_rail {
-                false
-            } else {
-                prev
-            };
-            if next == prev {
-                self.digital_in_latch.insert(up, next);
-            } else {
-                self.digital_in_latch.insert(up.clone(), next);
-                self.record_pin_edge_interrupt(&up, prev, next);
+            if let Some((port, bit)) = self.port_pin(&up) {
+                let mask = 1 << bit;
+                self.analog[port][bit] = volts;
+                self.wired[port] |= mask;
+                let before = self.high[port] & mask != 0;
+                let now = rel > 0.6 * v_rail || (before && rel >= 0.3 * v_rail);
+                if now != before {
+                    self.high[port] ^= mask;
+                    self.record_edge(port, mask, now);
+                }
             }
         }
         let supply = self.vcc_v - self.gnd_v;
@@ -568,52 +610,74 @@ impl AvrMcu {
         } else {
             self.in_brownout_reset = false;
         }
-        self.refresh_pin_registers();
     }
 
-    fn record_pin_edge_interrupt(&mut self, pin: &str, prev: bool, next: bool) {
-        if self.variant != McuVariant::ATmega328P || self.in_reset() {
+    const fn is_tiny(&self) -> bool {
+        matches!(self.variant, McuVariant::ATtiny85)
+    }
+
+    /// The port (B, C, D) and bit of a pin such as `PD6`.
+    pub(crate) fn port_pin(&self, pin: &str) -> Option<(usize, usize)> {
+        let &[b'P', port, bit] = pin.as_bytes() else {
+            return None;
+        };
+        let port = usize::from(port.checked_sub(b'B')?);
+        let bit = usize::from(bit.checked_sub(b'0')?);
+        (bit < 8 && port < if self.is_tiny() { 1 } else { 3 }).then_some((port, bit))
+    }
+
+    /// What reads as high: a pin that is an output has the level it is given.
+    fn read_port(&self, port: usize) -> u8 {
+        let (_, ddr, out) = PORTS[port];
+        let mut driven = self.data[out];
+        for bit in 0..8 {
+            if let Some(high) = self.timer_output(port, bit) {
+                driven = driven & !(1 << bit) | u8::from(high) << bit;
+            }
+        }
+        let wired = self.high[port] & self.wired[port] | self.data[out] & !self.wired[port];
+        driven & self.data[ddr] | wired & !self.data[ddr]
+    }
+
+    fn is_high(&self, port: usize, bit: usize) -> bool {
+        self.read_port(port) >> bit & 1 != 0
+    }
+
+    /// The level a timer gives a pin it has taken over.
+    fn timer_output(&self, port: usize, bit: usize) -> Option<bool> {
+        let (timer, side) = match (self.is_tiny(), port, bit) {
+            (true, 0, 0) | (false, 2, 6) => (0, 0),
+            (true, 0, 1) | (false, 2, 5) => (0, 1),
+            (false, 0, 1) => (1, 0),
+            (false, 0, 2) => (1, 1),
+            (false, 0, 3) => (2, 0),
+            (false, 2, 3) => (2, 1),
+            _ => return None,
+        };
+        self.timers[timer].output(side)
+    }
+
+    /// A pin changed: note it for the interrupts on pins.
+    fn record_edge(&mut self, port: usize, mask: u8, now: bool) {
+        if self.in_reset() {
             return;
         }
-        // External interrupts INT0 (PD2) and INT1 (PD3)
-        if pin == "PD2" {
-            let isc0 = self.data[EICRA] & 0x03;
-            let trig = match isc0 {
-                0 => !next,
-                1 => prev != next,
-                2 => prev && !next,
-                3 => !prev && next,
-                _ => false,
+        let external = match (self.is_tiny(), port, mask) {
+            (false, 2, 0x04) | (true, 0, 0x04) => Some(0),
+            (false, 2, 0x08) => Some(1),
+            _ => None,
+        };
+        if let Some(k) = external {
+            let wanted = match self.data[EICRA] >> (2 * k) & 3 {
+                0 => false, // A low level counts while it lasts, not when it starts.
+                1 => true,
+                2 => !now,
+                _ => now,
             };
-            if trig {
-                self.data[EIFR] |= 1 << 0;
-            }
-        } else if pin == "PD3" {
-            let isc1 = (self.data[EICRA] >> 2) & 0x03;
-            let trig = match isc1 {
-                0 => !next,
-                1 => prev != next,
-                2 => prev && !next,
-                3 => !prev && next,
-                _ => false,
-            };
-            if trig {
-                self.data[EIFR] |= 1 << 1;
-            }
+            self.data[EIFR] |= u8::from(wanted) << k;
         }
-        // Pin Change Interrupts PCINT0 (PB0..7), PCINT1 (PC0..6), PCINT2 (PD0..7)
-        let b = pin.as_bytes();
-        if b.len() == 3 && b[0] == b'P' && b[2].is_ascii_digit() {
-            let bit = b[2] - b'0';
-            if bit < 8 {
-                let mask = 1_u8 << bit;
-                match b[1] {
-                    b'B' if (self.data[PCMSK0] & mask) != 0 => self.data[PCIFR] |= 1 << 0,
-                    b'C' if (self.data[PCMSK1] & mask) != 0 => self.data[PCIFR] |= 1 << 1,
-                    b'D' if (self.data[PCMSK2] & mask) != 0 => self.data[PCIFR] |= 1 << 2,
-                    _ => {}
-                }
-            }
+        if self.data[[PCMSK0, PCMSK1, PCMSK2][port]] & mask != 0 {
+            self.data[PCIFR] |= 1 << port;
         }
     }
 
@@ -623,15 +687,14 @@ impl AvrMcu {
             return;
         }
         self.sim_time_s = target_time_s;
+        let target = (target_time_s * self.f_cpu_hz).floor().max(0.0) as u64;
         if self.in_reset() {
+            // The clock goes on without it. It must not make up for the time once it is let go.
+            self.held_cycles += target.saturating_sub(self.cycles);
+            self.cycles = self.cycles.max(target);
             return;
         }
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let target_cycles = (target_time_s * self.f_cpu_hz).floor().max(0.0) as u64;
-        // Guard against pathological giant single-step leaps (still allows >20M cycles/sec)
-        let max_step_cycles = 250_000_u64;
-        let stop_cycles = target_cycles.min(self.cycles.saturating_add(max_step_cycles));
-        while self.cycles < stop_cycles {
+        while self.cycles < target {
             self.step_instruction();
         }
     }
@@ -639,80 +702,69 @@ impl AvrMcu {
     /// Query the real physical Thevenin drive `(voltage_v, conductance_s)` of an AVR GPIO pin.
     #[must_use]
     pub fn pin_drive(&self, pin_name: &str) -> McuPinDrive {
-        if self.in_reset() {
-            return McuPinDrive {
-                voltage_v: self.gnd_v,
-                conductance_s: 1e-7,
-                mode_tag: "RST",
-            };
-        }
-        let pin = canonical_avr_pin(pin_name);
-        // Hardware USART0 TXD override on PD1 (`TXEN0` bit 3 in `UCSR0B` or active TX shifter)
-        if self.variant == McuVariant::ATmega328P
-            && pin == "PD1"
-            && ((self.data[UCSR0B] & (1 << 3)) != 0 || self.tx_bits_left > 0)
-        {
-            return McuPinDrive {
-                voltage_v: if self.tx_line_high {
-                    self.vcc_v
-                } else {
-                    self.gnd_v
-                },
-                conductance_s: 1.0 / 30.0,
-                mode_tag: if self.tx_line_high { "TX·H" } else { "TX·L" },
-            };
-        }
-        // Hardware TWI/I2C open-drain override on PC4 (SDA) & PC5 (SCL)
-        if self.variant == McuVariant::ATmega328P && (self.data[TWCR] & (1 << 2)) != 0 {
-            if pin == "PC4" {
-                return if self.twi_sda_low {
-                    McuPinDrive {
-                        voltage_v: self.gnd_v,
-                        conductance_s: 1.0 / 35.0,
-                        mode_tag: "SDA·L",
-                    }
-                } else {
-                    McuPinDrive {
-                        voltage_v: self.vcc_v,
-                        conductance_s: 1e-7,
-                        mode_tag: "SDA·Z",
-                    }
-                };
-            }
-            if pin == "PC5" {
-                return if self.twi_scl_low {
-                    McuPinDrive {
-                        voltage_v: self.gnd_v,
-                        conductance_s: 1.0 / 35.0,
-                        mode_tag: "SCL·L",
-                    }
-                } else {
-                    McuPinDrive {
-                        voltage_v: self.vcc_v,
-                        conductance_s: 1e-7,
-                        mode_tag: "SCL·Z",
-                    }
-                };
-            }
-        }
-        let Some((ddr_addr, port_addr, bit)) = self.pin_reg_coords(&pin) else {
-            return McuPinDrive {
-                voltage_v: self.gnd_v,
-                conductance_s: 1e-7,
-                mode_tag: "NC",
-            };
+        self.drive_at(self.port_pin(&canonical_avr_pin(pin_name)))
+    }
+
+    /// The same for a pin of a port, as `port_pin` gives it.
+    pub(crate) fn drive_at(&self, pin: Option<(usize, usize)>) -> McuPinDrive {
+        let drive = |voltage_v, conductance_s, mode_tag| McuPinDrive {
+            voltage_v,
+            conductance_s,
+            mode_tag,
         };
+        if self.in_reset() {
+            return drive(self.gnd_v, 1e-7, "RST");
+        }
+        let Some((port, bit)) = pin else {
+            return drive(self.gnd_v, 1e-7, "NC");
+        };
+        if !self.is_tiny() {
+            let uart_on = (self.data[UCSR0B] & (1 << 3)) != 0 || self.uart.is_sending();
+            if (port, bit) == (2, 1) && uart_on {
+                return if self.uart.line() {
+                    drive(self.vcc_v, 1.0 / 30.0, "TX·H")
+                } else {
+                    drive(self.gnd_v, 1.0 / 30.0, "TX·L")
+                };
+            }
+            // TWI only pulls its two pins low.
+            if port == 1 && matches!(bit, 4 | 5) && self.data[TWCR] & (1 << 2) != 0 {
+                let (low, tags) = if bit == 4 {
+                    (self.i2c.data_low, ["SDA·Z", "SDA·L"])
+                } else {
+                    (self.i2c.clock_low, ["SCL·Z", "SCL·L"])
+                };
+                return if low {
+                    drive(self.gnd_v, 1.0 / 35.0, tags[1])
+                } else if self.data[PORTC] >> bit & 1 != 0 {
+                    drive(self.vcc_v, 1.0 / 35_000.0, tags[0])
+                } else {
+                    drive(self.vcc_v, 1e-7, tags[0])
+                };
+            }
+        }
         let mask = 1_u8 << bit;
-        let is_output = (self.data[ddr_addr] & mask) != 0;
-        let port_bit = (self.data[port_addr] & mask) != 0;
+        let (_, ddr, out) = PORTS[port];
+        let is_output = (self.data[ddr] & mask) != 0;
+        let port_bit = (self.data[out] & mask) != 0;
 
         if is_output {
-            if let Some(&pwm_hi) = self.pwm_override.get(&pin) {
-                return McuPinDrive {
-                    voltage_v: if pwm_hi { self.vcc_v } else { self.gnd_v },
-                    conductance_s: 1.0 / 30.0,
-                    mode_tag: if pwm_hi { "PWM·H" } else { "PWM·L" },
-                };
+            let output = |high: bool, tags: [&'static str; 2]| McuPinDrive {
+                voltage_v: if high { self.vcc_v } else { self.gnd_v },
+                conductance_s: 1.0 / 30.0,
+                mode_tag: tags[usize::from(high)],
+            };
+            // SPI as the controlling side has two pins of port B.
+            if !self.is_tiny() && port == 0 && self.data[SPCR] & 0x50 == 0x50 {
+                let rests_high = self.data[SPCR] & 1 << 3 != 0;
+                if bit == 5 {
+                    return output(self.spi.clock() != rests_high, ["SCK·L", "SCK·H"]);
+                } else if bit == 3 {
+                    return output(self.spi.data(), ["MOSI·L", "MOSI·H"]);
+                }
+            }
+            if let Some(high) = self.timer_output(port, bit) {
+                return output(high, ["PWM·L", "PWM·H"]);
             }
             McuPinDrive {
                 voltage_v: if port_bit { self.vcc_v } else { self.gnd_v },
@@ -759,229 +811,273 @@ impl AvrMcu {
             variant: self.variant.label().to_string(),
             arch: self.variant.arch().label().to_string(),
             f_cpu_hz: self.f_cpu_hz,
-            cycles_executed: self.cycles,
+            cycles_executed: self.cycles - self.held_cycles,
             pc_word: u32::try_from(self.pc).unwrap_or(0),
             vcc_v: self.vcc_v - self.gnd_v,
             in_reset: self.in_reset(),
             adc_last: self.adc_last,
             adc_bits: self.variant.adc_bits(),
-            uart_tx: self.uart_tx.clone(),
+            uart_tx: self.log.text(),
             pc_symbol: None,
             pin_states,
             registers,
             moments: Vec::new(),
             moment_count: 0,
+            not_simulated: self.missing.iter().map(ToString::to_string).collect(),
+            fault: None,
         }
     }
 
-    fn pin_reg_coords(&self, pin: &str) -> Option<(usize, usize, u8)> {
-        let bytes = pin.as_bytes();
-        if bytes.len() == 3 && bytes[0] == b'P' && bytes[2].is_ascii_digit() {
-            let bit = bytes[2] - b'0';
-            if bit < 8 {
-                return match bytes[1] {
-                    b'B' => Some(if self.variant == McuVariant::ATtiny85 {
-                        (TINY_DDRB, TINY_PORTB, bit)
-                    } else {
-                        (DDRB, PORTB, bit)
-                    }),
-                    b'C' => Some((DDRC, PORTC, bit)),
-                    b'D' => Some((DDRD, PORTD, bit)),
-                    _ => None,
-                };
-            }
-        }
-        None
-    }
-
-    fn refresh_pin_registers(&mut self) {
-        let ports: &[(char, usize, usize, usize)] = if self.variant == McuVariant::ATtiny85 {
-            &[('B', TINY_PINB, TINY_DDRB, TINY_PORTB)]
-        } else {
-            &[
-                ('B', PINB, DDRB, PORTB),
-                ('C', PINC, DDRC, PORTC),
-                ('D', PIND, DDRD, PORTD),
-            ]
-        };
-        for &(ch, pin_r, ddr_r, port_r) in ports {
-            let mut val = 0_u8;
-            for bit in 0..8_u8 {
-                let name = format!("P{ch}{bit}");
-                let mask = 1_u8 << bit;
-                let high = if (self.data[ddr_r] & mask) != 0 {
-                    self.pwm_override
-                        .get(&name)
-                        .copied()
-                        .unwrap_or((self.data[port_r] & mask) != 0)
-                } else if let Some(&latched) = self.digital_in_latch.get(&name) {
-                    latched
-                } else {
-                    (self.data[port_r] & mask) != 0
-                };
-                if high {
-                    val |= mask;
-                }
-            }
-            self.data[pin_r] = val;
+    /// Where a register or memory byte of an ATtiny85 is kept. The memory starts right after the
+    /// registers there, where an ATmega328P has more of them.
+    fn tiny_slot(addr: usize) -> usize {
+        match addr {
+            0x60.. => addr - 0x60 + 0x100,
+            TINY_TCCR0B => TCCR0B,
+            0x20..=0x5C => TINY
+                .iter()
+                .find(|(tiny, _)| *tiny == addr)
+                .map_or(TINY_REST + addr - 0x20, |(_, slot)| *slot),
+            _ => addr,
         }
     }
 
     fn read_data(&mut self, addr: usize) -> u8 {
-        if addr == UDR0 {
-            let b = self.rx_byte_latched;
-            self.data[UCSR0A] &= !(1 << 7); // Clear RXC0 on read
-            if !self.rx_fifo.is_empty() && self.rx_delivery_cycles_left == 0 {
-                self.rx_delivery_cycles_left = self.uart_bit_cycles() * 10;
-            }
-            return b;
+        if self.is_tiny() {
+            let d = &self.data;
+            // The flags and masks of the timers and pins are in other places in their registers.
+            return match addr {
+                TINY_TIFR | TINY_TIMSK => {
+                    let v = d[if addr == TINY_TIFR { TIFR0 } else { TIMSK0 }];
+                    (v & 1) << 1 | (v & 2) << 3 | (v & 4) << 1
+                }
+                TINY_GIFR | TINY_GIMSK => {
+                    let (int, pin) = if addr == TINY_GIFR {
+                        (EIFR, PCIFR)
+                    } else {
+                        (EIMSK, PCICR)
+                    };
+                    (d[int] & 1) << 6 | (d[pin] & 1) << 5
+                }
+                _ => self.read_slot(Self::tiny_slot(addr)),
+            };
         }
-        self.data.get(addr).copied().unwrap_or(0)
+        self.read_slot(addr)
     }
 
     fn write_data(&mut self, addr: usize, val: u8) {
-        // Real AVR hardware behavior: writing 1s to PINx toggles PORTx bits!
-        if addr == PINB {
-            self.data[PORTB] ^= val;
-            self.refresh_pin_registers();
-            return;
+        if !self.is_tiny() {
+            return self.write_slot(addr, val);
         }
-        if addr == PINC {
-            self.data[PORTC] ^= val;
-            self.refresh_pin_registers();
-            return;
-        }
-        if addr == PIND {
-            self.data[PORTD] ^= val;
-            self.refresh_pin_registers();
-            return;
-        }
-        if self.variant == McuVariant::ATtiny85 && addr == TINY_PINB {
-            self.data[TINY_PORTB] ^= val;
-            self.refresh_pin_registers();
-            return;
-        }
-        // TIFR / EIFR / PCIFR flags clear on writing 1
-        if matches!(addr, TIFR0 | TIFR1 | EIFR | PCIFR) {
-            self.data[addr] &= !val;
-            return;
-        }
-        // EEPROM read/write control (`EECR`)
-        if addr == EECR {
-            self.data[EECR] = val;
-            let ee_addr = (usize::from(self.data[EEARL])
-                | (usize::from(self.data[EEARH] & 0x03) << 8))
-                % self.eeprom.len();
-            if (val & (1 << 0)) != 0 {
-                // EERE -> load byte into EEDR
-                self.data[EEDR] = self.eeprom[ee_addr];
-                self.data[EECR] &= !(1 << 0);
-            } else if (val & (1 << 1)) != 0 {
-                // EEPE -> program byte from EEDR
-                self.eeprom[ee_addr] = self.data[EEDR];
-                self.data[EECR] &= !((1 << 1) | (1 << 2));
+        match addr {
+            TINY_TIFR | TINY_TIMSK => {
+                let v = (val >> 1) & 1 | (val >> 3) & 2 | (val >> 1) & 4;
+                self.write_slot(if addr == TINY_TIFR { TIFR0 } else { TIMSK0 }, v);
             }
-            return;
-        }
-        // SPI transfer start (`SPDR`)
-        if addr == SPDR {
-            self.data[SPDR] = val;
-            if (self.data[SPCR] & (1 << 6)) != 0 {
-                // SPE enabled: clock 8 bits at configured SPR1:0 prescaler
-                let div = match self.data[SPCR] & 0x03 {
-                    0 => 4_u32,
-                    1 => 16,
-                    2 => 64,
-                    _ => 128,
-                };
-                self.data[SPSR] &= !(1 << 7); // Clear SPIF while shifting
-                self.spi_cycles_left = 8 * div;
-            }
-            return;
-        }
-        // TWI (I2C) control register (`TWCR`)
-        if addr == TWCR {
-            self.data[TWCR] = val;
-            if (val & (1 << 7)) != 0 && (val & (1 << 2)) != 0 {
-                // Firmware wrote TWINT=1 with TWEN=1 to start a bus phase
-                self.data[TWCR] &= !(1 << 7);
-                if (val & (1 << 5)) != 0 {
-                    // TWSTA (START condition): SDA falls while SCL is high
-                    self.twi_sda_low = true;
-                    self.twi_scl_low = false;
-                    self.data[TWSR] = (self.data[TWSR] & 0x07) | 0x08;
-                } else if (val & (1 << 4)) != 0 {
-                    // TWSTO (STOP condition): release both lines
-                    self.twi_sda_low = false;
-                    self.twi_scl_low = false;
-                    self.data[TWCR] &= !(1 << 4);
-                    self.data[TWSR] = (self.data[TWSR] & 0x07) | 0xF8;
-                    return;
+            TINY_GIFR | TINY_GIMSK => {
+                let (int, pin) = if addr == TINY_GIFR {
+                    (EIFR, PCIFR)
                 } else {
-                    // SLA+W or DATA byte transfer
-                    let prev_st = self.data[TWSR] & 0xF8;
-                    let next_st = if prev_st == 0x08 || prev_st == 0x10 {
-                        if (self.data[TWDR] & 1) == 0 {
-                            0x18
-                        } else {
-                            0x40
-                        }
+                    (EIMSK, PCICR)
+                };
+                self.write_slot(int, val >> 6 & 1);
+                self.write_slot(pin, val >> 5 & 1);
+            }
+            TINY_MCUCR => {
+                self.data[EICRA] = val & 3;
+                self.data[SMCR] = val >> 5 & 1;
+                self.data[TINY_REST + TINY_MCUCR - 0x20] = val;
+            }
+            _ => {
+                match addr {
+                    0x50 if val & 0xF != 0 => self.missing.insert("Timer1"),
+                    0x2D if val & 0x30 != 0 => self.missing.insert("USI (I²C and SPI)"),
+                    0x41 if val & 0x48 != 0 => self.missing.insert("Watchdog"),
+                    _ => false,
+                };
+                self.write_slot(Self::tiny_slot(addr), val);
+            }
+        }
+    }
+
+    fn read_slot(&mut self, addr: usize) -> u8 {
+        match addr {
+            PINB => self.read_port(0),
+            PINC => self.read_port(1),
+            PIND => self.read_port(2),
+            TCNT0 => self.timers[0].count as u8,
+            TCNT2 => self.timers[2].count as u8,
+            // Reading the lower half keeps the upper one as it was then.
+            TCNT1L => {
+                self.held_byte = (self.timers[1].count >> 8) as u8;
+                self.timers[1].count as u8
+            }
+            TCNT1H => self.held_byte,
+            UDR0 => {
+                let byte = self.uart.take().unwrap_or(self.data[UDR0]);
+                self.data[UDR0] = byte;
+                self.show_uart();
+                byte
+            }
+            SPDR => {
+                self.data[SPSR] &= !(1 << 7);
+                self.data[SPDR]
+            }
+            _ => self.data.get(addr).copied().unwrap_or(0),
+        }
+    }
+
+    /// Bring the flags in `UCSR0A` up to date.
+    fn show_uart(&mut self) {
+        self.data[UCSR0A] = self.data[UCSR0A] & !(1 << 7 | 1 << 5)
+            | u8::from(self.uart.has_received()) << 7
+            | u8::from(self.uart.has_room()) << 5;
+    }
+
+    fn write_slot(&mut self, addr: usize, val: u8) {
+        match addr {
+            // Writing ones to PINx switches the outputs over.
+            PINB => self.data[PORTB] ^= val,
+            PINC => self.data[PORTC] ^= val,
+            PIND => self.data[PORTD] ^= val,
+            // Flags are cleared by writing ones to them.
+            TIFR0 | TIFR1 | TIFR2 | EIFR | PCIFR => self.data[addr] &= !val,
+            EECR => {
+                self.data[EECR] = val;
+                let at = (usize::from(self.data[EEARL]) | (usize::from(self.data[EEARH]) << 8))
+                    % self.eeprom.len();
+                if (val & (1 << 0)) != 0 {
+                    self.data[EEDR] = self.eeprom[at];
+                    self.data[EECR] &= !(1 << 0);
+                } else if (val & (1 << 1)) != 0 {
+                    self.eeprom[at] = self.data[EEDR];
+                    self.data[EECR] &= !((1 << 1) | (1 << 2));
+                }
+            }
+            TCNT0 => self.timers[0].count = u32::from(val),
+            TCNT2 => self.timers[2].count = u32::from(val),
+            // The upper half waits for the lower one, so that both change at once.
+            TCNT1H | OCR1AH | OCR1BH | ICR1H => self.held_byte = val,
+            TCNT1L => self.timers[1].count = u32::from(self.held_byte) << 8 | u32::from(val),
+            OCR1AL | OCR1BL | ICR1L => {
+                self.data[addr] = val;
+                self.data[addr + 1] = self.held_byte;
+                self.set_up_timers();
+            }
+            TCCR0A | TCCR0B | OCR0A | OCR0B | TCCR1A | TCCR1B | TCCR2A | TCCR2B | OCR2A | OCR2B => {
+                self.data[addr] = val;
+                self.set_up_timers();
+            }
+            UCSR0A => {
+                // Two settings, a flag to clear, and flags that only the port itself sets.
+                let kept = self.data[UCSR0A] & !(val & 1 << 6) & !3;
+                self.data[UCSR0A] = kept | val & 3;
+            }
+            UDR0 => {
+                if self.data[UCSR0B] & 1 << 3 != 0 {
+                    self.log.push(val);
+                    self.uart.send(val, self.uart_bit_cycles());
+                    self.show_uart();
+                }
+            }
+            SPDR => {
+                self.data[SPSR] &= !(1 << 7);
+                let control = self.data[SPCR];
+                if control & 0x50 == 0x50 {
+                    let divider = [4, 16, 64, 128][usize::from(control & 3)];
+                    let half = divider / 2 / if self.data[SPSR] & 1 == 0 { 1 } else { 2 };
+                    let byte = if control & 1 << 5 == 0 {
+                        val
                     } else {
-                        0x28
+                        val.reverse_bits()
                     };
-                    self.twi_scl_low = true;
-                    self.data[TWSR] = (self.data[TWSR] & 0x07) | next_st;
-                }
-                let bit_cyc = (16 + 2 * u32::from(self.data[TWBR])).max(24);
-                self.twi_cycles_left = bit_cyc * 9;
-            }
-            return;
-        }
-        if addr == UDR0 {
-            if self.uart_tx.len() < 8192 {
-                let ch = val as char;
-                if ch.is_ascii_graphic() || matches!(ch, ' ' | '\n' | '\r' | '\t') {
-                    self.uart_tx.push(ch);
+                    self.spi.send(byte, half, control & 1 << 2 != 0);
                 }
             }
-            // Push onto the real physical 8N1 shift register driving SPICE pin `PD1` (`TXD`)!
-            if self.tx_bits_left == 0 {
-                // Frame: bit0=START(0), bits1..8=data LSB-first, bit9=STOP(1)
-                self.tx_shift_reg = (u16::from(val) << 1) | (1 << 9);
-                self.tx_bits_left = 10;
-                self.tx_bit_cycles_left = self.uart_bit_cycles();
-                self.tx_line_high = false; // START bit immediately pulls PD1 LOW!
-            } else if self.tx_fifo.len() < 256 {
-                self.tx_fifo.push_back(val);
+            SPSR => self.data[SPSR] = self.data[SPSR] & 0x80 | val & 1,
+            TWCR => self.control_bus(val),
+            ADCSRA => {
+                // A conversion that has started goes on. The flag is cleared by writing a one.
+                let before = self.data[ADCSRA];
+                let running = before & 1 << 6;
+                let flag = before & !val & 1 << 4;
+                self.data[ADCSRA] = val & !(1 << 4) | flag | running;
+                if val & 1 << 7 == 0 {
+                    self.data[ADCSRA] &= !(1 << 6);
+                    self.adc_cycles_left = 0;
+                } else if val & 1 << 6 != 0 && running == 0 {
+                    // The first one after switching it on takes longer.
+                    let clocks = if before & 1 << 7 == 0 { 25 } else { 13 };
+                    self.adc_cycles_left = clocks * self.adc_prescale();
+                }
             }
-            self.data[UCSR0A] |= (1 << 5) | (1 << 6); // UDRE0 + TXC0
+            _ => {
+                if addr == WDTCSR && val & 0x48 != 0 {
+                    self.missing.insert("Watchdog");
+                }
+                if let Some(byte) = self.data.get_mut(addr) {
+                    *byte = val;
+                }
+            }
+        }
+    }
+
+    fn adc_prescale(&self) -> u32 {
+        1 << (self.data[ADCSRA] & 7).max(1)
+    }
+
+    fn set_up_timers(&mut self) {
+        let d = &self.data;
+        let wide = |low: usize| u16::from_le_bytes([d[low], d[low + 1]]);
+        self.timers[0].setup = Setup::narrow([d[TCCR0A], d[TCCR0B]], [d[OCR0A], d[OCR0B]], false);
+        self.timers[1].setup = Setup::wide(
+            [d[TCCR1A], d[TCCR1B]],
+            [wide(OCR1AL), wide(OCR1BL)],
+            wide(ICR1L),
+        );
+        self.timers[2].setup = Setup::narrow([d[TCCR2A], d[TCCR2B]], [d[OCR2A], d[OCR2B]], true);
+    }
+
+    /// A write to `TWCR`. Writing a one to its flag lets the bus go on to the next step.
+    fn control_bus(&mut self, val: u8) {
+        let flag = if val & 1 << 7 == 0 {
+            self.data[TWCR] & 1 << 7
+        } else {
+            0
+        };
+        self.data[TWCR] = val & 0x7F | flag;
+        if val & 0x84 != 0x84 {
             return;
         }
-        if addr == ADCSRA {
-            let prev_adsc = (self.data[ADCSRA] & (1 << 6)) != 0;
-            // Clearing ADIF by writing 1
-            let mut next = val;
-            if (val & (1 << 4)) != 0 {
-                next &= !(1 << 4);
+        let period = 16 + ((2 * u32::from(self.data[TWBR])) << (2 * (self.data[TWSR] & 3)));
+        let before = self.data[TWSR] & 0xF8;
+        self.i2c_status = if val & 1 << 4 != 0 {
+            self.i2c.stop(period);
+            0xF8
+        } else if val & 1 << 5 != 0 {
+            self.i2c.start(period);
+            if before == 0xF8 {
+                0x08
             } else {
-                next |= self.data[ADCSRA] & (1 << 4);
+                0x10
             }
-            self.data[ADCSRA] = next;
-            if (next & (1 << 7)) != 0 && (next & (1 << 6)) != 0 && !prev_adsc {
-                let presc = 1_u32 << ((next & 0x07).max(1));
-                self.adc_cycles_left = 13 * presc;
+        } else if matches!(before, 0x40 | 0x50) {
+            let more = val & 1 << 6 != 0;
+            self.i2c.read(more, period);
+            if more {
+                0x50
+            } else {
+                0x58
             }
-            return;
-        }
-        if addr < self.data.len() {
-            self.data[addr] = val;
-            if matches!(
-                addr,
-                DDRB | PORTB | DDRC | PORTC | DDRD | PORTD | TINY_DDRB | TINY_PORTB
-            ) {
-                self.refresh_pin_registers();
+        } else {
+            let byte = self.data[TWDR];
+            self.i2c.write(byte, period);
+            match (before, byte & 1) {
+                (0x08 | 0x10, 0) => 0x18,
+                (0x08 | 0x10, _) => 0x40,
+                _ => 0x28,
             }
-        }
+        };
     }
 
     fn sp(&self) -> usize {
@@ -995,9 +1091,7 @@ impl AvrMcu {
 
     fn push_u8(&mut self, v: u8) {
         let sp = self.sp();
-        if sp < self.data.len() {
-            self.data[sp] = v;
-        }
+        self.write_data(sp, v);
         self.set_sp(sp.saturating_sub(1));
     }
 
@@ -1089,6 +1183,9 @@ impl AvrMcu {
             self.sei_delay = false;
         } else if (self.data[SREG] & SREG_I) != 0 && self.dispatch_pending_interrupt() {
             return;
+        }
+        if self.sleeping {
+            return self.tick_peripherals(4);
         }
 
         let op = self.flash.get(self.pc).copied().unwrap_or(0);
@@ -1381,7 +1478,20 @@ impl AvrMcu {
                     return 2;
                 }
                 0x9A00 => {
-                    let v = self.read_data(io) | mask;
+                    // For these, a one does something: only the one that is meant is written.
+                    let ones = if self.is_tiny() {
+                        [0x36, TINY_TIFR, TINY_GIFR].contains(&io)
+                    } else {
+                        matches!(
+                            io,
+                            PINB | PINC | PIND | TIFR0 | TIFR1 | TIFR2 | EIFR | PCIFR
+                        )
+                    };
+                    let v = if ones {
+                        mask
+                    } else {
+                        self.read_data(io) | mask
+                    };
                     self.write_data(io, v);
                     return 2;
                 }
@@ -1454,6 +1564,8 @@ impl AvrMcu {
         if op == 0x9518 {
             self.pc = self.pop_pc() % self.flash.len();
             self.set_sreg_bit(SREG_I, true);
+            // One instruction of the program runs before the next interrupt.
+            self.sei_delay = true;
             return 4;
         }
         if op == 0x95C8 {
@@ -1469,6 +1581,11 @@ impl AvrMcu {
         }
         if op == 0x95A8 || op == 0x9588 || op == 0x9598 {
             // WDR / SLEEP / BREAK
+            self.sleeping = op == 0x9588 && self.data[SMCR] & 1 != 0;
+            return 1;
+        }
+        if op == 0x95E8 {
+            self.missing.insert("Writing to flash");
             return 1;
         }
         if op == 0x9409 {
@@ -1659,291 +1776,192 @@ impl AvrMcu {
     fn tick_peripherals(&mut self, cycles: u32) {
         self.cycles = self.cycles.saturating_add(u64::from(cycles));
 
-        // 1. Timer/Counter0 (8-bit: Normal, CTC, Fast PWM on OC0A=PD6 / OC0B=PD5)
-        let cs0 = self.data[TCCR0B] & 0x07;
-        let presc0: u32 = match cs0 {
-            1 => 1,
-            2 => 8,
-            3 => 64,
-            4 => 256,
-            5 => 1024,
-            _ => 0,
-        };
-        if presc0 > 0 {
-            self.t0_prescale_acc += cycles;
-            let ticks = self.t0_prescale_acc / presc0;
-            self.t0_prescale_acc %= presc0;
-            if ticks > 0 {
-                let wgm0 = (self.data[TCCR0A] & 0x03) | ((self.data[TCCR0B] & 0x08) >> 1);
-                let ocr0a = self.data[OCR0A];
-                let ocr0b = self.data[OCR0B];
-                let top = if wgm0 == 2 || wgm0 == 7 { ocr0a } else { 0xFF };
-                let mut tcnt = u32::from(self.data[TCNT0]);
-                for _ in 0..ticks {
-                    tcnt += 1;
-                    if tcnt == u32::from(ocr0a) {
-                        self.data[TIFR0] |= 1 << 1;
-                    }
-                    if tcnt == u32::from(ocr0b) {
-                        self.data[TIFR0] |= 1 << 2;
-                    }
-                    if tcnt > u32::from(top) {
-                        tcnt = 0;
-                        self.data[TIFR0] |= 1 << 0;
-                    }
-                }
-                self.data[TCNT0] = (tcnt & 0xFF) as u8;
-
-                // Hardware Fast PWM outputs on PD6 (OC0A) & PD5 (OC0B)
-                let com0a = (self.data[TCCR0A] >> 6) & 0x03;
-                let com0b = (self.data[TCCR0A] >> 4) & 0x03;
-                let pin_a = if self.variant == McuVariant::ATtiny85 {
-                    "PB0"
-                } else {
-                    "PD6"
-                };
-                let pin_b = if self.variant == McuVariant::ATtiny85 {
-                    "PB1"
-                } else {
-                    "PD5"
-                };
-                if wgm0 == 3 || wgm0 == 7 {
-                    if com0a == 2 {
-                        self.pwm_override
-                            .insert(pin_a.to_string(), self.data[TCNT0] <= ocr0a);
-                    } else if com0a == 3 {
-                        self.pwm_override
-                            .insert(pin_a.to_string(), self.data[TCNT0] > ocr0a);
-                    } else {
-                        self.pwm_override.remove(pin_a);
-                    }
-                    if com0b == 2 {
-                        self.pwm_override
-                            .insert(pin_b.to_string(), self.data[TCNT0] <= ocr0b);
-                    } else if com0b == 3 {
-                        self.pwm_override
-                            .insert(pin_b.to_string(), self.data[TCNT0] > ocr0b);
-                    } else {
-                        self.pwm_override.remove(pin_b);
-                    }
-                }
-            }
+        for (timer, flags) in self.timers.iter_mut().zip([TIFR0, TIFR1, TIFR2]) {
+            self.data[flags] |= timer.tick(cycles);
         }
-
-        // 2. Timer/Counter1 (16-bit: Fast PWM on OC1A=PB1 / OC1B=PB2)
-        let cs1 = self.data[TCCR1B] & 0x07;
-        let presc1: u32 = match cs1 {
-            1 => 1,
-            2 => 8,
-            3 => 64,
-            4 => 256,
-            5 => 1024,
-            _ => 0,
-        };
-        if presc1 > 0 && self.variant == McuVariant::ATmega328P {
-            self.t1_prescale_acc += cycles;
-            let ticks = self.t1_prescale_acc / presc1;
-            self.t1_prescale_acc %= presc1;
-            if ticks > 0 {
-                let wgm1 = (self.data[TCCR1A] & 0x03) | ((self.data[TCCR1B] & 0x18) >> 1);
-                let icr1 = u32::from(self.data[ICR1L]) | (u32::from(self.data[ICR1H]) << 8);
-                let ocr1a = u32::from(self.data[OCR1AL]) | (u32::from(self.data[OCR1AH]) << 8);
-                let ocr1b = u32::from(self.data[OCR1BL]) | (u32::from(self.data[OCR1BH]) << 8);
-                let top = match wgm1 {
-                    5 => 0x00FF,
-                    6 => 0x01FF,
-                    7 => 0x03FF,
-                    14 => icr1.max(1),
-                    4 | 15 => ocr1a.max(1),
-                    _ => 0xFFFF,
-                };
-                let mut tcnt = u32::from(self.data[TCNT1L]) | (u32::from(self.data[TCNT1H]) << 8);
-                tcnt = (tcnt + ticks) % (top + 1);
-                self.data[TCNT1L] = (tcnt & 0xFF) as u8;
-                self.data[TCNT1H] = ((tcnt >> 8) & 0xFF) as u8;
-
-                let com1a = (self.data[TCCR1A] >> 6) & 0x03;
-                let com1b = (self.data[TCCR1A] >> 4) & 0x03;
-                if matches!(wgm1, 5 | 6 | 7 | 14 | 15) {
-                    if com1a == 2 {
-                        self.pwm_override.insert("PB1".to_string(), tcnt <= ocr1a);
-                    } else if com1a == 3 {
-                        self.pwm_override.insert("PB1".to_string(), tcnt > ocr1a);
-                    } else {
-                        self.pwm_override.remove("PB1");
-                    }
-                    if com1b == 2 {
-                        self.pwm_override.insert("PB2".to_string(), tcnt <= ocr1b);
-                    } else if com1b == 3 {
-                        self.pwm_override.insert("PB2".to_string(), tcnt > ocr1b);
-                    } else {
-                        self.pwm_override.remove("PB2");
-                    }
-                }
-            }
-        }
-
-        // 3. 10-bit Analog-to-Digital Converter sampling real continuous SPICE pin voltages!
         if self.adc_cycles_left > 0 {
             if cycles >= self.adc_cycles_left {
                 self.adc_cycles_left = 0;
-                let mux = self.data[ADMUX] & 0x0F;
-                let refs = (self.data[ADMUX] >> 6) & 0x03;
-                let vref = match refs {
-                    0 => self.aref_v.map_or((self.vcc_v - self.gnd_v).max(0.5), |a| {
-                        (a - self.gnd_v).max(0.1)
-                    }),
-                    3 => 1.1,
-                    _ => (self.vcc_v - self.gnd_v).max(0.5),
-                };
-                let ch_pin = match (self.variant, mux) {
-                    (McuVariant::ATmega328P, 0..=5) => Some(format!("PC{mux}")),
-                    (McuVariant::ATtiny85, 1) => Some("PB2".to_string()),
-                    (McuVariant::ATtiny85, 2) => Some("PB4".to_string()),
-                    (McuVariant::ATtiny85, 3) => Some("PB3".to_string()),
-                    _ => None,
-                };
-                let vin = ch_pin
-                    .and_then(|p| self.analog_inputs.get(&p).copied())
-                    .map_or(0.0, |v| (v - self.gnd_v).max(0.0));
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let code = ((vin / vref).clamp(0.0, 1.0) * 1023.0).round() as u16;
-                self.adc_last = code;
-                if (self.data[ADMUX] & (1 << 5)) != 0 {
-                    // ADLAR left-adjusted
-                    let shifted = code << 6;
-                    self.data[ADCL] = (shifted & 0xFF) as u8;
-                    self.data[ADCH] = ((shifted >> 8) & 0xFF) as u8;
-                } else {
-                    self.data[ADCL] = (code & 0xFF) as u8;
-                    self.data[ADCH] = ((code >> 8) & 0xFF) as u8;
-                }
-                self.data[ADCSRA] &= !(1 << 6); // Clear ADSC
-                self.data[ADCSRA] |= 1 << 4; // Set ADIF
+                self.finish_conversion();
             } else {
                 self.adc_cycles_left -= cycles;
             }
         }
-
-        // 4. Physical 8N1 USART0 TX shift register driving `PD1` (`TXD`) onto SPICE wire!
-        if self.tx_bits_left > 0 {
-            if cycles >= self.tx_bit_cycles_left {
-                let mut rem = cycles - self.tx_bit_cycles_left;
-                let bit_cyc = self.uart_bit_cycles();
-                loop {
-                    self.tx_shift_reg >>= 1;
-                    self.tx_bits_left = self.tx_bits_left.saturating_sub(1);
-                    if self.tx_bits_left == 0 {
-                        if let Some(next_byte) = self.tx_fifo.pop_front() {
-                            self.tx_shift_reg = (u16::from(next_byte) << 1) | (1 << 9);
-                            self.tx_bits_left = 10;
-                            self.tx_line_high = false;
-                        } else {
-                            self.tx_line_high = true;
-                            self.tx_bit_cycles_left = 0;
-                            break;
+        if self.is_tiny() {
+            return;
+        }
+        let wire = (self.wired[2] & 1 != 0).then_some(self.high[2] & 1 != 0);
+        let control = self.data[UCSR0B];
+        if control & 0x18 != 0 && !self.uart.is_quiet(&self.typed, wire) {
+            let was_sending = self.uart.is_sending();
+            let bit = self.uart_bit_cycles();
+            let listening = control & 1 << 4 != 0;
+            self.uart
+                .tick(cycles, bit, listening, &mut self.typed, wire);
+            if was_sending && !self.uart.is_sending() {
+                self.data[UCSR0A] |= 1 << 6;
+            }
+            self.show_uart();
+        }
+        if self.spi.is_busy() {
+            let input = self.is_high(0, 4);
+            if let Some(byte) = self.spi.tick(cycles, input) {
+                self.data[SPDR] = if self.data[SPCR] & 1 << 5 == 0 {
+                    byte
+                } else {
+                    byte.reverse_bits()
+                };
+                self.data[SPSR] |= 1 << 7;
+            }
+        }
+        if self.i2c.is_busy() {
+            let wire = self.wired[1] & 1 << 4 == 0 || self.high[1] & 1 << 4 != 0;
+            if let Some(byte) = self.i2c.tick(cycles, wire) {
+                self.data[TWSR] = self.data[TWSR] & 3 | self.i2c_status;
+                match self.i2c_status {
+                    // A stop raises no flag: it takes back the request for it.
+                    0xF8 => self.data[TWCR] &= !(1 << 4),
+                    status => {
+                        self.data[TWCR] |= 1 << 7;
+                        if matches!(status, 0x50 | 0x58) {
+                            self.data[TWDR] = byte;
                         }
-                    } else {
-                        self.tx_line_high = (self.tx_shift_reg & 1) != 0;
-                    }
-                    if rem < bit_cyc {
-                        self.tx_bit_cycles_left = bit_cyc - rem;
-                        break;
-                    }
-                    rem -= bit_cyc;
-                }
-            } else {
-                self.tx_bit_cycles_left -= cycles;
-            }
-        }
-
-        // 5. Interactive USART0 RX byte delivery (`RXC0` + `USART_RX_vect`)
-        if self.rx_delivery_cycles_left > 0 {
-            if cycles >= self.rx_delivery_cycles_left {
-                self.rx_delivery_cycles_left = 0;
-                if (self.data[UCSR0A] & (1 << 7)) == 0 {
-                    if let Some(b) = self.rx_fifo.pop_front() {
-                        self.rx_byte_latched = b;
-                        self.data[UCSR0A] |= 1 << 7; // Set RXC0
                     }
                 }
-            } else {
-                self.rx_delivery_cycles_left -= cycles;
             }
         }
+    }
 
-        // 6. TWI (I2C) & SPI completion timers
-        if self.twi_cycles_left > 0 {
-            if cycles >= self.twi_cycles_left {
-                self.twi_cycles_left = 0;
-                self.twi_sda_low = false;
-                self.twi_scl_low = false;
-                self.data[TWCR] |= 1 << 7; // Set TWINT (transfer complete)
-            } else {
-                self.twi_cycles_left -= cycles;
-            }
-        }
-        if self.spi_cycles_left > 0 {
-            if cycles >= self.spi_cycles_left {
-                self.spi_cycles_left = 0;
-                self.data[SPSR] |= 1 << 7; // Set SPIF
-            } else {
-                self.spi_cycles_left -= cycles;
-            }
+    fn finish_conversion(&mut self) {
+        let setting = self.data[ADMUX];
+        let supply = (self.vcc_v - self.gnd_v).max(0.5);
+        let external = self
+            .aref_v
+            .map_or(supply, |a| (a - self.gnd_v).clamp(0.1, supply));
+        let reference = match (self.is_tiny(), setting >> 6) {
+            (false, 0) | (true, 1) => external,
+            (false, 3) | (true, 2) => 1.1,
+            _ => supply,
+        };
+        let pin = |port: usize, bit: usize| self.analog[port][bit] - self.gnd_v;
+        // Besides the pins: a sensor for the temperature at 25 °C, the 1.1 V reference and ground.
+        let volts = match (self.is_tiny(), setting & 0xF) {
+            (false, n @ 0..=5) => pin(1, usize::from(n)),
+            (false, 8) => 0.314,
+            (false, 14) | (true, 12) => 1.1,
+            (true, 0) => pin(0, 5),
+            (true, 1) => pin(0, 2),
+            (true, 2) => pin(0, 4),
+            (true, 3) => pin(0, 3),
+            (true, 15) => 0.3,
+            _ => 0.0,
+        };
+        let code = adc_code(volts / reference, 10);
+        self.adc_last = code;
+        let [low, high] = if (setting & (1 << 5)) != 0 {
+            (code << 6).to_le_bytes()
+        } else {
+            code.to_le_bytes()
+        };
+        self.data[ADCL] = low;
+        self.data[ADCH] = high;
+        self.data[ADCSRA] |= 1 << 4;
+        // Free running: the next one starts at once.
+        if self.data[ADCSRA] & 1 << 5 != 0 && self.data[ADCSRB] & 7 == 0 {
+            self.adc_cycles_left = 13 * self.adc_prescale();
+        } else {
+            self.data[ADCSRA] &= !(1 << 6);
         }
     }
 
     fn dispatch_pending_interrupt(&mut self) -> bool {
-        let fire = |this: &mut Self, vec_word: usize| -> bool {
-            this.set_sreg_bit(SREG_I, false);
-            this.push_pc(this.pc);
-            this.pc = vec_word % this.flash.len();
-            this.tick_peripherals(4);
-            true
-        };
-        if self.variant == McuVariant::ATmega328P {
-            if (self.data[EIFR] & (1 << 0)) != 0 && (self.data[EIMSK] & (1 << 0)) != 0 {
-                self.data[EIFR] &= !(1 << 0);
-                return fire(self, 0x02); // INT0
+        let d = &self.data;
+        // While INT0 or INT1 waits for a low level, there is no flag for it.
+        let mut low = 0;
+        if d[EIMSK] != 0 {
+            let pins = if self.is_tiny() {
+                [(0, 2); 2]
+            } else {
+                [(2, 2), (2, 3)]
+            };
+            for (k, (port, bit)) in pins.into_iter().enumerate() {
+                let by_level = d[EICRA] >> (2 * k) & 3 == 0;
+                low |= u8::from(by_level && !self.is_high(port, bit)) << k;
             }
-            if (self.data[EIFR] & (1 << 1)) != 0 && (self.data[EIMSK] & (1 << 1)) != 0 {
-                self.data[EIFR] &= !(1 << 1);
-                return fire(self, 0x04); // INT1
+        }
+        let external = (d[EIFR] | low) & d[EIMSK];
+        let serial = d[UCSR0A] & d[UCSR0B] & 0xE0;
+        let others = d[SPSR] & d[SPCR] & 1 << 7
+            | d[ADCSRA] >> 4 & d[ADCSRA] >> 3 & 1
+            | d[TWCR] >> 7 & d[TWCR] & 1;
+        if external
+            | d[PCIFR] & d[PCICR]
+            | d[TIFR0] & d[TIMSK0]
+            | d[TIFR1] & d[TIMSK1]
+            | d[TIFR2] & d[TIMSK2]
+            | serial
+            | others
+            == 0
+        {
+            return false;
+        }
+        // The first one in this list goes first. Where in the vectors it is on either chip, 0 if it
+        // does not exist there, and the flag that is cleared by going there.
+        let flag = |flags: usize, mask: usize, bit: u8| d[flags] & d[mask] & 1 << bit != 0;
+        let sources = [
+            (external & 1 != 0, 0x02, 1, Some((EIFR, 0))),
+            (external & 2 != 0, 0x04, 0, Some((EIFR, 1))),
+            (flag(PCIFR, PCICR, 0), 0x06, 2, Some((PCIFR, 0))),
+            (flag(PCIFR, PCICR, 1), 0x08, 0, Some((PCIFR, 1))),
+            (flag(PCIFR, PCICR, 2), 0x0A, 0, Some((PCIFR, 2))),
+            (flag(TIFR2, TIMSK2, 1), 0x0E, 0, Some((TIFR2, 1))),
+            (flag(TIFR2, TIMSK2, 2), 0x10, 0, Some((TIFR2, 2))),
+            (flag(TIFR2, TIMSK2, 0), 0x12, 0, Some((TIFR2, 0))),
+            (flag(TIFR1, TIMSK1, 5), 0x14, 0, Some((TIFR1, 5))),
+            (flag(TIFR1, TIMSK1, 1), 0x16, 0, Some((TIFR1, 1))),
+            (flag(TIFR1, TIMSK1, 2), 0x18, 0, Some((TIFR1, 2))),
+            (flag(TIFR1, TIMSK1, 0), 0x1A, 0, Some((TIFR1, 0))),
+            (
+                self.is_tiny() && flag(TIFR0, TIMSK0, 0),
+                0,
+                5,
+                Some((TIFR0, 0)),
+            ),
+            (self.is_tiny() && others & 1 != 0, 0, 8, Some((ADCSRA, 4))),
+            (flag(TIFR0, TIMSK0, 1), 0x1C, 10, Some((TIFR0, 1))),
+            (flag(TIFR0, TIMSK0, 2), 0x1E, 11, Some((TIFR0, 2))),
+            (flag(TIFR0, TIMSK0, 0), 0x20, 0, Some((TIFR0, 0))),
+            (others & 1 << 7 != 0, 0x22, 0, Some((SPSR, 7))),
+            (serial & 1 << 7 != 0, 0x24, 0, None),
+            (serial & 1 << 5 != 0, 0x26, 0, None),
+            (serial & 1 << 6 != 0, 0x28, 0, Some((UCSR0A, 6))),
+            (d[ADCSRA] & 0x18 == 0x18, 0x2A, 0, Some((ADCSRA, 4))),
+            (d[TWCR] & 0x81 == 0x81, 0x30, 0, None),
+        ];
+        for (pending, mega, tiny, clears) in sources {
+            let vector = if self.is_tiny() { tiny } else { mega };
+            if !pending || vector == 0 {
+                continue;
             }
-            for k in 0..3_u8 {
-                if (self.data[PCIFR] & (1 << k)) != 0 && (self.data[PCICR] & (1 << k)) != 0 {
-                    self.data[PCIFR] &= !(1 << k);
-                    return fire(self, 0x06 + usize::from(k) * 2); // PCINT0..2
-                }
+            if let Some((register, bit)) = clears {
+                self.data[register] &= !(1 << bit);
             }
-            if (self.data[TIFR0] & (1 << 1)) != 0 && (self.data[TIMSK0] & (1 << 1)) != 0 {
-                self.data[TIFR0] &= !(1 << 1);
-                return fire(self, 0x1C); // TIMER0_COMPA
-            }
-            if (self.data[TIFR0] & (1 << 2)) != 0 && (self.data[TIMSK0] & (1 << 2)) != 0 {
-                self.data[TIFR0] &= !(1 << 2);
-                return fire(self, 0x1E); // TIMER0_COMPB
-            }
-            if (self.data[TIFR0] & (1 << 0)) != 0 && (self.data[TIMSK0] & (1 << 0)) != 0 {
-                self.data[TIFR0] &= !(1 << 0);
-                return fire(self, 0x20); // TIMER0_OVF
-            }
-            if (self.data[UCSR0A] & (1 << 7)) != 0 && (self.data[UCSR0B] & (1 << 7)) != 0 {
-                return fire(self, 0x24); // USART_RX
-            }
-            if (self.data[UCSR0A] & (1 << 5)) != 0 && (self.data[UCSR0B] & (1 << 5)) != 0 {
-                return fire(self, 0x26); // USART_UDRE
-            }
-            if (self.data[ADCSRA] & (1 << 4)) != 0 && (self.data[ADCSRA] & (1 << 3)) != 0 {
-                self.data[ADCSRA] &= !(1 << 4);
-                return fire(self, 0x2A); // ADC
-            }
-        } else if (self.data[TIFR0] & (1 << 0)) != 0 && (self.data[TIMSK0] & (1 << 0)) != 0 {
-            self.data[TIFR0] &= !(1 << 0);
-            return fire(self, 0x05); // ATtiny85 TIM0_OVF
+            self.sleeping = false;
+            self.set_sreg_bit(SREG_I, false);
+            self.push_pc(self.pc);
+            self.pc = vector % self.flash.len();
+            self.tick_peripherals(4);
+            return true;
         }
         false
     }
+}
+
+/// What an ADC of so many bits makes of a voltage, given as a part of its reference.
+pub(crate) fn adc_code(part: f64, bits: u32) -> u16 {
+    let steps = f64::from(1_u32 << bits);
+    // Three quarters of the reference must not come out a hair below it.
+    (part * steps + 1e-6).floor().clamp(0.0, steps - 1.0) as u16
 }
 
 /// Normalize KiCad AVR pin names like `"PD6/OC0A/AIN0"`, `"PC0/ADC0"`, `"~{RESET}/PC6"` → `"PD6"`, `"PC0"`, `"PC6"`.
@@ -1993,10 +2011,10 @@ pub fn canonical_mcu_pin(raw: &str) -> String {
             };
         }
         let b = clean.as_bytes();
-        // PA0..PA15, PB0..PB15, PC0..PC15, PD0..PD15
+        // PA0..PA15 up to PF0..PF15
         if (b.len() == 3 || b.len() == 4)
             && b[0] == b'P'
-            && matches!(b[1], b'A'..=b'D')
+            && matches!(b[1], b'A'..=b'F')
             && b[2..].iter().all(u8::is_ascii_digit)
         {
             if let Ok(bit) = clean[2..].parse::<u8>() {
@@ -2035,7 +2053,7 @@ pub fn is_mcu_gpio_pin(pin: &str) -> bool {
     let b = pin.as_bytes();
     if (b.len() == 3 || b.len() == 4)
         && b[0] == b'P'
-        && matches!(b[1], b'A'..=b'D')
+        && matches!(b[1], b'A'..=b'F')
         && b[2..].iter().all(u8::is_ascii_digit)
     {
         return pin[2..].parse::<u8>().is_ok_and(|n| n < 16);

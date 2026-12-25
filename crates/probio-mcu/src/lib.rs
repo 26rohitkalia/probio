@@ -1,14 +1,19 @@
 //! `probio-mcu` — Pure-Rust cycle-stepped multi-architecture microcontroller co-simulation core
 //! for Probio (AVR8, ARM Cortex-M0/M0+ Thumb, and RISC-V RV32IMAC).
 //!
+//! Each core says in its own file what of the chip is simulated and what is not.
+//!
 //! Runs genuine Intel HEX (`.hex`) and ELF32 (`.elf`) machine code synchronously inside
 //! `probio-sim-worker` via `libngspice`'s `ngSpice_Init_Sync` (`GetVSRCData` + `SendData`).
 
 pub mod arm;
 pub mod avr;
+mod avr_timer;
 pub mod elf;
 pub mod ihex;
 pub mod riscv;
+mod serial;
+mod stm32;
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -108,12 +113,18 @@ impl McuMoment {
 }
 
 /// Unified lockstep microcontroller core wrapping AVR8, ARM Cortex-M0/M0+, and RV32IMAC.
+// There are a few of them at most, and copying one must not allocate.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum McuCore {
     Avr(AvrMcu),
     ArmM0(ArmM0Mcu),
     RiscV32(Rv32Mcu),
 }
+
+/// A pin of a chip: its port and bit, if it has any.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct McuPin(Option<(usize, usize)>);
 
 impl McuCore {
     /// Instantiate the appropriate CPU architecture core from an `McuRunSpec`.
@@ -182,6 +193,27 @@ impl McuCore {
         }
     }
 
+    /// A pin to ask `drive` for, without looking up its name each time.
+    #[must_use]
+    pub fn pin(&self, name: &str) -> McuPin {
+        let name = canonical_mcu_pin(name);
+        McuPin(match self {
+            Self::Avr(m) => m.port_pin(&name),
+            Self::ArmM0(_) => ArmM0Mcu::port_pin(&name),
+            Self::RiscV32(_) => Rv32Mcu::gpio_of(&name).map(|bit| (0, bit as usize)),
+        })
+    }
+
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn drive(&self, pin: McuPin) -> McuPinDrive {
+        match self {
+            Self::Avr(m) => m.drive_at(pin.0),
+            Self::ArmM0(m) => m.drive_at(pin.0),
+            Self::RiscV32(m) => m.drive_at(pin.0.map(|(_, bit)| bit as u32)),
+        }
+    }
+
     #[must_use]
     pub const fn sim_time_s(&self) -> f64 {
         match self {
@@ -199,6 +231,50 @@ impl McuCore {
             Self::RiscV32(m) => m.telemetry(reference, watched_pins),
         }
     }
+}
+
+/// A program from a file, ready for a chip.
+#[derive(Debug, Clone)]
+pub struct Firmware {
+    pub hex: String,
+    pub byte_count: usize,
+    pub symbols: Vec<ElfSymbol>,
+}
+
+/// Reads an ELF or Intel HEX file.
+///
+/// # Errors
+/// If it is neither, damaged, too large for the chip or, as far as the file tells, for another kind.
+pub fn read_firmware(file: &[u8], variant: McuVariant) -> Result<Firmware, String> {
+    let most = variant.max_flash_bytes();
+    if !file.starts_with(b"\x7FELF") {
+        let hex = std::str::from_utf8(file)
+            .map_err(|_| "it is neither an ELF nor an Intel HEX file".to_string())?;
+        let (_, bytes) = parse_ihex_to_bytes(hex, most).map_err(|e| e.to_string())?;
+        return Ok(Firmware {
+            hex: hex.to_string(),
+            byte_count: bytes.len(),
+            symbols: Vec::new(),
+        });
+    }
+    let elf = parse_mcu_elf(file, most).map_err(|e| e.to_string())?;
+    let built_for = match elf.arch {
+        ElfArch::Avr => McuArch::Avr8,
+        ElfArch::ArmThumb => McuArch::ArmCortexM0,
+        ElfArch::RiscV32 => McuArch::RiscV32,
+    };
+    if built_for != variant.arch() {
+        return Err(format!(
+            "it was built for {}, and this chip is {}",
+            built_for.label(),
+            variant.arch().label()
+        ));
+    }
+    Ok(Firmware {
+        hex: encode_bytes_to_ihex(elf.base_addr, &elf.image_bytes),
+        byte_count: elf.image_bytes.len(),
+        symbols: elf.symbols,
+    })
 }
 
 /// Return the appropriate built-in closed-loop ADC→PWM + UART + LED firmware HEX for any MCU variant.
@@ -251,6 +327,10 @@ pub fn builtin_avr_adc_pwm_hex() -> String {
         ldi(16, 0x18),
         sts_w1(16),
         0x00C1,
+        // The wire has to rest high for a while before the first byte: 12 µs.
+        ldi(16, 64),
+        0x950A, // dec r16
+        0xF7F1, // brne back to it
         ldi(16, b'O'),
         sts_w1(16),
         0x00C6,

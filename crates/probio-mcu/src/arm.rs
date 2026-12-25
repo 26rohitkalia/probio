@@ -1,180 +1,81 @@
-//! Pure-Rust cycle-stepped ARMv6-M (Cortex-M0 / Cortex-M0+) Thumb microcontroller core
-//! for lockstep co-simulation with `libngspice` (`ngSpice_Init_Sync` + `SendData`).
+//! A Cortex-M0 or M0+ that runs in step with the circuit, with the peripherals of an STM32F0 or
+//! STM32G0 around it (see `stm32`).
 //!
-//! Real Hardware Features Modeled (zero mocks):
-//! - Full 16×32-bit registers (`R0–R12`, `SP/R13`, `LR/R14`, `PC/R15`), APSR (`N Z C V`), PRIMASK
-//! - ARMv6-M vector-table boot (`SP = flash[0]`, `PC = flash[1] & !1`), immutable `Arc<[u8]>` Flash
-//!   (instant zero-copy clone for SPICE rejected-step rollback) + 16 KiB SRAM (`0x2000_0000`)
-//! - ARMv6-M Thumb-16 + 32-bit `BL` instruction set (shifts, ALU, high-reg, literal/reg/imm/SP
-//!   load/store, `PUSH`/`POP`, `LDMIA`/`STMIA`, sign/zero-extend, byte-reverse, all 14 `B<cc>`, `B`, `BL`)
-//! - STM32F0/G0 & RP2040-compatible MMIO peripherals coupled to continuous SPICE pin voltages:
-//!   - `GPIOA` (`0x4800_0000`) & `GPIOB` (`0x4800_0400`) driving `PA0..15`, `PB0..15`, `GP0..15`
-//!     with real 3.3 V push-pull (30 Ω), pull-up/pull-down (40 kΩ), Hi-Z (10 MΩ), Schmitt inputs
-//!   - `TIM2` (`0x4000_0000`) 16-bit PWM timer driving `PA6` / `GP6` (`TIM2_CH1`)
-//!   - `ADC1` (`0x4001_2400`) 12-bit ADC (`0..4095`) sampling exact SPICE node voltages on `PA0..PA7`
-//!   - `USART1` (`0x4001_3800`) physical 8N1 TX/RX bit-shifter on `PA9` (`TX`) + interactive RX FIFO
-//!   - `SPI1` (`0x4001_3000`) on `PA5`/`PA7` & `I2C1` (`0x4000_5400`) open-drain on `PB6`/`PB7`
-//!   - Active-low `NRST` reset pin and Brown-Out Reset (BOR when `VDD < 1.8 V`)
+//! Simulated: every instruction of ARMv6-M, interrupts with their priorities, SysTick, both stacks,
+//! sleep, the reset pin and brown-out. What stops a real chip stops this one: an unknown
+//! instruction, a jump into nowhere, or a word read from an odd address.
 
 #![allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     clippy::cast_possible_wrap,
+    clippy::cast_precision_loss,
     clippy::too_many_lines
 )]
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::avr::{canonical_mcu_pin, McuPinDrive, McuTelemetry, McuVariant};
 use crate::ihex::{encode_bytes_to_ihex, parse_ihex_to_bytes, IHexError};
+use crate::stm32::{Peripherals, Wires, PORTS};
 
 const SRAM_BASE: u32 = 0x2000_0000;
 const SRAM_SIZE: usize = 16 * 1024;
+/// The most memory of any chip this stands for.
+const MOST_SRAM: usize = 264 * 1024;
 
-// STM32F0/G0-compatible MMIO peripheral bases
-const TIM2_BASE: u32 = 0x4000_0000;
-const I2C1_BASE: u32 = 0x4000_5400;
-const ADC1_BASE: u32 = 0x4001_2400;
-const SPI1_BASE: u32 = 0x4001_3000;
-const USART1_BASE: u32 = 0x4001_3800;
 const GPIOA_BASE: u32 = 0x4800_0000;
-const GPIOB_BASE: u32 = 0x4800_0400;
+const TIM3_BASE: u32 = 0x4000_0400;
+const ADC1_BASE: u32 = 0x4001_2400;
+const USART1_BASE: u32 = 0x4001_3800;
 
-#[derive(Debug, Clone, Default)]
-struct GpioPort {
-    moder: u32,
-    pupdr: u32,
-    idr: u32,
-    odr: u32,
-}
+const HARD_FAULT: u8 = 3;
+const SV_CALL: u8 = 11;
+const PEND_SV: u8 = 14;
+const SYS_TICK: u8 = 15;
 
-#[derive(Debug, Clone)]
-struct Tim2State {
-    cr1: u32,
-    ccmr1: u32,
-    ccer: u32,
-    cnt: u32,
-    psc: u32,
-    arr: u32,
-    ccr1: u32,
-    psc_acc: u32,
-    pwm_ch1_high: bool,
-}
-
-impl Default for Tim2State {
-    fn default() -> Self {
-        Self {
-            cr1: 0,
-            ccmr1: 0,
-            ccer: 0,
-            cnt: 0,
-            psc: 0,
-            arr: 0xFFFF,
-            ccr1: 0,
-            psc_acc: 0,
-            pwm_ch1_high: false,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Default)]
-struct Adc1State {
-    isr: u32,
-    cr: u32,
-    chselr: u32,
-    dr: u32,
-    cycles_left: u32,
-}
-
-#[derive(Debug, Clone)]
-struct Usart1State {
-    cr1: u32,
-    brr: u32,
-    isr: u32,
-    rdr: u8,
-    tx_fifo: VecDeque<u8>,
-    tx_shift_reg: u16,
-    tx_bits_left: u8,
-    tx_bit_cycles_left: u32,
-    tx_line_high: bool,
-    rx_fifo: VecDeque<u8>,
-    rx_delivery_cycles_left: u32,
-}
-
-impl Default for Usart1State {
-    fn default() -> Self {
-        Self {
-            cr1: 0,
-            brr: 139,
-            isr: (1 << 7) | (1 << 6), // TXE | TC ready
-            rdr: 0,
-            tx_fifo: VecDeque::new(),
-            tx_shift_reg: 0x3FF,
-            tx_bits_left: 0,
-            tx_bit_cycles_left: 0,
-            tx_line_high: true,
-            rx_fifo: VecDeque::new(),
-            rx_delivery_cycles_left: 0,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Default)]
-struct Spi1State {
-    cr1: u32,
-    sr: u32,
-    dr: u8,
-    cycles_left: u32,
-    sck_high: bool,
-    mosi_high: bool,
-    shift_byte: u8,
-    bit_idx: u8,
-}
-
-#[derive(Debug, Clone, Default)]
-struct I2c1State {
-    cr1: u32,
-    cr2: u32,
-    isr: u32,
-    rxdr: u8,
-    txdr: u8,
-    sda_low: bool,
-    scl_low: bool,
-    cycles_left: u32,
-}
-
-/// Complete pure-Rust ARMv6-M (Cortex-M0/M0+) microcontroller core.
+/// A Cortex-M0 or M0+.
 #[derive(Debug, Clone)]
 pub struct ArmM0Mcu {
     pub variant: McuVariant,
     pub f_cpu_hz: f64,
     flash_base: u32,
     flash: Arc<[u8]>,
-    sram: Vec<u8>,
+    /// Shared by copies of the chip until one of them writes to it.
+    sram: Arc<Vec<u8>>,
     regs: [u32; 16],
     flag_n: bool,
     flag_z: bool,
     flag_c: bool,
     flag_v: bool,
     primask: bool,
+    /// `CONTROL`: bit 1 is set while the process stack is in use.
+    control: u32,
+    /// The stack pointer that is not in use.
+    other_sp: u32,
+    /// Exceptions that run, the innermost last.
+    active: Vec<u8>,
+    /// Exceptions that wait to run, by their number.
+    pending: u64,
+    enabled: u32,
+    /// Interrupts as the peripherals ask for them, to see what is new.
+    asked: u32,
+    priorities: [u8; 48],
+    vectors: u32,
+    systick: [u32; 3],
+    sleeping: bool,
+    fault: Option<String>,
     cycles: u64,
+    /// How fast it runs now, and the time and cycle since which it does.
+    clock_hz: f64,
+    clock_since: (f64, u64),
+    held_cycles: u64,
     sim_time_s: f64,
-    gpioa: GpioPort,
-    gpiob: GpioPort,
-    tim2: Tim2State,
-    adc1: Adc1State,
-    usart1: Usart1State,
-    spi1: Spi1State,
-    i2c1: I2c1State,
-    analog_inputs: HashMap<String, f64>,
-    digital_in_latch: HashMap<String, bool>,
-    vcc_v: f64,
-    gnd_v: f64,
-    aref_v: Option<f64>,
+    io: Peripherals,
+    wires: Wires,
     in_brownout_reset: bool,
     in_pin_reset: bool,
-    uart_tx: String,
 }
 
 impl ArmM0Mcu {
@@ -196,105 +97,146 @@ impl ArmM0Mcu {
         flash_base: u32,
         flash_bytes: Vec<u8>,
     ) -> Self {
+        let f_cpu_hz = f_cpu_hz.clamp(1e3, 64e6);
+        let g0 = matches!(variant, McuVariant::Stm32G0);
         let mut mcu = Self {
             variant,
-            f_cpu_hz: f_cpu_hz.clamp(1e3, 64e6),
+            f_cpu_hz,
             flash_base,
             flash: Arc::from(flash_bytes.into_boxed_slice()),
-            sram: vec![0_u8; SRAM_SIZE],
+            sram: Arc::new(Vec::new()),
             regs: [0_u32; 16],
             flag_n: false,
             flag_z: false,
             flag_c: false,
             flag_v: false,
             primask: false,
+            control: 0,
+            other_sp: 0,
+            active: Vec::new(),
+            pending: 0,
+            enabled: 0,
+            asked: 0,
+            priorities: [0; 48],
+            vectors: 0,
+            systick: [0; 3],
+            sleeping: false,
+            fault: None,
             cycles: 0,
+            clock_hz: f_cpu_hz,
+            clock_since: (0.0, 0),
+            held_cycles: 0,
             sim_time_s: 0.0,
-            gpioa: GpioPort::default(),
-            gpiob: GpioPort::default(),
-            tim2: Tim2State::default(),
-            adc1: Adc1State::default(),
-            usart1: Usart1State::default(),
-            spi1: Spi1State::default(),
-            i2c1: I2c1State::default(),
-            analog_inputs: HashMap::new(),
-            digital_in_latch: HashMap::new(),
-            vcc_v: variant.nominal_vdd_v(),
-            gnd_v: 0.0,
-            aref_v: None,
+            io: Peripherals::new(g0, f_cpu_hz),
+            wires: Wires {
+                vdd: variant.nominal_vdd_v(),
+                ..Wires::default()
+            },
             in_brownout_reset: false,
             in_pin_reset: false,
-            uart_tx: String::new(),
         };
         mcu.reset();
         mcu
     }
 
     pub fn reset(&mut self) {
-        self.sram.fill(0);
+        // What it was sent and what the program lacks are the same after a reset.
+        let mut io = Peripherals::new(matches!(self.variant, McuVariant::Stm32G0), self.f_cpu_hz);
+        std::mem::swap(&mut io.typed, &mut self.io.typed);
+        std::mem::swap(&mut io.log, &mut self.io.log);
+        std::mem::swap(&mut io.missing, &mut self.io.missing);
+        self.io = io;
         self.regs.fill(0);
         self.flag_n = false;
         self.flag_z = false;
         self.flag_c = false;
         self.flag_v = false;
         self.primask = false;
-        self.gpioa = GpioPort::default();
-        self.gpiob = GpioPort::default();
-        self.tim2 = Tim2State::default();
-        self.adc1 = Adc1State::default();
-        let saved_rx = std::mem::take(&mut self.usart1.rx_fifo);
-        self.usart1 = Usart1State::default();
-        self.usart1.rx_fifo = saved_rx;
-        if !self.usart1.rx_fifo.is_empty() {
-            self.usart1.rx_delivery_cycles_left = self.uart_bit_cycles() * 10;
-        }
-        self.spi1 = Spi1State {
-            sr: 1 << 1, // TXE
-            ..Spi1State::default()
-        };
-        self.i2c1 = I2c1State {
-            isr: 1 << 0, // TXE
-            ..I2c1State::default()
-        };
+        self.control = 0;
+        self.other_sp = 0;
+        self.active.clear();
+        self.pending = 0;
+        self.enabled = 0;
+        self.asked = 0;
+        self.priorities = [0; 48];
+        self.systick = [0; 3];
+        self.sleeping = false;
+        self.fault = None;
 
-        // ARMv6-M vector table boot: [0] = initial MSP, [1] = Reset_Handler (Thumb bit cleared)
-        let init_sp = self.read_flash_u32(self.flash_base);
-        let reset_vec = self.read_flash_u32(self.flash_base.wrapping_add(4));
-        self.regs[13] = if init_sp == 0 || init_sp == 0xFFFF_FFFF {
+        self.vectors = self.find_vectors();
+        let stack = self.read_flash_u32(self.vectors);
+        let start = self.read_flash_u32(self.vectors.wrapping_add(4));
+        // A program puts its stack at the end of the memory, which tells how much there is.
+        let size = stack.wrapping_sub(SRAM_BASE) as usize;
+        let size = if size <= MOST_SRAM { size } else { 0 }.max(SRAM_SIZE);
+        self.sram = Arc::new(vec![0; size.next_multiple_of(1024)]);
+        self.regs[13] = if stack == 0 || stack == u32::MAX {
             SRAM_BASE + SRAM_SIZE as u32
         } else {
-            init_sp & !3
+            stack & !3
         };
-        self.regs[14] = 0xFFFF_FFFF;
-        self.regs[15] = if reset_vec == 0 || reset_vec == 0xFFFF_FFFF {
+        self.regs[14] = u32::MAX;
+        self.regs[15] = if start == 0 || start == u32::MAX {
             self.flash_base
         } else {
-            reset_vec & !1
+            start & !1
         };
+        self.io.read_pins(&self.wires);
+        self.set_clock(self.f_cpu_hz);
+    }
+
+    /// Go on at another speed, from this cycle on.
+    fn set_clock(&mut self, hz: f64) {
+        let hz = hz.clamp(1e3, 64e6);
+        let (time, cycle) = self.clock_since;
+        let now = time + (self.cycles - cycle) as f64 / self.clock_hz;
+        self.clock_since = (now, self.cycles);
+        self.clock_hz = hz;
+        self.io.set_clock(hz);
+    }
+
+    fn cycle_at(&self, time_s: f64) -> u64 {
+        let (time, cycle) = self.clock_since;
+        cycle + ((time_s - time) * self.clock_hz + 1e-6).floor().max(0.0) as u64
+    }
+
+    /// Where the program starts: at the beginning of its flash, or after a boot loader that is not
+    /// part of the file.
+    fn find_vectors(&self) -> u32 {
+        (0..self.flash.len() as u32)
+            .step_by(256)
+            .map(|at| self.flash_base.wrapping_add(at))
+            .find(|&at| {
+                let stack = self.read_flash_u32(at);
+                let start = self.read_flash_u32(at.wrapping_add(4));
+                (SRAM_BASE..=SRAM_BASE + MOST_SRAM as u32).contains(&stack)
+                    && start & 1 == 1
+                    && (start.wrapping_sub(self.flash_base) as usize) < self.flash.len()
+            })
+            .unwrap_or(self.flash_base)
     }
 
     pub fn reset_epoch(&mut self) {
-        self.usart1.rx_fifo.clear();
-        self.reset();
+        self.wires = Wires {
+            vdd: self.variant.nominal_vdd_v(),
+            ..Wires::default()
+        };
+        self.io.typed.clear();
+        self.io.log.clear();
+        self.io.missing.clear();
         self.cycles = 0;
+        self.clock_since = (0.0, 0);
+        self.reset();
+        self.held_cycles = 0;
         self.sim_time_s = 0.0;
-        self.uart_tx.clear();
-        self.analog_inputs.clear();
-        self.digital_in_latch.clear();
-        self.aref_v = None;
         self.in_brownout_reset = false;
         self.in_pin_reset = false;
     }
 
     pub fn queue_uart_rx(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            if self.usart1.rx_fifo.len() < 1024 {
-                self.usart1.rx_fifo.push_back(b);
-            }
-        }
-        if self.usart1.rx_delivery_cycles_left == 0 && !self.usart1.rx_fifo.is_empty() {
-            self.usart1.rx_delivery_cycles_left = self.uart_bit_cycles() * 10;
-        }
+        self.io.typed.extend(bytes);
+        self.io.typed.truncate(1024);
+        self.io.busy = true;
     }
 
     #[must_use]
@@ -308,8 +250,8 @@ impl ArmM0Mcu {
     }
 
     #[must_use]
-    pub fn uart_tx(&self) -> &str {
-        &self.uart_tx
+    pub fn uart_tx(&self) -> String {
+        self.io.log.text()
     }
 
     #[must_use]
@@ -317,115 +259,57 @@ impl ArmM0Mcu {
         self.sim_time_s
     }
 
-    fn uart_bit_cycles(&self) -> u32 {
-        if self.usart1.brr >= 16 {
-            self.usart1.brr
-        } else {
-            ((self.f_cpu_hz / 115_200.0).round() as u32).max(16)
+    /// The port and bit of a pin. An RP2040 has its pins on the first two ports.
+    pub(crate) fn port_pin(pin: &str) -> Option<(usize, usize)> {
+        if let Some(n) = pin.strip_prefix("GPIO").or_else(|| pin.strip_prefix("GP")) {
+            let n: usize = n.parse().ok().filter(|n| *n < 32)?;
+            return Some((n / 16, n % 16));
         }
-    }
-
-    fn normalize_arm_pin(pin_name: &str) -> String {
-        let up = canonical_mcu_pin(pin_name);
-        // Map RP2040 GP0..GP15 onto PA0..PA15 and GP16..GP29 onto PB0..PB13
-        if let Some(rest) = up.strip_prefix("GP") {
-            if let Ok(n) = rest.parse::<u8>() {
-                return if n < 16 {
-                    format!("PA{n}")
-                } else {
-                    format!("PB{}", n - 16)
-                };
-            }
-        }
-        if let Some(rest) = up.strip_prefix("GPIO") {
-            if let Ok(n) = rest.parse::<u8>() {
-                return if n < 16 {
-                    format!("PA{n}")
-                } else {
-                    format!("PB{}", n - 16)
-                };
-            }
-        }
-        up
+        let rest = pin.strip_prefix('P')?;
+        let port = usize::from(rest.bytes().next()?.checked_sub(b'A')?);
+        let bit = rest.get(1..)?.parse().ok().filter(|b| *b < 16)?;
+        (port < PORTS).then_some((port, bit))
     }
 
     pub fn set_analog_pin_voltage(&mut self, pin_name: &str, volts: f64) {
         if !volts.is_finite() {
             return;
         }
-        let up = Self::normalize_arm_pin(pin_name);
-        if matches!(up.as_str(), "VCC" | "AVCC" | "VDD") {
-            self.vcc_v = volts;
-        } else if matches!(up.as_str(), "GND" | "AGND" | "VSS") {
-            self.gnd_v = volts;
-        } else if up == "AREF" {
-            self.aref_v = Some(volts);
-        } else {
-            self.analog_inputs.insert(up.clone(), volts);
-            let v_rail = (self.vcc_v - self.gnd_v).max(0.5);
-            let rel = volts - self.gnd_v;
-            if up == "NRST" || up == "RESET" {
-                if rel < 0.25 * v_rail {
-                    if !self.in_pin_reset {
-                        self.in_pin_reset = true;
-                        self.reset();
-                    }
-                } else if rel > 0.6 * v_rail {
+        let pin = canonical_mcu_pin(pin_name);
+        let rail = (self.wires.vdd - self.wires.gnd).max(0.5);
+        let level = (volts - self.wires.gnd) / rail;
+        match pin.as_str() {
+            "VCC" => self.wires.vdd = volts,
+            "GND" => self.wires.gnd = volts,
+            "AREF" => self.wires.reference = Some(volts),
+            "NRST" | "RESET" => {
+                if level < 0.25 && !self.in_pin_reset {
+                    self.in_pin_reset = true;
+                    self.reset();
+                } else if level > 0.6 {
                     self.in_pin_reset = false;
                 }
             }
-            let prev = self.digital_in_latch.get(&up).copied().unwrap_or(false);
-            let next = if rel > 0.6 * v_rail {
-                true
-            } else if rel < 0.3 * v_rail {
-                false
-            } else {
-                prev
-            };
-            self.digital_in_latch.insert(up, next);
-        }
-
-        let supply = self.vcc_v - self.gnd_v;
-        if supply < self.variant.bor_threshold_v() {
-            if !self.in_brownout_reset {
-                self.in_brownout_reset = true;
-                self.reset();
-            }
-        } else {
-            self.in_brownout_reset = false;
-        }
-        self.refresh_gpio_idr();
-    }
-
-    fn refresh_gpio_idr(&mut self) {
-        for port_idx in 0..2 {
-            let prefix = if port_idx == 0 { 'A' } else { 'B' };
-            let port = if port_idx == 0 {
-                &self.gpioa
-            } else {
-                &self.gpiob
-            };
-            let mut idr = 0_u32;
-            for bit in 0..16_u32 {
-                let mode = (port.moder >> (bit * 2)) & 0x3;
-                let name = format!("P{prefix}{bit}");
-                let high = if mode == 1 {
-                    (port.odr & (1 << bit)) != 0
-                } else if let Some(&latched) = self.digital_in_latch.get(&name) {
-                    latched
-                } else {
-                    ((port.pupdr >> (bit * 2)) & 0x3) == 1
+            _ => {
+                let Some((port, bit)) = Self::port_pin(&pin) else {
+                    return;
                 };
-                if high {
-                    idr |= 1 << bit;
+                let mask = 1 << bit;
+                self.wires.volts[port][bit] = volts;
+                self.wires.known[port] |= mask;
+                if level > 0.6 {
+                    self.wires.high[port] |= mask;
+                } else if level < 0.3 {
+                    self.wires.high[port] &= !mask;
                 }
             }
-            if port_idx == 0 {
-                self.gpioa.idr = idr;
-            } else {
-                self.gpiob.idr = idr;
-            }
         }
+        let low = self.wires.vdd - self.wires.gnd < self.variant.bor_threshold_v();
+        if low && !self.in_brownout_reset {
+            self.reset();
+        }
+        self.in_brownout_reset = low;
+        self.io.read_pins(&self.wires);
     }
 
     pub fn advance_to_time(&mut self, target_time_s: f64) {
@@ -433,202 +317,232 @@ impl ArmM0Mcu {
             return;
         }
         self.sim_time_s = target_time_s;
+        let mut target = self.cycle_at(target_time_s);
+        let mut clock = self.clock_hz;
         if self.in_reset() {
+            // The clock goes on without it. It must not make up for the time once it is let go.
+            self.held_cycles += target.saturating_sub(self.cycles);
+            self.cycles = self.cycles.max(target);
             return;
         }
-        let target_cycles = (target_time_s * self.f_cpu_hz).floor().max(0.0) as u64;
-        let max_step_cycles = 250_000_u64;
-        let stop_cycles = target_cycles.min(self.cycles.saturating_add(max_step_cycles));
-        while self.cycles < stop_cycles {
-            let cyc = self.step_instruction();
-            self.cycles = self.cycles.saturating_add(u64::from(cyc));
-            self.tick_peripherals(cyc);
+        while self.cycles < target {
+            let cycles = if self.fault.is_some() {
+                // The program is over, but a timer still drives its pin.
+                4
+            } else {
+                self.step()
+            };
+            self.cycles += u64::from(cycles);
+            self.tick(cycles);
+            if self.clock_hz.to_bits() != clock.to_bits() {
+                clock = self.clock_hz;
+                target = self.cycle_at(target_time_s);
+            }
+        }
+    }
+
+    /// An instruction, or the way into an interrupt.
+    fn step(&mut self) -> u32 {
+        if self.pending != 0 {
+            if let Some(next) = self.next_exception() {
+                self.sleeping = false;
+                self.enter(next);
+                return 16;
+            }
+            // Interrupts that are held back still end a sleep.
+            if self.pending & self.ready_mask() != 0 {
+                self.sleeping = false;
+            }
+        }
+        if self.sleeping {
+            return 4;
+        }
+        self.step_instruction()
+    }
+
+    fn tick(&mut self, cycles: u32) {
+        if self.systick[0] & 1 != 0 {
+            let reload = u64::from(self.systick[1]) + 1;
+            let left = u64::from(self.systick[2]);
+            let past = u64::from(cycles);
+            if left >= past {
+                self.systick[2] = (left - past) as u32;
+                if self.systick[2] == 0 {
+                    self.systick_ended();
+                }
+            } else {
+                // From 0 it starts again, one cycle later.
+                if left > 0 {
+                    self.systick_ended();
+                }
+                self.systick[2] = ((reload - (past - left) % reload) % reload) as u32;
+            }
+        }
+        if self.io.busy {
+            self.io.tick(cycles, &self.wires);
+            self.look_at_interrupts();
+        }
+    }
+
+    fn systick_ended(&mut self) {
+        self.systick[0] |= 1 << 16;
+        if self.systick[0] & 2 != 0 {
+            self.pending |= 1 << SYS_TICK;
+        }
+    }
+
+    fn look_at_interrupts(&mut self) {
+        let asked = self.io.interrupts();
+        let running = self
+            .active
+            .iter()
+            .filter(|e| **e >= 16)
+            .fold(0_u32, |all, e| all | 1 << (e - 16));
+        // One that is still asked for when its handler ends runs again.
+        self.pending |= u64::from(asked & (!self.asked | !running)) << 16;
+        self.asked = asked;
+    }
+
+    fn ready_mask(&self) -> u64 {
+        u64::from(self.enabled) << 16 | 0xFFFF
+    }
+
+    fn priority(&self, exception: u8) -> i16 {
+        match exception {
+            HARD_FAULT => -1,
+            _ => i16::from(self.priorities[usize::from(exception)] >> 6),
+        }
+    }
+
+    fn next_exception(&self) -> Option<u8> {
+        let ready = self.pending & self.ready_mask();
+        if ready == 0 {
+            return None;
+        }
+        let now = self
+            .active
+            .iter()
+            .map(|e| self.priority(*e))
+            .chain(self.primask.then_some(0))
+            .min()
+            .unwrap_or(4);
+        (0..48)
+            .filter(|e| ready >> e & 1 != 0)
+            .min_by_key(|e| self.priority(*e))
+            .filter(|e| self.priority(*e) < now)
+    }
+
+    /// The program status: flags, the running exception.
+    fn status(&self) -> u32 {
+        u32::from(self.flag_n) << 31
+            | u32::from(self.flag_z) << 30
+            | u32::from(self.flag_c) << 29
+            | u32::from(self.flag_v) << 28
+            | u32::from(self.active.last().copied().unwrap_or(0))
+    }
+
+    fn set_flags(&mut self, status: u32) {
+        self.flag_n = status >> 31 & 1 != 0;
+        self.flag_z = status >> 30 & 1 != 0;
+        self.flag_c = status >> 29 & 1 != 0;
+        self.flag_v = status >> 28 & 1 != 0;
+    }
+
+    fn use_stack(&mut self, process: bool) {
+        if (self.control & 2 != 0) != process {
+            self.control ^= 2;
+            std::mem::swap(&mut self.regs[13], &mut self.other_sp);
+        }
+    }
+
+    fn enter(&mut self, exception: u8) {
+        self.pending &= !(1 << exception);
+        let frame = self.regs[13].wrapping_sub(32) & !7;
+        let padded = self.regs[13] & 4 != 0;
+        let saved = [
+            self.regs[0],
+            self.regs[1],
+            self.regs[2],
+            self.regs[3],
+            self.regs[12],
+            self.regs[14],
+            self.regs[15],
+            self.status() | 1 << 24 | u32::from(padded) << 9,
+        ];
+        for (n, word) in saved.into_iter().enumerate() {
+            self.write_u32(frame + 4 * n as u32, word);
+        }
+        self.regs[13] = frame;
+        self.regs[14] = match (self.active.is_empty(), self.control & 2 != 0) {
+            (false, _) => 0xFFFF_FFF1,
+            (true, false) => 0xFFFF_FFF9,
+            (true, true) => 0xFFFF_FFFD,
+        };
+        self.use_stack(false);
+        self.active.push(exception);
+        let handler = self.read_u32(self.vectors + 4 * u32::from(exception));
+        self.regs[15] = handler & !1;
+        if handler & 1 == 0 || handler == u32::MAX {
+            self.stop(&format!("it has no handler for exception {exception}"));
+        }
+    }
+
+    /// Jump, or return from an interrupt, which is a jump to an address that stands for that.
+    fn jump(&mut self, target: u32) {
+        if target < 0xFFFF_FFF0 || self.active.is_empty() {
+            self.regs[15] = target & !1;
+            return;
+        }
+        self.active.pop();
+        self.use_stack(target & 0xF == 0xD);
+        let frame = self.regs[13];
+        let mut word = [0; 8];
+        for (n, word) in word.iter_mut().enumerate() {
+            *word = self.read_u32(frame.wrapping_add(4 * n as u32));
+        }
+        self.regs[..4].copy_from_slice(&word[..4]);
+        self.regs[12] = word[4];
+        self.regs[14] = word[5];
+        self.regs[15] = word[6] & !1;
+        self.set_flags(word[7]);
+        self.regs[13] = frame.wrapping_add(32) | (word[7] >> 9 & 1) << 2;
+        self.look_at_interrupts();
+    }
+
+    /// Something a real chip can't do either. Its handler runs, and in most programs that waits
+    /// forever, so the reason is kept.
+    fn stop(&mut self, why: &str) {
+        if self.fault.is_none() {
+            self.fault = Some(format!("{why}, at 0x{:X}", self.regs[15]));
         }
     }
 
     #[must_use]
     pub fn pin_drive(&self, pin_name: &str) -> McuPinDrive {
-        if self.in_reset() {
-            return McuPinDrive {
-                voltage_v: self.gnd_v,
-                conductance_s: 1e-7,
-                mode_tag: "RST",
-            };
-        }
-        let pin = Self::normalize_arm_pin(pin_name);
+        self.drive_at(Self::port_pin(&canonical_mcu_pin(pin_name)))
+    }
 
-        // Hardware USART1 TX on PA9 (`UE` & `TE` enabled or active TX shifter)
-        if pin == "PA9" && ((self.usart1.cr1 & 0x09) == 0x09 || self.usart1.tx_bits_left > 0) {
-            return McuPinDrive {
-                voltage_v: if self.usart1.tx_line_high {
-                    self.vcc_v
-                } else {
-                    self.gnd_v
-                },
-                conductance_s: 1.0 / 30.0,
-                mode_tag: if self.usart1.tx_line_high {
-                    "TX·H"
-                } else {
-                    "TX·L"
-                },
-            };
-        }
-
-        // Hardware TIM2_CH1 PWM on PA6 (or PA0 when configured as AF=2)
-        let tim_active = (self.tim2.cr1 & 1) != 0 && (self.tim2.ccer & 1) != 0;
-        if tim_active
-            && (pin == "PA6" || (pin == "PA0" && ((self.gpioa.moder & 0x3) == 2)))
-            && (((self.gpioa.moder >> (if pin == "PA6" { 12 } else { 0 })) & 0x3) != 0)
-        {
-            return McuPinDrive {
-                voltage_v: if self.tim2.pwm_ch1_high {
-                    self.vcc_v
-                } else {
-                    self.gnd_v
-                },
-                conductance_s: 1.0 / 30.0,
-                mode_tag: if self.tim2.pwm_ch1_high {
-                    "PWM·H"
-                } else {
-                    "PWM·L"
-                },
-            };
-        }
-
-        // Hardware SPI1 active shift on PA5 (SCK) & PA7 (MOSI)
-        if (self.spi1.cr1 & (1 << 6)) != 0 && self.spi1.cycles_left > 0 {
-            if pin == "PA5" {
-                return McuPinDrive {
-                    voltage_v: if self.spi1.sck_high {
-                        self.vcc_v
-                    } else {
-                        self.gnd_v
-                    },
-                    conductance_s: 1.0 / 30.0,
-                    mode_tag: if self.spi1.sck_high {
-                        "SCK·H"
-                    } else {
-                        "SCK·L"
-                    },
-                };
-            }
-            if pin == "PA7" {
-                return McuPinDrive {
-                    voltage_v: if self.spi1.mosi_high {
-                        self.vcc_v
-                    } else {
-                        self.gnd_v
-                    },
-                    conductance_s: 1.0 / 30.0,
-                    mode_tag: if self.spi1.mosi_high {
-                        "MOSI·H"
-                    } else {
-                        "MOSI·L"
-                    },
-                };
-            }
-        }
-
-        // Hardware I2C1 open-drain on PB6 (SCL) & PB7 (SDA)
-        if (self.i2c1.cr1 & 1) != 0 {
-            if pin == "PB6" {
-                return if self.i2c1.scl_low {
-                    McuPinDrive {
-                        voltage_v: self.gnd_v,
-                        conductance_s: 1.0 / 35.0,
-                        mode_tag: "SCL·L",
-                    }
-                } else {
-                    McuPinDrive {
-                        voltage_v: self.vcc_v,
-                        conductance_s: 1e-7,
-                        mode_tag: "SCL·Z",
-                    }
-                };
-            }
-            if pin == "PB7" {
-                return if self.i2c1.sda_low {
-                    McuPinDrive {
-                        voltage_v: self.gnd_v,
-                        conductance_s: 1.0 / 35.0,
-                        mode_tag: "SDA·L",
-                    }
-                } else {
-                    McuPinDrive {
-                        voltage_v: self.vcc_v,
-                        conductance_s: 1e-7,
-                        mode_tag: "SDA·Z",
-                    }
-                };
-            }
-        }
-
-        let (port, bit) = if let Some(rest) = pin.strip_prefix("PA") {
-            let Ok(b) = rest.parse::<u32>() else {
-                return McuPinDrive {
-                    voltage_v: self.gnd_v,
-                    conductance_s: 1e-7,
-                    mode_tag: "NC",
-                };
-            };
-            (&self.gpioa, b)
-        } else if let Some(rest) = pin.strip_prefix("PB") {
-            let Ok(b) = rest.parse::<u32>() else {
-                return McuPinDrive {
-                    voltage_v: self.gnd_v,
-                    conductance_s: 1e-7,
-                    mode_tag: "NC",
-                };
-            };
-            (&self.gpiob, b)
-        } else {
-            return McuPinDrive {
-                voltage_v: self.gnd_v,
-                conductance_s: 1e-7,
-                mode_tag: "NC",
-            };
+    pub(crate) fn drive_at(&self, pin: Option<(usize, usize)>) -> McuPinDrive {
+        let nothing = |mode_tag| McuPinDrive {
+            voltage_v: self.wires.gnd,
+            conductance_s: 1e-7,
+            mode_tag,
         };
-        if bit >= 16 {
-            return McuPinDrive {
-                voltage_v: self.gnd_v,
-                conductance_s: 1e-7,
-                mode_tag: "NC",
-            };
+        if self.in_reset() {
+            return nothing("RST");
         }
-        let mode = (port.moder >> (bit * 2)) & 0x3;
-        let pupd = (port.pupdr >> (bit * 2)) & 0x3;
-        match mode {
-            1 | 2 => {
-                let hi = (port.odr & (1 << bit)) != 0;
-                McuPinDrive {
-                    voltage_v: if hi { self.vcc_v } else { self.gnd_v },
-                    conductance_s: 1.0 / 30.0,
-                    mode_tag: if hi { "OUT·H" } else { "OUT·L" },
-                }
-            }
-            3 => McuPinDrive {
-                voltage_v: self.gnd_v,
-                conductance_s: 1e-7,
-                mode_tag: "AIN",
-            },
-            _ => match pupd {
-                1 => McuPinDrive {
-                    voltage_v: self.vcc_v,
-                    conductance_s: 1.0 / 40_000.0,
-                    mode_tag: "IN·PU",
-                },
-                2 => McuPinDrive {
-                    voltage_v: self.gnd_v,
-                    conductance_s: 1.0 / 40_000.0,
-                    mode_tag: "IN·PD",
-                },
-                _ => McuPinDrive {
-                    voltage_v: self.gnd_v,
-                    conductance_s: 1e-7,
-                    mode_tag: "IN·Z",
-                },
-            },
+        pin.map_or_else(
+            || nothing("NC"),
+            |(port, bit)| self.io.drive(port, bit as u32, &self.wires),
+        )
+    }
+
+    fn not_simulated(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.io.missing.iter().map(ToString::to_string).collect();
+        if self.flash_base == 0x1000_0000 {
+            out.push("The RP2040's own peripherals and start-up code".to_string());
         }
+        out
     }
 
     #[must_use]
@@ -653,427 +567,242 @@ impl ArmM0Mcu {
             reference: reference.to_string(),
             variant: self.variant.label().to_string(),
             arch: self.variant.arch().label().to_string(),
-            f_cpu_hz: self.f_cpu_hz,
-            cycles_executed: self.cycles,
+            f_cpu_hz: self.clock_hz,
+            cycles_executed: self.cycles - self.held_cycles,
             pc_word: (self.regs[15] & !1) / 2,
-            vcc_v: self.vcc_v - self.gnd_v,
+            vcc_v: self.wires.vdd - self.wires.gnd,
             in_reset: self.in_reset(),
-            adc_last: (self.adc1.dr & 0x0FFF) as u16,
+            adc_last: self.io.adc_last,
             adc_bits: self.variant.adc_bits(),
-            uart_tx: self.uart_tx.clone(),
+            uart_tx: self.io.log.text(),
             pc_symbol: None,
             pin_states,
             registers,
             moments: Vec::new(),
             moment_count: 0,
+            not_simulated: self.not_simulated(),
+            fault: self.fault.clone(),
         }
     }
 
-    // ---- Memory Bus (Flash + SRAM + MMIO) ----
+    // ---- Memory ----
 
     fn read_flash_u8(&self, addr: u32) -> u8 {
-        if addr >= self.flash_base {
-            let off = (addr - self.flash_base) as usize;
-            if let Some(&b) = self.flash.get(off) {
-                return b;
-            }
-        }
-        // Alias 0x0000_0000 -> flash_base (standard STM32 Flash remapping at boot)
-        if addr < self.flash.len() as u32 {
-            return self.flash[addr as usize];
-        }
-        0xFF
-    }
-
-    fn read_flash_u16(&self, addr: u32) -> u16 {
-        let b0 = self.read_flash_u8(addr);
-        let b1 = self.read_flash_u8(addr.wrapping_add(1));
-        u16::from_le_bytes([b0, b1])
+        let at = |off: u32| self.flash.get(off as usize).copied();
+        // The flash is also at 0.
+        addr.checked_sub(self.flash_base)
+            .and_then(at)
+            .or_else(|| at(addr))
+            .unwrap_or(0xFF)
     }
 
     fn read_flash_u32(&self, addr: u32) -> u32 {
-        let b0 = self.read_flash_u8(addr);
-        let b1 = self.read_flash_u8(addr.wrapping_add(1));
-        let b2 = self.read_flash_u8(addr.wrapping_add(2));
-        let b3 = self.read_flash_u8(addr.wrapping_add(3));
-        u32::from_le_bytes([b0, b1, b2, b3])
+        u32::from_le_bytes([0, 1, 2, 3].map(|n| self.read_flash_u8(addr.wrapping_add(n))))
+    }
+
+    fn sram_at(&self, addr: u32, width: u32) -> Option<usize> {
+        let off = addr.checked_sub(SRAM_BASE)? as usize;
+        (off + width as usize <= self.sram.len()).then_some(off)
+    }
+
+    /// An instruction, or None where there is no program.
+    fn fetch(&self, addr: u32) -> Option<u16> {
+        if let Some(off) = self.sram_at(addr, 2) {
+            return Some(u16::from_le_bytes([self.sram[off], self.sram[off + 1]]));
+        }
+        let end = self.flash.len() as u32;
+        (addr < end || addr.wrapping_sub(self.flash_base) < end)
+            .then(|| u16::from_le_bytes([self.read_flash_u8(addr), self.read_flash_u8(addr + 1)]))
+    }
+
+    fn read(&mut self, addr: u32, width: u32) -> u32 {
+        if addr % width != 0 {
+            self.stop(&format!(
+                "it read {width} bytes from the odd address 0x{addr:X}"
+            ));
+            return 0;
+        }
+        if let Some(off) = self.sram_at(addr, width) {
+            let bytes = &self.sram[off..off + width as usize];
+            return bytes.iter().rev().fold(0, |v, b| v << 8 | u32::from(*b));
+        }
+        if addr >= 0xE000_0000 {
+            return self.read_system(addr & !3) >> (8 * (addr & 3));
+        }
+        if addr >= 0x4000_0000 {
+            let val = self.io.read(addr & !3, width) >> (8 * (addr & 3));
+            self.look_at_interrupts();
+            return val;
+        }
+        (0..width).rev().fold(0, |v, n| {
+            v << 8 | u32::from(self.read_flash_u8(addr.wrapping_add(n)))
+        })
+    }
+
+    fn write(&mut self, addr: u32, val: u32, width: u32) {
+        if addr % width != 0 {
+            self.stop(&format!(
+                "it wrote {width} bytes to the odd address 0x{addr:X}"
+            ));
+            return;
+        }
+        if let Some(off) = self.sram_at(addr, width) {
+            let bytes = val.to_le_bytes();
+            Arc::make_mut(&mut self.sram)[off..off + width as usize]
+                .copy_from_slice(&bytes[..width as usize]);
+        } else if addr >= 0xE000_0000 {
+            self.write_system(addr & !3, val << (8 * (addr & 3)));
+        } else if addr >= 0x4000_0000 {
+            self.write_register(addr, val, width);
+        }
+    }
+
+    /// A register of a peripheral. Part of one can be written if it is one of a port; others take
+    /// what is there.
+    fn write_register(&mut self, addr: u32, val: u32, width: u32) {
+        let (word, shift) = (addr & !3, 8 * (addr & 3));
+        let is_setting = matches!(word & 0x3FF, 0x00..=0x0C | 0x14 | 0x20 | 0x24)
+            && matches!(word >> 24, 0x48 | 0x50);
+        let val = if width < 4 && is_setting {
+            let part = (u32::MAX >> (32 - 8 * width)) << shift;
+            self.io.read(word, 4) & !part | val << shift & part
+        } else {
+            val << shift
+        };
+        self.io.write(word, val, width);
+        if word & !0x3FF == 0x4002_1000 {
+            if let Some(hz) = self.io.clock_chosen(self.f_cpu_hz) {
+                self.set_clock(hz);
+            }
+        }
+        self.io.read_pins(&self.wires);
+        self.look_at_interrupts();
     }
 
     fn read_u8(&mut self, addr: u32) -> u8 {
-        if addr >= SRAM_BASE && (addr - SRAM_BASE) < SRAM_SIZE as u32 {
-            return self.sram[(addr - SRAM_BASE) as usize];
-        }
-        if addr >= 0x4000_0000 {
-            let word = self.read_mmio_u32(addr & !3);
-            let shift = (addr & 3) * 8;
-            return ((word >> shift) & 0xFF) as u8;
-        }
-        self.read_flash_u8(addr)
+        self.read(addr, 1) as u8
     }
 
     fn read_u16(&mut self, addr: u32) -> u16 {
-        let lo = self.read_u8(addr);
-        let hi = self.read_u8(addr.wrapping_add(1));
-        u16::from_le_bytes([lo, hi])
+        self.read(addr, 2) as u16
     }
 
     fn read_u32(&mut self, addr: u32) -> u32 {
-        if addr >= SRAM_BASE && (addr - SRAM_BASE) + 4 <= SRAM_SIZE as u32 {
-            let off = (addr - SRAM_BASE) as usize;
-            return u32::from_le_bytes([
-                self.sram[off],
-                self.sram[off + 1],
-                self.sram[off + 2],
-                self.sram[off + 3],
-            ]);
-        }
-        if addr >= 0x4000_0000 {
-            return self.read_mmio_u32(addr & !3);
-        }
-        self.read_flash_u32(addr)
+        self.read(addr, 4)
     }
 
     fn write_u8(&mut self, addr: u32, val: u8) {
-        if addr >= SRAM_BASE && (addr - SRAM_BASE) < SRAM_SIZE as u32 {
-            self.sram[(addr - SRAM_BASE) as usize] = val;
-        } else if addr >= 0x4000_0000 {
-            self.write_mmio_u32(addr & !3, u32::from(val));
-        }
+        self.write(addr, u32::from(val), 1);
     }
 
     fn write_u16(&mut self, addr: u32, val: u16) {
-        if addr >= SRAM_BASE && (addr - SRAM_BASE) + 2 <= SRAM_SIZE as u32 {
-            let off = (addr - SRAM_BASE) as usize;
-            let [b0, b1] = val.to_le_bytes();
-            self.sram[off] = b0;
-            self.sram[off + 1] = b1;
-        } else if addr >= 0x4000_0000 {
-            self.write_mmio_u32(addr & !3, u32::from(val));
-        }
+        self.write(addr, u32::from(val), 2);
     }
 
     fn write_u32(&mut self, addr: u32, val: u32) {
-        if addr >= SRAM_BASE && (addr - SRAM_BASE) + 4 <= SRAM_SIZE as u32 {
-            let off = (addr - SRAM_BASE) as usize;
-            self.sram[off..off + 4].copy_from_slice(&val.to_le_bytes());
-        } else if addr >= 0x4000_0000 {
-            self.write_mmio_u32(addr & !3, val);
-        }
+        self.write(addr, val, 4);
     }
 
-    fn read_mmio_u32(&mut self, addr: u32) -> u32 {
+    /// SysTick, the interrupt controller and the system control block.
+    fn read_system(&mut self, addr: u32) -> u32 {
         match addr {
-            // GPIOA
-            a if (GPIOA_BASE..GPIOA_BASE + 0x40).contains(&a) => match a - GPIOA_BASE {
-                0x00 => self.gpioa.moder,
-                0x0C => self.gpioa.pupdr,
-                0x10 => self.gpioa.idr,
-                0x14 => self.gpioa.odr,
-                _ => 0,
-            },
-            // GPIOB
-            a if (GPIOB_BASE..GPIOB_BASE + 0x40).contains(&a) => match a - GPIOB_BASE {
-                0x00 => self.gpiob.moder,
-                0x0C => self.gpiob.pupdr,
-                0x10 => self.gpiob.idr,
-                0x14 => self.gpiob.odr,
-                _ => 0,
-            },
-            // TIM2
-            a if (TIM2_BASE..TIM2_BASE + 0x40).contains(&a) => match a - TIM2_BASE {
-                0x00 => self.tim2.cr1,
-                0x18 => self.tim2.ccmr1,
-                0x20 => self.tim2.ccer,
-                0x24 => self.tim2.cnt,
-                0x28 => self.tim2.psc,
-                0x2C => self.tim2.arr,
-                0x34 => self.tim2.ccr1,
-                _ => 0,
-            },
-            // ADC1
-            a if (ADC1_BASE..ADC1_BASE + 0x50).contains(&a) => match a - ADC1_BASE {
-                0x00 => self.adc1.isr,
-                0x08 => self.adc1.cr,
-                0x28 => self.adc1.chselr,
-                0x40 => {
-                    self.adc1.isr &= !(1 << 2); // Reading DR clears EOC
-                    self.adc1.dr
-                }
-                _ => 0,
-            },
-            // USART1
-            a if (USART1_BASE..USART1_BASE + 0x40).contains(&a) => match a - USART1_BASE {
-                0x00 => self.usart1.cr1,
-                0x0C => self.usart1.brr,
-                0x1C => self.usart1.isr,
-                0x24 => {
-                    let b = self.usart1.rdr;
-                    self.usart1.isr &= !(1 << 5); // Clear RXNE
-                    if !self.usart1.rx_fifo.is_empty() && self.usart1.rx_delivery_cycles_left == 0 {
-                        self.usart1.rx_delivery_cycles_left = self.uart_bit_cycles() * 10;
-                    }
-                    u32::from(b)
-                }
-                _ => 0,
-            },
-            // SPI1
-            a if (SPI1_BASE..SPI1_BASE + 0x20).contains(&a) => match a - SPI1_BASE {
-                0x00 => self.spi1.cr1,
-                0x08 => self.spi1.sr,
-                0x0C => {
-                    self.spi1.sr &= !(1 << 0);
-                    u32::from(self.spi1.dr)
-                }
-                _ => 0,
-            },
-            // I2C1
-            a if (I2C1_BASE..I2C1_BASE + 0x30).contains(&a) => match a - I2C1_BASE {
-                0x00 => self.i2c1.cr1,
-                0x04 => self.i2c1.cr2,
-                0x18 => self.i2c1.isr,
-                0x24 => u32::from(self.i2c1.rxdr),
-                _ => 0,
-            },
+            0xE000_E010 => {
+                let val = self.systick[0];
+                self.systick[0] &= !(1 << 16);
+                val
+            }
+            0xE000_E014 => self.systick[1],
+            0xE000_E018 => self.systick[2],
+            0xE000_E100 | 0xE000_E180 => self.enabled,
+            0xE000_E200 | 0xE000_E280 => (self.pending >> 16) as u32,
+            0xE000_E400..=0xE000_E41C => self.read_priorities(16 + addr - 0xE000_E400),
+            0xE000_ED00 => 0x410C_C200,
+            0xE000_ED04 => {
+                u32::from(self.active.last().copied().unwrap_or(0))
+                    | u32::from(self.pending >> SYS_TICK & 1 != 0) << 26
+                    | u32::from(self.pending >> PEND_SV & 1 != 0) << 28
+            }
+            0xE000_ED08 => self.vectors,
+            0xE000_ED0C => 0xFA05_0000,
+            0xE000_ED1C | 0xE000_ED20 => self.read_priorities(addr - 0xE000_ED14),
             _ => 0,
         }
     }
 
-    fn write_mmio_u32(&mut self, addr: u32, val: u32) {
+    fn read_priorities(&self, from: u32) -> u32 {
+        let from = from as usize;
+        u32::from_le_bytes([0, 1, 2, 3].map(|n| self.priorities[from + n]))
+    }
+
+    fn write_system(&mut self, addr: u32, val: u32) {
         match addr {
-            // GPIOA
-            a if (GPIOA_BASE..GPIOA_BASE + 0x40).contains(&a) => {
-                match a - GPIOA_BASE {
-                    0x00 => self.gpioa.moder = val,
-                    0x0C => self.gpioa.pupdr = val,
-                    0x14 => self.gpioa.odr = val & 0xFFFF,
-                    0x18 => {
-                        self.gpioa.odr |= val & 0xFFFF;
-                        self.gpioa.odr &= !((val >> 16) & 0xFFFF);
-                    }
-                    0x28 => self.gpioa.odr &= !(val & 0xFFFF),
-                    _ => {}
-                }
-                self.refresh_gpio_idr();
+            0xE000_E010 => self.systick[0] = self.systick[0] & 1 << 16 | val & 7,
+            0xE000_E014 => self.systick[1] = val & 0xFF_FFFF,
+            0xE000_E018 => {
+                self.systick[2] = 0;
+                self.systick[0] &= !(1 << 16);
             }
-            // GPIOB
-            a if (GPIOB_BASE..GPIOB_BASE + 0x40).contains(&a) => {
-                match a - GPIOB_BASE {
-                    0x00 => self.gpiob.moder = val,
-                    0x0C => self.gpiob.pupdr = val,
-                    0x14 => self.gpiob.odr = val & 0xFFFF,
-                    0x18 => {
-                        self.gpiob.odr |= val & 0xFFFF;
-                        self.gpiob.odr &= !((val >> 16) & 0xFFFF);
-                    }
-                    0x28 => self.gpiob.odr &= !(val & 0xFFFF),
-                    _ => {}
-                }
-                self.refresh_gpio_idr();
+            0xE000_E100 => self.enabled |= val,
+            0xE000_E180 => self.enabled &= !val,
+            0xE000_E200 => self.pending |= u64::from(val) << 16,
+            0xE000_E280 => self.pending &= !(u64::from(val) << 16),
+            0xE000_E400..=0xE000_E41C => self.write_priorities(16 + addr - 0xE000_E400, val),
+            0xE000_ED04 => {
+                self.pending |= u64::from(val >> 28 & 1) << PEND_SV;
+                self.pending |= u64::from(val >> 26 & 1) << SYS_TICK;
+                self.pending &= !(u64::from(val >> 27 & 1) << PEND_SV);
+                self.pending &= !(u64::from(val >> 25 & 1) << SYS_TICK);
             }
-            // TIM2
-            a if (TIM2_BASE..TIM2_BASE + 0x40).contains(&a) => match a - TIM2_BASE {
-                0x00 => self.tim2.cr1 = val,
-                0x18 => self.tim2.ccmr1 = val,
-                0x20 => self.tim2.ccer = val,
-                0x24 => self.tim2.cnt = val & 0xFFFF,
-                0x28 => self.tim2.psc = val & 0xFFFF,
-                0x2C => self.tim2.arr = (val & 0xFFFF).max(1),
-                0x34 => self.tim2.ccr1 = val & 0xFFFF,
-                _ => {}
-            },
-            // ADC1
-            a if (ADC1_BASE..ADC1_BASE + 0x50).contains(&a) => match a - ADC1_BASE {
-                0x00 => self.adc1.isr &= !val,
-                0x08 => {
-                    self.adc1.cr = val;
-                    if (val & (1 << 0)) != 0 {
-                        self.adc1.isr |= 1 << 0; // ADRDY
-                    }
-                    if (val & (1 << 2)) != 0 && self.adc1.cycles_left == 0 {
-                        // ADSTART: 12-bit SAR conversion (~14 ADC clock cycles)
-                        self.adc1.isr &= !(1 << 2);
-                        self.adc1.cycles_left = 42;
-                    }
-                }
-                0x28 => self.adc1.chselr = val,
-                _ => {}
-            },
-            // USART1
-            a if (USART1_BASE..USART1_BASE + 0x40).contains(&a) => match a - USART1_BASE {
-                0x00 => self.usart1.cr1 = val,
-                0x0C => self.usart1.brr = val & 0xFFFF,
-                0x28 => {
-                    let byte = (val & 0xFF) as u8;
-                    if self.uart_tx.len() < 8192 {
-                        let ch = byte as char;
-                        if ch.is_ascii_graphic() || matches!(ch, ' ' | '\n' | '\r' | '\t') {
-                            self.uart_tx.push(ch);
-                        }
-                    }
-                    if self.usart1.tx_bits_left == 0 {
-                        self.usart1.tx_shift_reg = (u16::from(byte) << 1) | (1 << 9);
-                        self.usart1.tx_bits_left = 10;
-                        self.usart1.tx_bit_cycles_left = self.uart_bit_cycles();
-                        self.usart1.tx_line_high = false; // START bit
-                    } else if self.usart1.tx_fifo.len() < 128 {
-                        self.usart1.tx_fifo.push_back(byte);
-                    }
-                }
-                _ => {}
-            },
-            // SPI1
-            a if (SPI1_BASE..SPI1_BASE + 0x20).contains(&a) => match a - SPI1_BASE {
-                0x00 => self.spi1.cr1 = val,
-                0x0C => {
-                    self.spi1.shift_byte = (val & 0xFF) as u8;
-                    if (self.spi1.cr1 & (1 << 6)) != 0 {
-                        let br = (self.spi1.cr1 >> 3) & 0x7;
-                        let div = 2_u32 << br;
-                        self.spi1.bit_idx = 0;
-                        self.spi1.mosi_high = (self.spi1.shift_byte & 0x80) != 0;
-                        self.spi1.sck_high = false;
-                        self.spi1.cycles_left = 8 * div;
-                        self.spi1.sr |= 1 << 7; // BSY
-                    }
-                }
-                _ => {}
-            },
-            // I2C1
-            a if (I2C1_BASE..I2C1_BASE + 0x30).contains(&a) => match a - I2C1_BASE {
-                0x00 => self.i2c1.cr1 = val,
-                0x04 => {
-                    self.i2c1.cr2 = val;
-                    if (self.i2c1.cr1 & 1) != 0 {
-                        if (val & (1 << 13)) != 0 {
-                            self.i2c1.sda_low = true;
-                            self.i2c1.scl_low = false;
-                            self.i2c1.cycles_left = 80;
-                            self.i2c1.isr |= (1 << 1) | (1 << 0);
-                        } else if (val & (1 << 14)) != 0 {
-                            self.i2c1.sda_low = false;
-                            self.i2c1.scl_low = false;
-                            self.i2c1.cycles_left = 0;
-                            self.i2c1.isr |= 1 << 6;
-                        }
-                    }
-                }
-                0x28 => {
-                    self.i2c1.txdr = (val & 0xFF) as u8;
-                    if (self.i2c1.cr1 & 1) != 0 {
-                        self.i2c1.scl_low = true;
-                        self.i2c1.cycles_left = 120;
-                    }
-                }
-                _ => {}
-            },
+            0xE000_ED08 if self.variant != McuVariant::Stm32F0 => self.vectors = val & !0xFF,
+            0xE000_ED0C if val >> 16 == 0x05FA && val & 4 != 0 => self.reset(),
+            0xE000_ED1C | 0xE000_ED20 => self.write_priorities(addr - 0xE000_ED14, val),
             _ => {}
         }
     }
 
-    // ---- Peripheral Cycle Ticker ----
+    fn write_priorities(&mut self, from: u32, val: u32) {
+        let from = from as usize;
+        // Only the two highest bits exist.
+        self.priorities[from..from + 4].copy_from_slice(&(val & 0xC0C0_C0C0).to_le_bytes());
+    }
 
-    fn tick_peripherals(&mut self, cyc: u32) {
-        // 1. TIM2 PWM Counter
-        if (self.tim2.cr1 & 1) != 0 {
-            let psc_div = self.tim2.psc + 1;
-            self.tim2.psc_acc = self.tim2.psc_acc.saturating_add(cyc);
-            while self.tim2.psc_acc >= psc_div {
-                self.tim2.psc_acc -= psc_div;
-                self.tim2.cnt = self.tim2.cnt.wrapping_add(1);
-                if self.tim2.cnt > self.tim2.arr {
-                    self.tim2.cnt = 0;
+    /// `MRS`, `MSR` and the barriers.
+    fn system_instruction(&mut self, first: u16, second: u16) -> bool {
+        let special = second & 0xFF;
+        if first & 0xFFE0 == 0xF3E0 && second & 0xF000 == 0x8000 {
+            let process = self.control & 2 != 0;
+            let val = match special {
+                0..=3 => self.status() & 0xF000_0000,
+                5 => u32::from(self.active.last().copied().unwrap_or(0)),
+                8 if process => self.other_sp,
+                9 if !process => self.other_sp,
+                8 | 9 => self.regs[13],
+                16 => u32::from(self.primask),
+                20 => self.control,
+                _ => 0,
+            };
+            self.regs[usize::from(second >> 8 & 0xF)] = val;
+            return true;
+        }
+        if first & 0xFFF0 == 0xF380 && second & 0xFF00 == 0x8800 {
+            let val = self.regs[usize::from(first & 0xF)];
+            let process = self.control & 2 != 0;
+            match special {
+                0..=3 => self.set_flags(val),
+                8 if process => self.other_sp = val & !3,
+                9 if !process => self.other_sp = val & !3,
+                8 | 9 => self.regs[13] = val & !3,
+                16 => self.primask = val & 1 != 0,
+                20 if self.active.is_empty() => {
+                    self.use_stack(val & 2 != 0);
+                    self.control = self.control & 2 | val & 1;
                 }
+                _ => {}
             }
-            self.tim2.pwm_ch1_high = self.tim2.cnt < self.tim2.ccr1;
+            return true;
         }
-
-        // 2. 12-bit ADC1 conversion from continuous SPICE analog pin voltage
-        if self.adc1.cycles_left > 0 {
-            if cyc >= self.adc1.cycles_left {
-                self.adc1.cycles_left = 0;
-                let ch = self.adc1.chselr.trailing_zeros().min(7);
-                let pin_name = format!("PA{ch}");
-                let v_in = self
-                    .analog_inputs
-                    .get(&pin_name)
-                    .copied()
-                    .unwrap_or(self.gnd_v);
-                let v_ref = self.aref_v.unwrap_or(self.vcc_v) - self.gnd_v;
-                let ratio = if v_ref > 0.1 {
-                    ((v_in - self.gnd_v) / v_ref).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                self.adc1.dr = ((ratio * 4095.0).round() as u32).min(4095);
-                self.adc1.cr &= !(1 << 2); // Clear ADSTART
-                self.adc1.isr |= 1 << 2; // Set EOC
-            } else {
-                self.adc1.cycles_left -= cyc;
-            }
-        }
-
-        // 3. Physical 8N1 USART1 TX shifter on PA9
-        if self.usart1.tx_bits_left > 0 {
-            if cyc >= self.usart1.tx_bit_cycles_left {
-                self.usart1.tx_bits_left -= 1;
-                self.usart1.tx_shift_reg >>= 1;
-                if self.usart1.tx_bits_left == 0 {
-                    if let Some(next_b) = self.usart1.tx_fifo.pop_front() {
-                        self.usart1.tx_shift_reg = (u16::from(next_b) << 1) | (1 << 9);
-                        self.usart1.tx_bits_left = 10;
-                        self.usart1.tx_bit_cycles_left = self.uart_bit_cycles();
-                        self.usart1.tx_line_high = false;
-                    } else {
-                        self.usart1.tx_line_high = true;
-                        self.usart1.tx_bit_cycles_left = 0;
-                    }
-                } else {
-                    self.usart1.tx_line_high = (self.usart1.tx_shift_reg & 1) != 0;
-                    self.usart1.tx_bit_cycles_left = self.uart_bit_cycles();
-                }
-            } else {
-                self.usart1.tx_bit_cycles_left -= cyc;
-            }
-        }
-
-        // 4. Interactive USART1 RX FIFO delivery
-        if self.usart1.rx_delivery_cycles_left > 0 {
-            if cyc >= self.usart1.rx_delivery_cycles_left {
-                self.usart1.rx_delivery_cycles_left = 0;
-                if (self.usart1.isr & (1 << 5)) == 0 {
-                    if let Some(b) = self.usart1.rx_fifo.pop_front() {
-                        self.usart1.rdr = b;
-                        self.usart1.isr |= 1 << 5; // RXNE
-                    }
-                }
-            } else {
-                self.usart1.rx_delivery_cycles_left -= cyc;
-            }
-        }
-
-        // 5. SPI1 bit-clock shifter
-        if self.spi1.cycles_left > 0 {
-            self.spi1.sck_high = !self.spi1.sck_high;
-            if cyc >= self.spi1.cycles_left {
-                self.spi1.cycles_left = 0;
-                self.spi1.sck_high = false;
-                self.spi1.dr = 0xFF;
-                self.spi1.sr = (1 << 1) | (1 << 0); // TXE | RXNE, BSY cleared
-            } else {
-                self.spi1.cycles_left -= cyc;
-            }
-        }
-
-        // 6. I2C1 bus release
-        if self.i2c1.cycles_left > 0 {
-            if cyc >= self.i2c1.cycles_left {
-                self.i2c1.cycles_left = 0;
-                self.i2c1.scl_low = false;
-                self.i2c1.isr |= (1 << 0) | (1 << 1) | (1 << 6);
-            } else {
-                self.i2c1.cycles_left -= cyc;
-            }
-        }
+        // DSB, DMB and ISB have nothing to wait for.
+        first == 0xF3BF && second & 0xFFC0 == 0x8F40
     }
 
     // ---- ARMv6-M Flag Helpers & Instruction Execution ----
@@ -1115,13 +844,16 @@ impl ArmM0Mcu {
 
     fn step_instruction(&mut self) -> u32 {
         let pc = self.regs[15];
-        let insn = self.read_flash_u16(pc);
+        let Some(insn) = self.fetch(pc) else {
+            self.stop("it jumped to where there is no program");
+            return 1;
+        };
         let next_pc = pc.wrapping_add(2);
         self.regs[15] = next_pc;
 
         // 32-bit Thumb-2 BL (11110 S imm10 / 11 J1 1 J2 imm11)
         if (insn & 0xF800) == 0xF000 {
-            let insn2 = self.read_flash_u16(next_pc);
+            let insn2 = self.fetch(next_pc).unwrap_or(0xFFFF);
             self.regs[15] = next_pc.wrapping_add(2);
             if (insn2 & 0xD000) == 0xD000 {
                 let s = u32::from((insn >> 10) & 1);
@@ -1139,7 +871,13 @@ impl ArmM0Mcu {
                 self.regs[15] = pc.wrapping_add(4).wrapping_add(imm) & !1;
                 return 4;
             }
-            return 2;
+            if !self.system_instruction(insn, insn2) {
+                self.regs[15] = pc;
+                self.stop(&format!(
+                    "it does not know the instruction 0x{insn:04X}{insn2:04X}"
+                ));
+            }
+            return 4;
         }
 
         let top3 = insn >> 13;
@@ -1393,7 +1131,7 @@ impl ArmM0Mcu {
                             if (insn & 0x80) != 0 {
                                 self.regs[14] = next_pc | 1; // BLX
                             }
-                            self.regs[15] = rm_val & !1;
+                            self.jump(rm_val);
                             3
                         }
                     }
@@ -1523,7 +1261,7 @@ impl ArmM0Mcu {
                             self.regs[13] = sp;
                             1 + count
                         }
-                        0x6 if (insn & 0x00F0) == 0x0060 => {
+                        0x6 if (insn & 0x00E0) == 0x0060 => {
                             // CPSIE / CPSID
                             self.primask = (insn & 0x10) != 0;
                             1
@@ -1557,14 +1295,30 @@ impl ArmM0Mcu {
                                 }
                             }
                             if (insn & 0x0100) != 0 {
-                                self.regs[15] = self.read_u32(sp) & !1;
-                                sp = sp.wrapping_add(4);
-                                count += 3;
+                                let target = self.read_u32(sp);
+                                self.regs[13] = sp.wrapping_add(4);
+                                self.jump(target);
+                                return 4 + count;
                             }
                             self.regs[13] = sp;
                             1 + count
                         }
-                        _ => 1, // NOP / WFI / WFE / SEV / BKPT
+                        0xF if insn == 0xBF30 => {
+                            self.sleeping = true;
+                            2
+                        }
+                        // NOP, YIELD, WFE and SEV
+                        0xF if insn.trailing_zeros() >= 4 => 1,
+                        0xE => {
+                            self.regs[15] = pc;
+                            self.stop("it stopped at a breakpoint of its own");
+                            1
+                        }
+                        _ => {
+                            self.regs[15] = pc;
+                            self.stop(&format!("it does not know the instruction 0x{insn:04X}"));
+                            1
+                        }
                     }
                 }
             }
@@ -1592,6 +1346,15 @@ impl ArmM0Mcu {
                     1 + count
                 } else {
                     let cond = (insn >> 8) & 0xF;
+                    if cond == 0xF {
+                        self.pending |= 1 << SV_CALL;
+                        return 1;
+                    }
+                    if cond == 0xE {
+                        self.regs[15] = pc;
+                        self.stop("it gave up: a panic or failed check");
+                        return 1;
+                    }
                     if cond < 0xE && self.cond_passed(cond) {
                         let imm = i32::from((insn & 0xFF) as i8) << 1;
                         self.regs[15] = pc.wrapping_add(4).wrapping_add(imm as u32) & !1;
@@ -1613,6 +1376,8 @@ impl ArmM0Mcu {
                     self.regs[15] = pc.wrapping_add(4).wrapping_add((signed << 1) as u32) & !1;
                     3
                 } else {
+                    self.regs[15] = pc;
+                    self.stop(&format!("it does not know the instruction 0x{insn:04X}"));
                     1
                 }
             }
@@ -1754,12 +1519,19 @@ pub fn builtin_arm_m0_adc_pwm_hex() -> String {
     // Reset_Handler @ 0x0800_0010:
     // r0 = GPIOA_BASE, set MODER: PA1=3 (analog), PA5=1 (out), PA6=2 (AF), PA9=2 (AF)
     // = (3<<2) | (1<<10) | (2<<12) | (2<<18) = 0x0008_240C
+    // PA6 and PA9 are switched to TIM3 and USART1: 1 in AFRL and AFRH.
     a.ldr_lit(0, GPIOA_BASE);
+    a.ldr_lit(1, 1 << 24);
+    a.str_imm(1, 0, 0x20);
+    a.movs(1, 1 << 4);
+    a.str_imm(1, 0, 0x24);
     a.ldr_lit(1, 0x0008_240C);
     a.str_imm(1, 0, 0x00); // GPIOA->MODER
 
-    // r2 = TIM2_BASE: PSC=0, ARR=255, CCR1=128, CCER=1, CR1=1
-    a.ldr_lit(2, TIM2_BASE);
+    // r2 = TIM3_BASE: CCMR1=0x60 (PWM), PSC=0, ARR=255, CCR1=128, CCER=1, CR1=1
+    a.ldr_lit(2, TIM3_BASE);
+    a.movs(1, 0x60);
+    a.str_imm(1, 2, 0x18); // CCMR1
     a.movs(1, 0);
     a.str_imm(1, 2, 0x28); // PSC
     a.movs(1, 255);
@@ -1808,10 +1580,10 @@ pub fn builtin_arm_m0_adc_pwm_hex() -> String {
     a.tst(5, 6);
     a.b_cond(0x0, "wait_adc"); // BEQ wait_adc
 
-    // Read 12-bit ADC1->DR (0..4095) into r5; write (r5 >> 4) into TIM2->CCR1
+    // Read 12-bit ADC1->DR (0..4095) into r5; write (r5 >> 4) into TIM3->CCR1
     a.ldr_imm(5, 4, 0x40); // DR
     a.lsrs(6, 5, 4);
-    a.str_imm(6, 2, 0x34); // TIM2->CCR1 = duty (0..255)
+    a.str_imm(6, 2, 0x34); // TIM3->CCR1 = duty (0..255)
 
     // Compare r5 against 2048 (VDD/2): drive PA5 HIGH if >= 2048 else LOW
     a.ldr_lit(6, 2048);
