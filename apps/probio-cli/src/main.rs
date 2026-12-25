@@ -274,7 +274,7 @@ enum SubCmd {
         /// One half of the pair to look at. The one that is worst off if not given
         #[arg(long)]
         net: Option<String>,
-        /// What it carries, if the guess is wrong: usb-high, usb-full, ethernet-1000, ethernet-100, can, lvds
+        /// What it carries, if the guess is wrong: usb-high, usb-full, ethernet-1000, ethernet-100, can, lvds, usb-super, pcie, sata, hdmi, display-port, mipi
         #[arg(long)]
         kind: Option<String>,
         #[arg(long)]

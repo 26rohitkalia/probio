@@ -177,7 +177,7 @@ fn list() -> Value {
                 "properties": {
                     "project": project.clone(),
                     "net": { "type": "string", "description": "One half of a pair" },
-                    "kind": { "type": "string", "enum": ["usb_high", "usb_full", "ethernet_1000", "ethernet_100", "can", "lvds"], "description": "What `net` carries, if the guess is wrong" }
+                    "kind": { "type": "string", "enum": ["usb_high", "usb_full", "ethernet_1000", "ethernet_100", "can", "lvds", "usb_super", "pcie", "sata", "hdmi", "display_port", "mipi"], "description": "What `net` carries, if the guess is wrong" }
                 }
             }
         },

@@ -270,7 +270,7 @@ Every animation is strictly GPU-composited (`transform`/`opacity` or Layer-1 Can
   - Radiated emissions of the board and its cables: an upper bound for each repeating signal against CISPR 32 and FCC limits, the place on its track to blame, and changes with their effect.
   - Characteristic and differential impedance along tracks on any layer, from the cross-section of the board, with its delay, loss, the length from which it matters, and the width that meets a target.
   - Crosstalk between tracks on a layer: the peak voltage at the end of the disturbed net from coupled lines solved in time, the neighbour and place to blame, and changes with their effect.
-  - Differential pairs (USB, Ethernet, CAN, LVDS): impedance, length match, vias, branches and planes against published limits, and the worst-case eye of the tracks.
+  - Differential pairs (USB, PCI Express, HDMI, DisplayPort, SATA, MIPI, Ethernet, CAN, LVDS): impedance, length match, vias, branches and planes against published limits, and the worst-case eye of the tracks.
   - Assumptions about nets, parts and the board in `probio.toml` (`[[assumptions]]`), shared by all analyses, the command line and the MCP server.
   - Timestamped Transient SOA Stress Auditor + Stress BOM CSV export.
   - Parallel Drop-In Part Substitute Shootout Matrix (`2–6` candidate parts side-by-side).

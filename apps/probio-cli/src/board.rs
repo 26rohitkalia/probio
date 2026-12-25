@@ -599,7 +599,7 @@ pub fn yield_of(
 /// `usb-high` as a kind of pair.
 pub fn pair_kind(name: &str) -> Result<PairKind, String> {
     PairKind::named(&name.replace('-', "_")).ok_or_else(|| {
-        format!("{name} is no kind of pair. Known: usb-high, usb-full, ethernet-1000, ethernet-100, can, lvds")
+        format!("{name} is no kind of pair. Known: usb-high, usb-full, ethernet-1000, ethernet-100, can, lvds, usb-super, pcie, sata, hdmi, display-port, mipi")
     })
 }
 

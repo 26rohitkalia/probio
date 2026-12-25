@@ -115,6 +115,9 @@ pub struct ImpedanceReport {
     pub is_edge_assumed: bool,
     /// Loss at the frequency that the edge reaches, in dB over its length.
     pub loss_db: Option<f64>,
+    /// Of it, what copper and laminate take.
+    #[serde(skip)]
+    pub loss_parts_db: Option<[f64; 2]>,
     /// In series at the driver, if nothing else ends the line.
     pub series_ohm: Option<f64>,
     pub sections: Vec<Section>,
@@ -516,15 +519,13 @@ impl<'a> Slicer<'a> {
     }
 
     /// Loss at a frequency in dB/mm.
-    fn loss(&self, s: &Shape, gigahertz: f64) -> Option<f64> {
+    fn loss(&self, s: &Shape, gigahertz: f64) -> Option<[f64; 2]> {
         let volts: &[f64] = if s.partner.is_some() {
             &[1.0, -1.0]
         } else {
             &[1.0]
         };
-        self.cross_section(s)
-            .loss(volts, gigahertz)
-            .map(|l| l[0] + l[1])
+        self.cross_section(s).loss(volts, gigahertz)
     }
 
     /// The width that has an impedance, everything around it staying as far away as it is.
@@ -866,11 +867,12 @@ pub fn judge(
         }
         _ => Vec::new(),
     };
-    let loss_db = looks
+    let loss_parts_db = looks
         .iter()
         .max_by(|a, b| a.mm.total_cmp(&b.mm))
         .and_then(|l| slicer.loss(&l.shape, 0.35 / (edge_s * 1e9)))
-        .map(|db| db * length_mm);
+        .map(|db| db.map(|db| db * length_mm));
+    let loss_db = loss_parts_db.map(|l| l[0] + l[1]);
     let series_ohm = ohm
         .filter(|_| !is_pair && !is_short)
         .map(|z| (z[0] + z[1]) / 2.0 - DRIVER_OHM)
@@ -986,6 +988,7 @@ pub fn judge(
         edge_s,
         is_edge_assumed: known_edge.is_none(),
         loss_db,
+        loss_parts_db,
         series_ohm,
         fixes,
         map: (!places.is_empty()).then(|| FlowMap::of_places(layout, &places)),

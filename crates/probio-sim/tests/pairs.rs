@@ -10,12 +10,18 @@ use probio_sim::copper::pairs::{judge, PairKind, PairQuestion, PairReport};
 use probio_sim::copper::switching::LoopVerdict;
 use probio_sim::copper::BoardCopper;
 
-/// `U1` to `J1` by a pair, with resistors after the chip if their value is given.
+/// `U1` to `J1` by a pair, with resistors after the chip if their value is given, or capacitors.
 fn schematic(names: [&str; 2], series: Option<&str>, chip: &str) -> SchematicDocument {
     let pins = r#"(pin passive line (at 0 0 0) (length 0) (name "A") (number "1")) (pin passive line (at 0 -10 0) (length 0) (name "B") (number "2")) (pin power_in line (at 0 -20 0) (length 0) (name "G") (number "3"))"#;
+    let two = |name: &str| {
+        format!(
+            r#"(symbol "{name}" (symbol "s_1_1" (pin passive line (at 0 0 0) (length 0) (name "~") (number "1")) (pin passive line (at 10 0 0) (length 0) (name "~") (number "2"))))"#
+        )
+    };
+    let (r, c) = (two("Device:R"), two("Device:C"));
     let mut text = format!(
         r#"(kicad_sch (version 20231120) (lib_symbols (symbol "{chip}" (symbol "s_1_1" {pins})) (symbol "Conn:Plug" (symbol "s_1_1" {pins}))
-        (symbol "Device:R" (symbol "R_1_1" (pin passive line (at 0 0 0) (length 0) (name "~") (number "1")) (pin passive line (at 10 0 0) (length 0) (name "~") (number "2")))))"#
+        {r} {c})"#
     );
     for (part, lib, x) in [("U1", chip, 100), ("J1", "Conn:Plug", 200)] {
         text += &format!(
@@ -36,8 +42,9 @@ fn schematic(names: [&str; 2], series: Option<&str>, chip: &str) -> SchematicDoc
     if let Some(value) = series {
         for (k, name) in names.iter().enumerate() {
             let y = 200 + 20 * k;
+            let lib = if value.ends_with('n') { "C" } else { "R" };
             text += &format!(
-                r#"(symbol (lib_id "Device:R") (at 100 {y} 0) (unit 1) (uuid "R{k}") (property "Reference" "R{k}") (property "Value" "{value}"))
+                r#"(symbol (lib_id "Device:{lib}") (at 100 {y} 0) (unit 1) (uuid "R{k}") (property "Reference" "{lib}{k}") (property "Value" "{value}"))
                 (label "IN{k}" (at 100 {y} 0) (uuid "r{k}a")) (label "{name}" (at 110 {y} 0) (uuid "r{k}b"))"#
             );
         }
@@ -210,21 +217,60 @@ fn a_hole_in_the_plane_and_a_branch_are_found() {
     );
 }
 
-#[test]
-fn resistors_in_the_way_are_followed() {
-    let doc = schematic(USB, Some("22"), "MCU_ST:STM32");
+/// From the chip over 10 mm to a small part, and from there to the plug, `long` mm in all but its 1.
+fn through_parts(names: [&str; 2], kind: &str, long: f64) -> BoardCopper {
     let mut copper = String::new();
-    for (k, net) in USB.iter().enumerate() {
+    let end = 11.0 + long;
+    for (k, net) in names.iter().enumerate() {
         #[allow(clippy::cast_precision_loss)]
         let y = 30.0 + APART * k as f64;
         let inner = format!("IN{k}");
+        copper += &(pad("U1", k + 1, &inner, [10.0, y])
+            + &pad(&format!("{kind}{k}"), 1, &inner, [20.0, y]));
         copper +=
-            &(pad("U1", k + 1, &inner, [10.0, y]) + &pad(&format!("R{k}"), 1, &inner, [20.0, y]));
-        copper += &(pad(&format!("R{k}"), 2, net, [21.0, y]) + &pad("J1", k + 1, net, [70.0, y]));
+            &(pad(&format!("{kind}{k}"), 2, net, [21.0, y]) + &pad("J1", k + 1, net, [end, y]));
         copper +=
-            &(line(&inner, W, &[[10.0, y], [20.0, y]]) + &line(net, W, &[[21.0, y], [70.0, y]]));
+            &(line(&inner, W, &[[10.0, y], [20.0, y]]) + &line(net, W, &[[21.0, y], [end, y]]));
     }
-    let copper = board(&copper, SOLID);
+    board(&copper, SOLID)
+}
+
+#[test]
+fn a_fast_link_is_followed_through_its_capacitors_and_loses_strength() {
+    let names = ["PCIE_TX_P", "PCIE_TX_N"];
+    let doc = schematic(names, Some("100n"), "Chip:Hub");
+    let [short, long] = [40.0, 180.0].map(|long| {
+        judge(
+            &doc,
+            &through_parts(names, "C", long),
+            &PairQuestion::default(),
+        )
+        .unwrap()
+    });
+    assert!(short.row.kind == PairKind::Pcie && short.is_kind_guess && short.pairs.len() == 1);
+    assert!(
+        (short.length_mm[0] - 40.0).abs() < 0.05,
+        "{:?}",
+        short.length_mm
+    );
+    let (a, b) = (short.row.eye.unwrap(), long.row.eye.unwrap());
+    assert!(a > 0.8 && b < a - 0.1 && b > 0.3, "{a} {b}");
+    assert_ne!(verdict(&long, "Length"), LoopVerdict::Good);
+    // Too small to pass the signal on.
+    let doc = schematic(names, Some("1n"), "Chip:Hub");
+    let r = judge(
+        &doc,
+        &through_parts(names, "C", 40.0),
+        &PairQuestion::default(),
+    )
+    .unwrap();
+    assert!(r.length_mm[0] < 31.0);
+}
+
+#[test]
+fn resistors_in_the_way_are_followed() {
+    let doc = schematic(USB, Some("22"), "MCU_ST:STM32");
+    let copper = through_parts(USB, "R", 59.0);
     let r = judge(&doc, &copper, &PairQuestion::default()).unwrap();
     assert!((r.length_mm[0] - 59.0).abs() < 0.05, "{:?}", r.length_mm);
     // A microcontroller, so 12 Mbit/s, where nearly any layout does.

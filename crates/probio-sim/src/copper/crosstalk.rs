@@ -387,7 +387,7 @@ fn says_nothing(pins: &[&PlacedPin]) -> bool {
     })
 }
 
-fn farads_of(comp: &SchematicComponent) -> f64 {
+pub(super) fn farads_of(comp: &SchematicComponent) -> f64 {
     parse_kicad_component_value(comp.short_value.as_ref().unwrap_or(&comp.value), false)
         .map_or(0.0, |v| v.value)
         .clamp(0.0, 1.0)
@@ -463,12 +463,13 @@ impl Study<'_> {
             return None;
         }
         let mut assumed = Vec::new();
+        let usual = super::pairs::usual_signal(&line.name);
         let volts = swing
             .or(self.question.swing_v)
             .or_else(|| on_board(figure::NEIGHBOUR_VOLTS))
             .unwrap_or_else(|| {
                 assumed.push("swing");
-                USUAL_SWING_V
+                usual.map_or(USUAL_SWING_V, |u| u.0)
             });
         let edge = said(figure::RISE_SECONDS)
             .or(line.edge_s)
@@ -476,7 +477,7 @@ impl Study<'_> {
             .or_else(|| on_board(figure::NEIGHBOUR_RISE_SECONDS))
             .unwrap_or_else(|| {
                 assumed.push("edge");
-                USUAL_EDGE_S
+                usual.map_or(USUAL_EDGE_S, |u| u.1)
             });
         let slowed = tried
             .iter()
@@ -985,7 +986,7 @@ pub fn judge(
     }
     if neighbours.iter().any(|n| !n.assumed.is_empty()) {
         notes.push(format!(
-            "Where no run shows a neighbour, a swing of {USUAL_SWING_V} V and a rise time of 1 ns are assumed unless you give them."
+            "Where no run shows a neighbour, a swing of {USUAL_SWING_V} V and a rise time of 1 ns are assumed unless you give them. For a pair whose name says what it carries, what is usual for that counts."
         ));
     }
     if neighbours.iter().any(|n| n.is_unclear) || line.is_unclear {

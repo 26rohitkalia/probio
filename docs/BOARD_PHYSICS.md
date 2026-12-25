@@ -390,19 +390,22 @@ What it leaves out, and what is assumed:
 
 - Tracks on the next layer without a plane between, branches off the longest way, vias and pads side by side.
 - Neighbours are solved one at a time and their peaks added up, as if all came at the same moment. That is the worst case.
-- 25 Ω inside an output and 5 pF for an input. 3.3 V and 1 ns for a neighbour that no run shows. 400 mV is what a logic input has to spare.
+- 25 Ω inside an output and 5 pF for an input. 3.3 V and 1 ns for a neighbour that no run shows, and 0.3 to 0.6 V at its own speed for half of a fast pair that its name gives away. 400 mV is what a logic input has to spare.
 - Where there is no plane at all, a fixed rough guess of the coupling, on the large side. It says so.
 - A symbol that names no outputs gives no hint of what switches. Any pin of such a chip is taken to be one, and the result is then never called more than risky.
 
 ### Differential pairs (`crates/probio-sim/src/copper/pairs.rs`)
 
 Two nets are a pair if their names say so, and their parts say what it carries or they run side by side for more than
-half of the way. Both halves are followed from part to part, through resistors of up to 60 Ω, and solved together with
+half of the way. Both halves are followed from part to part, through resistors of up to 60 Ω and coupling capacitors, and solved together with
 the coupled lines above: once with an edge on each half. The sum is the differential step and what turns into noise
 common to both. From the step comes the worst eye by peak distortion analysis [35]: one bit at its best moment, less
 the size of every echo of the bits around it.
 
-The limits for USB high speed are those of TI [33], for Ethernet those of [34]. A pair outside of them whose eye stays
+Copper and laminate then take their share of the step. The loss of copper rises with the root of frequency, which spreads
+a step as an error function. That of the laminate rises with frequency, which smears it as an arc tangent.
+
+The limits for USB, PCI Express, SATA, HDMI and MIPI are those of TI [33], for Ethernet those of [34]. A pair outside of them whose eye stays
 open is called outside the guidelines, not broken.
 
 | Case | Known answer | Ours |
@@ -410,11 +413,14 @@ open is called outside the guidelines, not broken.
 | A straight pair near 90 Ω with matched ends | an open eye, no common noise | over 99 % open, below 0.1 % |
 | One half 12 mm longer | about 6.4 % common noise, by the slope of the edge | 5.9 % |
 | A resistor of 22 Ω in each half | the length of both parts together | within 0.05 mm |
+| A loss of 2 dB at 2.5 GHz, of copper alone and of laminate alone | 2 dB there, and 2.8 and 4 dB at 5 GHz | within 0.15 and 0.3 dB |
 | A width that is offered, once tried | the target impedance | within 10 % |
 
 What it leaves out, and what is assumed:
 
-- 75 % open is good and below 50 % fails. These two are ours, and no standard. It is no compliance test against the mask of USB or Ethernet.
+- 75 % open is good and below 50 % fails, and 50 and 25 % from 2.5 Gbit/s up, where receivers take less. These are ours, and no standard. It is no compliance test against the mask of any of them.
+- The speed is what is usual for the name: 5 Gbit/s for USB SuperSpeed and PCI Express, 6 for SATA, 5.4 for DisplayPort, 3.4 for HDMI, 2.5 for MIPI. A faster link needs a tool that knows its receiver. For DisplayPort no published limits are used.
+- Where tables of [33] differ between chips, the larger number of vias counts.
 - Drivers and loads are typical ones: 45 Ω at both ends for USB high speed, 36 Ω and an open input for full speed, 50 Ω for Ethernet and LVDS.
 - Vias, branches, connectors, transformers, ESD parts, cables and jitter are not in the eye. Vias and branches are checked on their own.
 - USB on a microcontroller or a serial bridge is taken to be full speed, all other USB high speed, until told otherwise.

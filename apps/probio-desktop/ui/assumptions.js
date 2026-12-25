@@ -8,6 +8,7 @@ import { formatEngUnit } from './scope_canvas.js';
 
 export const PAIR_KINDS = [
   ['usb_high', 'USB high speed'], ['usb_full', 'USB full speed'], ['ethernet_1000', 'Ethernet 1 Gbit/s'], ['ethernet_100', 'Ethernet 100 Mbit/s'], ['can', 'CAN'], ['lvds', 'LVDS, 400 Mbit/s'],
+  ['usb_super', 'USB SuperSpeed, 5 Gbit/s'], ['pcie', 'PCI Express, 5 GT/s'], ['sata', 'SATA, 6 Gbit/s'], ['hdmi', 'HDMI, 3.4 Gbit/s'], ['display_port', 'DisplayPort, 5.4 Gbit/s'], ['mipi', 'MIPI CSI or DSI, 2.5 Gbit/s'],
 ];
 export const EMISSION_LIMITS = [['cispr_b', 'CISPR 32 B, homes'], ['cispr_a', 'CISPR 32 A, industry'], ['fcc_b', 'FCC B, homes'], ['fcc_a', 'FCC A, industry']];
 

@@ -2,6 +2,7 @@
 //! against what their makers ask for, and solved in time for the eye that the far end sees.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::f64::consts::{PI, TAU};
 
 use probio_core::NetId;
 use probio_kicad::layout::{BoardLayout, Point};
@@ -11,15 +12,18 @@ use probio_kicad::{
 use serde::{Deserialize, Serialize};
 
 use super::coupled::{CoupledLines, Disturbance, Ends, Mate};
-use super::crosstalk::{cells_of, join, Joined};
+use super::crosstalk::{cells_of, farads_of, join, Joined};
 use super::emission::{nets_on_board, supplies};
-use super::impedance::{self, partner_name, ImpedanceQuestion, Slicer, WidthFix};
+use super::impedance::{self, partner_name, ImpedanceQuestion, ImpedanceReport, Slicer, WidthFix};
 use super::route::{route_to, Route};
 use super::switching::LoopVerdict;
 use super::BoardCopper;
-use crate::regulators::{far_side, neighbours, ohms};
+use crate::regulators::{neighbours, ohms};
 
 const MIL: f64 = 0.0254;
+/// Capacitors from this are in the way of a fast signal, which passes them. Smaller ones shape it.
+const COUPLING_FARAD: f64 = 9e-9;
+const COUPLING_OHM: f64 = 0.05;
 /// Resistors up to this are in the way of a signal, larger ones pull it.
 const SERIES_OHM: f64 = 60.0;
 /// Track off the way that is no more than the inside of a pad.
@@ -44,6 +48,14 @@ pub enum PairKind {
     Ethernet100,
     Can,
     Lvds,
+    /// 5 Gbit/s.
+    UsbSuper,
+    Pcie,
+    Sata,
+    Hdmi,
+    DisplayPort,
+    /// CSI and DSI of MIPI, over a D-PHY.
+    Mipi,
 }
 
 /// What a kind of pair is like, and what is asked of its layout.
@@ -61,6 +73,8 @@ struct Rules {
     skew_mm: Option<f64>,
     length_mm: Option<f64>,
     vias: Option<usize>,
+    /// Share of the eye that passes, and below which it fails.
+    open: [f64; 2],
     /// Who says so.
     source: &'static str,
 }
@@ -84,7 +98,18 @@ impl PairKind {
             skew_mm: None,
             length_mm: None,
             vias: None,
+            open: [0.75, 0.5],
             source: "",
+        };
+        // Receivers this fast take a small eye, and most of them undo part of the loss.
+        let fast = Rules {
+            bit_ns: 0.2,
+            edge_ns: 0.05,
+            load_pf: 0.5,
+            skew_mm: Some(5.0 * MIL),
+            open: [0.5, 0.25],
+            source: "TI SPRAAR7",
+            ..base
         };
         match self {
             Self::UsbHigh => Rules {
@@ -139,8 +164,101 @@ impl PairKind {
                 edge_ns: 0.4,
                 ..base
             },
+            Self::UsbSuper => Rules {
+                name: "USB SuperSpeed, 5 Gbit/s",
+                source_ohm: 45.0,
+                load_ohm: 45.0,
+                target_ohm: Some(90.0),
+                length_mm: Some(3_500.0 * MIL),
+                vias: Some(2),
+                ..fast
+            },
+            Self::Pcie => Rules {
+                name: "PCI Express, 5 GT/s",
+                length_mm: Some(4_700.0 * MIL),
+                vias: Some(2),
+                ..fast
+            },
+            Self::Sata => Rules {
+                name: "SATA, 6 Gbit/s",
+                bit_ns: 1.0 / 6.0,
+                length_mm: Some(3_500.0 * MIL),
+                ..fast
+            },
+            Self::Hdmi => Rules {
+                name: "HDMI, 3.4 Gbit/s",
+                bit_ns: 1.0 / 3.4,
+                edge_ns: 0.075,
+                length_mm: Some(4_000.0 * MIL),
+                ..fast
+            },
+            Self::DisplayPort => Rules {
+                name: "DisplayPort, 5.4 Gbit/s",
+                bit_ns: 1.0 / 5.4,
+                skew_mm: None,
+                source: "",
+                ..fast
+            },
+            // Skew of a fiftieth of a bit, at 150 mm/ns.
+            Self::Mipi => Rules {
+                name: "MIPI CSI or DSI, 2.5 Gbit/s",
+                bit_ns: 0.4,
+                edge_ns: 0.1,
+                skew_mm: Some(1.2),
+                length_mm: Some(10_000.0 * MIL),
+                vias: Some(2),
+                ..fast
+            },
         }
     }
+}
+
+/// The kinds that a name gives away on its own.
+fn fast_kind(net: &str) -> Option<PairKind> {
+    let name = net.to_ascii_uppercase();
+    let has = |words: &[&str]| words.iter().any(|w| name.contains(w));
+    let last = name.rsplit(['/', '.']).next().unwrap_or(&name);
+    let is_lane = ["TX", "RX", "LANE", "ML"].iter().any(|w| last.contains(w));
+    if has(&["PCIE", "PCI_E", "PEX_"]) {
+        // Its clock of 100 MHz is far slower than its lanes.
+        let is_clock = last.contains("CLK");
+        Some(if is_clock {
+            PairKind::Lvds
+        } else {
+            PairKind::Pcie
+        })
+    } else if has(&["SATA"]) {
+        Some(PairKind::Sata)
+    } else if has(&["USBSS", "SSTX", "SSRX", "SS_TX", "SS_RX"]) || (has(&["USB"]) && is_lane) {
+        Some(PairKind::UsbSuper)
+    } else if has(&["AUX"]) {
+        None // beside HDMI and DisplayPort, at 1 Mbit/s
+    } else if has(&["DISPLAYPORT", "EDP_", "DP0_", "DP1_", "DP2_"]) && is_lane {
+        Some(PairKind::DisplayPort)
+    } else if has(&["HDMI", "TMDS"]) {
+        Some(PairKind::Hdmi)
+    } else if has(&["CSI", "DSI", "MIPI"]) {
+        Some(PairKind::Mipi)
+    } else {
+        None
+    }
+}
+
+/// Swing of one half, and its rise time in seconds, if the name of a net and of its partner say what
+/// it carries.
+pub(super) fn usual_signal(net: &str) -> Option<(f64, f64)> {
+    super::impedance::partner_name(net)?;
+    let kind = fast_kind(net);
+    let volts = match kind {
+        Some(PairKind::Mipi) => 0.3,
+        Some(PairKind::DisplayPort) => 0.4,
+        Some(PairKind::Pcie) => 0.6,
+        Some(_) => 0.5,
+        // At high speed it swings by 0.4 V, but it begins every connection at full speed.
+        None if net.to_ascii_uppercase().contains("USB") => return Some((3.3, 4e-9)),
+        None => return None,
+    };
+    Some((volts, kind?.rules().edge_ns * 1e-9))
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -321,6 +439,9 @@ impl<'a> Board<'a> {
             .map(|c| format!("{} {}", c.lib_id, c.value).to_ascii_uppercase())
             .collect();
         let on = |words: &[&str]| parts.iter().any(|p| has(words, p));
+        if let Some(kind) = fast_kind(&name) {
+            return Some(kind);
+        }
         if name.contains("CAN") {
             return Some(PairKind::Can);
         }
@@ -341,7 +462,10 @@ impl<'a> Board<'a> {
                 PairKind::UsbHigh
             });
         }
-        if has(&["ETH", "MDI", "TRD", "BI_D", "LAN"], &name) || on(&["RJ45", "ETHERNET", "8P8C"]) {
+        // `LANE0` is no network.
+        let is_lan = name.replace("LANE", "").contains("LAN");
+        if is_lan || has(&["ETH", "MDI", "TRD", "BI_D"], &name) || on(&["RJ45", "ETHERNET", "8P8C"])
+        {
             return Some(if has(&["TRD", "BI_D", "MDI"], &name) {
                 PairKind::Ethernet1000
             } else {
@@ -351,17 +475,29 @@ impl<'a> Board<'a> {
         has(&["LVDS"], &name).then_some(PairKind::Lvds)
     }
 
-    /// The net behind a resistor in the way of `net`, the resistor and its ohms.
+    /// The net behind a resistor or a coupling capacitor in the way of `net`, that part and its ohms.
     fn beyond(&self, net: NetId) -> Option<(NetId, String, f64)> {
         let none = HashMap::<_, _>::new();
-        let mut found = neighbours(self.doc, net, ComponentClass::Resistor)
-            .filter(|(c, far)| !c.dnp && !self.quiet.contains(&far.0))
-            .filter_map(|(c, _)| {
-                let ohm = ohms(c, &none).filter(|r| *r <= SERIES_OHM)?;
-                Some((far_side(self.doc, c, net)?, c.part.clone(), ohm))
-            });
+        let of = |class: ComponentClass| {
+            neighbours(self.doc, net, class)
+                .filter(|(c, far)| !c.dnp && !self.quiet.contains(&far.0))
+        };
+        let resistors = of(ComponentClass::Resistor)
+            .filter_map(|(c, far)| Some((c, far, ohms(c, &none).filter(|r| *r <= SERIES_OHM)?)));
+        let capacitors = of(ComponentClass::Capacitor)
+            .filter(|(c, far)| farads_of(c) >= COUPLING_FARAD && !self.is_across(net, *far))
+            .map(|(c, far)| (c, far, COUPLING_OHM));
+        let mut found = resistors
+            .chain(capacitors)
+            .map(|(c, far, ohm)| (far, c.part.clone(), ohm));
         let first = found.next()?;
         found.next().is_none().then_some(first)
+    }
+
+    /// A capacitor between the two halves of a pair filters it, and is not in its way.
+    fn is_across(&self, net: NetId, far: NetId) -> bool {
+        let name = |id: NetId| self.doc.nets.get(id.0 as usize).map(|n| n.name.as_str());
+        name(net).and_then(partner_name).as_deref() == name(far)
     }
 
     fn pads(&self, net: usize, part: &str) -> Vec<usize> {
@@ -570,6 +706,53 @@ impl Step {
         })
     }
 
+    /// What copper and laminate take on the way, in dB at one frequency in GHz.
+    ///
+    /// The loss of copper rises with the square root of frequency, and its answer to a step is an
+    /// error function. That of the laminate rises with frequency itself, which smears a step by an
+    /// arc tangent.
+    #[allow(clippy::cast_precision_loss)]
+    fn with_loss(mut self, [copper, laminate]: [f64; 2], gigahertz: f64) -> Self {
+        const DB_PER_NEPER: f64 = 8.685_889_638;
+        let skin = copper / DB_PER_NEPER / (PI * gigahertz).sqrt();
+        let smear = laminate / DB_PER_NEPER / gigahertz;
+        if skin + smear < 1e-6 {
+            return self;
+        }
+        let n = self.level.len();
+        let dt = self.dt;
+        // Weights of the steps before, from the difference of the answer over one of them.
+        let up_to = |f: &dyn Fn(f64) -> f64, from: f64, len: usize| -> Vec<f64> {
+            (0..len)
+                .map(|k| {
+                    let t = from + k as f64 * dt;
+                    f(t + dt / 2.0) - f(t - dt / 2.0)
+                })
+                .collect()
+        };
+        let slow = |t: f64| {
+            if t <= 0.0 {
+                0.0
+            } else {
+                erfc(skin / (2.0 * t.sqrt()))
+            }
+        };
+        let wide = |t: f64| (TAU * t / smear.max(1e-9)).atan() / PI + 0.5;
+        // Before it begins there is nothing, and at its end it stays.
+        let run = |v: &[f64], weights: &[f64], before: usize| -> Vec<f64> {
+            (0..n)
+                .map(|i| {
+                    let at =
+                        |k: usize| (i + before).checked_sub(k).map_or(0.0, |i| v[i.min(n - 1)]);
+                    weights.iter().enumerate().map(|(k, w)| w * at(k)).sum()
+                })
+                .collect()
+        };
+        let once = run(&self.level, &up_to(&slow, 0.0, n), 0);
+        self.level = run(&once, &up_to(&wide, -(n as f64) * dt, 2 * n + 1), n);
+        self
+    }
+
     fn at(&self, ns: f64) -> f64 {
         if ns <= 0.0 {
             return 0.0;
@@ -629,11 +812,26 @@ impl Step {
     }
 }
 
+/// Abramowitz and Stegun 7.1.26, for `x` from 0. Off by 1.5e-7 at most.
+fn erfc(x: f64) -> f64 {
+    let t = 1.0 / (1.0 + 0.327_591_1 * x);
+    let sum = [
+        1.061_405_429,
+        -1.453_152_027,
+        1.421_413_741,
+        -0.284_496_736,
+        0.254_829_592,
+    ]
+    .iter()
+    .fold(0.0, |s, a| (s + a) * t);
+    sum * (-x * x).exp()
+}
+
 /// How open an eye of the worst pattern has to be to pass, and to be trusted.
-fn verdict_of_eye(open: f64) -> LoopVerdict {
-    if open >= 0.75 {
+fn verdict_of_eye(open: f64, rules: &Rules) -> LoopVerdict {
+    if open >= rules.open[0] {
         LoopVerdict::Good
-    } else if open >= 0.5 {
+    } else if open >= rules.open[1] {
         LoopVerdict::Risky
     } else {
         LoopVerdict::Bad
@@ -692,7 +890,28 @@ fn judge_one(board: &Board, pair: &Pair, said: Option<PairKind>) -> PairReport {
         return report;
     };
     let mut checks: Vec<PairCheck> = Vec::new();
-    let step = solved.as_ref().and_then(|s| Step::of(&s.edges));
+    let judged: Vec<ImpedanceReport> = way
+        .legs
+        .iter()
+        .filter_map(|leg| {
+            let name = |id: NetId| board.doc.nets.get(id.0 as usize).map(|n| n.name.clone());
+            let question = ImpedanceQuestion {
+                net: name(leg.nets[0]),
+                target_ohm: rules.target_ohm,
+                edge_s: Some(rules.edge_ns * 1e-9),
+                ..ImpedanceQuestion::default()
+            };
+            impedance::judge(board.doc, board.copper, &question).ok()
+        })
+        .collect();
+    let loss_db = judged
+        .iter()
+        .filter_map(|r| r.loss_parts_db)
+        .fold([0.0; 2], |sum, l| [sum[0] + l[0], sum[1] + l[1]]);
+    let step = solved
+        .as_ref()
+        .and_then(|s| Step::of(&s.edges))
+        .map(|s| s.with_loss(loss_db, 0.35 / rules.edge_ns));
 
     // The eye says what it all amounts to.
     if let Some(step) = &step {
@@ -703,8 +922,8 @@ fn judge_one(board: &Board, pair: &Pair, said: Option<PairKind>) -> PairReport {
         checks.push(PairCheck {
             name: "Eye",
             value: format!("{:.0} % open", open * 100.0),
-            limit: "75 %".into(),
-            verdict: verdict_of_eye(open),
+            limit: format!("{:.0} %", rules.open[0] * 100.0),
+            verdict: verdict_of_eye(open, &rules),
             text: "Of the full swing, for the worst pattern of bits at the far end".into(),
             at: None,
         });
@@ -713,7 +932,7 @@ fn judge_one(board: &Board, pair: &Pair, said: Option<PairKind>) -> PairReport {
     let outside = if report
         .row
         .eye
-        .map_or(true, |e| verdict_of_eye(e) == LoopVerdict::Good)
+        .map_or(true, |e| verdict_of_eye(e, &rules) == LoopVerdict::Good)
     {
         LoopVerdict::Risky
     } else {
@@ -727,17 +946,7 @@ fn judge_one(board: &Board, pair: &Pair, said: Option<PairKind>) -> PairReport {
     let mut gap_at = None;
     let mut off_at = None;
     let mut speed = 160.0;
-    for leg in &way.legs {
-        let name = |id: NetId| board.doc.nets.get(id.0 as usize).map(|n| n.name.clone());
-        let question = ImpedanceQuestion {
-            net: name(leg.nets[0]),
-            target_ohm: rules.target_ohm,
-            edge_s: Some(rules.edge_ns * 1e-9),
-            ..ImpedanceQuestion::default()
-        };
-        let Ok(found) = impedance::judge(board.doc, board.copper, &question) else {
-            continue;
-        };
+    for found in judged {
         if found.picoseconds > 0.0 {
             speed = found.length_mm / found.picoseconds * 1e3;
         }
@@ -817,7 +1026,7 @@ fn judge_one(board: &Board, pair: &Pair, said: Option<PairKind>) -> PairReport {
         verdict: meets(rules.length_mm.map_or(true, |l| longest <= l)),
         text: match way.legs.len() {
             1 => "From part to part".into(),
-            _ => "With the resistors in its way".into(),
+            _ => "With the parts in its way".into(),
         },
         at: None,
     });
@@ -988,7 +1197,7 @@ fn judge_one(board: &Board, pair: &Pair, said: Option<PairKind>) -> PairReport {
     if !layout.has_stackup && layout.layers.len() > 2 {
         report.notes.push("The board file has no stackup of its own, so its layers are taken to be at equal distances. Enter it in KiCad (Board Setup, Physical Stackup).".into());
     }
-    report.notes.push("The eye is that of the tracks alone, with usual drivers and loads. Vias and branches aren’t in it. Cables, connectors, transformers, ESD parts and jitter close it further, and it is no compliance test.".into());
+    report.notes.push("The eye is that of the tracks alone, with usual drivers and loads. The loss of copper and laminate is in it, vias and branches aren’t. Cables, connectors, transformers, ESD parts and jitter close it further, and it is no compliance test.".into());
     report
 }
 
@@ -1071,4 +1280,71 @@ pub fn judge(
         ));
     }
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Strength of a sine after a step of this shape, against before.
+    #[allow(clippy::cast_precision_loss)]
+    fn strength(step: &Step, gigahertz: f64) -> f64 {
+        let (mut re, mut im, mut last) = (0.0, 0.0, 0.0);
+        for (k, v) in step.level.iter().enumerate() {
+            let phase = TAU * gigahertz * k as f64 * step.dt;
+            re += (v - last) * phase.cos();
+            im += (v - last) * phase.sin();
+            last = *v;
+        }
+        f64::hypot(re, im)
+    }
+
+    #[test]
+    fn loss_weakens_each_frequency_as_it_should() {
+        let edge = |n: usize| Step {
+            dt: 0.002,
+            level: (0..n).map(|k| if k < n / 2 { 0.0 } else { 1.0 }).collect(),
+            common: 0.0,
+        };
+        let db = |step: &Step, f: f64| -20.0 * strength(step, f).log10();
+        // Copper: with the root of the frequency. Laminate: with the frequency.
+        for (loss, at_five) in [([2.0, 0.0], 2.0 * 2.0_f64.sqrt()), ([0.0, 2.0], 4.0)] {
+            let step = edge(4000).with_loss(loss, 2.5);
+            assert!((db(&step, 2.5) - 2.0).abs() < 0.15, "{}", db(&step, 2.5));
+            assert!((db(&step, 5.0) - at_five).abs() < 0.3, "{}", db(&step, 5.0));
+        }
+        let same = edge(400).with_loss([0.0; 2], 2.5);
+        assert!((db(&same, 2.5)).abs() < 1e-9);
+        // More loss, less eye.
+        let eye = |db: f64| edge(2000).with_loss([db, db], 2.5).eye(0.2).1;
+        assert!(eye(0.5) > eye(1.5) && eye(1.5) > eye(4.0), "{}", eye(1.5));
+        assert!((erfc(0.5) - 0.479_500_1).abs() < 1e-6 && (erfc(0.0) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn names_give_fast_pairs_away() {
+        for (net, kind) in [
+            ("/SoM/PCIE1_TX_P", Some(PairKind::Pcie)),
+            ("Ethernet Controller_PCIE1_TX_N", Some(PairKind::Pcie)),
+            ("PCIE1_REFCLK_P", Some(PairKind::Lvds)),
+            ("USB_C_USBSS_RX2_P", Some(PairKind::UsbSuper)),
+            ("USB3_TX1+", Some(PairKind::UsbSuper)),
+            ("USB3_D_P", None),
+            ("USB_DP", None),
+            ("Display_TMDS_CLK_N", Some(PairKind::Hdmi)),
+            ("HDMI_AUX_P", None),
+            ("DP1_TXD0_P", Some(PairKind::DisplayPort)),
+            ("HDMI_DP1_TXD2_N", Some(PairKind::DisplayPort)),
+            ("CSI_LANE0_P", Some(PairKind::Mipi)),
+            ("SATA_RX_N", Some(PairKind::Sata)),
+            ("LVDS_TX_P", None),
+        ] {
+            assert_eq!(fast_kind(net), kind, "{net}");
+        }
+        assert_eq!(usual_signal("USB_DP"), Some((3.3, 4e-9)));
+        assert_eq!(usual_signal("PCIE_WAKE"), None);
+        for kind in ["usb_super", "pcie", "sata", "hdmi", "display_port", "mipi"] {
+            assert!(PairKind::named(kind).is_some(), "{kind}");
+        }
+    }
 }
