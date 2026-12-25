@@ -95,6 +95,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sweeps run one simulation per physical core and leave room for the app. Release builds are optimised across crates.
 
 ### Fixed
+- Schematics look as they do in KiCad: names, values and labels are where you put them, and notes, headings, frames, supply names, pin names and numbers, inverted and clock pins, no-connect crosses and unfitted parts are drawn. The SVG export matches.
 - A drawing without a net named `GND` was refused. Probio now measures against its return (`PRI0`, `SEC_RET`, `BAT_NEG`, or the net that most looks like one) and says which it took. The zero of an isolated side stays near 0 V, so its voltages read as expected.
 - Supplies named by an ordinary label (`V33`, `5V`, `+12V_PRI`) are recognised, not only power symbols. A circuit without any supply offers to add one.
 - Parts from your own libraries are recognised by their pins and part number: MOSFETs, optocouplers, bridge rectifiers, Zeners sold by voltage, and chips with two or four op-amps or comparators drawn as one box.

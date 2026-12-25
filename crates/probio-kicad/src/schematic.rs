@@ -12,6 +12,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::design_block::limits_in_text;
+use crate::drawing::{
+    field_spot, is_hidden, letter_size, sheet_notes, sheet_outlines, SheetNote, TextSpot,
+};
 use crate::library::told_by_symbol;
 use crate::pcb_and_config::SpecAssertion;
 use crate::reference::settle_reference;
@@ -64,6 +67,42 @@ pub enum SymbolGraphic {
         end: (f64, f64),
         stroke_width: f64,
     },
+    /// Words in the symbol itself, centred on a point.
+    Text {
+        text: String,
+        x: f64,
+        y: f64,
+        angle_deg: f64,
+        size: f64,
+    },
+}
+
+/// How the end of a pin is drawn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinShape {
+    /// A bubble: the pin acts when it is low.
+    #[serde(default)]
+    pub inverted: bool,
+    /// A wedge: the pin acts on an edge.
+    #[serde(default)]
+    pub clock: bool,
+}
+
+impl PinShape {
+    fn from_kicad(word: &str) -> Self {
+        Self {
+            inverted: matches!(
+                word,
+                "inverted"
+                    | "inverted_clock"
+                    | "input_low"
+                    | "output_low"
+                    | "clock_low"
+                    | "edge_clock_high"
+            ),
+            clock: word.contains("clock"),
+        }
+    }
 }
 
 /// Pin definition inside a `(lib_symbols ...)` template.
@@ -80,6 +119,10 @@ pub struct LibPin {
     pub unit: u32,
     #[serde(default)]
     pub kind: PinKind,
+    #[serde(default)]
+    pub shape: PinShape,
+    #[serde(default)]
+    pub hidden: bool,
 }
 
 /// What the symbol says a pin does (KiCad's electrical type).
@@ -139,6 +182,13 @@ pub struct LibSymbol {
     pub pins: Vec<LibPin>,
     #[serde(default)]
     pub extends: Option<String>,
+    #[serde(default)]
+    pub pin_names_hidden: bool,
+    #[serde(default)]
+    pub pin_numbers_hidden: bool,
+    /// How far inside the body a pin's name starts. At zero, names are written along the pins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin_names_offset: Option<f64>,
 }
 
 impl LibSymbol {
@@ -169,6 +219,10 @@ pub struct PlacedPin {
     /// The sheet has a no-connect cross on this pin: it is open on purpose.
     #[serde(default)]
     pub no_connect: bool,
+    #[serde(default)]
+    pub shape: PinShape,
+    #[serde(default)]
+    pub hidden: bool,
 }
 
 /// Placed schematic component in DOD arena storage.
@@ -213,6 +267,11 @@ pub struct SchematicComponent {
     pub shared_instance_count: usize,
     pub bbox_min: (f64, f64),
     pub bbox_max: (f64, f64),
+    /// Where KiCad writes the reference and the value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_spot: Option<TextSpot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value_spot: Option<TextSpot>,
 }
 
 impl SchematicComponent {
@@ -280,6 +339,9 @@ pub struct NetLabel {
     pub y: f64,
     pub kind: LabelKind,
     pub net: Option<NetId>,
+    /// Direction it is written away from its wire: 0 right, 90 up, 180 left, 270 down.
+    #[serde(default)]
+    pub angle_deg: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -361,6 +423,11 @@ pub struct SheetView {
     /// Limits written on it, with the names it uses itself.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub limits: Vec<SpecAssertion>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<SheetNote>,
+    /// Lines and frames around parts of the circuit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outlines: Vec<SymbolGraphic>,
 }
 
 /// Fast uniform 2D spatial grid for `< 0.1 ms` hover/click hit-testing on 2,000+ components.
@@ -511,6 +578,11 @@ pub struct SchematicDocument {
     /// Limits written on the root sheet by a design block.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub limits: Vec<SpecAssertion>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<SheetNote>,
+    /// Lines and frames around parts of the circuit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outlines: Vec<SymbolGraphic>,
     #[serde(skip)]
     pub spatial_index: SpatialIndex,
 }
@@ -642,6 +714,9 @@ fn parse_sheet(
                         }
                         if child.pins.is_empty() {
                             child.pins = parent.pins;
+                            child.pin_names_hidden = parent.pin_names_hidden;
+                            child.pin_numbers_hidden = parent.pin_numbers_hidden;
+                            child.pin_names_offset = parent.pin_names_offset;
                         }
                     }
                 }
@@ -710,6 +785,7 @@ fn parse_sheet(
                 == Some("yes");
 
         let mut properties = HashMap::new();
+        let (mut reference_spot, mut value_spot) = (None, None);
         for prop in sym_node.children_with_head("property") {
             if let Some(items) = prop.as_list() {
                 if let (Some(k), Some(v)) = (
@@ -717,6 +793,12 @@ fn parse_sheet(
                     items.get(2).and_then(SexP::as_atom),
                 ) {
                     properties.insert(k.to_string(), v.to_string());
+                    let spot = || field_spot(prop, rot, mirror_x, mirror_y);
+                    match k {
+                        "Reference" => reference_spot = spot(),
+                        "Value" => value_spot = spot(),
+                        _ => {}
+                    }
                 }
             }
         }
@@ -781,6 +863,8 @@ fn parse_sheet(
                     body_y: by,
                     net: None,
                     kind: lp.kind,
+                    shape: lp.shape,
+                    hidden: lp.hidden,
                     no_connect: crosses
                         .iter()
                         .any(|&(cx, cy)| (cx - wx).hypot(cy - wy) < 0.1),
@@ -817,6 +901,8 @@ fn parse_sheet(
             shared_instance_count: 1,
             bbox_min: (min_x, min_y),
             bbox_max: (max_x, max_y),
+            reference_spot,
+            value_spot,
         });
         if let Some(comp) = components.last_mut() {
             if let Some(template) = lib_symbols.get(&comp.symbol) {
@@ -871,13 +957,14 @@ fn parse_sheet(
                 .and_then(|items| items.get(1))
                 .and_then(SexP::as_atom)
             {
-                let (lx, ly, _) = parse_at(l.find_child("at"));
+                let (lx, ly, angle_deg) = parse_at(l.find_child("at"));
                 labels.push(NetLabel {
                     name: name.to_string(),
                     x: lx,
                     y: ly,
                     kind,
                     net: None,
+                    angle_deg,
                 });
             }
         }
@@ -941,6 +1028,8 @@ fn parse_sheet(
         spice_directives,
         analysis,
         limits,
+        notes: sheet_notes(&root),
+        outlines: sheet_outlines(&root),
         spatial_index,
     })
 }
@@ -1265,6 +1354,8 @@ pub fn load_hierarchical_schematic(root_sch: &Path) -> Result<SchematicDocument,
             labels,
             sheet_symbols,
             limits: sub_doc.limits,
+            notes: sub_doc.notes,
+            outlines: sub_doc.outlines,
         });
         sheet_wires_by_path.insert(sh.uuid_path.clone(), remapped_sub_wires);
 
@@ -1504,7 +1595,7 @@ pub fn transform_lib_point(
     (sx + rx, sy + ry)
 }
 
-fn parse_at(at_node: Option<&SexP>) -> (f64, f64, f64) {
+pub(crate) fn parse_at(at_node: Option<&SexP>) -> (f64, f64, f64) {
     let Some(node) = at_node else {
         return (0.0, 0.0, 0.0);
     };
@@ -1580,6 +1671,12 @@ fn parse_lib_symbol(sym_node: &SexP) -> Option<LibSymbol> {
         unit_graphics,
         pins,
         extends,
+        pin_names_hidden: sym_node.find_child("pin_names").is_some_and(is_hidden),
+        pin_numbers_hidden: sym_node.find_child("pin_numbers").is_some_and(is_hidden),
+        pin_names_offset: sym_node
+            .find_child("pin_names")
+            .and_then(|n| n.find_child("offset"))
+            .and_then(|o| o.f64_at(1)),
     })
 }
 
@@ -1674,6 +1771,19 @@ fn collect_lib_graphics_and_pins(
             });
         }
     }
+    for words in node.children_with_head("text") {
+        if let Some(text) = words.as_list().and_then(|i| i.get(1)?.as_atom()) {
+            let (x, y, tenths) = parse_at(words.find_child("at"));
+            push_g(SymbolGraphic::Text {
+                text: text.to_string(),
+                x,
+                y,
+                // Texts inside symbols are the one place where KiCad writes tenths of a degree.
+                angle_deg: tenths / 10.0,
+                size: letter_size(words),
+            });
+        }
+    }
     for pin in node.children_with_head("pin") {
         let (px, py, ang) = parse_at(pin.find_child("at"));
         let length = pin
@@ -1707,18 +1817,24 @@ fn collect_lib_graphics_and_pins(
                 .and_then(|items| items.get(1))
                 .and_then(SexP::as_atom)
                 .map_or(PinKind::Unspecified, PinKind::from_kicad),
+            shape: pin
+                .as_list()
+                .and_then(|items| items.get(2))
+                .and_then(SexP::as_atom)
+                .map_or_else(PinShape::default, PinShape::from_kicad),
+            hidden: is_hidden(pin),
         });
     }
 }
 
-fn parse_stroke_width(node: &SexP) -> f64 {
+pub(crate) fn parse_stroke_width(node: &SexP) -> f64 {
     node.find_child("stroke")
         .and_then(|s| s.find_child("width"))
         .and_then(|w| w.f64_at(1))
         .unwrap_or(0.254)
 }
 
-fn parse_fill(node: &SexP) -> bool {
+pub(crate) fn parse_fill(node: &SexP) -> bool {
     node.find_child("fill")
         .and_then(|f| f.find_child("type"))
         .and_then(SexP::as_list)

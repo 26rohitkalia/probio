@@ -32,6 +32,8 @@ for (const d of ['esp', 'hub', 'amp']) {
 $('#tool-bias').click();
 await wait(100);
 await screenshot('d_bias');
+check('headings and frames are kept', canvas.view.notes.length > 0 && canvas._notesShown(canvas._baseCtx).length > 0);
+check('names stay where KiCad has them', canvas._layoutLabels(canvas._baseCtx).filter((l) => l.spot.drawn).length > 10);
 $('#btn-theme-quick').click();
 $('#btn-theme-quick').click();
 await wait(100);

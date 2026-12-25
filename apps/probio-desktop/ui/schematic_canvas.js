@@ -11,6 +11,7 @@
 
 import {
   FONT_MONO, FONT_MONO_BODY, FONT_MONO_LG, FONT_MONO_STRONG, FONT_UI_BODY, FONT_UI_LG, textWidth,
+  sizedFont, BODY_PX, plainText,
 } from './canvas_type.js';
 import { rampColors } from './board_canvas.js';
 import { oncePerFrame, themeCached } from './frame.js';
@@ -24,6 +25,7 @@ const EMPTY_VIEW = { components: [], wires: [], labels: [], junctions: [], pins:
 
 /** Space (px) between a symbol and its selection frame, and between a symbol and its labels. */
 const FRAME_PAD = 4;
+const FONT_PIN_NUMBER = sizedFont('mono', 9);
 const LABEL_GAP = 6;
 
 /** Extra sheet (px) drawn around the view, so panning slides the finished picture instead of redrawing it. */
@@ -364,7 +366,9 @@ export class SchematicCanvas {
       junctions: sheet.junctions || [],
       symbols: sheet.sheet_symbols || [],
       // `name` is the project-wide net, `text` is what the sheet says (every channel has its own `IN`).
-      labels: (sheet.labels || []).map((l) => ({ x: l.x, y: l.y, text: l.name, name: this._netById(l.net)?.name ?? l.name })),
+      labels: (sheet.labels || []).map((l) => ({ x: l.x, y: l.y, text: plainText(l.name), angle: l.angle_deg || 0, flag: l.kind && l.kind !== 'Local', name: this._netById(l.net)?.name ?? l.name })),
+      notes: sheet.notes || [],
+      outlines: sheet.outlines || [],
     };
     this.hoveredSheet = null;
     this._voltKeys.clear();
@@ -477,7 +481,15 @@ export class SchematicCanvas {
     if (!this.doc) return '<svg xmlns="http://www.w3.org/2000/svg"></svg>';
     const t = this._tokens();
     const b = this._sheetBoundsWorld();
-    const pad = 16;
+    for (const note of this.view.notes) {
+      const { spot } = note;
+      const { lines, w: long } = this._noteLines(this.sCtx, note);
+      const [w, h] = spot.vertical ? [lines.length * spot.size * 1.62, long] : [long, lines.length * spot.size * 1.62];
+      const x = spot.x + ((spot.dx - 1) * w) / 2, y = spot.y + ((spot.dy - 1) * h) / 2;
+      b.minX = Math.min(b.minX, x); b.maxX = Math.max(b.maxX, x + w);
+      b.minY = Math.min(b.minY, y); b.maxY = Math.max(b.maxY, y + h);
+    }
+    const pad = 8;
     const vx = b.minX - pad;
     const vy = b.minY - pad;
     const vw = Math.max(40, b.maxX - b.minX + pad * 2);
@@ -487,6 +499,30 @@ export class SchematicCanvas {
     const out = [
       `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${vx.toFixed(2)} ${vy.toFixed(2)} ${vw.toFixed(2)} ${vh.toFixed(2)}" width="${Math.round(vw * 6)}" height="${Math.round(vh * 6)}" style="background:${t.bg}">`,
     ];
+    const put = (n) => Number(n).toFixed(2);
+    /** Text at its KiCad place, or at the one given. */
+    const write = (text, spot, color, mono) => {
+      const anchor = ['end', 'middle', 'start'][(spot.vertical ? -spot.dy : spot.dx) + 1];
+      const down = spot.size * (0.35 + 0.65 * (spot.vertical ? spot.dx : spot.dy));
+      const [x, y] = spot.vertical ? [spot.x + down, spot.y] : [spot.x, spot.y + down];
+      const turn = spot.vertical ? ` transform="rotate(-90 ${put(x)} ${put(y)})"` : '';
+      out.push(`<text x="${put(x)}" y="${put(y)}"${turn} text-anchor="${anchor}" fill="${color}" font-family="${mono ? 'SF Mono,monospace' : '-apple-system,sans-serif'}" font-size="${put(spot.size * 1.35)}" xml:space="preserve">${esc(plainText(text))}</text>`);
+    };
+    const thin = `fill="none" stroke="${t.ink3}" stroke-width="0.2" stroke-opacity="0.6"`;
+    for (const it of this.view.outlines) {
+      if (it.Polyline) out.push(`<polyline points="${it.Polyline.points.map((q) => q.map(put).join(',')).join(' ')}" ${thin}/>`);
+      else if (it.Rectangle) out.push(`<rect x="${put(Math.min(it.Rectangle.x1, it.Rectangle.x2))}" y="${put(Math.min(it.Rectangle.y1, it.Rectangle.y2))}" width="${put(Math.abs(it.Rectangle.x2 - it.Rectangle.x1))}" height="${put(Math.abs(it.Rectangle.y2 - it.Rectangle.y1))}" ${thin}/>`);
+      else if (it.Circle) out.push(`<circle cx="${put(it.Circle.cx)}" cy="${put(it.Circle.cy)}" r="${put(it.Circle.radius)}" ${thin}/>`);
+    }
+    for (const note of this.view.notes) {
+      const { lines } = this._noteLines(this.sCtx, note);
+      const step = note.spot.size * 1.62;
+      const { spot } = note;
+      lines.forEach((l, i) => {
+        const off = (i + 0.5 + ((spot.vertical ? spot.dx : spot.dy) - 1) * lines.length / 2) * step;
+        write(l, { ...spot, ...(spot.vertical ? { x: spot.x + off, dx: 0 } : { y: spot.y + off, dy: 0 }) }, t.ink3, false);
+      });
+    }
     for (const w of this.view.wires) {
       const net = this._netById(w.net);
       let col = t.wireZero;
@@ -496,33 +532,47 @@ export class SchematicCanvas {
       }
       out.push(`<line x1="${w.x1.toFixed(2)}" y1="${w.y1.toFixed(2)}" x2="${w.x2.toFixed(2)}" y2="${w.y2.toFixed(2)}" stroke="${col}" stroke-width="0.45" stroke-linecap="round"/>`);
     }
+    for (const box of this.view.symbols) {
+      out.push(`<rect x="${put(box.x)}" y="${put(box.y)}" width="${put(box.w)}" height="${put(box.h)}" rx="0.6" fill="${t.surface}" stroke="${t.symbol}" stroke-width="0.3"/>`);
+      write(box.name, { x: box.x, y: box.y - 1, dx: 1, dy: -1, vertical: false, size: 1.5 }, t.ref, false);
+      for (const q of box.pins) {
+        const left = q.x - box.x < box.x + box.w - q.x;
+        write(q.name, { x: q.x + (left ? 1 : -1), y: q.y, dx: left ? 1 : -1, dy: 0, vertical: false, size: 1.1 }, t.ink3, true);
+      }
+    }
     for (const [jx, jy] of this.view.junctions || []) {
       out.push(`<circle cx="${jx.toFixed(2)}" cy="${jy.toFixed(2)}" r="0.65" fill="${t.symbol}"/>`);
     }
     for (const c of this.view.components) {
-      const lib = this.doc.lib_symbols?.[c.symbol];
-      const gfx = this._graphicsForComponent(lib, c);
-      for (const g of gfx) {
-        if (g.Polyline && g.Polyline.points?.length >= 2) {
-          const pts = g.Polyline.points.map(([lx, ly]) => this._transformLibPt(lx, ly, c).map((n) => n.toFixed(2)).join(',')).join(' ');
-          out.push(`<polyline points="${pts}" fill="none" stroke="${t.symbol}" stroke-width="0.42" stroke-linejoin="round" stroke-linecap="round"/>`);
-        } else if (g.Rectangle) {
-          const [x0, y0] = this._transformLibPt(g.Rectangle.x1, g.Rectangle.y1, c);
-          const [x1, y1] = this._transformLibPt(g.Rectangle.x2, g.Rectangle.y2, c);
-          out.push(`<rect x="${Math.min(x0, x1).toFixed(2)}" y="${Math.min(y0, y1).toFixed(2)}" width="${Math.abs(x1 - x0).toFixed(2)}" height="${Math.abs(y1 - y0).toFixed(2)}" fill="none" stroke="${t.symbol}" stroke-width="0.42"/>`);
-        } else if (g.Circle) {
-          const [cx, cy] = this._transformLibPt(g.Circle.cx, g.Circle.cy, c);
-          out.push(`<circle cx="${cx.toFixed(2)}" cy="${cy.toFixed(2)}" r="${Number(g.Circle.radius).toFixed(2)}" fill="none" stroke="${t.symbol}" stroke-width="0.42"/>`);
-        }
+      const g = this._geometry(c);
+      const pen = `stroke="${t.symbol}" stroke-width="0.3" stroke-linejoin="round" stroke-linecap="round"`;
+      for (const { pts, closed, opaque } of [...g.lines].sort((m, n) => n.opaque - m.opaque)) {
+        out.push(`<${closed ? 'polygon' : 'polyline'} points="${pts.map((q) => q.map(put).join(',')).join(' ')}" fill="${opaque ? t.bg : 'none'}" ${pen}/>`);
       }
-      if (!c.reference.startsWith('#')) {
-        const val = this.valueOverrides.get(c.id) || c.value || '';
-        out.push(`<text x="${(c.bbox_max[0] + 1.4).toFixed(2)}" y="${(c.y - 0.6).toFixed(2)}" fill="${t.ref}" font-family="-apple-system,sans-serif" font-size="2.2" font-weight="600">${esc(c.reference)}</text>`);
-        out.push(`<text x="${(c.bbox_max[0] + 1.4).toFixed(2)}" y="${(c.y + 1.8).toFixed(2)}" fill="${t.ink2}" font-family="SF Mono,monospace" font-size="1.9">${esc(formatCompactComponentValue(val))}</text>`);
+      for (const { x, y, r } of g.circles) out.push(`<circle cx="${put(x)}" cy="${put(y)}" r="${put(r)}" fill="none" ${pen}/>`);
+      for (const { x, y, r, a0, a1, ccw } of g.arcs) {
+        const turn = ((((ccw ? a0 - a1 : a1 - a0) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI));
+        out.push(`<path d="M${put(x + r * Math.cos(a0))} ${put(y + r * Math.sin(a0))}A${put(r)} ${put(r)} 0 ${turn > Math.PI ? 1 : 0} ${ccw ? 0 : 1} ${put(x + r * Math.cos(a1))} ${put(y + r * Math.sin(a1))}" fill="none" ${pen}/>`);
       }
+      for (const w of this._geometry(c).words) write(w.text, { x: w.x, y: w.y, dx: 0, dy: 0, vertical: w.upright, size: w.size }, t.symbol, false);
+      for (const pid of c.pins || []) {
+        const pin = this._pinById(pid);
+        if (pin && !pin.hidden) out.push(`<line x1="${put(pin.x)}" y1="${put(pin.y)}" x2="${put(pin.body_x)}" y2="${put(pin.body_y)}" stroke="${t.pin}" stroke-width="0.3" stroke-linecap="round"/>`);
+        const lib = this.doc.lib_symbols[c.symbol];
+        if (!pin || pin.hidden || lib?.pin_names_hidden || isPowerPart(c) || !pin.name || pin.name === '~' || pin.name === pin.number) continue;
+        const long = Math.hypot(pin.body_x - pin.x, pin.body_y - pin.y) || 1;
+        const [ux, uy] = [(pin.body_x - pin.x) / long, (pin.body_y - pin.y) / long];
+        write(pin.name, { x: pin.body_x + ux * 0.8, y: pin.body_y + uy * 0.8, dx: Math.round(ux), dy: Math.round(uy), vertical: Math.abs(uy) > 0.5, size: 1.1 }, t.ink3, true);
+      }
+      const beside = (dy) => ({ x: c.bbox_max[0] + 1.4, y: c.y + dy, dx: 1, dy: 0, vertical: false, size: 1.4 });
+      const val = formatCompactComponentValue(this.valueOverrides.get(c.id) || c.value || '');
+      if (!isPowerPart(c) && !c.reference_spot?.hidden) write(c.reference, c.reference_spot || beside(-1.2), t.ref, false);
+      if (val && val !== '~' && !c.value_spot?.hidden && !/PWR_FLAG/i.test(c.value)) write(val, c.value_spot || beside(1.2), t.ink2, true);
     }
     for (const l of this.view.labels || []) {
-      out.push(`<text x="${l.x.toFixed(2)}" y="${(l.y - 1.4).toFixed(2)}" fill="${t.accentText}" font-family="SF Mono,monospace" font-size="2.0" font-weight="600">${esc(l.text)}</text>`);
+      const turn = ((Math.round(l.angle / 90) % 4) + 4) % 4;
+      const [dx, dy] = [[1, -1], [-1, -1], [-1, -1], [-1, 1]][turn];
+      write(l.text, { x: l.x, y: l.y, dx: l.flag && turn % 2 ? 0 : dx, dy: l.flag && turn % 2 === 0 ? 0 : dy, vertical: turn % 2 === 1, size: 1.27 }, t.accentText, true);
     }
     out.push('</svg>');
     return out.join('\n');
@@ -705,7 +755,7 @@ export class SchematicCanvas {
   _geometry(comp) {
     let g = this._geom.get(comp);
     if (g) return g;
-    g = { lines: [], circles: [], arcs: [], hasRect: false, body: null };
+    g = { lines: [], circles: [], arcs: [], hasRect: false, body: null, words: [] };
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     const at = (lx, ly) => {
       const p = this._transformLibPt(lx, ly, comp);
@@ -732,6 +782,10 @@ export class SchematicCanvas {
         const arc = circleThrough(a, m, b);
         if (arc) g.arcs.push(arc);
         else g.lines.push({ pts: [a, b], closed: false, fill: false, opaque: false });
+      } else if (it.Text) {
+        const w = it.Text;
+        const [x, y] = this._transformLibPt(w.x, w.y, comp);
+        g.words.push({ text: plainText(w.text), x, y, size: w.size, upright: Math.round((w.angle_deg + comp.rotation_deg) / 90) % 2 !== 0 });
       }
     }
     if (x0 === Infinity) {
@@ -798,18 +852,62 @@ export class SchematicCanvas {
     return Math.max(0.7, Math.min(1.5, this.cam.scale * 0.26)) * weight;
   }
 
+  /** Letters as tall as KiCad draws them, but never too small to read or so large that they shout. */
+  _letterPx(size) {
+    return Math.round(Math.max(10, Math.min(26, (size || 1.27) * 1.35 * this.cam.scale)) * 2) / 2;
+  }
+
+  /** Box of a text at the place KiCad gives it, in sheet pixels. `w` is its width at the body size. */
+  _spotRect(spot, w, lineH = 13) {
+    const s = this.cam.scale;
+    const px = this._letterPx(spot.size);
+    const k = px / BODY_PX;
+    const [bw, bh] = spot.vertical ? [lineH * k, w * k] : [w * k, lineH * k];
+    return { x: spot.x * s + ((spot.dx - 1) * bw) / 2, y: spot.y * s + ((spot.dy - 1) * bh) / 2, w: bw, h: bh, px, vertical: spot.vertical };
+  }
+
+  /** Write one line of text into a box in sheet pixels, along it if it stands upright. */
+  _writeIn(ctx, rect, ox, oy, family, text) {
+    ctx.font = sizedFont(family, rect.px || BODY_PX);
+    if (!rect.vertical) { ctx.fillText(text, rect.x + ox, rect.y + oy + rect.h / 2); return; }
+    ctx.save();
+    ctx.translate(rect.x + ox + rect.w / 2, rect.y + oy + rect.h);
+    ctx.rotate(-Math.PI / 2);
+    ctx.fillText(text, 0, 0);
+    ctx.restore();
+  }
+
+  /** Name of a supply symbol. An ordinary ground needs none: its shape says it. */
+  _powerLabelItem(comp, ctx) {
+    const s = this.cam.scale;
+    const text = plainText(comp.value || '');
+    if (s < 1.8 || !text || /^(GND|0)$/i.test(text) || comp.value_spot?.hidden || /PWR_FLAG/i.test(comp.lib_id || comp.value)) return null;
+    const w = textWidth(ctx, FONT_MONO_BODY, text);
+    const b = this._bodyRect(comp);
+    const at = (y) => { const val = { x: b.x + b.w / 2 - w / 2, y, w, h: 13 }; return { ref: null, val, rects: [val] }; };
+    const candidates = [at(b.y - 15), at(b.y + b.h + 2)];
+    if (comp.value_spot) {
+      const val = this._spotRect(comp.value_spot, w);
+      candidates.unshift({ ref: null, val, rects: [val], drawn: true });
+    }
+    return { id: `part:${comp.id}`, owner: comp.id, comp, refText: '', valueText: text, tunable: false, candidates };
+  }
+
   /** Size and place of a part's text for the current scale, in sheet pixels (world * scale). */
   _partLabelItem(comp, ctx) {
+    if (isPowerPart(comp)) return this._powerLabelItem(comp, ctx);
     const s = this.cam.scale;
     const refUp = comp.reference.toUpperCase();
     const isIc = isIcPart(comp);
     if (s < 1.8 && !isIc) return null;
+    const tunable = /^[RCL]\d/.test(refUp) && !/^LED|^LD/.test(refUp);
     const value = this.valueOverrides.get(comp.id) ?? comp.value;
     const short = value === comp.value ? comp.short_value : null;
-    const valueText = formatCompactComponentValue(short || value) + (this.valueOverrides.has(comp.id) ? ' •' : '');
+    const shown = tunable || !comp.value_spot?.hidden; // hidden in KiCad: not wanted here either
+    const valueText = plainText(formatCompactComponentValue(short || value)) + (this.valueOverrides.has(comp.id) ? ' •' : '');
     const refText = this.modelNotes.has(comp.reference) ? `${comp.reference} ≈` : comp.reference;
     const refW = textWidth(ctx, FONT_UI_BODY, refText);
-    const valW = s >= 2.3 && valueText && valueText !== '~' ? textWidth(ctx, FONT_MONO_BODY, valueText) : 0;
+    const valW = shown && s >= 2.3 && valueText && valueText !== '~' ? textWidth(ctx, FONT_MONO_BODY, valueText) : 0;
     const H = 13;
     const body = this._bodyRect(comp);
     const x0 = body.x, y0 = body.y, x1 = body.x + body.w, y1 = body.y + body.h;
@@ -818,6 +916,14 @@ export class SchematicCanvas {
     const line = (x, y, w, place) => ({ x: place(x, w), y, w, h: H });
     const pair = (x, y, place) => ({ ref: line(x, y, refW, place), val: line(x, y + H, valW, place) });
     const spots = [];
+    const { reference_spot: refSpot, value_spot: valSpot } = comp;
+    if (refSpot && !refSpot.hidden && !(valW && (!valSpot || valSpot.hidden))) {
+      const ref = this._spotRect(refSpot, refW);
+      const val = valW ? this._spotRect(valSpot, valW) : null;
+      keepOutside(ref, body);
+      if (val) { keepOutside(val, body); keepApart(ref, val, cx, cy); }
+      spots.push({ ref, val, drawn: true });
+    }
     const split = { ref: line(cx, y0 - LABEL_GAP - H, refW, mid), val: line(cx, y1 + LABEL_GAP, valW, mid) };
     const beside = [pair(x1 + LABEL_GAP + 2, cy - H, left), pair(x0 - LABEL_GAP - 2, cy - H, right)];
     const stacked = [pair(cx, y0 - LABEL_GAP - 2 * H, mid), pair(cx, y1 + LABEL_GAP, mid)];
@@ -828,8 +934,7 @@ export class SchematicCanvas {
     else spots.push(...beside, ...stacked, split);
     const candidates = valW ? spots.map((p) => ({ ...p, rects: [p.ref, p.val] })) : [];
     // No room for both: the reference alone still identifies the part.
-    for (const p of spots) candidates.push({ ref: p.ref, val: null, rects: [p.ref] });
-    const tunable = /^[RCL]\d/.test(refUp) && !/^LED|^LD/.test(refUp);
+    for (const p of spots) candidates.push({ ref: p.ref, val: null, rects: [p.ref], drawn: p.drawn });
     return { id: `part:${comp.id}`, owner: comp.id, comp, refText, valueText, tunable, candidates };
   }
 
@@ -844,7 +949,7 @@ export class SchematicCanvas {
     const s = this.cam.scale;
     const probedFirst = new Set();
     const items = [];
-    const push = (id, name, wx, wy, text = name) => {
+    const push = (id, name, wx, wy, text = name, label = null) => {
       const isProbed = this.probedNets.has(name);
       if (!isProbed && s < 2.2) return;
       const first = isProbed && !probedFirst.has(name);
@@ -855,10 +960,23 @@ export class SchematicCanvas {
       const w = nameW + 10 + (showVolts ? textWidth(ctx, FONT_MONO_BODY, '-000.0 mV') + 7 : 0);
       const h = 17, x = wx * s, y = wy * s;
       const spots = [[x - 4, y - 7 - h], [x - 4, y + 7], [x - w + 4, y - 7 - h], [x - w + 4, y + 7], [x + 9, y - h / 2], [x - w - 9, y - h / 2], [x - 4, y - 24 - h], [x - 4, y + 24]];
-      items.push({ id, name, wx, wy, scale: s, text, nameW, isProbed, showVolts, required: first, candidates: spots.map(([rx, ry]) => ({ rects: [{ x: rx, y: ry, w, h }] })) });
+      const candidates = spots.map(([rx, ry]) => ({ rects: [{ x: rx, y: ry, w, h }] }));
+      if (label) {
+        // As KiCad has it: a plain label sits on its wire, a flag points at the end of it.
+        const turn = ((Math.round(label.angle / 90) % 4) + 4) % 4;
+        const vertical = turn % 2 === 1;
+        const [bw, bh] = vertical ? [h, w] : [w, h];
+        const back = turn === 2 || turn === 3; // reaches left or down
+        const along = label.flag ? 2 : -4;
+        const rect = vertical
+          ? { x: label.flag ? x - bw / 2 : x - 3 - bw, y: back ? y + along : y - bh - along, w: bw, h: bh }
+          : { x: back ? x - bw - along : x + along, y: label.flag ? y - bh / 2 : y - 3 - bh, w: bw, h: bh };
+        candidates.unshift({ rects: [rect], drawn: true, vertical, flush: back ? 1 : 0, flag: label.flag });
+      }
+      items.push({ id, name, wx, wy, scale: s, text, nameW, isProbed, showVolts, required: first, candidates });
     };
     const labelled = new Set();
-    (this.view.labels || []).forEach((l, i) => { labelled.add(l.name); push(`tag:${i}`, l.name, l.x, l.y, l.text); });
+    (this.view.labels || []).forEach((l, i) => { labelled.add(l.name); push(`tag:${i}`, l.name, l.x, l.y, l.text, l); });
     for (const name of this.probedNets) {
       if (labelled.has(name)) continue;
       const net = (this.doc.nets || []).find((n) => n.name === name);
@@ -873,7 +991,7 @@ export class SchematicCanvas {
    * (or has gone far), so labels don't hop around while the view is moving.
    */
   _layoutLabels(ctx) {
-    const parts = this.view.components.filter((c) => !isPowerPart(c));
+    const parts = this.view.components;
     const items = [...this._netTagItems(ctx), ...parts.filter(isIcPart), ...parts.filter((c) => !isIcPart(c))]
       .map((it) => (it.candidates ? it : this._partLabelItem(it, ctx)))
       .filter(Boolean);
@@ -892,6 +1010,7 @@ export class SchematicCanvas {
       for (const b of this.view.symbols) {
         obstacles.push({ id: b.path, rect: { x: b.x * s, y: b.y * s - 18, w: b.w * s, h: b.h * s + 18 } }); // name sits on top
       }
+      for (const { x, y, w, h } of this._notesShown(ctx)) obstacles.push({ id: 'note', rect: { x, y, w, h } });
       const line = (x1, y1, x2, y2) => ({
         x: Math.min(x1, x2) * s - 1, y: Math.min(y1, y2) * s - 1, w: Math.abs(x2 - x1) * s + 2, h: Math.abs(y2 - y1) * s + 2,
       });
@@ -969,6 +1088,9 @@ export class SchematicCanvas {
       ctx.setLineDash([]);
     };
 
+    // 0. Notes, headings and the frames around parts of the circuit, behind everything
+    this._drawNotes(ctx, t, X, Y, offSheet, hasSpotlight ? this.dimAlpha : 1);
+
     // 1. Wires, in neutral colours. Voltage colours are painted on top in renderStatic.
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
@@ -1003,6 +1125,8 @@ export class SchematicCanvas {
 
     // 3. Symbols, straight from the KiCad library drawings
     const names = [];
+    const numbers = [];
+    const words = [];
     for (const comp of this.view.components) {
       if (offSheet(...comp.bbox_min, ...comp.bbox_max)) continue;
       const fault = this.faults.get(comp.id);
@@ -1048,24 +1172,81 @@ export class SchematicCanvas {
         path.arc(X(a.x), Y(a.y), a.r * scale, a.a0, a.a1, a.ccw);
       }
 
-      // Names go inside boxed parts, next to their pin. Other symbols are drawn to be read without them.
-      const { x0, y0, x1, y1 } = g.body;
-      const named = scale >= 4.4 && g.hasRect && Math.min(x1 - x0, y1 - y0) * scale > 44 && isIcPart(comp);
+      for (const w of g.words) {
+        if (w.size * 1.35 * scale >= 7) words.push({ ...w, alpha, px: Math.round(w.size * 1.35 * scale * 2) / 2 });
+      }
+      if (comp.dnp) {
+        // Not on the board: crossed out, as in KiCad.
+        const { x0, y0, x1, y1 } = g.body;
+        const cross = pen(t.crimson, 1, alpha * 0.8);
+        cross.moveTo(X(x0), Y(y0)); cross.lineTo(X(x1), Y(y1));
+        cross.moveTo(X(x0), Y(y1)); cross.lineTo(X(x1), Y(y0));
+      }
+
+      // Names and numbers of pins, where the library shows them
+      const lib = this.doc.lib_symbols[comp.symbol];
+      const named = scale >= 4.4 && lib && !lib.pin_names_hidden && !isPower;
+      const numbered = scale >= 6 && lib && !lib.pin_numbers_hidden && !isPower;
       for (const pid of comp.pins || []) {
         const pin = this._pinById(pid);
         if (!pin) continue;
         const pinNet = this._netById(pin.net);
         const probeColor = !this.biasMap && pinNet && this.probedNets.has(pinNet.name) ? this.traceColors.get(pinNet.name) : null;
+        if (pin.no_connect) {
+          const r = Math.max(2.5, 0.64 * scale);
+          const cross = pen(t.ink3, 0.8, alpha);
+          cross.moveTo(X(pin.x) - r, Y(pin.y) - r); cross.lineTo(X(pin.x) + r, Y(pin.y) + r);
+          cross.moveTo(X(pin.x) - r, Y(pin.y) + r); cross.lineTo(X(pin.x) + r, Y(pin.y) - r);
+        }
+        if (pin.hidden) continue;
         const lead = pen(probeColor || t.pin, probeColor ? 1.35 : 0.8, alpha);
+        const length = Math.hypot(pin.x - pin.body_x, pin.y - pin.body_y);
+        const [ux, uy] = length ? [(pin.x - pin.body_x) / length, (pin.y - pin.body_y) / length] : [0, 0];
+        let [ex, ey] = [pin.body_x, pin.body_y];
+        if (pin.shape?.inverted && length > 1) {
+          const r = 0.5;
+          const [bx, by] = [ex + ux * r, ey + uy * r];
+          lead.moveTo(X(bx) + r * scale, Y(by));
+          lead.arc(X(bx), Y(by), r * scale, 0, Math.PI * 2);
+          ex += ux * 2 * r; ey += uy * 2 * r;
+        }
+        if (pin.shape?.clock && length) {
+          const [bx, by] = [pin.body_x, pin.body_y];
+          lead.moveTo(X(bx - uy * 0.6), Y(by + ux * 0.6));
+          lead.lineTo(X(bx - ux * 1.1), Y(by - uy * 1.1));
+          lead.lineTo(X(bx + uy * 0.6), Y(by - ux * 0.6));
+        }
         lead.moveTo(X(pin.x), Y(pin.y));
-        lead.lineTo(X(pin.body_x), Y(pin.body_y));
-        if (named && pin.name && pin.name !== '~') names.push({ pin, alpha });
+        lead.lineTo(X(ex), Y(ey));
+        const name = pin.name && pin.name !== '~' && pin.name !== pin.number ? pin.name : '';
+        if (named && name) names.push({ pin, alpha, offset: lib.pin_names_offset ?? 0.508, wedge: pin.shape?.clock });
+        if (numbered && pin.number && pin.number !== '~' && length * scale > 10) numbers.push({ pin, alpha, below: named && name && lib.pin_names_offset === 0 });
       }
     }
     strokeBatches();
-    for (const { pin, alpha } of names) {
+    for (const { pin, alpha, offset, wedge } of names) {
       ctx.globalAlpha = alpha;
-      this._drawPinName(ctx, t, pin.name, X(pin.x), Y(pin.y), X(pin.body_x), Y(pin.body_y));
+      const place = [X(pin.x), Y(pin.y), X(pin.body_x), Y(pin.body_y)];
+      if (offset === 0) this._writeAlongPin(ctx, t.ink3, FONT_MONO, plainText(pin.name), ...place, -7);
+      else this._drawPinName(ctx, t, pin.name, ...place, Math.max(4, offset * scale) + (wedge ? 1.1 * scale : 0));
+    }
+    for (const { pin, alpha, below } of numbers) {
+      ctx.globalAlpha = alpha * 0.8;
+      this._writeAlongPin(ctx, t.ink3, FONT_PIN_NUMBER, pin.number, X(pin.x), Y(pin.y), X(pin.body_x), Y(pin.body_y), below ? 7 : -6);
+    }
+    if (words.length) {
+      ctx.fillStyle = t.symbol;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      for (const w of words) {
+        ctx.globalAlpha = w.alpha;
+        ctx.font = sizedFont('ui', w.px);
+        ctx.save();
+        ctx.translate(X(w.x), Y(w.y));
+        if (w.upright) ctx.rotate(-Math.PI / 2);
+        ctx.fillText(w.text, 0, 0);
+        ctx.restore();
+      }
     }
     ctx.globalAlpha = 1;
 
@@ -1080,21 +1261,20 @@ export class SchematicCanvas {
     const seen = (r) => r.x + ox < this.width + margin && r.x + r.w + ox > -margin && r.y + oy < this.height + margin && r.y + r.h + oy > -margin;
     const alphaOf = (comp) => (!hasSpotlight || comp.id === this.spotlightCompId ? 1 : this.dimAlpha);
     // All of one font, then all of the other: changing font costs more than writing a word.
-    ctx.font = FONT_UI_BODY;
     for (const { comp, spot, refText } of labels) {
-      if (!comp || !seen(spot.ref)) continue;
+      if (!comp || !spot.ref || !seen(spot.ref)) continue;
       ctx.globalAlpha = alphaOf(comp);
       ctx.fillStyle = this.modelNotes.has(comp.reference) ? t.amber : t.ink3;
-      ctx.fillText(refText, spot.ref.x + ox, spot.ref.y + oy + spot.ref.h / 2);
+      this._writeIn(ctx, spot.ref, ox, oy, 'ui', refText);
     }
-    ctx.font = FONT_MONO_BODY;
     for (const { comp, spot, valueText, tunable } of labels) {
       const val = spot.val;
       if (!comp || !val || !seen(val)) continue;
       ctx.globalAlpha = alphaOf(comp);
       ctx.fillStyle = this.valueOverrides.has(comp.id) ? t.amber : t.ref;
-      ctx.fillText(valueText, val.x + ox, val.y + oy + val.h / 2);
-      if (tunable) this._valueLabels.push({ cid: comp.id, x: val.x - 4, y: val.y - 2, w: Math.max(24, val.w) + 8, h: 17 });
+      if (isPowerPart(comp)) ctx.fillStyle = t.ink2;
+      this._writeIn(ctx, val, ox, oy, 'mono', valueText);
+      if (tunable) this._valueLabels.push({ cid: comp.id, x: val.x - 4, y: val.y - 2, w: Math.max(24, val.w) + 8, h: val.h + 4 });
     }
     ctx.restore();
   }
@@ -1128,6 +1308,19 @@ export class SchematicCanvas {
     return this._valueLabels.map((r) => ({ cid: r.cid, x: r.x * k + ox, y: r.y * k + oy, w: r.w * k, h: r.h * k }));
   }
 
+  /** Is there room to write the names of a sheet's pins without one running into another? */
+  _sheetPinsFit(ctx, b) {
+    let room = this._geom.get(b);
+    if (!room) {
+      const side = [true, false].map((left) => b.pins.filter((p) => (p.x - b.x < b.x + b.w - p.x) === left));
+      const gaps = side.flatMap((pins) => pins.map((p) => p.y).sort((m, n) => m - n).map((y, i, all) => (i ? y - all[i - 1] : Infinity)));
+      const widest = side.map((pins) => Math.max(0, ...pins.map((p) => textWidth(ctx, FONT_MONO, p.name))));
+      room = { gap: Math.min(...gaps, 100), text: widest[0] + widest[1] + 18 };
+      this._geom.set(b, room);
+    }
+    return room.gap * this.cam.scale >= 9 && b.w * this.cam.scale >= room.text;
+  }
+
   _drawSheetSymbol(ctx, t, b, dimmed) {
     const [x, y] = this.worldToScreen(b.x, b.y);
     const w = b.w * this.cam.scale;
@@ -1145,7 +1338,7 @@ export class SchematicCanvas {
     ctx.font = FONT_UI_LG;
     ctx.fillStyle = t.ref;
     ctx.fillText(b.name, x, y - 6);
-    if (this.cam.scale >= 3.2) {
+    if (this._sheetPinsFit(ctx, b)) {
       ctx.font = FONT_MONO;
       ctx.fillStyle = t.ink3;
       ctx.textBaseline = 'middle';
@@ -1222,7 +1415,7 @@ export class SchematicCanvas {
       ctx.textBaseline = 'middle';
       ctx.fillText(text, rx + 7, ry + 8.5);
     }
-    if (this.cam.scale >= 3.2) {
+    if (this._sheetPinsFit(ctx, box)) {
       ctx.font = FONT_MONO;
       ctx.textBaseline = 'middle';
       for (const p of box.pins) {
@@ -1242,7 +1435,105 @@ export class SchematicCanvas {
     ctx.restore();
   }
 
-  _drawPinName(ctx, t, name, px, py, bx, by) {
+  /** Notes at the size they have on the sheet, once that is large enough to read. */
+  _drawNotes(ctx, t, X, Y, offSheet, alpha) {
+    const { notes, outlines } = this.view;
+    const scale = this.cam.scale;
+    ctx.save();
+    ctx.globalAlpha = alpha * 0.55;
+    ctx.strokeStyle = t.ink3;
+    ctx.lineWidth = 1;
+    const path = new Path2D();
+    for (const it of outlines) {
+      if (it.Polyline) {
+        it.Polyline.points.forEach(([x, y], i) => (i ? path.lineTo(X(x), Y(y)) : path.moveTo(X(x), Y(y))));
+      } else if (it.Rectangle) {
+        const { x1, y1, x2, y2 } = it.Rectangle;
+        path.rect(X(Math.min(x1, x2)), Y(Math.min(y1, y2)), Math.abs(x2 - x1) * scale, Math.abs(y2 - y1) * scale);
+      } else if (it.Circle) {
+        const { cx, cy, radius } = it.Circle;
+        path.moveTo(X(cx) + radius * scale, Y(cy));
+        path.arc(X(cx), Y(cy), radius * scale, 0, Math.PI * 2);
+      } else if (it.Arc) {
+        const a = circleThrough(it.Arc.start, it.Arc.mid, it.Arc.end);
+        if (a) { path.moveTo(X(a.sx), Y(a.sy)); path.arc(X(a.x), Y(a.y), a.r * scale, a.a0, a.a1, a.ccw); }
+      }
+    }
+    ctx.stroke(path);
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = t.ink3;
+    ctx.textBaseline = 'middle';
+    for (const { note, lines, px, step, x, y, w, h } of this._notesShown(ctx)) {
+      const { spot } = note;
+      if (offSheet(x / scale, y / scale, (x + w) / scale, (y + h) / scale)) continue;
+      ctx.save();
+      ctx.font = sizedFont('ui', Math.round(px * 2) / 2);
+      ctx.textAlign = note.align < 0 ? 'left' : note.align > 0 ? 'right' : 'center';
+      const along = ((note.align + 1) / 2) * (spot.vertical ? h : w);
+      if (spot.vertical) { ctx.translate(X(x / scale), Y((y + h) / scale)); ctx.rotate(-Math.PI / 2); } else ctx.translate(X(x / scale), Y(y / scale));
+      lines.forEach((line, i) => ctx.fillText(line, along, (i + 0.5) * step));
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  /** The notes that can be read at this scale, with their boxes in sheet pixels. */
+  _notesShown(ctx) {
+    const s = this.cam.scale;
+    const shown = [];
+    for (const note of this.view.notes) {
+      const { spot } = note;
+      const { lines, w: long } = this._noteLines(ctx, note);
+      let px = spot.size * 1.35 * s;
+      const raised = px < 7;
+      if (raised) {
+        // A heading is there to find your way from afar.
+        if (spot.size < 1.6 || lines.length > 1 || s < 0.9) continue;
+        px = 9;
+      }
+      const step = px * 1.2;
+      const [w, h] = spot.vertical ? [lines.length * step, (long * px) / 1.35 / spot.size] : [(long * px) / 1.35 / spot.size, lines.length * step];
+      const box = { x: spot.x * s + ((spot.dx - 1) * w) / 2, y: spot.y * s + ((spot.dy - 1) * h) / 2, w, h };
+      const hit = (b) => box.x < b.x + b.w + 6 && b.x < box.x + w + 6 && box.y < b.y + b.h && b.y < box.y + h;
+      if (raised && shown.some(hit)) continue;
+      shown.push({ note, lines, px, step, ...box });
+    }
+    return shown;
+  }
+
+  /** Lines of a note, broken to fit its box, and its width on the sheet. Worked out once. */
+  _noteLines(ctx, note) {
+    let made = this._geom.get(note);
+    if (made) return made;
+    const mm = (text) => (textWidth(ctx, FONT_UI_BODY, text) / BODY_PX) * note.spot.size * 1.35;
+    const lines = [];
+    for (const para of plainText(note.text).replace(/\s+$/, '').split('\n')) {
+      let line = '';
+      for (const word of note.wrap ? para.split(' ') : [para]) {
+        const longer = line ? `${line} ${word}` : word;
+        if (line && note.wrap && mm(longer) > note.wrap) { lines.push(line); line = word; } else line = longer;
+      }
+      lines.push(line);
+    }
+    made = { lines, w: Math.max(...lines.map(mm)) };
+    this._geom.set(note, made);
+    return made;
+  }
+
+  /** Write centred along a pin, `off` pixels to its side: up, or left if the pin stands. */
+  _writeAlongPin(ctx, color, font, text, px, py, bx, by, off) {
+    ctx.save();
+    ctx.fillStyle = color;
+    ctx.font = font;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.translate((px + bx) / 2, (py + by) / 2);
+    if (Math.abs(by - py) > Math.abs(bx - px)) ctx.rotate(-Math.PI / 2);
+    ctx.fillText(text, 0, off);
+    ctx.restore();
+  }
+
+  _drawPinName(ctx, t, name, px, py, bx, by, gap = 4) {
     ctx.save();
     ctx.fillStyle = t.ink3;
     ctx.font = FONT_MONO;
@@ -1252,7 +1543,7 @@ export class SchematicCanvas {
     if (vertical) ctx.rotate(-Math.PI / 2);
     const inward = vertical ? py - by : bx - px; // after rotation, +x points up the screen
     ctx.textAlign = inward >= 0 ? 'left' : 'right';
-    ctx.fillText(name.replace(/~\{([^}]*)\}/g, '$1'), inward >= 0 ? 4 : -4, 0);
+    ctx.fillText(plainText(name), inward >= 0 ? gap : -gap, 0);
     ctx.restore();
   }
 
@@ -1898,22 +2189,34 @@ export class SchematicCanvas {
       const volts = v != null ? formatEngShort(v, 'V') : '';
       const color = this.traceColors.get(tag.name);
       const active = tag.isProbed || this.hoveredNetName === tag.name || this.selectedNetName === tag.name;
+      const voltsW = volts ? textWidth(ctx, FONT_MONO_BODY, volts) + 7 : 0;
+      const w = tag.nameW + 10 + voltsW;
+      const { vertical, flush, flag } = tag.spot;
+      const long = vertical ? r.h : r.w;
+      const thick = vertical ? r.w : r.h;
+      ctx.save();
       ctx.globalAlpha = !spotNets || spotNets.has(tag.name) ? 1 : this.dimAlpha;
+      // From here on the text runs along x, whichever way the label points.
+      if (vertical) { ctx.translate(x, y + r.h); ctx.rotate(-Math.PI / 2); } else ctx.translate(x, y);
+      const from = flush ? long - w : 0; // reaching left or down, it ends at its wire
       ctx.fillStyle = t.bg;
-      drawRoundRect(ctx, x, y, tag.nameW + 10 + (volts ? textWidth(ctx, FONT_MONO_BODY, volts) + 7 : 0), r.h, 4);
-      ctx.font = FONT_MONO_BODY;
+      drawRoundRect(ctx, from, 0, w, thick, 4);
       ctx.fill();
-      if (active) {
-        ctx.strokeStyle = color || t.select;
+      if (active || flag) {
+        ctx.strokeStyle = active ? color || t.select : t.line2 || t.ink3;
         ctx.lineWidth = 1;
         ctx.stroke();
       }
+      ctx.font = FONT_MONO_BODY;
+      // The name stays by its wire; the voltage goes on the far side.
+      const nameX = from + 5 + (from ? voltsW : 0);
       ctx.fillStyle = color || t.ink2;
-      ctx.fillText(tag.text, x + 5, y + r.h / 2);
+      ctx.fillText(tag.text, nameX, thick / 2);
       if (volts) {
         ctx.fillStyle = t.ref;
-        ctx.fillText(volts, x + 12 + tag.nameW, y + r.h / 2);
+        ctx.fillText(volts, from ? from + 5 : from + 12 + tag.nameW, thick / 2);
       }
+      ctx.restore();
     }
     ctx.restore();
 
@@ -3160,6 +3463,35 @@ function formatEngShort(v, unit) {
 }
 
 /** The arc from `a` to `b` through `m`, or null when the three points are in a line. */
+/** Text that KiCad has beside a symbol stays beside it when it can't shrink along with the symbol. */
+function keepOutside(r, body) {
+  const x = r.x + r.w / 2;
+  const y = r.y + r.h / 2;
+  if (y < body.y) r.y = Math.min(r.y, body.y - r.h - 1);
+  else if (y > body.y + body.h) r.y = Math.max(r.y, body.y + body.h + 1);
+  else if (x < body.x) r.x = Math.min(r.x, body.x - r.w - 2);
+  else if (x > body.x + body.w) r.x = Math.max(r.x, body.x + body.w + 2);
+}
+
+/** Of a name and a value on top of each other, move the one that is farther from the part away from it. */
+function keepApart(a, b, cx, cy) {
+  if (a.x >= b.x + b.w || b.x >= a.x + a.w || a.y >= b.y + b.h || b.y >= a.y + a.h) return;
+  if (a.vertical && b.vertical) {
+    const left = a.x + a.w / 2 <= b.x + b.w / 2;
+    const [l, r] = left ? [a, b] : [b, a];
+    if ((l.x + r.x + r.w) / 2 <= cx) l.x = r.x - l.w; else r.x = l.x + l.w;
+    return;
+  }
+  const [up, down] = a.y + a.h / 2 <= b.y + b.h / 2 ? [a, b] : [b, a];
+  const middle = (up.y + down.y + down.h) / 2;
+  if (Math.abs(middle - cy) < up.h) {
+    // Beside the part: both give way.
+    up.y = middle - up.h;
+    down.y = middle;
+  } else if (middle < cy) up.y = down.y - up.h;
+  else down.y = up.y + up.h;
+}
+
 function circleThrough([x1, y1], [x2, y2], [x3, y3]) {
   const d = 2 * (x1 * (y2 - y3) + x2 * (y3 - y1) + x3 * (y1 - y2));
   if (Math.abs(d) < 1e-6) return null;

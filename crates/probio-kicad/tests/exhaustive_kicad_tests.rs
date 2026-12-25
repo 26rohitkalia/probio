@@ -243,6 +243,8 @@ fn spatial_index_2000_components_hit_test_is_sub_tenth_millisecond() {
             shared_instance_count: 1,
             bbox_min: (col - 2.0, row - 3.0),
             bbox_max: (col + 2.0, row + 3.0),
+            reference_spot: None,
+            value_spot: None,
         });
     }
     let idx = SpatialIndex::build(&comps, &[]);

@@ -5,6 +5,7 @@
  * item = { id, candidates: [{ rects: [rect…], … }], owner?, required? }
  *   candidates  preferred position first
  *   owner       obstacle id the label belongs to, which it may touch
+ *   candidates[n].drawn   where the user put it, which wires don't count against
  *   required    always shown, in the least crowded spot, even if nothing is free
  * Items are placed in order, so earlier ones win the space.
  */
@@ -51,7 +52,7 @@ export function placeLabels(items, obstacles = [], wires = []) {
       let cost = i;
       for (const r of item.candidates[i].rects) {
         blocked += solid.hits(r, item.owner);
-        cost += lines.hits(r) * WIRE_COST;
+        if (!item.candidates[i].drawn) cost += lines.hits(r) * WIRE_COST;
       }
       if (blocked && !item.required) continue;
       cost += blocked * 1000;
