@@ -159,6 +159,9 @@ pub struct CrosstalkReport {
     pub notes: Vec<String>,
 }
 
+/// Less than this in a run is noise on a level.
+const STILL_V: f64 = 0.2;
+
 /// A net of the board with its way and what is on it.
 struct Line {
     name: String,
@@ -330,6 +333,15 @@ fn line(
         })
         .collect();
     let way = route(layout, on_board, &first);
+    // A chip without a model is left out of the run, and what it drives lies still there.
+    let is_simulated = |part: &&str| {
+        let class = doc.components.iter().find(|c| c.part == **part);
+        matches!(
+            class.map(ComponentClass::classify),
+            Some(ComponentClass::OpAmp | ComponentClass::Comparator | ComponentClass::Regulator)
+        )
+    };
+    let is_still_for_sure = drivers.iter().all(is_simulated);
     let is_two_way = way
         .as_ref()
         .is_some_and(|w| first.is_empty() || first.contains(&w.ends[1]));
@@ -341,6 +353,7 @@ fn line(
         let edge = read_wave(&p.x, &y).and_then(|w| w.2);
         (high >= low).then_some((high - low, edge))
     });
+    let wave = wave.filter(|w| w.0 > STILL_V || is_still_for_sure);
     Line {
         name: name.to_string(),
         on_board,

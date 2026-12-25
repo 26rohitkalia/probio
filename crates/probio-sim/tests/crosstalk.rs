@@ -4,6 +4,8 @@
 
 use std::path::Path;
 
+use probio_core::signal::{PlotData, Trace, TraceValues};
+use probio_core::{TraceId, Unit};
 use probio_kicad::layout::read_layout;
 use probio_kicad::{figure, parse_kicad_sch_str, About, Figure, SchematicDocument};
 use probio_sim::copper::crosstalk::{
@@ -117,6 +119,41 @@ fn about(net: &str) -> CrosstalkQuestion {
 }
 
 const TWO: [(&str, Option<&str>); 2] = [("CLK", None), ("DATA", None)];
+
+/// U1 has no model, so nothing moves in a run. That is no reason to call its nets quiet.
+#[test]
+fn a_net_whose_chip_was_not_simulated_is_not_quiet() {
+    let doc = schematic(&TWO);
+    let copper = board(&[track("CLK", 10.0), track("DATA", 10.4)], "");
+    let run = |volts: [f64; 2]| {
+        let traces = ["CLK", "DATA"].iter().zip(0..).map(|(name, i)| Trace {
+            id: TraceId(i),
+            name: (*name).to_string(),
+            unit: Unit::Volt,
+            values: TraceValues::Real(volts.to_vec()),
+        });
+        PlotData {
+            title: String::new(),
+            plot_name: "tran1".into(),
+            is_complex: false,
+            x_name: "time".into(),
+            x_unit: Unit::Second,
+            x: vec![0.0, 1e-3],
+            traces: traces.collect(),
+        }
+    };
+    let q = CrosstalkQuestion::default();
+    let without = judge(&doc, &copper, None, &q).unwrap();
+    assert!(without.volts > 0.1);
+    let with = judge(&doc, &copper, Some(&run([0.0, 0.0])), &q).unwrap();
+    assert_eq!(
+        (with.volts, &with.headline),
+        (without.volts, &without.headline)
+    );
+    // What did move counts with its own swing.
+    let moved = judge(&doc, &copper, Some(&run([0.0, 1.0])), &about("CLK")).unwrap();
+    assert!((moved.neighbours[0].swing_v - 1.0).abs() < 1e-9);
+}
 
 #[test]
 fn closer_longer_and_faster_is_worse() {
