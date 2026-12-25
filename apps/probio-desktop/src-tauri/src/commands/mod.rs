@@ -3,6 +3,7 @@
 pub mod analyses;
 pub mod blocks;
 pub mod board;
+pub mod crosstalk;
 pub mod emission;
 pub mod heat;
 pub mod impedance;

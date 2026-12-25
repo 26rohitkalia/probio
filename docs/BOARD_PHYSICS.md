@@ -361,3 +361,29 @@ What it leaves out, and what is assumed:
 - Vias, pads, bends and connectors are not solved. They are short, but matter for edges well below 100 ps.
 - Loss leaves out the roughness of the copper, which adds to it above a few gigahertz.
 - 1 ns is assumed for an edge that no run shows and nobody gives.
+
+### Crosstalk (`crates/probio-sim/src/copper/coupled.rs`, `crosstalk.rs`, `route.rs`)
+
+Each net is followed from the pad that drives or holds it to the one furthest away. Where another net runs beside it on
+the same layer, the cross-section of both is solved as for track impedance, ground between them included. Then an edge
+is sent down the neighbour and both lines are solved in time, cell by cell, with the output resistance, inputs,
+resistors and capacitors at their ends. So a net that only a large resistor holds comes out far worse than one a chip
+drives, and reflections are part of the result. Where either end may drive, the worse case counts.
+
+| Case | Known answer | Ours |
+|---|---|---|
+| A matched line, its delay and level | exact | within 0.2 % |
+| Near and far end of a long matched pair | the textbook formulas for weak coupling | within 1 % |
+| Equal inductive and capacitive coupling, far end | nothing | below 3 % of the near end |
+| Neighbours that run in opposite directions | near and far end trade places | within 0.1 % |
+| A short track that nothing holds | the divider of its capacitances | within 0.3 % |
+| Cells half as long | the same | within 2 % |
+| More distance, as a change and on a board drawn that way | the same | within 5 % |
+
+What it leaves out, and what is assumed:
+
+- Tracks on the next layer without a plane between, branches off the longest way, vias and pads side by side.
+- Neighbours are solved one at a time and their peaks added up, as if all came at the same moment. That is the worst case.
+- 25 Ω inside an output and 5 pF for an input. 3.3 V and 1 ns for a neighbour that no run shows. 400 mV is what a logic input has to spare.
+- Where there is no plane at all, a fixed rough guess of the coupling, on the large side. It says so.
+- A symbol that names no outputs gives no hint of what switches. Any pin of such a chip is taken to be one, and the result is then never called more than risky.

@@ -2,6 +2,7 @@
 
 import { renderCurveTracer, renderStress } from './device_views.js';
 import { renderFrequencyResponse, renderSpectrum } from './frequency_views.js';
+import { renderCrosstalk } from './crosstalk_view.js';
 import { renderEmissions } from './emission_view.js';
 import { renderImpedance } from './impedance_view.js';
 import { renderBoardHeat } from './heat_view.js';
@@ -36,6 +37,7 @@ const VIEWS = {
   abuse: renderAbuse,
   heat: renderBoardHeat,
   line: renderImpedance,
+  xtalk: renderCrosstalk,
   emc: renderEmissions,
   soa: renderStress,
   curve: renderCurveTracer,

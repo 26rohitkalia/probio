@@ -22,6 +22,7 @@ export const INSTRUMENT_GROUPS = [
   ] },
   { name: 'Signal Integrity', items: [
     { kind: 'line', name: 'Track Impedance', tag: 'Z₀', desc: 'What impedance a net or pair has along its tracks, whether it matters, and the width it needs', icon: '<path d="M2 14.5H18"/><path d="M7 7.5H13V10H7Z"/><path d="M4.5 12.5C4.5 9.5 5 8.5 6 7.5M15.5 12.5C15.5 9.5 15 8.5 14 7.5M10 10V14.5"/>' },
+    { kind: 'xtalk', name: 'Crosstalk', tag: 'mV', desc: 'How far the edges of neighbouring tracks move a net, and what would stop it', icon: '<path d="M2 13H7V6H13V13H18"/><path d="M2 17H7C7.6 17 7.4 15 8 15C8.6 15 8.4 17 9 17H13C13.6 17 13.4 18.5 14 18.5C14.6 18.5 14.4 17 15 17H18"/>' },
   ] },
   { name: 'EMC', items: [
     { kind: 'emc', name: 'Radiated Emissions', tag: 'dBµV/m', desc: 'The most the board and its cables can radiate, and the track to blame', icon: '<path d="M10 9.5V17M7 17H13"/><circle cx="10" cy="7.5" r="1.6"/><path d="M6.5 11A5 5 0 016.5 4M13.5 4A5 5 0 0113.5 11M4 13A8.2 8.2 0 014 2M16 2A8.2 8.2 0 0116 13"/>' },

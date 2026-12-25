@@ -5302,6 +5302,7 @@ const instApi = {
   runSupplyImpedance: (p) => invoke('run_supply_impedance', p),
   runBoardHeat: (p) => invoke('run_board_heat', p),
   studyEmissions: (question) => invoke('study_emissions', { question }),
+  judgeCrosstalk: (question) => invoke('judge_crosstalk', { question }),
   judgeImpedance: (question) => invoke('judge_impedance', { question }),
   /** Make tracks another width without writing to KiCad. It can be undone, and written later. */
   tryWidth: (sources, width, net) => boardView.tryWidth(sources, width, net),

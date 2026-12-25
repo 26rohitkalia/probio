@@ -293,7 +293,7 @@ fn a_measured_board_agrees() {
     let slowed = (299.792_458 / v).powi(2);
     let measured = (299.792_458_f64 / (2.0 * 76.2 / 0.883_066)).powi(2);
     println!("{z:.2} for 51.54 ohm, {slowed:.3} for 2.826, 2.869 and {measured:.3}");
-    // By Rogers' and by another solver's calculator, and the speed that was measured.
+    // By the calculators of two makers, and the speed that was measured.
     assert!((z / 51.54 - 1.0).abs() < 0.02, "{z}");
     assert!((slowed / 2.8255 - 1.0).abs() < 0.01 && (slowed / 2.869 - 1.0).abs() < 0.02);
     assert!((slowed / measured).sqrt() > 0.96);

@@ -25,6 +25,7 @@ use probio_kicad::{
     ProbioConfig, SchematicDocument, SpecAssertion,
 };
 use probio_sim::copper::cooling::Surroundings;
+use probio_sim::copper::crosstalk::CrosstalkQuestion;
 use probio_sim::copper::emission::EmissionQuestion;
 use probio_sim::copper::impedance::ImpedanceQuestion;
 use probio_sim::copper::switching::Given;
@@ -236,6 +237,25 @@ enum SubCmd {
         /// Rise time of the signal, such as `2n`. 1 ns if not given
         #[arg(long)]
         rise: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Say how far the edges of neighbouring tracks move a net, and what would keep them away.
+    Crosstalk {
+        /// Path to `.kicad_pro`, `.kicad_sch`, or project directory
+        project: PathBuf,
+        /// Net that is disturbed. The worst on the board if not given
+        #[arg(long)]
+        net: Option<String>,
+        /// How much it may take, such as `50m`. 400 mV if not given
+        #[arg(long)]
+        limit: Option<String>,
+        /// Rise time of its neighbours, such as `2n`. 1 ns if not given
+        #[arg(long)]
+        rise: Option<String>,
+        /// Swing of its neighbours in volts. 3.3 V if not given
+        #[arg(long)]
+        swing: Option<f64>,
         #[arg(long)]
         json: bool,
     },
@@ -1222,6 +1242,42 @@ fn main() -> ExitCode {
                     serde_json::to_string_pretty(&found).unwrap_or_else(|_| "{}".to_string())
                 ),
                 Ok((found, nets)) => board::print_impedance(&found, &nets),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(2);
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        SubCmd::Crosstalk {
+            project,
+            net,
+            limit,
+            rise,
+            swing,
+            json,
+        } => {
+            let number = |text: Option<String>| {
+                text.map(|t| parse_engineering_value(&t).map(|v| v.value))
+                    .transpose()
+                    .map_err(|e| e.to_string())
+            };
+            let answer = resolve_sch_path(&project).and_then(|sch| {
+                let question = CrosstalkQuestion {
+                    net,
+                    edge_s: number(rise)?,
+                    swing_v: swing,
+                    limit_v: number(limit)?,
+                    tried: Vec::new(),
+                };
+                board::crosstalk(&sch, &question)
+            });
+            match answer {
+                Ok(found) if json => println!(
+                    "{}",
+                    serde_json::to_string_pretty(&found).unwrap_or_else(|_| "{}".to_string())
+                ),
+                Ok(found) => board::print_crosstalk(&found),
                 Err(e) => {
                     eprintln!("error: {e}");
                     return ExitCode::from(2);

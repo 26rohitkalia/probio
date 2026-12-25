@@ -1,0 +1,1006 @@
+//! What the edges of one net leave on another that runs beside it.
+//!
+//! Both are followed from pad to pad, their cross-section solved where they run together, and an
+//! edge sent down one of them in time, with what drives, holds and loads each.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use probio_core::signal::PlotData;
+use probio_core::value::parse_kicad_component_value;
+use probio_core::{NetId, Unit};
+use probio_kicad::layout::{distance, BoardLayout, Point};
+use probio_kicad::{ComponentClass, PinKind, PlacedPin, SchematicComponent, SchematicDocument};
+use serde::{Deserialize, Serialize};
+
+use super::coupled::{Cell, CoupledLines, Ends, Mate};
+use super::emission::{nets_on_board, read_wave, supplies};
+use super::impedance::{partner_name, Slicer, USUAL_EDGE_S};
+use super::route::{route, Route};
+use super::switching::LoopVerdict;
+use super::trial::FlowMap;
+use super::BoardCopper;
+use crate::regulators::ohms;
+
+/// Inside the output of a chip, and what an input adds.
+const DRIVER_OHM: f64 = 25.0;
+const INPUT_PF: f64 = 5.0;
+/// Nothing at all holds it.
+const LOOSE_OHM: f64 = 1e7;
+const USUAL_SWING_V: f64 = 3.3;
+/// What a logic input has to spare between the worst output and what it still takes as low.
+pub const USUAL_LIMIT_V: f64 = 0.4;
+/// Tracks further apart than this don't disturb each other by anything that matters.
+const REACH_MM: f64 = 3.0;
+/// Neighbours of a net that are solved, and pairs on the board when no net is asked about.
+const NEIGHBOURS: usize = 5;
+const PAIRS: usize = 8;
+/// Without a plane there is no cross-section to solve. Two tracks then share about this much.
+const LOOSE: Cell = Cell { c: 0.04, l: 0.9 };
+const LOOSE_SHARE: f64 = 0.4;
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrosstalkQuestion {
+    /// The net that is disturbed. The worst on the board if none is named.
+    pub net: Option<String>,
+    /// Of the nets beside it that no run shows.
+    pub edge_s: Option<f64>,
+    pub swing_v: Option<f64>,
+    /// How much it may take.
+    pub limit_v: Option<f64>,
+    #[serde(default)]
+    pub tried: Vec<Change>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeKind {
+    /// Keep the two this far apart, in mm.
+    Apart,
+    /// Slow the edges of the neighbour to this, in seconds.
+    Slow,
+    /// A capacitor at the end of the disturbed net, in farads.
+    Capacitor,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Change {
+    pub kind: ChangeKind,
+    /// The neighbour, or the disturbed net for a capacitor.
+    pub net: String,
+    pub value: f64,
+}
+
+impl Change {
+    fn text(&self, quiet: &str) -> String {
+        let v = self.value;
+        match self.kind {
+            ChangeKind::Apart => format!("Keep {} {v:.2} mm away from {quiet}", self.net),
+            ChangeKind::Slow => format!(
+                "Slow the edges of {} to {:.0} ns, with a resistor at its driver",
+                self.net,
+                v * 1e9
+            ),
+            ChangeKind::Capacitor => {
+                let size = if v < 0.9995e-9 {
+                    format!("{:.0} pF", v * 1e12)
+                } else {
+                    format!("{:.0} nF", v * 1e9)
+                };
+                format!("Put {size} to ground at the end of {}", self.net)
+            }
+        }
+    }
+}
+
+/// A net beside the disturbed one, and what it does to it.
+#[derive(Debug, Clone, Serialize)]
+pub struct Neighbour {
+    pub net: String,
+    /// Furthest the disturbed net is moved at its end, by an edge upwards.
+    pub volts: f64,
+    pub swing_v: f64,
+    pub edge_s: f64,
+    /// Which of the two nothing says.
+    pub assumed: Vec<&'static str>,
+    /// Its symbol doesn't say that it drives anything.
+    pub is_unclear: bool,
+    /// How far they run together, and their closest gap.
+    pub beside_mm: f64,
+    pub gap_mm: f64,
+    pub layer: usize,
+    pub layer_name: String,
+    pub at: Point,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CrosstalkFix {
+    pub text: String,
+    pub change: Change,
+    pub volts: f64,
+    pub verdict: LoopVerdict,
+}
+
+/// Another net of the board with the neighbour that disturbs it most.
+#[derive(Debug, Clone, Serialize)]
+pub struct Other {
+    pub net: String,
+    pub by: String,
+    pub volts: f64,
+    pub verdict: LoopVerdict,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CrosstalkReport {
+    pub net: String,
+    pub verdict: LoopVerdict,
+    pub headline: String,
+    pub because: String,
+    pub todo: String,
+    /// If all its neighbours switch at once.
+    pub volts: f64,
+    pub limit_v: f64,
+    /// What holds the net at its level, in ohms, and in words.
+    pub held_ohm: f64,
+    pub held_by: String,
+    pub neighbours: Vec<Neighbour>,
+    pub fixes: Vec<CrosstalkFix>,
+    pub tried: Vec<String>,
+    pub others: Vec<Other>,
+    /// Of the worst neighbour: time in s, the neighbour at its end, the disturbed net at its end.
+    pub wave: Vec<[f64; 3]>,
+    pub map: Option<FlowMap>,
+    pub notes: Vec<String>,
+}
+
+/// A net of the board with its way and what is on it.
+struct Line {
+    name: String,
+    on_board: usize,
+    /// None if a zone joins it, or a single pad is all it has.
+    way: Option<Route>,
+    /// A chip may drive it from either end.
+    is_two_way: bool,
+    ends: Ends,
+    held_by: String,
+    /// Swing and edge if something says them. A swing of 0 is a level that stays.
+    swing_v: Option<f64>,
+    edge_s: Option<f64>,
+    /// A chip drives it, so it may have edges.
+    is_driven: bool,
+    /// Only because nothing says that it doesn't.
+    is_unclear: bool,
+}
+
+/// What two lines do to each other, before anything is tried.
+#[derive(Clone)]
+struct Meeting {
+    lines: CoupledLines,
+    beside_mm: f64,
+    gap_mm: f64,
+    layer: usize,
+    at: Point,
+    /// Places on the disturbed net with the share of its field that they take.
+    places: Vec<(usize, Point, f64, f64)>,
+    has_loose: bool,
+}
+
+fn whole_ohms(ohm: f64) -> String {
+    if ohm >= 999_500.0 {
+        format!("{:.1} MΩ", ohm / 1e6)
+    } else if ohm >= 1e3 {
+        format!("{:.1} kΩ", ohm / 1e3).replace(".0 ", " ")
+    } else {
+        format!("{ohm:.0} Ω")
+    }
+}
+
+/// Every net with tracks that is no supply.
+fn lines_of(
+    doc: &SchematicDocument,
+    layout: &BoardLayout,
+    plot: Option<&PlotData>,
+) -> (Vec<Line>, Vec<usize>) {
+    let on_board = nets_on_board(doc, layout);
+    let quiet_ids = supplies(doc);
+    let quiet: Vec<usize> = quiet_ids
+        .iter()
+        .filter_map(|id| on_board.get(id).copied())
+        .collect();
+    let plot = plot.filter(|p| !p.is_complex && p.x_unit == Unit::Second);
+    let has_tracks: BTreeSet<usize> = layout.tracks.iter().map(|t| t.net).collect();
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for net in &doc.nets {
+        let Some(&at) = on_board.get(&net.id.0) else {
+            continue;
+        };
+        if quiet.contains(&at) || !has_tracks.contains(&at) || !seen.insert(at) {
+            continue;
+        }
+        out.push(line(doc, layout, plot, &net.name, net.id, at, &quiet_ids));
+    }
+    (out, quiet)
+}
+
+fn line(
+    doc: &SchematicDocument,
+    layout: &BoardLayout,
+    plot: Option<&PlotData>,
+    name: &str,
+    id: NetId,
+    on_board: usize,
+    quiet: &BTreeSet<u32>,
+) -> Line {
+    let mut drivers: Vec<&str> = Vec::new();
+    let mut inputs = 0.0;
+    let mut is_open = true;
+    // Parts whose symbol says nothing about its outputs, and whether a resistor leads to a supply.
+    let mut unclear: Vec<&str> = Vec::new();
+    let mut is_pulled = false;
+    let (mut siemens, mut resistors): (f64, Vec<&SchematicComponent>) = (0.0, Vec::new());
+    let mut farads = 0.0;
+    for comp in doc.components.iter().filter(|c| !c.dnp) {
+        let pins: Vec<_> = comp
+            .pins
+            .iter()
+            .filter_map(|p| doc.pins.get(p.0 as usize))
+            .collect();
+        let far = || {
+            pins.iter()
+                .filter_map(|p| p.net)
+                .find(|n| *n != id)
+                .is_some_and(|n| quiet.contains(&n.0))
+        };
+        for pin in pins.iter().filter(|p| p.net == Some(id)) {
+            match ComponentClass::classify(comp) {
+                ComponentClass::Resistor => {
+                    if let Some(r) = ohms(comp, &HashMap::<_, _>::new()) {
+                        siemens += 1.0 / r;
+                        resistors.push(comp);
+                        is_pulled |= far();
+                    }
+                }
+                ComponentClass::Capacitor => {
+                    if far() {
+                        farads += farads_of(comp);
+                    }
+                }
+                _ => match pin.kind {
+                    PinKind::Output | PinKind::Bidirectional | PinKind::TriState => {
+                        drivers.push(&comp.part);
+                        is_open = false;
+                        inputs += 1.0;
+                    }
+                    PinKind::OpenCollector | PinKind::OpenEmitter => {
+                        drivers.push(&comp.part);
+                        inputs += 1.0;
+                    }
+                    PinKind::Input => inputs += 1.0,
+                    PinKind::Passive | PinKind::Unspecified | PinKind::Free
+                        if (comp.part.starts_with('U') || comp.part.starts_with("IC"))
+                            && says_nothing(&pins) =>
+                    {
+                        unclear.push(&comp.part);
+                        inputs += 1.0;
+                    }
+                    _ => {}
+                },
+            }
+        }
+    }
+    // Any of its pins may be an output, but hardly one that a resistor ties to a supply.
+    let is_unclear = drivers.is_empty() && !unclear.is_empty() && !is_pulled;
+    if is_unclear {
+        drivers = unclear;
+        is_open = false;
+    }
+    drivers.sort_unstable();
+    drivers.dedup();
+    let upper = name.to_ascii_uppercase();
+    // Buses that only pull down rest on their resistor.
+    let is_bus = is_open || upper.contains("SDA") || upper.contains("SCL");
+    let pulled = siemens > 0.0 && (drivers.is_empty() || is_bus);
+    let (source_ohm, held_by, first): (f64, String, Vec<&str>) = if pulled {
+        let names: Vec<&str> = resistors.iter().map(|r| r.reference.as_str()).collect();
+        (
+            1.0 / siemens,
+            if names.len() > 3 {
+                format!("{} resistors", names.len())
+            } else {
+                names.join(" and ")
+            },
+            resistors.iter().map(|r| r.part.as_str()).collect(),
+        )
+    } else if drivers.is_empty() {
+        (LOOSE_OHM, "nothing that is known".into(), Vec::new())
+    } else {
+        (DRIVER_OHM, drivers.join(" or "), drivers.clone())
+    };
+    let first: Vec<usize> = (0..layout.pads.len())
+        .filter(|&p| {
+            let pad = &layout.pads[p];
+            pad.net == Some(on_board) && first.contains(&pad.reference.as_str())
+        })
+        .collect();
+    let way = route(layout, on_board, &first);
+    let is_two_way = way
+        .as_ref()
+        .is_some_and(|w| first.is_empty() || first.contains(&w.ends[1]));
+    let wave = plot.and_then(|p| {
+        let y = p.find_trace(name)?.values.as_real();
+        let (low, high) = y.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |m, &v| {
+            (m.0.min(v), m.1.max(v))
+        });
+        let edge = read_wave(&p.x, &y).and_then(|w| w.2);
+        (high >= low).then_some((high - low, edge))
+    });
+    Line {
+        name: name.to_string(),
+        on_board,
+        way,
+        is_two_way,
+        ends: Ends {
+            source_ohm,
+            load_pf: INPUT_PF * f64::max(inputs - 1.0, 1.0) + farads * 1e12,
+            load_ohm: f64::INFINITY,
+        },
+        held_by,
+        swing_v: wave.map(|w| w.0),
+        edge_s: wave.and_then(|w| w.1),
+        is_driven: !drivers.is_empty(),
+        is_unclear,
+    }
+}
+
+/// A chip with pins but no input or output among them.
+fn says_nothing(pins: &[&PlacedPin]) -> bool {
+    !pins.iter().any(|p| {
+        !matches!(
+            p.kind,
+            PinKind::Passive
+                | PinKind::Unspecified
+                | PinKind::Free
+                | PinKind::PowerIn
+                | PinKind::PowerOut
+                | PinKind::NoConnect
+        )
+    })
+}
+
+fn farads_of(comp: &SchematicComponent) -> f64 {
+    parse_kicad_component_value(comp.short_value.as_ref().unwrap_or(&comp.value), false)
+        .map_or(0.0, |v| v.value)
+        .clamp(0.0, 1.0)
+}
+
+/// How much tracks of two nets run beside each other, by layer and distance to the next copper.
+fn closeness(layout: &BoardLayout, height: &[f64]) -> BTreeMap<(usize, usize), f64> {
+    let mut by_layer: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (i, t) in layout.tracks.iter().enumerate() {
+        by_layer.entry(t.layer).or_default().push(i);
+    }
+    let mut out = BTreeMap::new();
+    for (layer, mut on) in by_layer {
+        let low = |i: usize| layout.tracks[i].from[0].min(layout.tracks[i].to[0]);
+        let high = |i: usize| layout.tracks[i].from[0].max(layout.tracks[i].to[0]);
+        on.sort_by(|&a, &b| low(a).total_cmp(&low(b)));
+        for (k, &i) in on.iter().enumerate() {
+            let a = &layout.tracks[i];
+            let long = distance(a.from, a.to);
+            if long < 1e-6 {
+                continue;
+            }
+            let way = [(a.to[0] - a.from[0]) / long, (a.to[1] - a.from[1]) / long];
+            let room = REACH_MM + a.width;
+            for &j in on[k + 1..].iter().take_while(|&&j| low(j) < high(i) + room) {
+                let b = &layout.tracks[j];
+                if a.net == b.net {
+                    continue;
+                }
+                let local = |p: Point| {
+                    let d = [p[0] - a.from[0], p[1] - a.from[1]];
+                    [d[0] * way[0] + d[1] * way[1], d[1] * way[0] - d[0] * way[1]]
+                };
+                let (p, q) = (local(b.from), local(b.to));
+                let run = (p[0] - q[0]).abs();
+                if run < 0.9 * distance(b.from, b.to) {
+                    continue;
+                }
+                let both = p[0].max(q[0]).min(long) - p[0].min(q[0]).max(0.0);
+                let apart = ((p[1] + q[1]) / 2.0).abs();
+                if both > 0.0 && apart < REACH_MM + (a.width + b.width) / 2.0 {
+                    let share = 1.0 / (1.0 + (apart / height[layer]).powi(2));
+                    *out.entry((a.net.min(b.net), a.net.max(b.net)))
+                        .or_insert(0.0) += both * share;
+                }
+            }
+        }
+    }
+    out
+}
+
+struct Study<'a> {
+    layout: &'a BoardLayout,
+    slicer: Slicer<'a>,
+    lines: Vec<Line>,
+    question: &'a CrosstalkQuestion,
+}
+
+/// Which way the two are driven, and what that gives.
+struct Found {
+    meeting: Meeting,
+    volts: f64,
+    wave: Vec<[f64; 3]>,
+}
+
+impl Study<'_> {
+    /// Swing and edge of a neighbour, and which of them are assumed. None if it has no edges.
+    fn signal(&self, line: &Line, tried: &[Change]) -> Option<(f64, f64, Vec<&'static str>)> {
+        let swing = line.swing_v;
+        if swing.is_some_and(|v| v < 0.05) || (swing.is_none() && !line.is_driven) {
+            return None;
+        }
+        let mut assumed = Vec::new();
+        let volts = swing.or(self.question.swing_v).unwrap_or_else(|| {
+            assumed.push("swing");
+            USUAL_SWING_V
+        });
+        let edge = line.edge_s.or(self.question.edge_s).unwrap_or_else(|| {
+            assumed.push("edge");
+            USUAL_EDGE_S
+        });
+        let slowed = tried
+            .iter()
+            .filter(|c| c.kind == ChangeKind::Slow && c.net == line.name)
+            .map(|c| c.value)
+            .fold(edge, f64::max);
+        Some((volts, slowed, assumed))
+    }
+
+    /// Lay the cells of both ways, and join those that run side by side.
+    fn meet(
+        &self,
+        quiet: &Line,
+        loud: &Line,
+        turned: [bool; 2],
+        edge_s: f64,
+        tried: &[Change],
+    ) -> Option<Meeting> {
+        let turn = |w: &Route, is_turned: bool| {
+            if is_turned {
+                w.clone().reversed()
+            } else {
+                w.clone()
+            }
+        };
+        let (q, l) = (
+            turn(quiet.way.as_ref()?, turned[0]),
+            turn(loud.way.as_ref()?, turned[1]),
+        );
+        let shortest = q.mm().min(l.mm());
+        let pitch = (edge_s * 1e9 * 5.0)
+            .min(shortest / 8.0)
+            .min(1.0)
+            .max(q.mm().max(l.mm()) / 600.0)
+            .max(0.1);
+        let apart = |net: &str| {
+            tried
+                .iter()
+                .filter(|c| c.kind == ChangeKind::Apart && c.net == net)
+                .map(|c| c.value)
+                .fold(0.0, f64::max)
+        };
+        let at_least = apart(&loud.name);
+        let mut has_loose = false;
+        let mut alone = |cells: &[(usize, Point)]| -> Vec<Cell> {
+            cells
+                .iter()
+                .map(|&(track, at)| {
+                    let t = &self.layout.tracks[track];
+                    self.slicer.beside(t, at, None, 0.0).map_or_else(
+                        || {
+                            has_loose = true;
+                            LOOSE
+                        },
+                        |l| Cell {
+                            c: l.c[0][0],
+                            l: l.l[0][0],
+                        },
+                    )
+                })
+                .collect()
+        };
+        let (on_q, on_l) = (cells_of(&q, pitch), cells_of(&l, pitch));
+        let (mut quiet_cells, mut loud_cells) = (alone(&on_q), alone(&on_l));
+        if quiet_cells.len() < 2 || loud_cells.len() < 2 {
+            return None;
+        }
+        let mut taken = vec![false; loud_cells.len()];
+        let mut mates = vec![None; quiet_cells.len()];
+        let mut found = Meeting {
+            lines: CoupledLines {
+                pitch,
+                loud: Vec::new(),
+                quiet: Vec::new(),
+                mates: Vec::new(),
+                loud_ends: loud.ends,
+                quiet_ends: quiet.ends,
+            },
+            beside_mm: 0.0,
+            gap_mm: f64::INFINITY,
+            layer: 0,
+            at: [0.0; 2],
+            places: Vec::new(),
+            has_loose: false,
+        };
+        for (j, &(track, at)) in on_q.iter().enumerate() {
+            let t = &self.layout.tracks[track];
+            let Some(gap) = self.slicer.gap(t, at, loud.on_board) else {
+                continue;
+            };
+            // The cell of the other line that is right across.
+            let nearest = (0..on_l.len())
+                .filter(|&i| !taken[i] && self.layout.tracks[on_l[i].0].layer == t.layer)
+                .map(|i| (i, distance(on_l[i].1, at)))
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            let Some((i, far)) = nearest else { continue };
+            let middle = gap + (t.width + self.layout.tracks[on_l[i].0].width) / 2.0;
+            if far > 1.05 * middle + 1.1 * pitch {
+                continue;
+            }
+            let share = if let Some(both) = self.slicer.beside(t, at, Some(loud.on_board), at_least)
+            {
+                quiet_cells[j] = Cell {
+                    c: both.c[0][0],
+                    l: both.l[0][0],
+                };
+                loud_cells[i] = Cell {
+                    c: both.c[1][1],
+                    l: both.l[1][1],
+                };
+                let mate = Mate {
+                    index: i,
+                    c: -both.c[0][1],
+                    l: both.l[0][1],
+                };
+                mates[j] = Some(mate);
+                mate.l / both.l[0][0]
+            } else {
+                has_loose = true;
+                let share = LOOSE_SHARE / (1.0 + gap.max(at_least));
+                (quiet_cells[j], loud_cells[i]) = (LOOSE, LOOSE);
+                mates[j] = Some(Mate {
+                    index: i,
+                    c: share * LOOSE.c,
+                    l: share * LOOSE.l,
+                });
+                share
+            };
+            taken[i] = true;
+            found.beside_mm += pitch;
+            if gap.max(at_least) < found.gap_mm {
+                (found.gap_mm, found.layer, found.at) = (gap.max(at_least), t.layer, at);
+            }
+            found
+                .places
+                .push((t.layer, at, (t.width / 2.0).max(0.3), share));
+        }
+        if found.beside_mm <= 0.0 {
+            return None;
+        }
+        found.has_loose = has_loose;
+        found.lines.quiet = quiet_cells;
+        found.lines.loud = loud_cells;
+        found.lines.mates = mates;
+        found.lines.quiet_ends.load_pf += tried
+            .iter()
+            .filter(|c| c.kind == ChangeKind::Capacitor && c.net == quiet.name)
+            .map(|c| c.value * 1e12)
+            .sum::<f64>();
+        Some(found)
+    }
+
+    /// The worst that one line does to another, whichever end drives where that isn't clear.
+    fn solve(&self, quiet: usize, loud: usize, tried: &[Change]) -> Option<Found> {
+        let (q, l) = (&self.lines[quiet], &self.lines[loud]);
+        let (volts, edge, _) = self.signal(l, tried)?;
+        let ways = |line: &Line| {
+            if line.is_two_way {
+                vec![false, true]
+            } else {
+                vec![false]
+            }
+        };
+        let mut worst: Option<Found> = None;
+        for a in ways(q) {
+            for b in ways(l) {
+                let meeting = self.meet(q, l, [a, b], edge, tried)?;
+                let d = meeting.lines.edge(edge * 1e9);
+                let moved = d.end * volts;
+                if worst.as_ref().map_or(true, |w| moved.abs() > w.volts.abs()) {
+                    worst = Some(Found {
+                        meeting,
+                        volts: moved,
+                        wave: d
+                            .wave
+                            .iter()
+                            .map(|w| [w[0] * 1e-9, w[1] * volts, w[2] * volts])
+                            .collect(),
+                    });
+                }
+            }
+        }
+        worst
+    }
+}
+
+/// Track and middle of each cell along a way.
+fn cells_of(way: &Route, pitch: f64) -> Vec<(usize, Point)> {
+    let mut out = Vec::new();
+    let mut next = pitch / 2.0;
+    let mut done = 0.0;
+    for s in &way.steps {
+        let long = s.mm();
+        while next <= done + long {
+            let k = (next - done) / long.max(1e-9);
+            out.push((
+                s.track,
+                [0, 1].map(|a| s.from[a] + k * (s.to[a] - s.from[a])),
+            ));
+            next += pitch;
+        }
+        done += long;
+    }
+    out
+}
+
+fn verdict_of(volts: f64, limit: f64) -> LoopVerdict {
+    if volts > limit {
+        LoopVerdict::Bad
+    } else if volts > limit / 2.0 {
+        LoopVerdict::Risky
+    } else {
+        LoopVerdict::Good
+    }
+}
+
+fn say_volts(v: f64) -> String {
+    let v = v.abs();
+    if v >= 0.995 {
+        format!("{v:.1} V")
+    } else if v >= 0.0095 {
+        format!("{:.0} mV", v * 1e3)
+    } else {
+        format!("{:.1} mV", v * 1e3)
+    }
+}
+
+/// Judge what the neighbours of a net do to it, or find the net that suffers most.
+///
+/// # Errors
+/// If there is no such net with tracks, or a figure makes no sense.
+#[allow(clippy::too_many_lines)]
+pub fn judge(
+    doc: &SchematicDocument,
+    copper: &BoardCopper,
+    plot: Option<&PlotData>,
+    question: &CrosstalkQuestion,
+) -> Result<CrosstalkReport, String> {
+    let given = [question.edge_s, question.swing_v, question.limit_v];
+    let tried = question.tried.iter().map(|c| Some(c.value));
+    if given
+        .into_iter()
+        .chain(tried)
+        .flatten()
+        .any(|v| !(v.is_finite() && v > 0.0))
+    {
+        return Err("Rise time, swing and limit must be above zero".into());
+    }
+    let layout = &copper.layout;
+    let (lines, quiet) = lines_of(doc, layout, plot);
+    if lines.is_empty() {
+        return Err("There are no tracks on the board yet".into());
+    }
+    let mut slicer = Slicer::new(layout, &quiet, copper.clearance_mm);
+    // Half a percent is plenty here, and takes a quarter of the time.
+    slicer.fineness = 0.5;
+    let study = Study {
+        layout,
+        slicer,
+        lines,
+        question,
+    };
+    let limit = question.limit_v.unwrap_or(USUAL_LIMIT_V);
+
+    // Which pairs are worth solving.
+    let height: Vec<f64> = (0..layout.layers.len())
+        .map(|k| {
+            let to = |o: usize| (layout.layers[o].depth_mm - layout.layers[k].depth_mm).abs();
+            let next = [
+                k.checked_sub(1),
+                Some(k + 1).filter(|&o| o < layout.layers.len()),
+            ];
+            next.into_iter()
+                .flatten()
+                .map(to)
+                .fold(1.6, f64::min)
+                .max(0.05)
+        })
+        .collect();
+    let index: BTreeMap<usize, usize> = study
+        .lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| (l.on_board, i))
+        .collect();
+    let mut pairs: Vec<(usize, usize, f64)> = Vec::new();
+    for ((a, b), near) in closeness(layout, &height) {
+        let (Some(&a), Some(&b)) = (index.get(&a), index.get(&b)) else {
+            continue;
+        };
+        // The halves of a pair are meant to couple.
+        if partner_name(&study.lines[a].name).as_ref() == Some(&study.lines[b].name) {
+            continue;
+        }
+        for (q, l) in [(a, b), (b, a)] {
+            let Some((volts, edge, _)) = study.signal(&study.lines[l], &question.tried) else {
+                continue;
+            };
+            let soft = (study.lines[q].ends.source_ohm / 200.0).clamp(1.0, 6.0);
+            pairs.push((q, l, near * volts * soft / (edge * 1e9).max(0.2)));
+        }
+    }
+    pairs.sort_by(|a, b| b.2.total_cmp(&a.2));
+
+    let asked = match &question.net {
+        Some(name) => Some(
+            study
+                .lines
+                .iter()
+                .position(|l| l.name == *name)
+                .ok_or_else(|| format!("{name} has no tracks on the board"))?,
+        ),
+        None => None,
+    };
+    let mut solved: BTreeMap<(usize, usize), Option<Found>> = BTreeMap::new();
+    for &(q, l, _) in pairs.iter().take(PAIRS) {
+        solved.insert((q, l), study.solve(q, l, &question.tried));
+    }
+    let mut others: Vec<(usize, usize, f64)> = Vec::new();
+    for (&(q, l), found) in &solved {
+        let Some(f) = found else { continue };
+        match others.iter_mut().find(|o| o.0 == q) {
+            Some(o) if o.2 < f.volts.abs() => *o = (q, l, f.volts.abs()),
+            Some(_) => {}
+            None => others.push((q, l, f.volts.abs())),
+        }
+    }
+    others.sort_by(|a, b| b.2.total_cmp(&a.2));
+    let net = asked.or(others.first().map(|o| o.0)).unwrap_or(0);
+    let beside: Vec<usize> = pairs.iter().filter(|p| p.0 == net).map(|p| p.1).collect();
+    for &l in beside.iter().take(NEIGHBOURS) {
+        solved
+            .entry((net, l))
+            .or_insert_with(|| study.solve(net, l, &question.tried));
+    }
+    let mut found: Vec<(usize, Found)> = beside
+        .iter()
+        .filter_map(|&l| Some((l, solved.remove(&(net, l))??)))
+        .collect();
+    found.sort_by(|a, b| b.1.volts.abs().total_cmp(&a.1.volts.abs()));
+
+    let line = &study.lines[net];
+    let sum = |found: &[(usize, Found)]| {
+        found
+            .iter()
+            .map(|f| f.1.volts.abs())
+            .fold(0.0, |a, b| a + b)
+    };
+    let volts = sum(&found);
+    let verdict = if line.way.is_none() && !beside.is_empty() {
+        LoopVerdict::Open
+    } else {
+        match verdict_of(volts, limit) {
+            // Nothing even says that this neighbour drives its net.
+            LoopVerdict::Bad if found.first().is_some_and(|f| study.lines[f.0].is_unclear) => {
+                LoopVerdict::Risky
+            }
+            v => v,
+        }
+    };
+    let fixes = if matches!(verdict, LoopVerdict::Bad | LoopVerdict::Risky) {
+        fixes(&study, net, &found, limit)
+    } else {
+        Vec::new()
+    };
+    let name = &line.name;
+    let worst = found.first().map(|f| (&study.lines[f.0], &f.1));
+    let headline = match (verdict, worst) {
+        (_, None) if asked.is_none() => "No track disturbs another".to_string(),
+        (LoopVerdict::Open, _) => format!("{name} can’t be followed"),
+        (_, None) => format!("Nothing disturbs {name}"),
+        (LoopVerdict::Good, Some(_)) => format!("{name} stays quiet"),
+        (_, Some((l, _))) => format!("{} disturbs {name}", l.name),
+    };
+    let held = if line.ends.source_ohm >= LOOSE_OHM {
+        "Nothing known holds it".to_string()
+    } else {
+        format!(
+            "{} holds it with {}",
+            line.held_by,
+            whole_ohms(line.ends.source_ohm)
+        )
+    };
+    let because = match worst {
+        None if verdict == LoopVerdict::Open => {
+            "Its tracks don’t join two pads, so a zone does or it isn’t finished.".into()
+        }
+        None if asked.is_none() => {
+            "No net with edges runs close beside another on its layer.".into()
+        }
+        None => "No net with edges runs close beside it.".into(),
+        Some((l, f)) => {
+            let all = if found.len() > 1 {
+                format!(
+                    " All {} neighbours at once give {}.",
+                    found.len(),
+                    say_volts(volts)
+                )
+            } else {
+                String::new()
+            };
+            format!(
+                "An edge of {} moves it by {} at its end, where {} is allowed. They run {:.0} mm together, {:.2} mm apart.{all} {held}.",
+                l.name,
+                say_volts(f.volts),
+                say_volts(limit),
+                f.meeting.beside_mm,
+                f.meeting.gap_mm
+            )
+        }
+    };
+    let todo = fixes
+        .iter()
+        .find(|f| f.verdict == LoopVerdict::Good)
+        .or(fixes.first())
+        .map_or_else(String::new, |f| format!("{}.", f.text));
+    let has_loose = found.iter().any(|f| f.1.meeting.has_loose);
+    let neighbours: Vec<Neighbour> = found
+        .iter()
+        .filter_map(|(l, f)| {
+            let line = &study.lines[*l];
+            let (swing_v, edge_s, assumed) = study.signal(line, &question.tried)?;
+            Some(Neighbour {
+                net: line.name.clone(),
+                volts: f.volts,
+                swing_v,
+                edge_s,
+                assumed,
+                is_unclear: line.is_unclear,
+                beside_mm: f.meeting.beside_mm,
+                gap_mm: f.meeting.gap_mm,
+                layer: f.meeting.layer,
+                layer_name: layout.layers[f.meeting.layer].name.clone(),
+                at: f.meeting.at,
+            })
+        })
+        .collect();
+    let mut notes = Vec::new();
+    if has_loose {
+        notes.push("Part of the way has no plane under it. There the coupling is a rough guess, and large.".to_string());
+    }
+    if !layout.has_stackup && layout.layers.len() > 2 {
+        notes.push("The board file has no stackup, so its layers are taken to be at equal distances. Enter it in KiCad (Board Setup, Physical Stackup).".into());
+    }
+    if !layout.unfilled.is_empty() {
+        notes.push("Some zones are not filled. Fill them in KiCad with B and save, or their copper is missed.".into());
+    }
+    if neighbours.iter().any(|n| !n.assumed.is_empty()) {
+        notes.push(format!(
+            "Where no run shows a neighbour, a swing of {USUAL_SWING_V} V and a rise time of 1 ns are assumed unless you give them."
+        ));
+    }
+    if neighbours.iter().any(|n| n.is_unclear) || line.is_unclear {
+        notes.push("Some symbols don’t say which pins are outputs. Any of theirs is taken to be one, which may name a neighbour that never switches.".into());
+    }
+    if question.limit_v.is_none() {
+        notes.push("400 mV is what a logic input has to spare. An analog input takes less: give what it may take.".into());
+    }
+    notes.push("Tracks on the same layer are counted, along the longest way of each net. Those on the next layer without a plane between, and branches, are not.".into());
+    let places: Vec<(usize, Point, f64, f64)> = found
+        .iter()
+        .flat_map(|f| f.1.meeting.places.iter().copied())
+        .collect();
+    let map = (!places.is_empty()).then(|| FlowMap::of_places(layout, &places));
+    let wave = found.into_iter().next().map_or_else(Vec::new, |f| f.1.wave);
+    Ok(CrosstalkReport {
+        net: name.clone(),
+        verdict,
+        headline,
+        because,
+        todo,
+        volts,
+        limit_v: limit,
+        held_ohm: line.ends.source_ohm,
+        held_by: line.held_by.clone(),
+        neighbours,
+        fixes,
+        tried: question.tried.iter().map(|c| c.text(name)).collect(),
+        others: others
+            .into_iter()
+            .map(|(q, l, v)| Other {
+                net: study.lines[q].name.clone(),
+                by: study.lines[l].name.clone(),
+                volts: v,
+                verdict: verdict_of(v, limit),
+            })
+            .collect(),
+        wave,
+        map,
+        notes,
+    })
+}
+
+/// Changes about the worst neighbour with what each would leave, the best first.
+fn fixes(study: &Study, net: usize, found: &[(usize, Found)], limit: f64) -> Vec<CrosstalkFix> {
+    let Some((loud, worst)) = found.first() else {
+        return Vec::new();
+    };
+    let (line, loud_line) = (&study.lines[net], &study.lines[*loud]);
+    let rest: f64 = found.iter().skip(1).map(|f| f.1.volts.abs()).sum();
+    let Some((_, edge, _)) = study.signal(loud_line, &study.question.tried) else {
+        return Vec::new();
+    };
+    let gap = worst.meeting.gap_mm;
+    let try_out = |change: Change| -> Option<CrosstalkFix> {
+        let mut tried = study.question.tried.clone();
+        tried.push(change.clone());
+        let volts = study.solve(net, *loud, &tried)?.volts.abs() + rest;
+        Some(CrosstalkFix {
+            text: change.text(&line.name),
+            change,
+            volts,
+            verdict: verdict_of(volts, limit),
+        })
+    };
+    let best_of = |kind: ChangeKind, net: &str, values: &[f64]| -> Option<CrosstalkFix> {
+        let mut last = None;
+        for &value in values {
+            let fix = try_out(Change {
+                kind,
+                net: net.to_string(),
+                value,
+            })?;
+            let is_enough = fix.verdict == LoopVerdict::Good;
+            last = Some(fix);
+            if is_enough {
+                break;
+            }
+        }
+        last
+    };
+    let round = |mm: f64| (mm * 20.0).ceil() / 20.0;
+    let apart: Vec<f64> = [2.0, 4.0, 8.0]
+        .iter()
+        .map(|k| round(gap * k).clamp(0.3, REACH_MM))
+        .filter(|v| *v > gap * 1.2)
+        .collect();
+    let slow: Vec<f64> = [2e-9, 5e-9, 10e-9]
+        .into_iter()
+        .filter(|v| *v > edge * 1.5)
+        .collect();
+    let mut out: Vec<CrosstalkFix> = [
+        best_of(ChangeKind::Apart, &loud_line.name, &apart),
+        best_of(ChangeKind::Slow, &loud_line.name, &slow),
+        (line.ends.source_ohm > 500.0 && line.ends.source_ohm < LOOSE_OHM)
+            .then(|| best_of(ChangeKind::Capacitor, &line.name, &[100e-12, 1e-9]))
+            .flatten(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|f| f.volts < 0.9 * (worst.volts.abs() + rest))
+    .collect();
+    out.sort_by(|a, b| a.volts.total_cmp(&b.volts));
+    out
+}

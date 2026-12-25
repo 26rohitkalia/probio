@@ -1,0 +1,285 @@
+//! Crosstalk on boards where theory or common sense gives the answer.
+
+#![allow(clippy::format_push_string)]
+
+use std::path::Path;
+
+use probio_kicad::layout::read_layout;
+use probio_kicad::{parse_kicad_sch_str, SchematicDocument};
+use probio_sim::copper::crosstalk::{
+    judge, Change, ChangeKind, CrosstalkQuestion, CrosstalkReport,
+};
+use probio_sim::copper::route::route;
+use probio_sim::copper::switching::LoopVerdict;
+use probio_sim::copper::BoardCopper;
+
+/// Each net goes from an output of `U1` to an input of `U2`, or is held by a resistor to ground instead.
+fn schematic(nets: &[(&str, Option<&str>)]) -> SchematicDocument {
+    let mut symbols = String::new();
+    let mut text = String::new();
+    for (chip, kind, x) in [("U1", "output", 100), ("U2", "input", 200)] {
+        let mut pins =
+            String::from(r#"(pin power_in line (at 0 -10 0) (length 0) (name "G") (number "99"))"#);
+        for (k, (net, held)) in nets.iter().enumerate() {
+            if held.is_some() && chip == "U1" {
+                continue;
+            }
+            let y = 10 * k;
+            pins += &format!(
+                r#"(pin {kind} line (at 0 {y} 0) (length 0) (name "P{k}") (number "{}"))"#,
+                k + 1
+            );
+            text += &format!(
+                r#"(label "{net}" (at {x} {} 0) (uuid "{chip}{k}"))"#,
+                200_i64 - i64::try_from(y).unwrap()
+            );
+        }
+        symbols += &format!(r#"(symbol "Chip:{chip}" (symbol "s_1_1" {pins}))"#);
+        text += &format!(
+            r#"(symbol (lib_id "Chip:{chip}") (at {x} 200 0) (unit 1) (uuid "{chip}") (property "Reference" "{chip}") (property "Value" "X")) (label "GND" (at {x} 210 0) (uuid "{chip}g"))"#
+        );
+    }
+    symbols += r#"(symbol "Device:R" (symbol "R_1_1" (pin passive line (at 0 0 0) (length 0) (name "~") (number "1")) (pin passive line (at 0 5 0) (length 0) (name "~") (number "2"))))"#;
+    for (k, (net, held)) in nets.iter().enumerate() {
+        let Some(value) = held else { continue };
+        let y = 100 - 20 * k;
+        text += &format!(
+            r#"(symbol (lib_id "Device:R") (at 300 {y} 0) (unit 1) (uuid "r{k}") (property "Reference" "R{k}") (property "Value" "{value}"))
+               (label "{net}" (at 300 {y} 0) (uuid "r{k}a")) (label "GND" (at 300 {} 0) (uuid "r{k}b"))"#,
+            y - 5
+        );
+    }
+    parse_kicad_sch_str(
+        &format!("(kicad_sch (version 20231120) (lib_symbols {symbols}) {text})"),
+        Path::new("t.kicad_sch"),
+    )
+    .unwrap()
+}
+
+struct Track<'a> {
+    net: &'a str,
+    y: f64,
+    /// Where it starts and ends.
+    x: [f64; 2],
+    is_held: bool,
+}
+
+fn track(net: &str, y: f64) -> Track<'_> {
+    Track {
+        net,
+        y,
+        x: [10.0, 90.0],
+        is_held: false,
+    }
+}
+
+/// Two layers 0.2 mm apart with a plane on the lower one, and 0.2 mm tracks.
+fn board(tracks: &[Track], more: &str) -> BoardCopper {
+    let mut text = String::from(
+        r#"(kicad_pcb (general (thickness 0.27)) (layers (0 "F.Cu" signal) (31 "B.Cu" signal))
+        (setup (stackup (layer "F.Cu" (type "copper") (thickness 0.035)) (layer "dielectric 1" (type "core") (thickness 0.2) (epsilon_r 4.3) (loss_tangent 0.02)) (layer "B.Cu" (type "copper") (thickness 0.035))))
+        (gr_rect (start 0 0) (end 100 60) (layer "Edge.Cuts"))"#,
+    );
+    for (k, t) in tracks.iter().enumerate() {
+        let (net, y) = (t.net, t.y);
+        let first = if t.is_held {
+            (format!("R{k}"), 1)
+        } else {
+            ("U1".into(), k + 1)
+        };
+        for ((part, pin), x) in [first, ("U2".into(), k + 1)].into_iter().zip(t.x) {
+            text += &format!(
+                r#"(footprint "p" (layer "F.Cu") (at {x} {y}) (property "Reference" "{part}") (pad "{pin}" smd rect (at 0 0) (size 0.2 0.2) (layers "F.Cu") (net "{net}")))"#
+            );
+        }
+        text += &format!(
+            r#"(segment (start {} {y}) (end {} {y}) (width 0.2) (layer "F.Cu") (net "{net}"))"#,
+            t.x[0], t.x[1]
+        );
+    }
+    text += r#"(zone (net "GND") (net_name "GND") (layer "B.Cu") (filled_polygon (layer "B.Cu") (pts (xy 0 0) (xy 100 0) (xy 100 60) (xy 0 60))))"#;
+    text += more;
+    text += ")";
+    BoardCopper::new(read_layout(&text).unwrap())
+}
+
+fn ask(doc: &SchematicDocument, copper: &BoardCopper, q: &CrosstalkQuestion) -> CrosstalkReport {
+    let r = judge(doc, copper, None, q).unwrap();
+    println!("{}: {} {}\n  {:?}", r.headline, r.because, r.todo, r.fixes);
+    r
+}
+
+fn about(net: &str) -> CrosstalkQuestion {
+    CrosstalkQuestion {
+        net: Some(net.into()),
+        ..CrosstalkQuestion::default()
+    }
+}
+
+const TWO: [(&str, Option<&str>); 2] = [("CLK", None), ("DATA", None)];
+
+#[test]
+fn closer_longer_and_faster_is_worse() {
+    let doc = schematic(&TWO);
+    let of = |gap: f64, length: f64, edge: f64| {
+        let mut t = [track("CLK", 30.0), track("DATA", 30.2 + gap)];
+        t[1].x = [10.0, 10.0 + length];
+        let q = CrosstalkQuestion {
+            edge_s: Some(edge),
+            ..about("DATA")
+        };
+        ask(&doc, &board(&t, ""), &q).volts
+    };
+    let base = of(0.15, 80.0, 1e-9);
+    // Of 3.3 V, a few percent to a few tens of them.
+    assert!((0.1..1.0).contains(&base), "{base}");
+    assert!(of(0.6, 80.0, 1e-9) < 0.4 * base);
+    assert!(of(0.15, 20.0, 1e-9) < 0.6 * base);
+    assert!(of(0.15, 80.0, 5e-9) < 0.5 * base);
+}
+
+#[test]
+fn a_net_that_only_a_resistor_holds_takes_far_more() {
+    let doc = schematic(&[("CLK", None), ("SENSE", Some("100k"))]);
+    let mut t = [track("CLK", 30.0), track("SENSE", 30.4)];
+    t[1].is_held = true;
+    let r = ask(&doc, &board(&t, ""), &CrosstalkQuestion::default());
+    // CLK is held by its driver, so SENSE is the one that suffers.
+    assert_eq!(r.net, "SENSE");
+    assert_eq!(r.verdict, LoopVerdict::Bad);
+    assert!(r.held_by == "R1" && (r.held_ohm - 1e5).abs() < 1.0 && r.because.contains("100 kΩ"));
+    let firm = ask(&doc, &board(&t, ""), &about("CLK"));
+    assert!(firm.neighbours.is_empty(), "SENSE has no edges of its own");
+    let c = r
+        .fixes
+        .iter()
+        .find(|f| f.change.kind == ChangeKind::Capacitor)
+        .unwrap();
+    assert!(c.volts < 0.4 * r.volts);
+}
+
+#[test]
+fn what_a_fix_promises_is_what_it_gives() {
+    let doc = schematic(&TWO);
+    let near = board(&[track("CLK", 30.0), track("DATA", 30.3)], "");
+    let q = CrosstalkQuestion {
+        limit_v: Some(0.1),
+        ..about("DATA")
+    };
+    let r = ask(&doc, &near, &q);
+    assert!(r.verdict == LoopVerdict::Bad && !r.fixes.is_empty());
+    for f in &r.fixes {
+        let after = ask(
+            &doc,
+            &near,
+            &CrosstalkQuestion {
+                tried: vec![f.change.clone()],
+                ..q.clone()
+            },
+        );
+        assert!((after.volts / f.volts - 1.0).abs() < 1e-6 && after.volts < r.volts);
+        assert!(after.tried.iter().eq([&f.text]));
+    }
+    // And moving it on the board does what the change says.
+    let apart = r
+        .fixes
+        .iter()
+        .find(|f| f.change.kind == ChangeKind::Apart)
+        .unwrap();
+    let moved = board(
+        &[track("CLK", 30.0), track("DATA", 30.2 + apart.change.value)],
+        "",
+    );
+    let real = ask(&doc, &moved, &q).volts;
+    assert!(
+        (real / apart.volts - 1.0).abs() < 0.05,
+        "{real} {}",
+        apart.volts
+    );
+}
+
+#[test]
+fn ground_between_keeps_them_apart() {
+    let doc = schematic(&TWO);
+    let t = [track("CLK", 30.0), track("DATA", 31.0)];
+    let strip = r#"(zone (net "GND") (net_name "GND") (layer "F.Cu") (filled_polygon (layer "F.Cu") (pts (xy 0 30.3) (xy 100 30.3) (xy 100 30.7) (xy 0 30.7))))"#;
+    let open = ask(&doc, &board(&t, ""), &about("DATA")).volts;
+    let shut = ask(&doc, &board(&t, strip), &about("DATA")).volts;
+    assert!(shut < 0.8 * open, "{shut} {open}");
+}
+
+#[test]
+fn the_halves_of_a_pair_and_tracks_far_away_are_left_out() {
+    let doc = schematic(&[("USB_DP", None), ("USB_DM", None), ("SLOW", None)]);
+    let copper = board(
+        &[
+            track("USB_DP", 30.0),
+            track("USB_DM", 30.4),
+            track("SLOW", 50.0),
+        ],
+        "",
+    );
+    for net in ["USB_DP", "SLOW"] {
+        let r = ask(&doc, &copper, &about(net));
+        assert!(r.neighbours.is_empty() && r.verdict == LoopVerdict::Good);
+        assert!(r.headline.contains("Nothing"));
+    }
+    for q in [
+        about("NOPE"),
+        CrosstalkQuestion {
+            edge_s: Some(-1.0),
+            ..about("SLOW")
+        },
+    ] {
+        assert!(judge(&doc, &copper, None, &q).is_err());
+    }
+    let nonsense = Change {
+        kind: ChangeKind::Apart,
+        net: "SLOW".into(),
+        value: f64::NAN,
+    };
+    assert!(judge(
+        &doc,
+        &copper,
+        None,
+        &CrosstalkQuestion {
+            tried: vec![nonsense],
+            ..about("SLOW")
+        }
+    )
+    .is_err());
+}
+
+#[test]
+fn a_way_goes_through_vias_and_past_branches() {
+    let copper = {
+        let more = r#"
+            (segment (start 90 30) (end 90 40) (width 0.2) (layer "F.Cu") (net "CLK"))
+            (via (at 90 40) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "CLK"))
+            (segment (start 90 40) (end 50 40) (width 0.2) (layer "B.Cu") (net "CLK"))
+            (segment (start 50 30.05) (end 50 25) (width 0.2) (layer "F.Cu") (net "CLK"))
+            (footprint "p" (layer "B.Cu") (at 50 40) (property "Reference" "U3") (pad "1" smd rect (at 0 0) (size 0.4 0.4) (layers "B.Cu") (net "CLK")))
+            (footprint "p" (layer "F.Cu") (at 50 25) (property "Reference" "U4") (pad "1" smd rect (at 0 0) (size 0.4 0.4) (layers "F.Cu") (net "CLK")))"#;
+        board(&[track("CLK", 30.0)], more)
+    };
+    let l = &copper.layout;
+    let net = l.nets.iter().position(|n| n == "CLK").unwrap();
+    let pad = |part: &str| l.pads.iter().position(|p| p.reference == part).unwrap();
+    let w = route(l, net, &[pad("U1")]).unwrap();
+    assert_eq!(w.ends, [pad("U1"), pad("U3")]);
+    assert!((w.mm() - 130.0).abs() < 0.1, "{}", w.mm());
+    assert!(
+        w.vias.len() == 1 && (w.aside_mm - 5.05).abs() < 0.1,
+        "{w:?}"
+    );
+    // One after the other.
+    assert!(w
+        .steps
+        .windows(2)
+        .all(|s| (s[0].to[0] - s[1].from[0]).abs() < 0.11));
+    let back = w.clone().reversed();
+    assert!((back.mm() - w.mm()).abs() < 1e-9 && back.ends == [pad("U3"), pad("U1")]);
+    // Nothing joins two pads.
+    let ground = l.nets.iter().position(|n| n == "GND").unwrap();
+    assert!(route(l, ground, &[]).is_none());
+}

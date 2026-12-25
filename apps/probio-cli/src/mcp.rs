@@ -21,6 +21,7 @@ use probio_kicad::{
     ParameterSeverity, ProbioConfig, SymbolPatch,
 };
 use probio_sim::copper::cooling::Surroundings;
+use probio_sim::copper::crosstalk::CrosstalkQuestion;
 use probio_sim::copper::emission::EmissionQuestion;
 use probio_sim::copper::impedance::ImpedanceQuestion;
 use probio_sim::copper::supply::{UP_TO_HZ, USUAL_SHARE, USUAL_STEP_A};
@@ -295,6 +296,21 @@ fn mcp_tool_definitions() -> Value {
                     "watts": { "type": "object", "additionalProperties": { "type": "number", "minimum": 0 }, "description": "Heat by part, such as {\"U3\": 1.2}, in place of what the simulation gives" },
                     "stop": { "type": "string", "default": "2m", "description": "How long to simulate" },
                     "fixes": { "type": "boolean", "default": true, "description": "Also try what would cool the hottest place" }
+                },
+                "required": ["project"]
+            }
+        },
+        {
+            "name": "analyze_crosstalk",
+            "description": "Say how far edges on neighbouring tracks move a net at its receiving end, solved in time as coupled lines from the real cross-section and route in the .kicad_pcb, with what drives or holds the net (a chip output, or only a resistor). Names the neighbour to blame and where, and gives changes (more distance, slower edges, a capacitor) with what each would leave. Without `net` it finds the worst net; `others` lists the runners-up.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project": { "type": "string" },
+                    "net": { "type": "string", "description": "The net that is disturbed" },
+                    "limit_v": { "type": "number", "exclusiveMinimum": 0, "default": 0.4, "description": "How much it may take. Give less for an analog input" },
+                    "rise_s": { "type": "number", "exclusiveMinimum": 0, "default": 1e-9, "description": "Rise time of the neighbours in seconds" },
+                    "swing_v": { "type": "number", "exclusiveMinimum": 0, "default": 3.3 }
                 },
                 "required": ["project"]
             }
@@ -790,6 +806,25 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
             let stop = args.get("stop").and_then(Value::as_str).unwrap_or("2m");
             let fixes = args.get("fixes").and_then(Value::as_bool).unwrap_or(true);
             crate::board::heat(&sch, &doc, around, stop, fixes)
+        }
+        "analyze_crosstalk" => {
+            let text = |key: &str| args.get(key).and_then(Value::as_str);
+            let proj = text("project").ok_or("missing required `project` argument")?;
+            let sch = resolve_sch_path(&resolve_scoped_path(workspace_root, proj)?)?;
+            let number = |key: &str| args.get(key).and_then(Value::as_f64);
+            let question = CrosstalkQuestion {
+                net: text("net").map(String::from),
+                edge_s: number("rise_s"),
+                swing_v: number("swing_v"),
+                limit_v: number("limit_v"),
+                tried: Vec::new(),
+            };
+            let report = crate::board::crosstalk(&sch, &question)?;
+            let mut found = serde_json::to_value(report).map_err(|e| e.to_string())?;
+            for drawing in ["map", "wave"] {
+                found[drawing].take();
+            }
+            Ok(found)
         }
         "analyze_impedance" => {
             let text = |key: &str| args.get(key).and_then(Value::as_str);

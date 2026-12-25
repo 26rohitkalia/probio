@@ -12,12 +12,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 use probio_kicad::layout::read_layout;
 
 pub mod cooling;
+pub mod coupled;
+pub mod crosstalk;
 pub mod emission;
 mod grid;
 pub mod heat;
 pub mod impedance;
 mod planes;
 pub mod room;
+pub mod route;
 pub mod supply;
 pub mod switching;
 pub mod trial;

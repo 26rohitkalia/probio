@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
+use std::rc::Rc;
 
 use probio_core::signal::PlotData;
 use probio_core::Unit;
@@ -15,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use super::emission::{nets_on_board, read_wave, sounds_like_a_clock, supplies};
 use super::planes::whole;
 use super::room::room_for;
+use super::route::route;
 use super::switching::LoopVerdict;
 use super::trial::FlowMap;
 use super::wiring::USUAL_PERMITTIVITY;
@@ -128,6 +130,8 @@ struct Shape {
     ground: [Option<i64>; 2],
     /// Gap to the partner and its width.
     partner: Option<(i64, i64)>,
+    /// From either of the two to ground between them.
+    between: Option<i64>,
 }
 
 #[allow(clippy::cast_possible_truncation)]
@@ -141,6 +145,8 @@ fn back(n: i64, steps_per_mm: f64) -> f64 {
 }
 
 const FINE: f64 = 1000.0;
+/// Strips of ground thinner than this are left out of a cross-section.
+const THIN_MM: f64 = 0.1;
 
 /// Gaps to ground in steps of 8 %, so that places that differ by nothing much are solved once.
 #[allow(clippy::cast_possible_truncation)]
@@ -157,9 +163,11 @@ fn gap_of(class: i64) -> f64 {
 pub struct Slicer<'a> {
     layout: &'a BoardLayout,
     clearance: f64,
+    /// Of the cross-sections, see [`CrossSection::solve_with`].
+    pub fineness: f64,
     /// By layer: outlines of ground and supply zones with the box around each.
     quiet: Vec<Vec<(&'a [Point], [Point; 2])>>,
-    solved: RefCell<HashMap<Shape, Option<[f64; 2]>>>,
+    solved: RefCell<HashMap<Shape, Option<Rc<Lines>>>>,
 }
 
 impl std::fmt::Debug for Slicer<'_> {
@@ -209,6 +217,7 @@ impl<'a> Slicer<'a> {
         Self {
             layout,
             clearance,
+            fineness: 1.0,
             quiet,
             solved: RefCell::default(),
         }
@@ -301,12 +310,13 @@ impl<'a> Slicer<'a> {
                 found = Some((gap, round(o.width, FINE), far > 0.0));
             }
         }
+        let mut between = None;
         let partner = found.map(|(gap, width, is_right)| {
-            // Ground between the two is part of neither.
-            let near = &mut ground[usize::from(is_right)];
-            if near.is_some_and(|g| gap_of(g) > 0.9 * gap) {
-                *near = None;
-            }
+            // Ground on that side is between the two, if there is room for it. What is beyond the
+            // other is of no matter to this one.
+            between = ground[usize::from(is_right)]
+                .take()
+                .filter(|g| gap - 2.0 * gap_of(*g) > THIN_MM);
             // The partner always is to the right.
             if !is_right {
                 ground.swap(0, 1);
@@ -323,6 +333,7 @@ impl<'a> Slicer<'a> {
             width: round(t.width, FINE),
             ground,
             partner,
+            between,
         };
         // Ground further away than this adds nothing to what a plane does.
         if let Some(h) = self.height(&shape) {
@@ -434,7 +445,7 @@ impl<'a> Slicer<'a> {
             ends[1] += gap + other;
         }
         let wide = (4.0 * (width + self.height(s).unwrap_or(width))).min(6.0);
-        let grounds: Vec<[f64; 2]> = s
+        let mut grounds: Vec<[f64; 2]> = s
             .ground
             .iter()
             .zip([-1.0, 1.0])
@@ -444,23 +455,60 @@ impl<'a> Slicer<'a> {
                 Some([end + way * (gap + wide / 2.0), wide])
             })
             .collect();
+        if let (Some(clear), Some((gap, _))) = (s.between, s.partner) {
+            let gap = back(gap, FINE);
+            let strip = gap - 2.0 * gap_of(clear);
+            if strip > THIN_MM / 2.0 {
+                grounds.push([width / 2.0 + gap / 2.0, strip]);
+            }
+        }
         self.section(s, &tracks, &grounds)
     }
 
     /// Impedance and speed, of the pair if it runs beside its partner.
     fn solve(&self, s: &Shape) -> Option<[f64; 2]> {
+        let l = self.lines(s)?;
+        Some(if s.partner.is_some() {
+            l.differential(0, 1)
+        } else {
+            l.single(0)
+        })
+    }
+
+    fn lines(&self, s: &Shape) -> Option<Rc<Lines>> {
         if let Some(known) = self.solved.borrow().get(s) {
-            return *known;
+            return known.clone();
         }
-        let found = self.cross_section(s).solve().map(|l: Lines| {
-            if s.partner.is_some() {
-                l.differential(0, 1)
-            } else {
-                l.single(0)
-            }
-        });
-        self.solved.borrow_mut().insert(*s, found);
+        let found = self.cross_section(s).solve_with(self.fineness).map(Rc::new);
+        self.solved.borrow_mut().insert(*s, found.clone());
         found
+    }
+
+    /// Free copper between a track and the nearest of another net that runs along it on its layer.
+    pub(super) fn gap(&self, t: &Track, at: Point, other: usize) -> Option<f64> {
+        self.shape(t, at, Some(other))
+            .partner
+            .map(|p| back(p.0, FINE))
+    }
+
+    /// The lines of a track and of another beside it, if one is named, moved to be `at_least` this
+    /// far apart. None without anything that returns their current.
+    pub(super) fn beside(
+        &self,
+        t: &Track,
+        at: Point,
+        other: Option<usize>,
+        at_least: f64,
+    ) -> Option<Rc<Lines>> {
+        let mut s = self.shape(t, at, other);
+        if let Some((gap, width)) = s.partner {
+            let gap = back(gap, FINE).max(at_least);
+            // Gaps in steps of 4 %, so that slanted tracks don't need a solution at each place.
+            let step = 1.04_f64.ln();
+            let gap = ((gap / 0.05).ln() / step).round() * step;
+            s.partner = Some((round(0.05 * gap.exp(), FINE), width));
+        }
+        self.lines(&s)
     }
 
     /// Loss at a frequency in dB/mm.
@@ -761,8 +809,12 @@ pub fn judge(
         }
     }
     sections.sort_by(|a, b| b.length_mm.total_cmp(&a.length_mm));
-    let length_mm: f64 = sections.iter().map(|s| s.length_mm).sum();
-    let picoseconds: f64 = sections.iter().map(|s| s.picoseconds).sum();
+    let all_mm: f64 = sections.iter().map(|s| s.length_mm).sum();
+    // Of a net that branches, its longest way.
+    let way = route(layout, net.on_board, &[]);
+    let length_mm = way.as_ref().map_or(all_mm, |w| w.mm().min(all_mm));
+    let picoseconds: f64 =
+        sections.iter().map(|s| s.picoseconds).sum::<f64>() * length_mm / all_mm.max(1e-9);
     let speed = length_mm / picoseconds.max(1e-9) * 1e3;
     // There and back within a third of the edge.
     let short_mm = edge_s * 1e9 * speed / 6.0;
@@ -889,6 +941,10 @@ pub fn judge(
     } else {
         String::new()
     };
+    let mut notes = notes(layout, is_guess, is_pair, known_edge.is_none());
+    if all_mm > length_mm + 1.0 {
+        notes.insert(0, format!("It branches. Its longest way is {length_mm:.0} mm of {all_mm:.0} mm of track, and that is what counts here."));
+    }
     Ok(ImpedanceReport {
         net: net.name.clone(),
         partner: net.partner.as_ref().map(|p| p.0.clone()),
@@ -907,7 +963,7 @@ pub fn judge(
         series_ohm,
         fixes,
         map: (!places.is_empty()).then(|| FlowMap::of_places(layout, &places)),
-        notes: notes(layout, is_guess, is_pair, known_edge.is_none()),
+        notes,
         sections,
     })
 }

@@ -269,6 +269,7 @@ Every animation is strictly GPU-composited (`transform`/`opacity` or Layer-1 Can
   - Parallel yield study (tolerances from KiCad): failure odds with a 95 % confidence interval, rare failures by importance sampling, the worst case, `Cpk`, the share of the spread each part causes, and the tighter tolerances that would do.
   - Radiated emissions of the board and its cables: an upper bound for each repeating signal against CISPR 32 and FCC limits, the place on its track to blame, and changes with their effect.
   - Characteristic and differential impedance along tracks on any layer, from the cross-section of the board, with its delay, loss, the length from which it matters, and the width that meets a target.
+  - Crosstalk between tracks on a layer: the peak voltage at the end of the disturbed net from coupled lines solved in time, the neighbour and place to blame, and changes with their effect.
   - Timestamped Transient SOA Stress Auditor + Stress BOM CSV export.
   - Parallel Drop-In Part Substitute Shootout Matrix (`2–6` candidate parts side-by-side).
   - Parallel Automated FMEA (`OPEN` / `SHORT` fault sweep).

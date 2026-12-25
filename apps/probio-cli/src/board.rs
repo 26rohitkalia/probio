@@ -6,6 +6,7 @@ use std::sync::atomic::AtomicBool;
 use probio_kicad::{load_hierarchical_schematic, SchematicDocument};
 use probio_sim::checks::BoardFlows;
 use probio_sim::copper::cooling::{BoardHeat, Surroundings};
+use probio_sim::copper::crosstalk::{CrosstalkQuestion, CrosstalkReport};
 use probio_sim::copper::emission::{
     EmissionQuestion, EmissionReport, EmissionStudy, GivenSignal, Standard,
 };
@@ -459,6 +460,47 @@ pub fn yield_of(
         cancel: &AtomicBool::new(false),
     }
     .yield_of(question, |_| {})
+}
+
+/// What its neighbours do to a net.
+pub fn crosstalk(sch: &Path, question: &CrosstalkQuestion) -> Result<CrosstalkReport, String> {
+    let doc = load_hierarchical_schematic(sch).map_err(|e| e.to_string())?;
+    let (_, copper) = crate::board_facts(sch)?;
+    let copper = copper.ok_or("there is no board next to this schematic")?;
+    probio_sim::copper::crosstalk::judge(&doc, &copper, None, question)
+}
+
+pub fn print_crosstalk(r: &CrosstalkReport) {
+    println!("{}", r.headline);
+    for line in [&r.because, &r.todo] {
+        if !line.is_empty() {
+            println!("  {line}");
+        }
+    }
+    for n in &r.neighbours {
+        println!(
+            "  {:<20} {:>7.1} mV  {:>6.1} mm beside it, {:>5.2} mm apart on {}",
+            n.net,
+            n.volts * 1e3,
+            n.beside_mm,
+            n.gap_mm,
+            n.layer_name
+        );
+    }
+    for f in &r.fixes {
+        println!(
+            "  → {}: {:.0} mV instead of {:.0} mV",
+            f.text,
+            f.volts * 1e3,
+            r.volts * 1e3
+        );
+    }
+    for o in r.others.iter().filter(|o| o.net != r.net) {
+        println!("  Also {} by {}: {:.0} mV", o.net, o.by, o.volts * 1e3);
+    }
+    for n in &r.notes {
+        println!("  {n}");
+    }
 }
 
 /// The impedance of a net, and the nets that can be asked about.

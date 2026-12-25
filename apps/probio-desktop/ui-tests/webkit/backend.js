@@ -404,6 +404,9 @@ window.__TAURI__ = {
         case 'study_emissions':
           if (window.__emissionFails) throw window.__emissionFails;
           return window.__emission(a.question);
+        case 'judge_crosstalk':
+          if (window.__crosstalkFails) throw window.__crosstalkFails;
+          return window.__crosstalk(a.question);
         case 'judge_impedance':
           if (window.__impedanceFails) throw window.__impedanceFails;
           return window.__impedance(a.question);
