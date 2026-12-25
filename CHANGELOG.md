@@ -68,6 +68,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Everyday parts of real boards are simulated: USB connectors give power, and a value that can't be read stops only its own part instead of the whole board.
 - Chips that firmware talks to: sensors, memories, displays, converters, port expanders and shift registers on I²C, SPI, 1-Wire and plain pins, such as BME280, MPU-6050, 24LC256, W25Q, SSD1306, MCP3008, DS18B20, DHT22, WS2812 and 74HC595. Compiled drivers talk to them over the simulated wires, so a missing pull-up or a slow edge breaks the conversation as it would on the board.
 - `probio-desktop`: the inspector of such a chip has sliders for what it measures, draws its display, and says how often it was called. What was set is offered to KiCad as `Sim.Params`.
+- Raspberry Pi Pico and RP2040: programs built with the maker's SDK run as they are, from `.uf2` or `.elf`. Both cores, PIO, DMA, PWM, the converter, timers, UART, SPI, I²C and the functions in the ROM are simulated. USB, the date clock and the interpolators are not, and a program that uses them is told so.
 - The verdict names two chips at one I²C address, and a program that calls an address where nobody is.
 
 ### Changed

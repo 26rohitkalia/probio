@@ -295,7 +295,8 @@ fn has_own_model(comp: &SchematicComponent) -> bool {
 }
 
 /// Nets that a part on the board gets its power from outside for: the supply pin of a USB connector,
-/// the supply outputs of an Arduino or a Pico that is plugged in. With the voltage and the part.
+/// the supply outputs of an Arduino or a Pico that is plugged in. Also the one an RP2040 makes for
+/// its own core. With the voltage and the part.
 pub(crate) fn fed_from_outside(doc: &SchematicDocument) -> Vec<(NetId, f64, &str)> {
     let mut out: Vec<(NetId, f64, &str)> = Vec::new();
     for comp in &doc.components {
@@ -317,6 +318,7 @@ pub(crate) fn fed_from_outside(doc: &SchematicDocument) -> Vec<(NetId, f64, &str
             let name = clean_name(&pin.name);
             let volts = match name.trim_start_matches('+') {
                 "VBUS" if (connector && !host) || (module && pin.kind == PinKind::PowerOut) => 5.0,
+                "VREG_VOUT" if symbol.starts_with("RP2040") => 1.1,
                 "5V" | "VUSB/5V" if module && pin.kind == PinKind::PowerOut => 5.0,
                 "3V3" | "3.3V" | "3V" if module && pin.kind == PinKind::PowerOut => 3.3,
                 _ => continue,

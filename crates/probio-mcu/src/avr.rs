@@ -229,10 +229,6 @@ impl McuVariant {
             Self::Stm32G0 if up.contains("STM32C0") => {
                 Some("simulated as an STM32G0, whose registers and pin functions may differ")
             }
-            Self::Rp2040 => Some(
-                "simulated as a Cortex-M0+ with the RP2040's pins but the registers of an STM32: \
-                 programs built for an RP2040 don't reach the pins",
-            ),
             _ => None,
         }
     }
@@ -301,7 +297,9 @@ impl McuVariant {
         match self {
             Self::ATmega328P => 16_384,
             Self::ATtiny85 => 4_096,
-            Self::Stm32F0 | Self::Stm32G0 | Self::Rp2040 | Self::Rv32Imac => 262_144,
+            Self::Stm32F0 | Self::Stm32G0 | Self::Rv32Imac => 262_144,
+            // 2 MB, as on a Pico.
+            Self::Rp2040 => 1_048_576,
         }
     }
 

@@ -2,6 +2,8 @@
 //!
 //! The registers in front of them differ, and stay with each chip. Times are in clock cycles.
 
+#![allow(clippy::cast_possible_truncation)]
+
 use std::collections::VecDeque;
 
 /// What a chip has sent. Only the end of a long log is kept.
@@ -80,6 +82,11 @@ impl Uart {
     fn begin(&mut self, byte: u8) {
         self.frame = u16::from(byte) << 1 | 1 << 9;
         self.bits_left = 10;
+    }
+
+    /// Bytes that wait behind the one on the wire.
+    pub fn waiting(&self) -> usize {
+        self.waiting.len()
     }
 
     /// The program can write the next byte.
@@ -183,27 +190,35 @@ impl Uart {
     }
 }
 
-/// The controlling side of SPI, one byte at a time.
+/// The controlling side of SPI, one byte at a time, or a longer word.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Spi {
-    /// Half clock periods left of 16. An even number: the clock is at rest.
+    /// Half clock periods left, two for each bit. An even number: the clock is at rest.
     halves: u8,
+    /// How many there are in all.
+    all: u8,
     left: u32,
     half: u32,
-    out: u8,
-    input: u8,
+    /// The bits to send, the next one highest.
+    out: u16,
+    input: u16,
     late: bool,
 }
 
 impl Spi {
     /// `late` is `CPHA`: a bit is put out on the first edge of the clock and read on the second.
     pub fn send(&mut self, byte: u8, half: u32, late: bool) {
-        self.halves = 16;
+        self.send_word(byte.into(), 8, half, late);
+    }
+
+    pub fn send_word(&mut self, word: u16, bits: u8, half: u32, late: bool) {
+        self.all = 2 * bits.clamp(1, 16);
+        self.halves = self.all;
         self.half = half.max(1);
         // The cycle in which it is started doesn't count, or the first bit and the clock would
         // change together.
         self.left = self.half + 1;
-        self.out = byte;
+        self.out = word << (16 - self.all / 2);
         self.input = 0;
         self.late = late;
     }
@@ -218,11 +233,15 @@ impl Spi {
     }
 
     pub const fn data(&self) -> bool {
-        self.out & 0x80 != 0
+        self.out >> 15 != 0
     }
 
     /// The byte that came in, once it is complete.
     pub fn tick(&mut self, cycles: u32, input: bool) -> Option<u8> {
+        self.tick_word(cycles, input).map(|word| word as u8)
+    }
+
+    pub fn tick_word(&mut self, cycles: u32, input: bool) -> Option<u16> {
         let mut past = cycles;
         while self.halves > 0 {
             if past < self.left {
@@ -234,8 +253,8 @@ impl Spi {
             self.halves -= 1;
             let first_edge = self.halves % 2 == 1;
             if first_edge != self.late {
-                self.input = self.input << 1 | u8::from(input);
-            } else if (self.late && self.halves < 15) || (!self.late && self.halves > 0) {
+                self.input = self.input << 1 | u16::from(input);
+            } else if (self.late && self.halves < self.all - 1) || (!self.late && self.halves > 0) {
                 self.out <<= 1;
             }
             if self.halves == 0 {

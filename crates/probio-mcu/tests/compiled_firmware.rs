@@ -408,3 +408,50 @@ fn whatever_else_is_at_hand() {
         println!("{name:16} {printed:?}");
     }
 }
+
+/// Built with the maker's own libraries: it starts as real programs do, uses both processors, the
+/// DMA, a PIO program, interrupts of the timer, and calculates with the functions in the ROM.
+#[test]
+fn a_program_for_the_rp2040_runs() {
+    let elf = include_bytes!("firmware/pico.elf");
+    let mut core = load(elf, McuVariant::Rp2040, 12e6);
+    let text = run_until_dot(&mut core);
+    let lines: Vec<&str> = text.lines().collect();
+    let expected = "V0.00 D4950 C210 F1.4142 0.841471 I4 P1.";
+    assert_eq!(lines.last(), Some(&expected), "{text}");
+    let state = core.telemetry("", &[]);
+    assert_eq!(state.not_simulated, [""; 0]);
+    assert!((state.f_cpu_hz - 125e6).abs() < 1.0);
+}
+
+#[test]
+fn the_example_for_the_rp2040_shows_its_pins() {
+    let mut core = McuCore::from_spec(&McuRunSpec {
+        reference: "U1".into(),
+        variant: McuVariant::Rp2040,
+        f_cpu_hz: 12e6,
+        firmware_hex: probio_mcu::builtin_firmware_hex_for_variant(McuVariant::Rp2040),
+        pin_nodes: HashMap::new(),
+        uart_rx_input: "hi".into(),
+        symbols: Vec::new(),
+        watch: None,
+    })
+    .unwrap();
+    core.set_analog_pin_voltage("GND", 0.0);
+    core.set_analog_pin_voltage("VCC", 3.3);
+    let mut t = 0.0;
+    for (volts, led, duty) in [(2.475, "OUT·H", 0.75), (0.825, "OUT·L", 0.25)] {
+        core.set_analog_pin_voltage("GP26", volts);
+        let mut high = 0;
+        t += 1e-3;
+        core.advance_to_time(t);
+        for _ in 0..2000 {
+            t += 0.37e-6;
+            core.advance_to_time(t);
+            high += u32::from(core.pin_drive("GP16").mode_tag == "PWM·H");
+        }
+        assert_eq!(core.pin_drive("GP25").mode_tag, led);
+        assert!((f64::from(high) / 2000.0 - duty).abs() < 0.02, "{high}");
+    }
+    assert_eq!(printed(&core), "PICO\nhi");
+}

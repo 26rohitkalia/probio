@@ -181,6 +181,12 @@ fn open_inputs(board: &mut Board) {
                     PinKind::Output | PinKind::PowerOut | PinKind::NoConnect
                 );
             let supply = pin.kind == PinKind::PowerIn;
+            // A Pico or an Arduino connects its supplies inside, and what a debugger is plugged
+            // into has a resistor in the chip.
+            let inside = supply && chip.units[0].lib_id.starts_with("MCU_Module:");
+            if inside || matches!(name.as_str(), "SWCLK" | "SWDIO") {
+                continue;
+            }
             if !(decides || supply || pin.kind == PinKind::Input) {
                 continue;
             }

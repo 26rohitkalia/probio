@@ -12,9 +12,13 @@ mod avr_timer;
 pub mod devices;
 pub mod elf;
 pub mod ihex;
+mod pio;
 pub mod riscv;
+mod rp2040;
+mod rp2040_rom;
 mod serial;
 mod stm32;
+mod uf2;
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -293,15 +297,23 @@ pub struct Firmware {
     pub symbols: Vec<ElfSymbol>,
 }
 
-/// Reads an ELF or Intel HEX file.
+/// Reads an ELF, Intel HEX or UF2 file.
 ///
 /// # Errors
-/// If it is neither, damaged, too large for the chip or, as far as the file tells, for another kind.
+/// If it is none of them, damaged, too large for the chip or, as far as the file tells, for another kind.
 pub fn read_firmware(file: &[u8], variant: McuVariant) -> Result<Firmware, String> {
     let most = variant.max_flash_bytes();
+    if uf2::is_uf2(file) {
+        let (base, bytes) = uf2::parse_uf2(file, variant)?;
+        return Ok(Firmware {
+            hex: encode_bytes_to_ihex(base, &bytes),
+            byte_count: bytes.len(),
+            symbols: Vec::new(),
+        });
+    }
     if !file.starts_with(b"\x7FELF") {
         let hex = std::str::from_utf8(file)
-            .map_err(|_| "it is neither an ELF nor an Intel HEX file".to_string())?;
+            .map_err(|_| "it is neither an ELF, an Intel HEX nor a UF2 file".to_string())?;
         let (_, bytes) = parse_ihex_to_bytes(hex, most).map_err(|e| e.to_string())?;
         return Ok(Firmware {
             hex: hex.to_string(),
@@ -322,6 +334,9 @@ pub fn read_firmware(file: &[u8], variant: McuVariant) -> Result<Firmware, Strin
             variant.arch().label()
         ));
     }
+    if built_for == McuArch::ArmCortexM0 && elf.base_addr >> 28 == 2 {
+        return Err(uf2::IN_MEMORY.to_string());
+    }
     Ok(Firmware {
         hex: encode_bytes_to_ihex(elf.base_addr, &elf.image_bytes),
         byte_count: elf.image_bytes.len(),
@@ -337,6 +352,7 @@ pub const EXAMPLE_FIRMWARE: &str = "probio:example";
 pub fn builtin_firmware_hex_for_variant(variant: McuVariant) -> String {
     match variant.arch() {
         McuArch::Avr8 => builtin_avr_adc_pwm_hex(),
+        McuArch::ArmCortexM0 if variant == McuVariant::Rp2040 => arm::builtin_rp2040_hex(),
         McuArch::ArmCortexM0 => builtin_arm_m0_adc_pwm_hex(),
         McuArch::RiscV32 => builtin_riscv_adc_pwm_hex(),
     }

@@ -4501,7 +4501,7 @@ function renderInspector(comp) {
       <div class="insp-sec-body" id="mcu-blank">
         <div class="insp-note">${escapeHtml(reason)}.</div>
         ${/can't run programs/.test(blank.reason) ? '' : `
-        <button id="insp-load-hex" class="wide mt-2 btn-flat accent">Load a program (.hex or .elf)…</button>
+        <button id="insp-load-hex" class="wide mt-2 btn-flat accent">Load a program (.hex, .elf or .uf2)…</button>
         <button id="insp-run-example" class="wide btn-flat">Run an example program</button>`}
       </div>
     </section>`;
@@ -4563,7 +4563,7 @@ function renderInspector(comp) {
             <button id="insp-uart-rx-send" class="btn-flat" style="height:var(--ctl-h-sm);padding:0 8px">Send</button>
           </div>
         </div>
-        <button id="insp-load-hex" class="wide mt-2 btn-flat accent">Load .hex / .elf Firmware…</button>
+        <button id="insp-load-hex" class="wide mt-2 btn-flat accent">Load Firmware (.hex, .elf, .uf2)…</button>
       </div>
     </section>`;
   })() : '';
@@ -5636,7 +5636,7 @@ attachNumericNudge(elSimRange, {
 function showContextualDropOverlay(paths = []) {
   const card = elDropScrim.querySelector('.drop-card');
   const first = String(paths[0] || '');
-  const isHex = /\.(hex|elf)$/i.test(first);
+  const isHex = /\.(hex|ihex|elf|uf2)$/i.test(first);
   const isLib = /\.(lib|mod|cir|sub|sp)$/i.test(first);
   const isKicad = /\.(kicad_sch|kicad_pro)$/i.test(first);
 
@@ -5673,7 +5673,7 @@ function showContextualDropOverlay(paths = []) {
       <span class="t-dim t-sm">It updates when you save in KiCad</span>`;
   } else if (card) {
     card.innerHTML = `<strong>Drop a schematic, model library or firmware</strong>
-      <span class="t-dim t-sm">Accepts .kicad_sch · .kicad_pro · .lib · .mod · .hex · .elf</span>`;
+      <span class="t-dim t-sm">Accepts .kicad_sch · .kicad_pro · .lib · .mod · .hex · .elf · .uf2</span>`;
   }
   elDropScrim.classList.remove('hidden');
 }
@@ -5695,7 +5695,7 @@ listenEvent('tauri://drag-drop', (ev) => {
   const paths = (ev.payload && ev.payload.paths) || [];
   const kicad = paths.find((p) => /\.(kicad_sch|kicad_pro)$/i.test(p));
   const lib = paths.find((p) => /\.(lib|mod|cir|sub|sp)$/i.test(p));
-  const hex = paths.find((p) => /\.(hex|elf)$/i.test(p));
+  const hex = paths.find((p) => /\.(hex|ihex|elf|uf2)$/i.test(p));
   if (kicad) loadLocalProject(kicad);
   else if (lib) importVendorLibPath(lib);
   else if (hex) {
@@ -5703,7 +5703,7 @@ listenEvent('tauri://drag-drop', (ev) => {
       ? state.selectedComp
       : (state.schematic && state.schematic.components.find(isMcuComponent));
     if (targetMcu) loadHexFirmwarePath(targetMcu, hex);
-    else setStatus('Open a circuit containing an MCU before dropping a .hex / .elf firmware file');
+    else setStatus('Open a circuit containing an MCU before dropping firmware');
   }
 });
 window.addEventListener('dragover', (e) => {
@@ -5722,12 +5722,12 @@ window.addEventListener('drop', (e) => {
     loadLocalProject(file.path);
   } else if (file && file.path && /\.(lib|mod|cir|sub|sp)$/i.test(file.path)) {
     importVendorLibPath(file.path);
-  } else if (file && file.path && /\.(hex|elf)$/i.test(file.path)) {
+  } else if (file && file.path && /\.(hex|ihex|elf|uf2)$/i.test(file.path)) {
     const targetMcu = (state.selectedComp && isMcuComponent(state.selectedComp))
       ? state.selectedComp
       : (state.schematic && state.schematic.components.find(isMcuComponent));
     if (targetMcu) loadHexFirmwarePath(targetMcu, file.path);
-    else setStatus('Open a circuit containing an MCU before dropping a .hex / .elf firmware file');
+    else setStatus('Open a circuit containing an MCU before dropping firmware');
   }
 });
 

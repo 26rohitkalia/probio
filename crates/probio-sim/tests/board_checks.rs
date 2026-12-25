@@ -395,6 +395,11 @@ fn open_pins_and_missing_capacitors() {
         &chip("", "+5V"),
         ["WARN U2 EN is connected to nothing"]
     );
+    // A Pico connects its supplies inside.
+    let pico = "
+        V1 Simulation_SPICE:VDC 5 1=VBUS 2=GND
+        U1 MCU_Module:RaspberryPi_Pico Pico VBUS:power_out=VBUS GND:power_out=GND VSYS:power_in= ADC_VREF:power_in=";
+    expect!("open-input", pico, []);
     // A no-connect cross says it is on purpose.
     expect!("open-input", &chip("x", "+5V"), []);
     let bare = "

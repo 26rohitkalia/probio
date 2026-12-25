@@ -131,7 +131,7 @@ struct Chip {
     reading: &'static str,
 }
 
-const CHIPS: [Chip; 3] = [
+const CHIPS: [Chip; 4] = [
     Chip {
         value: "ATmega328P",
         firmware: "buses-avr.elf",
@@ -152,6 +152,14 @@ const CHIPS: [Chip; 3] = [
         supply: "3.3",
         pins: "VCC=vcc GND=GND GPIO14=sda GPIO15=scl GPIO7=mosi GPIO4=miso GPIO5=sck GPIO2=latch GPIO3=cs GPIO9=tx",
         reading: "155",
+    },
+    Chip {
+        value: "RP2040",
+        firmware: "pico.elf",
+        supply: "3.3",
+        pins: "IOVDD=vcc GND=GND GPIO4=sda GPIO5=scl GPIO19=mosi GPIO16=miso GPIO18=sck GPIO20=latch GPIO17=cs GPIO0=tx GPIO2=led GPIO26=third RUN=vcc",
+        // Its pull-down is still on: the program makes the pin an input of its converter later.
+        reading: "133",
     },
 ];
 
@@ -192,9 +200,21 @@ fn firmware_talks_to_the_chips_around_it() {
                 &[],
             ),
         ];
-        let (chips, report) = run(&mut worker, &parts, 9e-3);
+        let pico = chip.value == "RP2040";
+        let mut parts = parts;
+        if pico {
+            let lights = "VDD=vcc DOUT=next VSS=GND DIN=led";
+            parts.push(("D1", "WS2812B", lights, &[]));
+        }
+        let (chips, report) = run(&mut worker, &parts, if pico { 16e-3 } else { 9e-3 });
         println!("{}: {:.1} s", chip.value, started.elapsed().as_secs_f64());
-        let expected = format!("nTf380E5ac301A{}.", chip.reading);
+        let mut expected = format!("nTf380E5ac301A{}", chip.reading);
+        if pico {
+            expected += "\r\nV1.10 D4950 C210 F1.4142 0.841471 I4 P1";
+            let color = &device(&chips, "D1").facts[0].1;
+            assert_eq!(color, "red 64, green 32, blue 96");
+        }
+        expected += ".";
         assert_eq!(
             chips.mcus[0].uart_tx, expected,
             "{} {:?}",

@@ -35,6 +35,20 @@ for f in arm riscv avr; do
   "$f" buses Os "$here/buses-$f.elf"
 done
 tiny tiny Os "$here/tiny.elf"
+# With PICO_SDK_PATH, and PICO_TOOLCHAIN_PATH for a compiler that has a C library.
+if [ -n "${PICO_SDK_PATH:-}" ]; then
+  cat > "$work/CMakeLists.txt" <<END
+cmake_minimum_required(VERSION 3.13)
+include($PICO_SDK_PATH/pico_sdk_init.cmake)
+project(pico C CXX ASM)
+pico_sdk_init()
+add_executable(pico $here/pico.c)
+target_link_libraries(pico pico_stdlib pico_multicore hardware_adc hardware_dma hardware_i2c hardware_pio hardware_pwm hardware_spi)
+END
+  cmake -S "$work" -B "$work/pico" -DPICO_BOARD=pico -DPICO_NO_PICOTOOL=1
+  make -C "$work/pico"
+  "${gcc%gcc}objcopy" --strip-debug "$work/pico/pico.elf" "$here/pico.elf"
+fi
 for n in "" -DNARROW; do
   "${HOST_CC:-cc}" -DHOST $n -O1 -w -o "$work/host" "$here/arithmetic.c"
   "$work/host" > "$here/arithmetic${n:+-avr}.txt"
