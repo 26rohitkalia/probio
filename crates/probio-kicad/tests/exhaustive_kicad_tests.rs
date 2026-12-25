@@ -229,6 +229,7 @@ fn spatial_index_2000_components_hit_test_is_sub_tenth_millisecond() {
             part: format!("R{}", i + 1),
             short_value: None,
             value: "10k".to_string(),
+            about: String::new(),
             x: col,
             y: row,
             rotation_deg: 0.0,

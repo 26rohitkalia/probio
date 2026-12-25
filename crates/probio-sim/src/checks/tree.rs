@@ -129,7 +129,7 @@ impl<'a> Finder<'_, 'a> {
     fn passes(&self, part: &str, net: NetId) -> Option<NetId> {
         let doc = self.board.doc;
         let comp = self.component(part)?;
-        match ComponentClass::classify(comp) {
+        match self.board.class[comp.id.0 as usize] {
             ComponentClass::Resistor
             | ComponentClass::Inductor
             | ComponentClass::Diode
@@ -168,7 +168,15 @@ impl<'a> Finder<'_, 'a> {
             part: None,
             parent: None,
         };
-        match self.board.rail(net).map(|r| r.from) {
+        let rail = self.board.rail(net);
+        match rail.map(|r| r.from) {
+            Some(RailSource::Part) => {
+                return Origin {
+                    from: SupplyFrom::Source,
+                    part: rail.and_then(|r| r.part.as_deref()),
+                    parent: None,
+                }
+            }
             Some(RailSource::Added) => return nowhere(SupplyFrom::Source),
             Some(RailSource::Name) => return nowhere(SupplyFrom::Name),
             _ => {}

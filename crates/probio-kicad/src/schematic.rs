@@ -128,6 +128,8 @@ impl PinKind {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct LibSymbol {
     pub lib_id: String,
+    #[serde(default)]
+    pub about: String,
     pub graphics: Vec<SymbolGraphic>,
     /// Per-unit graphics (`0` = shared across all units, `1..=N` = unit-specific).
     #[serde(default)]
@@ -189,6 +191,9 @@ pub struct SchematicComponent {
     #[serde(default)]
     pub short_value: Option<String>,
     pub value: String,
+    /// What KiCad's library says about the part: its description and its search words.
+    #[serde(default)]
+    pub about: String,
     pub x: f64,
     pub y: f64,
     pub rotation_deg: f64,
@@ -781,6 +786,10 @@ fn parse_sheet(
             sheet_path: "/".to_string(),
             source_file: source_path.to_path_buf(),
             lib_id,
+            about: lib_symbols
+                .get(&symbol)
+                .map(|s| s.about.clone())
+                .unwrap_or_default(),
             symbol,
             part: reference.clone(),
             short_value: None,
@@ -1528,8 +1537,21 @@ fn parse_lib_symbol(sym_node: &SexP) -> Option<LibSymbol> {
     let mut pins = Vec::new();
 
     collect_lib_graphics_and_pins(sym_node, 0, &mut graphics, &mut unit_graphics, &mut pins);
+    // Older files have `ki_description`, newer ones `Description`.
+    let texts: Vec<&str> = sym_node
+        .children_with_head("property")
+        .filter_map(SexP::as_list)
+        .filter(|p| {
+            p.get(1)
+                .and_then(SexP::as_atom)
+                .is_some_and(|k| matches!(k, "Description" | "ki_description" | "ki_keywords"))
+        })
+        .filter_map(|p| p.get(2)?.as_atom())
+        .filter(|t| !t.is_empty())
+        .collect();
     Some(LibSymbol {
         lib_id,
+        about: texts.join(", "),
         graphics,
         unit_graphics,
         pins,

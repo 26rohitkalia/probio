@@ -325,6 +325,11 @@ impl<'a> Trail<'_, 'a> {
                 "Nothing on the schematic makes this supply, so it is taken to be what its name says: {}.",
                 volts(rail.volts.unwrap_or(v))
             ),
+            RailSource::Part => format!(
+                "{} brings it onto the board. It is taken to be plugged in, at {}.",
+                rail.part.as_deref().unwrap_or("A connector"),
+                volts(rail.volts.unwrap_or(v))
+            ),
             RailSource::Schematic | RailSource::Unknown => return None,
         };
         Some(told(text, &[], Next::End))
@@ -389,7 +394,7 @@ impl<'a> Trail<'_, 'a> {
         };
         let part = |name: &str| board.doc.components.iter().find(|c| c.reference == name);
         let mut parts = vec![comp];
-        let setting = if let Some(d) = &aim.design {
+        let setting = if let Some(d) = aim.design.as_ref().filter(|d| !d.is_fixed()) {
             parts.extend(part(&d.upper.0));
             parts.extend(part(&d.lower.0));
             let ohm = |r: f64| format_engineering(r, Unit::Ohm);

@@ -7,6 +7,7 @@ use probio_core::value::{is_placeholder, parse_engineering_value, parse_kicad_co
 use probio_core::ComponentId;
 use serde::{Deserialize, Serialize};
 
+use crate::library::{battery_volts, class_in_library, is_battery};
 use crate::model_match::{curated_model_for_part, is_78xx, match_model, ModelMatch};
 use crate::part_data::{is_known_regulator, resistor_watts, written_ratings};
 use crate::schematic::SchematicComponent;
@@ -151,6 +152,10 @@ impl ComponentClass {
             };
         }
 
+        if let Some(class) = class_in_library(comp) {
+            return class;
+        }
+
         // 2. Mechanical / Connector / DNP detection (do NOT swallow JFETs `J1`!)
         let is_jfet_hint = lib.contains("JFET")
             || lib.contains("NJF")
@@ -173,8 +178,11 @@ impl ComponentClass {
             || lib.contains("MOUNTING")
             || lib.contains("TESTPOINT")
             || (rf.starts_with('H') && !lib.contains("IND"))
-            || (rf.starts_with('J') && comp.pins.len() != 3)
-            || (rf.starts_with('J') && !lib.contains("FET") && !lib.contains("TRANSISTOR"))
+            || (rf.starts_with('J') && !rf.starts_with("JP") && comp.pins.len() != 3)
+            || (rf.starts_with('J')
+                && !rf.starts_with("JP")
+                && !lib.contains("FET")
+                && !lib.contains("TRANSISTOR"))
         {
             return Self::DnpMechanical;
         }
@@ -233,11 +241,13 @@ impl ComponentClass {
         if lib.contains("TRANSF") {
             return Self::Transformer;
         }
-        if lib.contains("SWITCH")
+        // `SWITCHING_REGULATOR` is not one.
+        if (lib.contains("SWITCH") && !lib.contains("SWITCHING") && !lib.contains("SWITCHER"))
             || lib.contains("BUTTON")
             || lib.contains("TACT")
             || lib.contains("JUMPER")
             || rf.starts_with("SW")
+            || rf.starts_with("JP")
             || rf.starts_with("RST")
             || rf.starts_with("BTN")
             || rf.starts_with("BUT")
@@ -296,6 +306,20 @@ impl ComponentClass {
             }
             return Self::Transformer;
         }
+        if is_battery(comp) {
+            return if battery_volts(comp).is_some() {
+                Self::Source
+            } else {
+                Self::Subcircuit
+            };
+        }
+        // Letters of two: a speaker, a lamp, a display, a motor. None is what its first letter says.
+        if ["LS", "LA", "DS", "MT", "MK", "MIC"].iter().any(|p| {
+            rf.strip_prefix(p)
+                .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()))
+        }) {
+            return Self::Subcircuit;
+        }
         if rf.starts_with('L') {
             return Self::Inductor;
         }
@@ -309,7 +333,14 @@ impl ComponentClass {
             return Self::Diode;
         }
         if rf.starts_with('M') {
-            return Self::Mosfet;
+            let turns = ["MOTOR", "FAN", "SERVO", "STEPPER"];
+            return if comp.pins.len() < 3
+                || turns.iter().any(|k| lib.contains(k) || val.contains(k))
+            {
+                Self::Subcircuit
+            } else {
+                Self::Mosfet
+            };
         }
         if rf.starts_with('Q') {
             if lib.contains("FET") {
@@ -536,7 +567,7 @@ pub fn audit_component_parameters(components: &[SchematicComponent]) -> Vec<Para
             if !has_explicit_model && !has_curated {
                 let sim_device = comp.prop("Sim.Device").unwrap_or("");
                 let (suggestion, outcome) =
-                    match match_model(class, &comp.value, &comp.lib_id, sim_device) {
+                    match match_model(class, &comp.value, &comp.lib_id, sim_device, &comp.about) {
                         ModelMatch::Exact(m) => (Some(m.name.to_string()), String::new()),
                         ModelMatch::StandIn { name, reason, .. } => {
                             (Some(name), format!("; simulated as a {reason}"))
@@ -833,7 +864,7 @@ pub const CURATED_MODELS: &[CuratedModel] = &[
         v_max_v: 32.0,
         i_max_a: 0.04,
         p_max_w: 0.5,
-        spice_card: ".subckt LM358 inp inn vcc vee out\nRin inp inn 2Meg\nIq vcc vee dc 0.7m\nEgain n1 0 inp inn 100k\nRp n1 n2 1k\nCp n2 0 15.9u\nBout n_int 0 V=min(v(vcc)-1.2, max(v(vee)+0.05, v(n2)))\nRout n_int out 50\n.ends LM358",
+        spice_card: ".subckt LM358 inp inn vcc vee out\nRin inp inn 2Meg\nBq vcc vee I=0.7m*min(1,max(0,v(vcc,vee)))\nEgain n1 0 inp inn 100k\nRp n1 n2 1k\nCp n2 0 15.9u\nBout n_int 0 V=min(v(vcc)-1.2, max(v(vee)+0.05, v(n2)))\nRout n_int out 50\n.ends LM358",
     },
     CuratedModel {
         name: "TL072",
@@ -844,7 +875,7 @@ pub const CURATED_MODELS: &[CuratedModel] = &[
         v_max_v: 36.0,
         i_max_a: 0.04,
         p_max_w: 0.68,
-        spice_card: ".subckt TL072 inp inn vcc vee out\nRin inp inn 1T\nIq vcc vee dc 1.4m\nEgain n1 0 inp inn 200k\nRp n1 n2 1k\nCp n2 0 5.3u\nBout n_int 0 V=min(v(vcc)-1.5, max(v(vee)+1.5, v(n2)))\nRout n_int out 60\n.ends TL072",
+        spice_card: ".subckt TL072 inp inn vcc vee out\nRin inp inn 1T\nBq vcc vee I=1.4m*min(1,max(0,v(vcc,vee)))\nEgain n1 0 inp inn 200k\nRp n1 n2 1k\nCp n2 0 5.3u\nBout n_int 0 V=min(v(vcc)-1.5, max(v(vee)+1.5, v(n2)))\nRout n_int out 60\n.ends TL072",
     },
     CuratedModel {
         name: "LM7805",
@@ -888,7 +919,7 @@ pub const CURATED_MODELS: &[CuratedModel] = &[
         v_max_v: 36.0,
         i_max_a: 0.035,
         p_max_w: 0.5,
-        spice_card: ".subckt OPA2134 inp inn vcc vee out\nRin inp inn 1T\nIq vcc vee dc 4m\nEgain n1 0 inp inn 300k\nRp n1 n2 1k\nCp n2 0 5.9u\nBout n_int 0 V=min(v(vcc)-1.2, max(v(vee)+1.2, v(n2)))\nRout n_int out 15\n.ends OPA2134",
+        spice_card: ".subckt OPA2134 inp inn vcc vee out\nRin inp inn 1T\nBq vcc vee I=4m*min(1,max(0,v(vcc,vee)))\nEgain n1 0 inp inn 300k\nRp n1 n2 1k\nCp n2 0 5.9u\nBout n_int 0 V=min(v(vcc)-1.2, max(v(vee)+1.2, v(n2)))\nRout n_int out 15\n.ends OPA2134",
     },
     CuratedModel {
         name: "LM393",
@@ -899,7 +930,7 @@ pub const CURATED_MODELS: &[CuratedModel] = &[
         v_max_v: 36.0,
         i_max_a: 0.016,
         p_max_w: 0.5,
-        spice_card: ".subckt LM393 inp inn vcc vee out\nRin inp inn 1Meg\nIq vcc vee dc 0.6m\nBdiff nd 0 V=tanh((v(inp)-v(inn))*2000)\nSsink out vee nd 0 SW_OC\n.model SW_OC sw(vt=0.0 vh=0.05 ron=15 roff=10Meg)\n.ends LM393",
+        spice_card: ".subckt LM393 inp inn vcc vee out\nRin inp inn 1Meg\nBq vcc vee I=0.6m*min(1,max(0,v(vcc,vee)))\nBdiff nd 0 V=tanh((v(inp)-v(inn))*2000)\nSsink out vee nd 0 SW_OC\n.model SW_OC sw(vt=0.0 vh=0.05 ron=15 roff=10Meg)\n.ends LM393",
     },
     CuratedModel {
         name: "LM311",
@@ -910,7 +941,7 @@ pub const CURATED_MODELS: &[CuratedModel] = &[
         v_max_v: 36.0,
         i_max_a: 0.05,
         p_max_w: 0.5,
-        spice_card: ".subckt LM311 inp inn vcc vee out\nRin inp inn 2Meg\nIq vcc vee dc 3m\nBdiff nd 0 V=tanh((v(inp)-v(inn))*4000)\nSsink out vee nd 0 SW_OC311\n.model SW_OC311 sw(vt=0.0 vh=0.02 ron=8 roff=10Meg)\n.ends LM311",
+        spice_card: ".subckt LM311 inp inn vcc vee out\nRin inp inn 2Meg\nBq vcc vee I=3m*min(1,max(0,v(vcc,vee)))\nBdiff nd 0 V=tanh((v(inp)-v(inn))*4000)\nSsink out vee nd 0 SW_OC311\n.model SW_OC311 sw(vt=0.0 vh=0.02 ron=8 roff=10Meg)\n.ends LM311",
     },
     CuratedModel {
         name: "TL431",

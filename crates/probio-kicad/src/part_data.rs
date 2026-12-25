@@ -7,6 +7,8 @@
 
 use probio_core::value::parse_engineering_value;
 
+use crate::library::described_output_volts;
+use crate::model_match::regulator_volts;
 use crate::schematic::SchematicComponent;
 
 /// Start of the part number, and the voltage the regulator holds its feedback pin at.
@@ -305,6 +307,30 @@ pub fn regulator_own_amps(part: &str) -> Option<f64> {
 #[must_use]
 pub fn own_amps_of(comp: &SchematicComponent) -> Option<f64> {
     part_names(comp).find_map(|name| regulator_own_amps(&name))
+}
+
+/// Voltage a regulator is made for and what it needs above that, from its part number or from what
+/// KiCad says about it. None for one that is set by resistors.
+#[must_use]
+pub fn fixed_volts(comp: &SchematicComponent) -> Option<(f64, f64)> {
+    let name = comp.prop("Sim.Name").unwrap_or(&comp.value);
+    let up = name.to_ascii_uppercase();
+    regulator_volts(&up).or_else(|| {
+        let dropout = if comp.about.to_ascii_uppercase().contains("DROPOUT") {
+            0.3
+        } else {
+            1.1
+        };
+        described_output_volts(&comp.about)
+            // `LM2596S-5` and `LM2576T-12`, on symbols that say nothing more.
+            .or_else(|| {
+                up.starts_with("LM25")
+                    .then(|| up.rsplit('-').next()?.parse().ok())
+                    .flatten()
+                    .filter(|v| (1.0..=24.0).contains(v))
+            })
+            .map(|v| (v, dropout))
+    })
 }
 
 /// The most current a regulator is made to give. An `Imax` field on the symbol comes first.

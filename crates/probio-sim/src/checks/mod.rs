@@ -279,7 +279,14 @@ impl<'a> Board<'a> {
         let class: Vec<_> = doc
             .components
             .iter()
-            .map(ComponentClass::classify)
+            .map(|c| {
+                // Fuses and net ties pass current on as a closed switch does.
+                if c.pins.len() == 2 && crate::parts::conducts(c) {
+                    ComponentClass::Switch
+                } else {
+                    ComponentClass::classify(c)
+                }
+            })
             .collect();
         let fitted: Vec<_> = doc
             .components
@@ -386,7 +393,7 @@ impl<'a> Board<'a> {
                 .filter(|n| {
                     self.rail(n.id)
                         .is_some_and(|r| r.from == RailSource::Unknown)
-                        && self.raw_level(n.id).is_some_and(|l| l.max.abs() < 0.01)
+                        && self.is_dead(n.id)
                 })
                 .map(|n| n.id),
         );
@@ -441,6 +448,14 @@ impl<'a> Board<'a> {
             Some(n) if !n.is_unnamed() => Cow::Borrowed(n.name.as_str()),
             _ => Cow::Borrowed("this net"),
         }
+    }
+
+    /// It has no voltage, or it is a negative supply that chips pull up because nothing feeds it.
+    fn is_dead(&self, net: NetId) -> bool {
+        self.raw_level(net).is_some_and(|l| {
+            (l.max.abs() < 0.01 && l.min.abs() < 0.01)
+                || (l.min > 0.0 && self.net_name(net).trim_start_matches('/').starts_with('-'))
+        })
     }
 
     fn rail(&self, net: NetId) -> Option<&'a Rail> {
@@ -618,9 +633,10 @@ impl<'a> Board<'a> {
             .iter()
             .filter(|r| r.from == RailSource::Unknown)
             .filter(|r| {
-                self.doc.nets.iter().any(|n| {
-                    n.name == r.net && self.raw_level(n.id).is_some_and(|l| l.max.abs() < 0.01)
-                })
+                self.doc
+                    .nets
+                    .iter()
+                    .any(|n| n.name == r.net && self.is_dead(n.id))
             })
             .map(|r| r.net.as_str())
             .collect();

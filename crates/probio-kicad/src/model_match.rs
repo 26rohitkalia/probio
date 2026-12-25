@@ -4,6 +4,7 @@
 //! So: use the real model when the part is recognised, a labelled stand-in only when the part's
 //! type is certain, and otherwise leave the part out. Polarity and voltage are never guessed.
 
+use crate::library::{described_drain_amps, described_output_volts, volts_in};
 use crate::part_data::regulator_own_amps;
 use crate::schema::{curated_model_named, ComponentClass, CuratedModel};
 
@@ -58,22 +59,25 @@ pub fn curated_model_for_part(text: &str) -> Option<&'static CuratedModel> {
     })
 }
 
-/// Choose a model from the part's name, symbol and (if set) `Sim.Device`.
+/// Choose a model from the part's name, symbol and (if set) `Sim.Device`. `about` is what KiCad's
+/// library says about the part.
 #[must_use]
 pub fn match_model(
     class: ComponentClass,
     part: &str,
     lib_id: &str,
     sim_device: &str,
+    about: &str,
 ) -> ModelMatch {
     if let Some(m) = curated_model_for_part(part).filter(|m| same_kind(m.class, class)) {
         return ModelMatch::Exact(m);
     }
     let up = part.to_ascii_uppercase();
     let hay = format!(
-        "{up} {} {}",
+        "{up} {} {} {}",
         lib_id.to_ascii_uppercase(),
-        sim_device.to_ascii_uppercase()
+        sim_device.to_ascii_uppercase(),
+        about.to_ascii_uppercase()
     );
     let polarity = polarity_of(class, &up, &hay);
     let left_out = |reason: &str| ModelMatch::LeftOut {
@@ -82,11 +86,18 @@ pub fn match_model(
 
     match class {
         ComponentClass::Bjt => match polarity {
+            Some(side) if hay.contains("DARLINGTON") => darlington(side),
+            Some(side) if is_digital(&up, &hay) => digital_transistor(side, about),
             Some(Polarity::N) => stand_in("2N2222", "generic NPN transistor"),
             Some(Polarity::P) => stand_in("2N3906", "generic PNP transistor"),
             None => left_out("can't tell whether it is NPN or PNP"),
         },
         ComponentClass::Mosfet => match polarity {
+            Some(side) if fet_amps(&up, about).is_some_and(|a| a >= 0.6) => power_fet(
+                side,
+                fet_amps(&up, about).unwrap_or_default(),
+                about,
+            ),
             Some(Polarity::N) => stand_in("2N7002", "generic small N-channel MOSFET"),
             Some(Polarity::P) => stand_in("BS250P", "generic small P-channel MOSFET"),
             None => left_out("can't tell whether it is N- or P-channel"),
@@ -112,7 +123,9 @@ pub fn match_model(
                 stand_in("1N4148", "generic small-signal diode")
             }
         }
-        ComponentClass::Zener => zener_volts(&up).map_or_else(
+        ComponentClass::Zener => zener_volts(&up)
+            .or_else(|| volts_in(&about.to_ascii_uppercase()))
+            .map_or_else(
             || left_out("its Zener voltage isn't in the part name"),
             |v| {
                 let name = format!("ZENER_{}", volts_code(v));
@@ -124,10 +137,18 @@ pub fn match_model(
                 }
             },
         ),
-        ComponentClass::Led => stand_in("LED_GREEN", "generic green LED"),
+        ComponentClass::Led => led(&up, &hay),
         ComponentClass::OpAmp => stand_in("LM358", "generic op-amp (LM358)"),
         ComponentClass::Comparator => stand_in("LM393", "generic open-collector comparator (LM393)"),
-        ComponentClass::Regulator => regulator_volts(&up).map_or_else(
+        ComponentClass::Regulator if negative_volts(&up, about).is_some() => {
+            negative_regulator(negative_volts(&up, about).unwrap_or_default())
+        }
+        ComponentClass::Regulator => regulator_volts(&up)
+            .or_else(|| {
+                let v = described_output_volts(about)?;
+                Some((v, dropout(&hay)))
+            })
+            .map_or_else(
             || left_out("its output voltage isn't in the part name"),
             |(v, dropout)| {
                 // Bipolar ones waste milliamps, which nothing else can be assumed to do.
@@ -135,10 +156,10 @@ pub fn match_model(
                 let name = if own > 1e-3 {
                     format!("REG_{}", volts_code(v))
                 } else {
-                    format!("REG_{}_{:.0}NA", volts_code(v), own * 1e9)
+                    format!("REG_{}_{:.0}UA", volts_code(v), own * 1e6)
                 };
                 ModelMatch::StandIn {
-                    card: format!(".subckt {name} in gnd out\nBin in gnd I={own:e}*min(1,max(0,v(in,gnd)))+max(0,i(Vs))\nBout n_reg gnd V=min({v}, max(0, v(in,gnd)-{dropout}))\nVs n_reg n_out dc 0\nRout n_out out 0.02\n.ends {name}"),
+                    card: format!(".subckt {name} in gnd out en params: pol=1\nBen n_on 0 V=1/(1+exp(-20*pol*(v(en,gnd)-1)))\nBin in gnd I={own:e}*min(1,max(0,v(in,gnd)))*v(n_on)+max(0,i(Vs))\nBout n_reg gnd V=min({v}, max(0, v(in,gnd)-{dropout}))*v(n_on)\nVs n_reg n_out dc 0\nRout n_out out 0.02\n.ends {name}"),
                     name,
                     pins: 3,
                     reason: format!("generic {v} V linear regulator"),
@@ -146,6 +167,213 @@ pub fn match_model(
             },
         ),
         _ => left_out("no model for this part"),
+    }
+}
+
+fn dropout(hay: &str) -> f64 {
+    if hay.contains("DROPOUT") || hay.contains("DROP-OUT") || hay.contains("LDO") {
+        0.3
+    } else {
+        2.0
+    }
+}
+
+fn generated(name: String, card: String, pins: usize, reason: String) -> ModelMatch {
+    ModelMatch::StandIn {
+        name,
+        card,
+        pins,
+        reason,
+    }
+}
+
+/// `LM7912` makes -12 V, and so does what KiCad describes as a negative regulator.
+fn negative_volts(part: &str, about: &str) -> Option<f64> {
+    let coded = part.find("79").filter(|&at| at <= 2).and_then(|at| {
+        let digits: String = part[at + 2..]
+            .trim_start_matches(['L', 'M'])
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        match digits.parse::<u8>() {
+            Ok(v @ (5 | 6 | 8 | 9 | 12 | 15 | 18 | 24)) => Some(f64::from(v)),
+            _ => None,
+        }
+    });
+    coded.or_else(|| {
+        let up = about.to_ascii_uppercase();
+        (up.contains("NEGATIVE") && !up.contains("ADJUSTABLE"))
+            .then(|| described_output_volts(&up.replace("NEGATIVE", "")))
+            .flatten()
+    })
+}
+
+fn negative_regulator(v: f64) -> ModelMatch {
+    let name = format!("REG_NEG_{}", volts_code(v));
+    let card = format!(".subckt {name} in gnd out en params: pol=1\nBin in gnd I=-5m*min(1,max(0,v(gnd,in)))+min(0,i(Vs))\nBout n_reg gnd V=-min({v}, max(0, v(gnd,in)-1.5))\nVs n_reg n_out dc 0\nRout n_out out 0.02\n.ends {name}");
+    generated(name, card, 3, format!("generic -{v} V linear regulator"))
+}
+
+fn darlington(side: Polarity) -> ModelMatch {
+    let (name, kind) = match side {
+        Polarity::N => ("DARLINGTON_N", "NPN"),
+        Polarity::P => ("DARLINGTON_P", "PNP"),
+    };
+    generated(
+        name.to_string(),
+        format!(
+            ".model {name} {kind}(Is=1e-14 Bf=3000 Nf=2 Ne=3 Rb=5 Rc=0.3 Cje=100p Cjc=50p Tf=100n)"
+        ),
+        3,
+        format!("generic {kind} Darlington transistor"),
+    )
+}
+
+/// Transistors with resistors at the base, driven straight from logic.
+fn is_digital(part: &str, hay: &str) -> bool {
+    ["DTC", "DTA", "MUN5", "PDTC", "PDTA", "BCR1"]
+        .iter()
+        .any(|p| part.starts_with(p))
+        || hay.contains("_BRT")
+        || hay.contains("DIGITAL")
+        || hay.contains("BIAS RESISTOR")
+}
+
+fn digital_transistor(side: Polarity, about: &str) -> ModelMatch {
+    let lower = about.to_ascii_lowercase();
+    let ohms: Vec<f64> = lower
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '.'))
+        .filter_map(|w| {
+            let w = w.strip_suffix("ohms").unwrap_or(w);
+            w.strip_suffix('k')?.parse::<f64>().ok()
+        })
+        .collect();
+    let r1 = ohms.first().copied().unwrap_or(10.0);
+    let r2 = ohms.get(1).copied().unwrap_or(10.0);
+    let (letter, kind) = match side {
+        Polarity::N => ('N', "NPN"),
+        Polarity::P => ('P', "PNP"),
+    };
+    let name = format!("BRT_{letter}_{r1:.0}K_{r2:.0}K");
+    let card = format!(".subckt {name} c b e\nR1 b bi {r1}k\nR2 bi e {r2}k\nQ1 c bi e QB\n.model QB {kind}(Is=1e-14 Bf=150 Vaf=100 Cje=10p Cjc=5p Tf=400p)\n.ends {name}");
+    let assumed = if ohms.is_empty() {
+        ", taken to be"
+    } else {
+        " of"
+    };
+    generated(
+        name,
+        card,
+        3,
+        format!("generic {kind} transistor with base resistors{assumed} {r1:.0} kΩ and {r2:.0} kΩ"),
+    )
+}
+
+/// How much current a MOSFET is made for: from its description, or from the series it belongs to.
+fn fet_amps(part: &str, about: &str) -> Option<f64> {
+    const SERIES: &[(&str, f64)] = &[
+        ("IRLML", 4.0),
+        ("IRF", 20.0),
+        ("IRL", 30.0),
+        ("FQP", 30.0),
+        ("AO3", 4.0),
+        ("AO4", 10.0),
+        ("SI23", 3.0),
+        ("DMG", 3.0),
+        ("DMP", 3.0),
+        ("DMN", 3.0),
+        ("FDN", 2.0),
+        ("2SK", 5.0),
+        ("2SJ", 5.0),
+    ];
+    described_drain_amps(about).or_else(|| {
+        SERIES
+            .iter()
+            .find(|(start, _)| part.starts_with(start))
+            .map(|&(_, a)| a)
+    })
+}
+
+/// A MOSFET with about the resistance usual for its size, or what its description says.
+fn power_fet(side: Polarity, amps: f64, about: &str) -> ModelMatch {
+    let up = about.to_ascii_uppercase();
+    let described = up.split(',').find_map(|phrase| {
+        let at = phrase.find("MOHM")?;
+        let digits = phrase[..at].trim_end();
+        let start = digits
+            .rfind(|c: char| !c.is_ascii_digit() && c != '.')
+            .map_or(0, |i| i + 1);
+        digits[start..].parse::<f64>().ok().map(|m| m / 1e3)
+    });
+    let on = described.unwrap_or(0.25 / amps).clamp(1e-3, 1.0);
+    // Small ones for low voltages and those said to be so switch from logic.
+    let low = up
+        .split(',')
+        .find(|p| p.contains("VDS"))
+        .and_then(|p| volts_in(p.trim().trim_start_matches('-')))
+        .map_or(amps < 8.0, |v| v <= 30.0);
+    let threshold = if low || up.contains("LOGIC") {
+        1.2
+    } else {
+        3.0
+    };
+    let (letter, kind, words, sign) = match side {
+        Polarity::N => ('N', "NMOS", "N-channel", 1.0),
+        Polarity::P => ('P', "PMOS", "P-channel", -1.0),
+    };
+    // Half of the resistance is the channel, at 3.3 V over the threshold.
+    let kp = 1.0 / (on * 0.5 * 3.3);
+    let name = format!(
+        "FET_{letter}_{:.0}M_{}",
+        on * 1e4,
+        if threshold < 2.0 { "L" } else { "S" }
+    );
+    let card = format!(
+        ".model {name} {kind}(Level=1 Vto={} Kp={kp:.4} Lambda=0.01 Rd={:.5} Rs={:.5} Cgso={:.3}n Cgdo={:.3}n)",
+        sign * threshold,
+        on * 0.35,
+        on * 0.15,
+        0.1 * amps,
+        0.03 * amps,
+    );
+    generated(name, card, 3, format!("generic {amps} A {words} MOSFET"))
+}
+
+/// An LED drops what its color takes.
+fn led(part: &str, hay: &str) -> ModelMatch {
+    const COLORS: &[(&str, &str, f64)] = &[
+        ("INFRARED", "infrared", 1.18),
+        ("ORANGE", "orange", 1.98),
+        ("YELLOW", "yellow", 2.0),
+        ("AMBER", "amber", 1.98),
+        ("WHITE", "white", 3.07),
+        ("BLUE", "blue", 3.07),
+        ("RED", "red", 1.91),
+        ("GREEN", "green", 2.2),
+    ];
+    let find = |text: &str| {
+        COLORS.iter().find(|(word, _, _)| {
+            text.split(|c: char| !c.is_ascii_alphabetic())
+                .any(|w| w == *word)
+        })
+    };
+    // One color must be named, by the part itself first.
+    let several = COLORS
+        .iter()
+        .filter(|(w, _, _)| {
+            hay.split(|c: char| !c.is_ascii_alphabetic())
+                .any(|x| x == *w)
+        })
+        .count()
+        > 1;
+    match find(part).or_else(|| (!several).then(|| find(hay)).flatten()) {
+        Some(&(word, color, n)) if word != "GREEN" => generated(
+            format!("LED_{word}"),
+            format!(".model LED_{word} D(Is=1e-18 Rs=8 N={n} Cjo=15p BV=5)"),
+            2,
+            format!("generic {color} LED"),
+        ),
+        _ => stand_in("LED_GREEN", "generic green LED"),
     }
 }
 
@@ -336,7 +564,7 @@ mod tests {
     use super::*;
 
     fn pick(class: ComponentClass, part: &str, lib: &str) -> String {
-        match match_model(class, part, lib, "") {
+        match match_model(class, part, lib, "", "") {
             ModelMatch::Exact(m) => m.name.to_string(),
             ModelMatch::StandIn { name, .. } => format!("~{name}"),
             ModelMatch::LeftOut { .. } => "-".to_string(),
@@ -373,8 +601,8 @@ mod tests {
         assert_eq!(pick(Bjt, "XYZ1", "Device:Q"), "-");
         assert_eq!(pick(Bjt, "MPSA92", "Device:Q_NPN_BCE"), "-"); // symbol and part disagree
         assert_eq!(pick(Mosfet, "WPM2015-3/TR", "x:P-MOS+DIOD"), "~BS250P");
-        assert_eq!(pick(Mosfet, "IRF9540", "x:Q"), "~BS250P");
-        assert_eq!(pick(Mosfet, "IRFZ44N", "x:Q"), "~2N7002");
+        assert_eq!(pick(Mosfet, "IRF9540", "x:Q"), "~FET_P_125M_S");
+        assert_eq!(pick(Mosfet, "IRFZ44N", "x:Q"), "~FET_N_125M_S");
         assert_eq!(pick(Mosfet, "Q", "x:MOSFET"), "-");
         assert_eq!(pick(Jfet, "J175", "Device:Q_PJFET_DGS"), "-");
         assert_eq!(pick(Mosfet, "1N4148", "x:Q_NMOS"), "~2N7002"); // a diode is not a MOSFET
@@ -399,10 +627,10 @@ mod tests {
             ("78L05", "~REG_5V0"),
             ("AMS1117-3.3", "~REG_3V3"),
             ("MCP1700-3302E", "-"),
-            ("AP2112K-3.3", "~REG_3V3_55000NA"),
-            ("XYZ-3.3", "~REG_3V3_0NA"),
+            ("AP2112K-3.3", "~REG_3V3_55UA"),
+            ("XYZ-3.3", "~REG_3V3_0UA"),
             ("AMS1117-ADJ", "-"),
-            ("LM7905", "-"),
+            ("LM7905", "~REG_NEG_5V0"),
             ("TPS62A02ADRLR(SOT-563-6)", "-"),
         ] {
             assert_eq!(pick(Regulator, part, "Regulator_Linear:x"), model, "{part}");

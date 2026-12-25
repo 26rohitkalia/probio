@@ -2,8 +2,7 @@
 
 use probio_core::value::ESeries;
 use probio_core::NetId;
-use probio_kicad::model_match::regulator_volts;
-use probio_kicad::part_data::{package_heating, regulator_reference_volts};
+use probio_kicad::part_data::{fixed_volts, package_heating, regulator_reference_volts};
 use probio_kicad::{harvest_ratings, ComponentClass, SchematicComponent};
 
 use super::{amps, change, list, volts, watts, Basis, Board, Draft, NOTE, PROBLEM, RISK};
@@ -147,8 +146,7 @@ pub(super) fn target(board: &Board, comp: &SchematicComponent) -> Option<Target>
             design: Some(d),
         });
     }
-    let name = comp.prop("Sim.Name").unwrap_or(&comp.value);
-    regulator_volts(&name.to_ascii_uppercase()).map(|(volts, dropout)| Target {
+    fixed_volts(comp).map(|(volts, dropout)| Target {
         volts,
         dropout,
         design: None,
@@ -216,7 +214,8 @@ fn wrong_setting(
     if off.abs() < 0.05 {
         return false;
     }
-    let why = target.design.as_ref().map_or_else(
+    let resistors = target.design.as_ref().filter(|d| !d.is_fixed());
+    let why = resistors.map_or_else(
         || format!("Its part number says {}.", volts(target.volts)),
         |d| {
             format!(
@@ -228,7 +227,7 @@ fn wrong_setting(
             )
         },
     );
-    let (fix, remedy) = target.design.as_ref().map_or_else(
+    let (fix, remedy) = resistors.map_or_else(
         || {
             let fix = "Use the version of the part for this voltage, or rename the net.";
             (fix.to_string(), Vec::new())
@@ -409,13 +408,15 @@ fn supplies(board: &mut Board, explained: &[NetId]) {
     for net in board.doc.nets.iter().filter(|n| !n.is_ground) {
         let rail = board.rail(net.id);
         // Held at a voltage by its name or by the user: nothing to compare.
-        if rail.is_some_and(|r| matches!(r.from, RailSource::Name | RailSource::Added)) {
+        if rail.is_some_and(|r| {
+            matches!(
+                r.from,
+                RailSource::Name | RailSource::Added | RailSource::Part
+            )
+        }) {
             continue;
         }
-        let Some(raw) = board.raw_level(net.id) else {
-            continue;
-        };
-        if raw.max.abs() < 0.01 && raw.min.abs() < 0.01 {
+        if board.is_dead(net.id) {
             if rail.is_some_and(|r| r.from == RailSource::Unknown) {
                 skipped.push(format!("{}: nothing feeds it", net.name));
             }

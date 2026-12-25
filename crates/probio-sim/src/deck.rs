@@ -9,6 +9,7 @@ pub use probio_core::signal::sanitize_node_name;
 use probio_core::signal::PlotData;
 use probio_core::value::{parse_engineering_value, parse_kicad_component_value};
 use probio_core::{ComponentId, NetId, PinId};
+use probio_kicad::library::{battery_volts, is_battery};
 use probio_kicad::part_data::bead_ohms;
 use probio_kicad::{
     harvest_ratings, match_model, model_from_params, raw_spice_letter, sim_params, source_settings,
@@ -23,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::instruments::strip_source_ac_stimulus;
+use crate::parts;
 use crate::regulators::{design_card, plan as plan_regulators};
 use crate::sanitizer::{sanitize_spice_deck, sanitize_spice_token, SanitizeError, SanitizePolicy};
 use crate::small_signal::{LoopInjection, LoopProbe, LOOP_PIN_NODE};
@@ -461,6 +463,9 @@ pub struct Rail {
     pub net: String,
     pub volts: Option<f64>,
     pub from: RailSource,
+    /// The part that brings it onto the board.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -472,6 +477,8 @@ pub enum RailSource {
     Added,
     /// Probio read the voltage from the name.
     Name,
+    /// A USB connector or a module that is plugged in, `Rail::part`.
+    Part,
     /// Nothing says what it should be. A part of the circuit may still feed it.
     Unknown,
 }
@@ -511,6 +518,38 @@ fn write_left_out(body: &mut String, safe_ref: &str, nodes: &[String]) {
     }
 }
 
+/// A model whose every pin has a path to ground, as weak as `gshunt`. The inputs of most are only
+/// read, and one that is left open on the board would keep the whole circuit from being solved.
+fn with_leaky_pins(card: &str, siemens: f64) -> String {
+    let Some((head, rest)) = card.split_once('\n') else {
+        return card.to_string();
+    };
+    let mut words = head.split_whitespace();
+    if !words
+        .next()
+        .is_some_and(|w| w.eq_ignore_ascii_case(".subckt"))
+    {
+        return card.to_string();
+    }
+    let mut out = format!("{head}\n");
+    let pins = words
+        .skip(1)
+        .take_while(|w| !w.contains('=') && !w.eq_ignore_ascii_case("params:"));
+    for (i, pin) in pins.enumerate() {
+        let _ = writeln!(out, "G_leak{i} {pin} 0 {pin} 0 {siemens:e}");
+    }
+    out + rest
+}
+
+/// The nodes in the `v(a,b)` of an expression.
+fn voltages_read(line: &str) -> impl Iterator<Item = &str> {
+    line.match_indices("v(")
+        .filter(|(at, _)| !line[..*at].ends_with(|c: char| c.is_ascii_alphanumeric()))
+        .filter_map(|(at, _)| line[at + 2..].split(')').next())
+        .flat_map(|inside| inside.split(','))
+        .map(str::trim)
+}
+
 /// A path to ground for each group of nets that only capacitors tie to the rest of the circuit.
 ///
 /// ngspice leaves `gshunt` out of its first try at the operating point, so such a group made that
@@ -545,6 +584,16 @@ fn leaks_for_floating_nets(elements: &str, siemens: f64) -> String {
         let (nodes, tied): (usize, &[usize]) = match name.as_bytes()[0].to_ascii_uppercase() {
             b'C' => (2, &[]),
             b'R' | b'L' | b'V' | b'I' | b'D' => (2, &[0, 1]),
+            b'B' => {
+                // The voltages it reads load nothing: the open input of a spare gate.
+                for net in voltages_read(line) {
+                    let next = parent.len();
+                    if *index.entry(net).or_insert(next) == next {
+                        parent.push(next);
+                    }
+                }
+                (2, &[0, 1])
+            }
             b'Q' | b'J' => (3, &[0, 1, 2]),
             b'M' => (4, &[0, 2, 3]),
             b'.' | b'*' | b'K' => continue,
@@ -741,6 +790,17 @@ pub fn build_spice_deck(
         })
         .map(|n| n.id)
         .collect();
+    // Power that comes onto the board through a part, unless something else already gives it.
+    let named: HashSet<NetId> = doc
+        .components
+        .iter()
+        .filter(|c| c.is_power_symbol() && power_name_volts(&c.value).is_some())
+        .filter_map(|c| doc.pins.get(c.pins.first()?.0 as usize)?.net)
+        .collect();
+    let mut outside = parts::fed_from_outside(doc);
+    outside.retain(|(net, ..)| !held.contains(net) && !named.contains(net));
+    let mut held = held;
+    held.extend(outside.iter().map(|(net, ..)| *net));
     let regulators = plan_regulators(doc, &opts.value_overrides, &held, |comp| {
         resolve_model(
             comp,
@@ -827,15 +887,40 @@ pub fn build_spice_deck(
             FaultMode::Normal => {}
         }
 
+        if let Some(placed) = parts::place(doc, comp, &net_map, &safe_ref) {
+            body_lines.push_str(&placed.text);
+            models_needed.extend(placed.models);
+            if let Some(source) = placed.ammeter {
+                ammeter_branches.insert(
+                    comp.reference.clone(),
+                    format!("{}#branch", source.to_ascii_lowercase()),
+                );
+            }
+            if let Some(note) = placed.note {
+                add_note(&mut model_notes, comp, false, note);
+            }
+            continue;
+        }
+        let several = match class {
+            ComponentClass::Resistor => {
+                parts::resistor_pairs(comp, &parts::pins(doc, comp, &net_map))
+            }
+            _ => None,
+        };
+
         // Preserve pre-ammeter electrical node names for capacitor `ic=` state continuity
         let orig_nodes = nodes.clone();
 
         // Inject exact 0V Kirchhoff SPICE ammeter in series with resolved primary terminal (`nodes[0]`,
         // which is guaranteed to be Drain for MOSFET, Collector for BJT, Anode for Diode, Pin 1 for Passives!)
         if opts.inject_ammeters
+            && several.is_none()
             && !matches!(
                 class,
-                ComponentClass::Source | ComponentClass::Transformer | ComponentClass::Mcu
+                ComponentClass::Source
+                    | ComponentClass::Transformer
+                    | ComponentClass::Mcu
+                    | ComponentClass::Switch
             )
         {
             let am_name = format!("V_AM_{safe_ref}");
@@ -925,12 +1010,39 @@ pub fn build_spice_deck(
                                     suggested_fix: None,
                                     source_formula: None,
                                 }
-                            } else {
+                            } else if edited.is_some() {
                                 return Err(DeckError::InvalidComponentValue {
                                     reference: comp.reference.clone(),
                                     value: safe_val.clone(),
                                     reason: e.to_string(),
                                 });
+                            } else if class == ComponentClass::Resistor
+                                && ["PHOTO", "LDR", "THERMISTOR", "NTC", "PTC"]
+                                    .iter()
+                                    .any(|k| l_up.contains(k) || v_up.contains(k))
+                            {
+                                let reason =
+                                    "no resistance given; assumed 10 kΩ, whatever it senses"
+                                        .to_string();
+                                add_note(&mut model_notes, comp, false, reason);
+                                probio_core::value::ParsedValue {
+                                    value: 10_000.0,
+                                    unit: Some(probio_core::Unit::Ohm),
+                                    spice_milli_mega_hazard: false,
+                                    suggested_fix: None,
+                                    source_formula: None,
+                                }
+                            } else {
+                                // One part without a value must not keep the rest of the board
+                                // from being simulated.
+                                write_left_out(&mut body_lines, &safe_ref, &orig_nodes);
+                                let reason = if comp.value.trim().is_empty() {
+                                    "it has no value".to_string()
+                                } else {
+                                    format!("can't read a value from `{}`", comp.value.trim())
+                                };
+                                add_note(&mut model_notes, comp, true, reason);
+                                continue;
                             }
                         }
                     };
@@ -942,6 +1054,18 @@ pub fn build_spice_deck(
                 let p_name = format!("p_{}", safe_ref.to_ascii_lowercase());
                 let _ = writeln!(param_lines, ".param {p_name} = {num_val:e}");
                 param_bindings.insert(comp.reference.clone(), p_name.clone());
+
+                if let Some(pairs) = &several {
+                    let pins = parts::pins(doc, comp, &net_map);
+                    for (k, &(a, b)) in pairs.iter().enumerate() {
+                        let _ = writeln!(
+                            body_lines,
+                            "{elem_name}_{k} {} {} {{{p_name}}}",
+                            pins[a].node, pins[b].node
+                        );
+                    }
+                    continue;
+                }
 
                 // Real 3-terminal KiCad Potentiometer (`Device:R_Potentiometer`, `RV*`): split into
                 // `R_TOP` (pin 1 -> wiper pin 2) and `R_BOT` (wiper pin 2 -> pin 3) using `Sim.Wiper` / live slider!
@@ -1065,6 +1189,7 @@ pub fn build_spice_deck(
                     || comp.prop("Sim.Device").is_some_and(|d| {
                         d.eq_ignore_ascii_case("ISOURCE") || d.eq_ignore_ascii_case("I")
                     });
+                let is_curr = is_curr && !is_battery(comp);
                 let elem = ensure_prefix(&safe_ref, if is_curr { 'I' } else { 'V' });
                 if !is_curr {
                     ammeter_branches.insert(
@@ -1075,6 +1200,8 @@ pub fn build_spice_deck(
                 let is_ac_source = chosen_ac_source == Some(comp.id);
                 let mut spec = if edited.is_some() {
                     build_source_spec(&safe_val, "", None, is_ac_source)
+                } else if let (true, Some(v)) = (is_battery(comp), battery_volts(comp)) {
+                    format!("dc {v}")
                 } else if let Some(settings) = source_settings(comp) {
                     sanitize_spice_token(&kicad_source_spec(&settings, is_ac_source))?
                 } else {
@@ -1130,11 +1257,14 @@ pub fn build_spice_deck(
                 if let Some(design) = regulators.designs.get(&comp.id) {
                     write_left_out(&mut body_lines, &safe_ref, &nodes);
                     designed.push((comp, safe_ref));
+                    let set_by = if design.is_fixed() {
+                        String::new()
+                    } else {
+                        format!(", set by {} and {}", design.upper.0, design.lower.0)
+                    };
                     let reason = format!(
-                        "simulated as an ideal {} regulator, set by {} and {}. Its switching and enable pin are not",
+                        "simulated as an ideal {} regulator{set_by}. Its switching and enable pin are not",
                         format_volts(design.volts()),
-                        design.upper.0,
-                        design.lower.0
                     );
                     add_note(&mut model_notes, comp, false, reason);
                     continue;
@@ -1184,22 +1314,47 @@ pub fn build_spice_deck(
                 }
             }
             ComponentClass::Switch => {
-                // Respect interactive live switch state first, then `Sim.Params` / `Value`
-                let is_closed = if let Some(&st) = opts.switch_states.get(&comp.id) {
-                    st
-                } else {
-                    let sp_low = comp
-                        .prop("Sim.Params")
-                        .unwrap_or(&safe_val)
-                        .to_ascii_lowercase();
-                    sp_low.contains("closed") || sp_low.contains("state=1") || sp_low.contains("on")
-                };
-                let r_sw = if is_closed { "1e-2" } else { "1e9" };
-                let _ = writeln!(
-                    body_lines,
-                    "R_SW_{safe_ref} {} {} {r_sw}",
-                    nodes[0], nodes[1]
-                );
+                // What the user set in the app first, then `Sim.Params` or the value.
+                let stated = comp
+                    .prop("Sim.Params")
+                    .unwrap_or(&safe_val)
+                    .to_ascii_lowercase();
+                let drawn = comp.lib_id.contains("Bridged") || comp.lib_id.contains("Jumper_NC");
+                let is_closed = opts
+                    .switch_states
+                    .get(&comp.id)
+                    .copied()
+                    .unwrap_or_else(|| {
+                        drawn
+                            || stated.contains("closed")
+                            || stated.contains("state=1")
+                            || stated
+                                .split(|c: char| !c.is_alphanumeric())
+                                .any(|w| w == "on")
+                    });
+                let pins = parts::pins(doc, comp, &net_map);
+                let (on, off) = parts::switch_pairs(comp, &pins);
+                let first = safe_ref.clone();
+                for (k, (pairs, closed)) in [(on, is_closed), (off, !is_closed)]
+                    .into_iter()
+                    .flat_map(|(pairs, closed)| pairs.into_iter().map(move |p| (p, closed)))
+                    .enumerate()
+                {
+                    let r_sw = if closed { "1e-2" } else { "1e9" };
+                    let (a, b) = (&pins[pairs.0].node, &pins[pairs.1].node);
+                    if k == 0 && opts.inject_ammeters {
+                        let _ = writeln!(body_lines, "V_AM_{first} {a} am_{first} dc 0");
+                        let _ = writeln!(body_lines, "R_SW_{first} am_{first} {b} {r_sw}");
+                        ammeter_branches.insert(
+                            comp.reference.clone(),
+                            format!("v_am_{}#branch", first.to_ascii_lowercase()),
+                        );
+                    } else if k == 0 {
+                        let _ = writeln!(body_lines, "R_SW_{first} {a} {b} {r_sw}");
+                    } else {
+                        let _ = writeln!(body_lines, "R_SW_{first}_{k} {a} {b} {r_sw}");
+                    }
+                }
             }
             ComponentClass::Transformer => {
                 // Real magnetically coupled transformer (`L_PRI`, `L_SEC`, `K_XFMR`) when >= 4 pins!
@@ -1417,6 +1572,21 @@ pub fn build_spice_deck(
         })
         .collect();
     let mut rails: Vec<Rail> = Vec::new();
+    for (net, volts, part) in outside {
+        let net = &doc.nets[net.0 as usize].name;
+        let Some(node) = net_map.get(net) else {
+            continue;
+        };
+        if driven_power_nets.insert(node.clone()) {
+            let _ = writeln!(body_lines, "V_PWR_{node} {node} 0 dc {volts:e}");
+            rails.push(Rail {
+                net: net.clone(),
+                volts: Some(volts),
+                from: RailSource::Part,
+                part: Some(part.to_string()),
+            });
+        }
+    }
     for comp in &doc.components {
         if !comp.is_power_symbol() || comp.value.is_empty() {
             continue;
@@ -1453,6 +1623,7 @@ pub fn build_spice_deck(
                     net: net_name,
                     volts,
                     from,
+                    part: None,
                 });
             }
         }
@@ -1719,7 +1890,7 @@ pub fn build_spice_deck(
         deck.push('\n');
     }
     for model_card in &models_needed {
-        deck.push_str(model_card);
+        deck.push_str(&with_leaky_pins(model_card, leak));
         deck.push('\n');
     }
     for extra in &opts.extra_models {
@@ -2014,9 +2185,10 @@ fn merge_opamp_5_nodes(
             match pin.name.trim().to_ascii_uppercase().as_str() {
                 "+" | "IN+" | "INP" | "NONINV" if is_this_unit => in_p = Some(node),
                 "-" | "IN-" | "INN" | "INV" if is_this_unit => in_n = Some(node),
-                "OUT" | "O" | "VO" | "VOUT" if is_this_unit => out = Some(node),
+                "OUT" | "O" | "VO" | "VOUT" | "~" | "" if is_this_unit => out = Some(node),
                 "V+" | "VCC" | "VDD" | "VS+" => v_pos = Some(node),
                 "V-" | "VEE" | "VSS" | "VS-" => v_neg = Some(node),
+                "GND" if v_neg.is_none() => v_neg = Some(node),
                 _ => {}
             }
         }
@@ -2135,10 +2307,10 @@ fn resolve_model(
         None => reason,
     };
     let sim_device = comp.prop("Sim.Device").unwrap_or("");
-    let mut found = match_model(class, candidate, &comp.lib_id, sim_device);
+    let mut found = match_model(class, candidate, &comp.lib_id, sim_device, &comp.about);
     if named.is_some() && !matches!(found, ModelMatch::Exact(_)) {
         // An unknown `Sim.Name` may still sit on a part whose value we know.
-        let by_value = match_model(class, &comp.value, &comp.lib_id, sim_device);
+        let by_value = match_model(class, &comp.value, &comp.lib_id, sim_device, &comp.about);
         if !matches!(by_value, ModelMatch::LeftOut { .. }) {
             found = by_value;
         }
@@ -2205,6 +2377,10 @@ fn device_card(
             let elem = ensure_prefix(safe_ref, 'D');
             Ok(format!("{elem} {} {} {model}", nodes[0], nodes[1]))
         }
+        // One with resistors at its base is a circuit of its own.
+        ComponentClass::Bjt if model.starts_with("BRT_") => {
+            three('X').map(|card| format!("{card} {model}"))
+        }
         ComponentClass::Bjt => three('Q').map(|card| format!("{card} {model}")),
         ComponentClass::Jfet => three('J').map(|card| format!("{card} {model}")),
         ComponentClass::Mosfet => {
@@ -2224,9 +2400,29 @@ fn device_card(
                     Ok(format!("{elem} {} {model}", merged.join(" ")))
                 }
                 Some(3) if class == ComponentClass::Regulator => {
-                    // Extra pins (tab, enable, second output) follow IN, GND, OUT.
                     needs(3)?;
-                    Ok(format!("{elem} {} {model}", nodes[..3].join(" ")))
+                    let three = nodes[..3].join(" ");
+                    if !model.starts_with("REG_") {
+                        return Ok(format!("{elem} {three} {model}"));
+                    }
+                    // Without an enable pin, or with an open one, it is on.
+                    let pins = parts::pins(doc, comp, net_map);
+                    let enable = parts::find(
+                        &pins,
+                        &[
+                            "EN", "SHDN", "ON", "CE", "ON/OFF", "SHUTDOWN", "SD", "ENABLE",
+                        ],
+                    )
+                    .filter(|p| p.net.is_some());
+                    let (enable, way) = match enable {
+                        // `SHDN` with a line over it is on when high, as `EN` is.
+                        Some(p) => {
+                            let stops = p.name.starts_with('S');
+                            (p.node.as_str(), if p.low == stops { 1 } else { -1 })
+                        }
+                        None => (nodes[0].as_str(), 1),
+                    };
+                    Ok(format!("{elem} {three} {enable} {model} pol={way}"))
                 }
                 Some(n) if n != nodes.len() => Err(format!(
                     "it has {} pins but the built-in {model} model has {n}",
@@ -2310,18 +2506,25 @@ pub fn resolve_ordered_pin_ids(doc: &SchematicDocument, comp: &SchematicComponen
         .iter()
         .filter_map(|p| spice_role_slot(class, &p.name).map(|slot| (slot, p.id)))
         .collect();
+    by_name.sort_by_key(|(slot, _)| *slot);
+    let roles = by_name
+        .iter()
+        .map(|(slot, _)| slot)
+        .collect::<BTreeSet<_>>()
+        .len();
     if by_name.len() == placed.len()
         || (matches!(
             class,
             ComponentClass::Mosfet | ComponentClass::Bjt | ComponentClass::Jfet
-        ) && by_name.len() >= 3)
+        ) && roles >= 3)
+        || (class == ComponentClass::Regulator && roles == 3)
         || (matches!(
             class,
             ComponentClass::Diode | ComponentClass::Zener | ComponentClass::Led
         ) && by_name.len() == 2)
     {
-        by_name.sort_by_key(|(slot, _)| *slot);
-        by_name.dedup_by_key(|(_, pid)| *pid);
+        // A power transistor has several pins for its drain; one of them is enough.
+        by_name.dedup_by_key(|(slot, _)| *slot);
         if by_name.len() >= 2 {
             return by_name.into_iter().map(|(_, pid)| pid).collect();
         }
@@ -2377,7 +2580,15 @@ pub fn resolve_ordered_pin_ids(doc: &SchematicDocument, comp: &SchematicComponen
 }
 
 fn spice_role_slot(class: ComponentClass, raw_name: &str) -> Option<usize> {
-    let n = raw_name.trim().to_ascii_uppercase();
+    let mut n = raw_name.trim().to_ascii_uppercase();
+    // `D1`, `B2`: one of the transistors of a double one.
+    if matches!(
+        class,
+        ComponentClass::Mosfet | ComponentClass::Jfet | ComponentClass::Bjt
+    ) && n.len() == 2
+    {
+        n = n.trim_end_matches(['1', '2']).to_string();
+    }
     match class {
         ComponentClass::Diode | ComponentClass::Zener | ComponentClass::Led => match n.as_str() {
             "A" | "ANODE" | "+" => Some(1),
@@ -2402,12 +2613,13 @@ fn spice_role_slot(class: ComponentClass, raw_name: &str) -> Option<usize> {
             "-" | "IN-" | "INN" | "VN" | "INV" => Some(2),
             "V+" | "VCC" | "VDD" | "VS+" => Some(3),
             "V-" | "VEE" | "VSS" | "VS-" | "GND" => Some(4),
-            "OUT" | "O" | "VO" | "VOUT" | "~" => Some(5),
+            // KiCad gives the output no name: `~` in older libraries, nothing in newer ones.
+            "OUT" | "O" | "VO" | "VOUT" | "~" | "" => Some(5),
             _ => None,
         },
         ComponentClass::Regulator => match n.as_str() {
             "IN" | "VI" | "VIN" => Some(1),
-            "GND" | "ADJ" | "COM" => Some(2),
+            "GND" | "ADJ" | "COM" | "VSS" => Some(2),
             "OUT" | "VO" | "VOUT" => Some(3),
             _ => None,
         },

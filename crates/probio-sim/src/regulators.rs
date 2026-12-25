@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 
 use probio_core::value::parse_kicad_component_value;
 use probio_core::{ComponentId, NetId};
-use probio_kicad::part_data::{is_three_pin_adjustable, regulator_reference_volts};
+use probio_kicad::part_data::{fixed_volts, is_three_pin_adjustable, regulator_reference_volts};
 use probio_kicad::{ComponentClass, PlacedPin, SchematicComponent, SchematicDocument};
 
 use crate::deck::power_name_volts;
@@ -41,6 +41,12 @@ impl FeedbackDesign {
     #[must_use]
     pub fn volts(&self) -> f64 {
         self.reference_volts * (1.0 + self.upper.1 / self.lower.1)
+    }
+
+    /// The resistors are inside the chip: `LM2596S-5`.
+    #[must_use]
+    pub fn is_fixed(&self) -> bool {
+        self.upper.0.is_empty()
     }
 }
 
@@ -142,6 +148,9 @@ pub fn feedback_design<S: std::hash::BuildHasher>(
 ) -> Option<FeedbackDesign> {
     let feedback = net_of_pin(doc, comp, FEEDBACK).filter(|n| !is_ground(doc, *n))?;
     let input = regulator_input(doc, comp)?;
+    if let Some(design) = fixed_step_down(doc, comp, feedback, input) {
+        return Some(design);
+    }
     let reference_volts = regulator_reference_volts(comp)?;
     let resistors: Vec<(&SchematicComponent, NetId, f64)> =
         neighbours(doc, feedback, ComponentClass::Resistor)
@@ -191,6 +200,29 @@ pub fn feedback_design<S: std::hash::BuildHasher>(
     })
 }
 
+/// A switching regulator for one voltage, which feels its output directly behind the coil.
+fn fixed_step_down(
+    doc: &SchematicDocument,
+    comp: &SchematicComponent,
+    output: NetId,
+    input: NetId,
+) -> Option<FeedbackDesign> {
+    let (volts, _) = fixed_volts(comp)?;
+    let switch = net_of_pin(doc, comp, SWITCH).or_else(|| net_of_pin(doc, comp, OUTPUT))?;
+    (switch != output
+        && input != output
+        && neighbours(doc, switch, ComponentClass::Inductor).any(|(_, far)| far == output))
+    .then(|| FeedbackDesign {
+        input,
+        ground: net_of_pin(doc, comp, GROUND),
+        output,
+        shape: RegulatorShape::StepDown,
+        reference_volts: volts,
+        upper: (String::new(), 0.0),
+        lower: (String::new(), 1.0),
+    })
+}
+
 /// Where a regulator's output goes: the feedback design knows, otherwise its output pin.
 fn output_net(
     doc: &SchematicDocument,
@@ -226,6 +258,9 @@ fn reach(doc: &SchematicDocument, seeds: &HashSet<NetId>) -> HashSet<NetId> {
                 continue;
             };
             let through: Vec<NetId> = match ComponentClass::classify(comp) {
+                _ if crate::parts::conducts(comp) => {
+                    pins_of(doc, comp).filter_map(|p| p.net).collect()
+                }
                 ComponentClass::Resistor
                     if ohms(comp, &HashMap::<ComponentId, String>::new())
                         .is_some_and(|r| r <= 100.0) =>
@@ -276,10 +311,10 @@ pub(crate) fn plan(
         if ComponentClass::classify(comp) != ComponentClass::Regulator {
             continue;
         }
-        let modelled = has_model(comp);
-        let design = (!modelled)
-            .then(|| feedback_design(doc, comp, edits))
-            .flatten();
+        let design = feedback_design(doc, comp, edits);
+        // A model of the part itself comes first, but those for fixed voltages are linear ones.
+        let modelled = !design.as_ref().is_some_and(FeedbackDesign::is_fixed) && has_model(comp);
+        let design = design.filter(|_| !modelled);
         if !modelled && design.is_none() {
             continue;
         }

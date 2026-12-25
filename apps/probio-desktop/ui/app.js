@@ -2562,7 +2562,8 @@ function renderCircuitPower() {
     const how = r.dead ? '<b>0 V.</b> Nothing feeds it'
       : r.from === 'name' ? `Held at ${volts(r.volts)}, from its name`
         : r.from === 'added' ? `Held at ${volts(r.volts)}, set by you`
-          : `${volts(r.volts)} from the circuit`;
+          : r.from === 'part' ? `${volts(r.volts)} from ${escapeHtml(r.part)}, taken to be plugged in`
+            : `${volts(r.volts)} from the circuit`;
     const button = r.from === 'schematic' || (r.from === 'unknown' && !r.dead) ? ''
       : `<button class="link-btn" data-supply="${escapeHtml(r.net)}">${r.dead ? 'Set…' : 'Change…'}</button>`;
     return `<div class="hrow model-note"><strong class="mono">${escapeHtml(r.net)}</strong><span class="grow">${how}</span>${button}</div>`;

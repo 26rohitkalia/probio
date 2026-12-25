@@ -11,6 +11,7 @@ pub mod copper;
 pub mod deck;
 pub mod find_values;
 pub mod instruments;
+mod parts;
 pub mod power_up;
 pub mod regulators;
 pub mod sanitizer;

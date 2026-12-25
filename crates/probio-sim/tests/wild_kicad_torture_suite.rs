@@ -269,10 +269,23 @@ fn wild_github_kicad_8_9_10_unmodified_torture_suite() {
     }
 }
 
-/// This sheet has no negative supply when opened on its own, so ngspice cannot solve it. That must
-/// surface as an error with ngspice's reason, never as a successful run without data.
+/// Two sources that disagree have no solution. That must surface as an error with ngspice's reason,
+/// never as a successful run without data.
 #[test]
 fn a_circuit_ngspice_cannot_solve_reports_why() {
+    let Some(mut worker) = spawn_live_worker() else {
+        eprintln!("skipped: libngspice worker not available");
+        return;
+    };
+    let deck = "* two sources\nV1 a 0 5\nV2 a 0 3\nR1 a 0 1k\n.tran 1u 1m\n.end\n";
+    let err = worker.run_deck(deck, "two_sources").unwrap_err();
+    assert!(err.to_string().contains("could not solve"), "{err}");
+}
+
+/// This sheet has no positive high-voltage and no negative supply when opened on its own. It still
+/// runs, and says what is missing.
+#[test]
+fn a_sheet_without_its_supplies_runs_and_names_them() {
     let Some(mut worker) = spawn_live_worker() else {
         eprintln!("skipped: libngspice worker not available");
         return;
@@ -288,8 +301,11 @@ fn a_circuit_ngspice_cannot_solve_reports_why() {
         uic: false,
     };
     let deck = build_spice_deck(&doc, &tran, &DeckOptions::default()).unwrap();
-    let err = worker.run_deck(&deck.spice_deck, "ampli_ht").unwrap_err();
-    assert!(err.to_string().contains("could not solve"), "{err}");
+    worker.run_deck(&deck.spice_deck, "ampli_ht").unwrap();
+    for net in ["HT", "-VAA"] {
+        let rail = deck.rails.iter().find(|r| r.net == net).unwrap();
+        assert_eq!(rail.from, probio_sim::RailSource::Unknown, "{net}");
+    }
 }
 
 /// Capacitors to nowhere, one in each channel, must not need ngspice's fallbacks, and a net that parts feed must not get a path that hides its missing supply.
