@@ -48,6 +48,71 @@ static void setup(void) {
   REG(0x25) = 0x06; REG(0x24) = 0x2E; REG(0x4C) = 0x50;
 }
 
+#elif defined(__ARM_ARCH_7M__) || defined(__ARM_ARCH_7EM__) /* an STM32F1 or an STM32F4 */
+#define REG(a) (*(volatile uint32_t *)(a))
+#define I2C(r) REG(0x40005400 + (r))
+#ifdef __ARM_ARCH_7M__
+#define USART 0x40013800
+#define PORT_A 0x40010800
+#define SET 16
+#else
+#define USART 0x40011000
+#define PORT_A 0x40020000
+#define SET 24
+#endif
+static void put(char c) { while (!(REG(USART) & 0x80)) {} REG(USART + 4) = (uint8_t)c; }
+/* The flag, or that nobody answered. */
+static uint8_t wait(uint32_t flag) { while (!(I2C(0x14) & (flag | 1 << 10))) {} return !(I2C(0x14) & 1 << 10); }
+static uint8_t call(uint8_t to) {
+  I2C(0) = 0x501; wait(1); I2C(0x10) = to;
+  return wait(2);
+}
+static uint8_t i2c(uint8_t address, const uint8_t *w, uint8_t nw, uint8_t *r, uint8_t nr) {
+  uint8_t ok = 1;
+  while (I2C(0x18) & 2) {}
+  I2C(0x14) = 0;
+  if (nw || !nr) {
+    if ((ok = call(address << 1))) (void)I2C(0x18);
+    while (ok && nw--) if ((ok = wait(0x80))) I2C(0x10) = *w++;
+    if (ok && w) ok = wait(4);
+  }
+  if (ok && nr) {
+    ok = call(address << 1 | 1);
+    /* The last byte is refused, and the bus let go of, while it comes in. */
+    if (nr == 1) I2C(0) = 1;
+    (void)I2C(0x18);
+    if (nr == 1) I2C(0) = 0x201;
+    while (ok && nr) {
+      ok = wait(0x40);
+      if (nr == 2) I2C(0) = 0x201;
+      *r++ = I2C(0x10); nr--;
+    }
+  } else I2C(0) = 0x201;
+  while (I2C(0) & 0x200) {}
+  return ok;
+}
+static uint8_t spi(uint8_t b) { REG(0x4001300C) = b; while (!(REG(0x40013008) & 1)) {} return REG(0x4001300C); }
+static void fast(uint8_t on) { REG(0x40013000) = 0x344 | (on ? 0 : 16); } /* as fast as it can, or an eighth of that */
+static void select(uint8_t chip, uint8_t on) { REG(PORT_A + SET) = (on ? 0x10000 : 1) << (3 + chip); }
+static void setup(void) {
+#ifdef __ARM_ARCH_7M__
+  REG(0x40021018) = 1 << 14 | 1 << 12 | 1 << 3 | 1 << 2; REG(0x4002101C) = 1 << 21;
+  REG(PORT_A + SET) = 0x18;
+  REG(PORT_A) = 0xB4B33444; REG(PORT_A + 4) = 0x444444B4; REG(0x40010C00) = 0xFF444444;
+  REG(USART + 8) = 69; /* 115200 */
+  I2C(4) = 8; I2C(0x1C) = 1 << 15 | 7; I2C(0x20) = 3; /* 380 kHz */
+#else
+  REG(0x40023830) = 3; REG(0x40023840) = 1 << 21; REG(0x40023844) = 1 << 4 | 1 << 12;
+  REG(PORT_A + SET) = 0x18; REG(PORT_A + 0x20) = 0x55500000; REG(PORT_A + 0x24) = 0x70;
+  REG(PORT_A) = 0xA808A940;
+  REG(0x40020404) = 0xC0; REG(0x40020420) = 0x44000000; REG(0x40020400) = 0xA280;
+  REG(USART + 8) = 139;
+  I2C(4) = 16; I2C(0x1C) = 1 << 15 | 14; I2C(0x20) = 5;
+#endif
+  REG(USART + 12) = 0x2008;
+  I2C(0) = 1; REG(0x40013000) = 0x344 | 16;
+}
+
 #elif defined(__arm__)
 #define REG(a) (*(volatile uint32_t *)(a))
 #define I2C(r) REG(0x40005400 + (r))

@@ -9,171 +9,25 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::avr::{adc_code, McuPinDrive};
 use crate::serial::{I2c, Log, Spi, Uart};
+use crate::stm32_timer::Timer;
 
-pub(crate) const PORTS: usize = 6;
+pub(crate) const PORTS: usize = 9;
 
 /// Kinds of the reads and writes: how many bytes.
 type Width = u32;
 
 #[derive(Debug, Clone, Default)]
-struct Port {
-    mode: u32,
-    open_drain: u32,
-    speed: u32,
-    pull: u32,
-    out: u32,
-    function: [u32; 2],
+pub(crate) struct Port {
+    pub mode: u32,
+    pub open_drain: u32,
+    pub speed: u32,
+    pub pull: u32,
+    pub out: u32,
+    pub function: [u32; 2],
 }
 
-const fn field(word: u32, bit: u32) -> u32 {
+pub(crate) const fn field(word: u32, bit: u32) -> u32 {
     word >> (2 * bit) & 3
-}
-
-#[derive(Debug, Clone, Default)]
-struct Timer {
-    control: [u32; 3],
-    enable: u32,
-    status: u32,
-    modes: [u32; 2],
-    outputs: u32,
-    count: u32,
-    prescale: u32,
-    top: u32,
-    compare: [u32; 4],
-    main_output: u32,
-    waited: u32,
-    down: bool,
-    held: [bool; 4],
-}
-
-const UPDATE: u32 = 1;
-
-impl Timer {
-    fn mode(&self, channel: usize) -> u32 {
-        self.modes[channel / 2] >> (8 * (channel % 2) + 4) & 7
-    }
-
-    fn tick(&mut self, cycles: u32) {
-        self.waited += cycles;
-        while self.waited > self.prescale && self.control[0] & 1 != 0 {
-            self.waited -= self.prescale + 1;
-            self.count_once();
-        }
-    }
-
-    fn count_once(&mut self) {
-        // With a top of 0 it stands still.
-        if self.top == 0 {
-            return;
-        }
-        let up_and_down = self.control[0] >> 5 & 3 != 0;
-        let mut wrapped = false;
-        if up_and_down {
-            if self.count >= self.top {
-                self.down = true;
-            } else if self.count == 0 {
-                self.down = false;
-            }
-        } else {
-            self.down = self.control[0] & 1 << 4 != 0;
-        }
-        if self.down {
-            if self.count == 0 {
-                self.count = self.top;
-                wrapped = true;
-            } else {
-                self.count -= 1;
-                wrapped = up_and_down && self.count == 0;
-            }
-        } else if self.count >= self.top {
-            self.count = 0;
-            wrapped = true;
-        } else {
-            self.count = self.count.wrapping_add(1);
-            wrapped |= up_and_down && self.count == self.top;
-        }
-        if wrapped {
-            self.update();
-            if self.control[0] & 1 << 3 != 0 {
-                self.control[0] &= !1; // One pulse only.
-            }
-        }
-        for channel in 0..4 {
-            if self.count == self.compare[channel] {
-                self.status |= 1 << (channel + 1);
-                match self.mode(channel) {
-                    1 => self.held[channel] = true,
-                    2 => self.held[channel] = false,
-                    3 => self.held[channel] = !self.held[channel],
-                    _ => {}
-                }
-            }
-        }
-    }
-
-    fn update(&mut self) {
-        if self.control[0] & 2 == 0 {
-            self.status |= UPDATE;
-        }
-    }
-
-    /// The level on the pin of a channel. `guarded` timers have a switch for all their outputs.
-    fn output(&self, channel: usize, guarded: bool) -> Option<bool> {
-        let switches = self.outputs >> (4 * channel);
-        if switches & 1 == 0 || (guarded && self.main_output & 1 << 15 == 0) {
-            return None;
-        }
-        let on = match self.mode(channel) {
-            4 => false,
-            5 => true,
-            6 => self.count < self.compare[channel],
-            7 => self.count >= self.compare[channel],
-            _ => self.held[channel],
-        };
-        Some(on != (switches & 2 != 0))
-    }
-
-    fn read(&self, offset: u32) -> u32 {
-        match offset {
-            0x00..=0x08 => self.control[(offset / 4) as usize],
-            0x0C => self.enable,
-            0x10 => self.status,
-            0x18 | 0x1C => self.modes[(offset / 4 - 6) as usize],
-            0x20 => self.outputs,
-            0x24 => self.count,
-            0x28 => self.prescale,
-            0x2C => self.top,
-            0x34..=0x40 => self.compare[(offset / 4 - 13) as usize],
-            0x44 => self.main_output,
-            _ => 0,
-        }
-    }
-
-    fn write(&mut self, offset: u32, val: u32, max: u32) {
-        match offset {
-            0x00..=0x08 => self.control[(offset / 4) as usize] = val,
-            0x0C => self.enable = val,
-            0x10 => self.status &= val,
-            0x14 => {
-                self.status |= val & 0x1E;
-                if val & 1 != 0 {
-                    self.count = 0;
-                    self.waited = 0;
-                    if self.control[0] & 1 << 2 == 0 {
-                        self.update();
-                    }
-                }
-            }
-            0x18 | 0x1C => self.modes[(offset / 4 - 6) as usize] = val,
-            0x20 => self.outputs = val,
-            0x24 => self.count = val & max,
-            0x28 => self.prescale = val & 0xFFFF,
-            0x2C => self.top = val & max,
-            0x34..=0x40 => self.compare[(offset / 4 - 13) as usize] = val & max,
-            0x44 => self.main_output = val,
-            _ => {}
-        }
-    }
 }
 
 struct TimerPlace {
@@ -367,7 +221,7 @@ impl Peripherals {
         ports[0].pull = 0x2400_0000;
         let mut timers: [Timer; 9] = Default::default();
         for (timer, place) in timers.iter_mut().zip(&TIMERS) {
-            timer.top = place.max;
+            *timer = Timer::new(place.max);
         }
         Self {
             g0,
@@ -410,11 +264,11 @@ impl Peripherals {
             return None;
         }
         let function = p.function[(bit / 8) as usize] >> (4 * (bit % 8)) & 0xF;
+        let level = |high: Option<bool>| high.map(|high| (high, ["PWM·L", "PWM·H"], false));
         let timer = |timer: usize, channel: usize| {
-            self.timers[timer]
-                .output(channel, TIMERS[timer].guarded)
-                .map(|high| (high, ["PWM·L", "PWM·H"], false))
+            level(self.timers[timer].output(channel, TIMERS[timer].guarded))
         };
+        let opposite = |channel: usize| level(self.timers[TIM1].opposite(channel));
         let send = |n: usize| {
             self.serial[n]
                 .is_sending_on()
@@ -434,6 +288,9 @@ impl Peripherals {
         let i2c = if self.g0 { 6 } else { 1 };
         match (port, bit, function) {
             (0, 8..=11, 2) => timer(TIM1, bit as usize - 8),
+            (0, 7, 2) | (1, 13, 2) => opposite(0),
+            (1, 0 | 14, 2) => opposite(1),
+            (1, 1 | 15, 2) => opposite(2),
             (0, 0 | 5 | 15, 2) => timer(TIM2, 0),
             (0, 1, 2) | (1, 3, 2) => timer(TIM2, 1),
             (0, 2, 2) | (1, 10, 2) => timer(TIM2, 2),
@@ -539,7 +396,7 @@ impl Peripherals {
         }
         let mut busy = false;
         for timer in &mut self.timers {
-            if timer.control[0] & 1 != 0 {
+            if timer.runs() {
                 timer.tick(cycles);
                 busy = true;
             }
@@ -807,7 +664,7 @@ impl Peripherals {
             return;
         }
         if let Some(n) = timer_at(addr) {
-            self.timers[n].write(offset, val, TIMERS[n].max);
+            self.timers[n].write(offset, val);
             return;
         }
         if let Some(n) = uart_at(addr) {

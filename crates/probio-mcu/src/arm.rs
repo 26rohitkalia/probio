@@ -1,9 +1,11 @@
-//! A Cortex-M0 or M0+ that runs in step with the circuit, with the peripherals of an STM32F0 or
-//! STM32G0 (see `stm32`) or of an RP2040 (see `rp2040`) around it.
+//! A Cortex-M0, M0+, M3 or M4 that runs in step with the circuit, with the peripherals of an STM32F0
+//! or STM32G0 (see `stm32`), of an STM32F1 or STM32F4 (see `stm32_classic`) or of an RP2040 (see
+//! `rp2040`) around it.
 //!
-//! Simulated: every instruction of ARMv6-M, interrupts with their priorities, SysTick, both stacks,
+//! Simulated: every instruction of ARMv6-M, and in `thumb2` those of ARMv7-M with signal processing
+//! and floating point, interrupts with their priorities, SysTick, the cycle counter, both stacks,
 //! sleep, the reset pin and brown-out. What stops a real chip stops this one: an unknown
-//! instruction, a jump into nowhere, or a word read from an odd address.
+//! instruction, a jump into nowhere, or on a Cortex-M0 a word read from an odd address.
 
 #![allow(
     clippy::cast_possible_truncation,
@@ -13,6 +15,8 @@
     clippy::too_many_lines
 )]
 
+mod thumb2;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -20,8 +24,9 @@ use crate::avr::{canonical_mcu_pin, McuPinDrive, McuTelemetry, McuVariant};
 use crate::ihex::{encode_bytes_to_ihex, parse_ihex_to_bytes, IHexError};
 use crate::rp2040::{self, Rp2040};
 use crate::rp2040_rom::{self as rom, RomCall};
-use crate::serial::Log;
 use crate::stm32::{Peripherals, Wires, PORTS};
+use crate::stm32_classic::Classic;
+use crate::Crystal;
 
 const SRAM_BASE: u32 = 0x2000_0000;
 const SRAM_SIZE: usize = 16 * 1024;
@@ -37,10 +42,16 @@ const USART1_BASE: u32 = 0x4001_3800;
 const XIP_BASE: u32 = 0x1000_0000;
 const XIP_CONTROL: u32 = 0x1400_0000;
 
+/// The memory of an STM32F4 next to its processor.
+const NEAR_SRAM: u32 = 0x1000_0000;
+
 const HARD_FAULT: u8 = 3;
 const SV_CALL: u8 = 11;
 const PEND_SV: u8 = 14;
 const SYS_TICK: u8 = 15;
+
+/// The ones of the processor, and up to 96 interrupts.
+const EXCEPTIONS: usize = 112;
 
 const PAGE: usize = 1024;
 
@@ -78,6 +89,7 @@ impl Memory {
 #[derive(Debug, Clone)]
 enum Around {
     Stm32(Peripherals),
+    Classic(Box<Classic>),
     Rp2040(Box<Rp2040>),
 }
 
@@ -86,6 +98,7 @@ macro_rules! either {
     ($of:expr, $p:ident => $do:expr) => {
         match $of {
             Around::Stm32($p) => $do,
+            Around::Classic($p) => $do,
             Around::Rp2040($p) => $do,
         }
     };
@@ -96,36 +109,48 @@ impl Around {
         if variant == McuVariant::Rp2040 {
             return Self::Rp2040(Box::new(Rp2040::new(clock_hz)));
         }
+        if matches!(variant, McuVariant::Stm32F1 | McuVariant::Stm32F4) {
+            let f4 = variant == McuVariant::Stm32F4;
+            return Self::Classic(Box::new(Classic::new(f4, clock_hz)));
+        }
         let g0 = variant == McuVariant::Stm32G0;
         Self::Stm32(Peripherals::new(g0, clock_hz))
     }
 
-    fn restarted(&self, variant: McuVariant, clock_hz: f64) -> Self {
+    /// The same after a reset. What it sent and what the program lacks stay.
+    fn restarted(&mut self, variant: McuVariant, clock_hz: f64) -> Self {
         match self {
-            Self::Stm32(_) => Self::new(variant, clock_hz),
-            Self::Rp2040(p) => Self::Rp2040(Box::new(p.restarted())),
+            Self::Stm32(old) => {
+                let mut new = Peripherals::new(variant == McuVariant::Stm32G0, clock_hz);
+                std::mem::swap(&mut new.log, &mut old.log);
+                std::mem::swap(&mut new.typed, &mut old.typed);
+                std::mem::swap(&mut new.missing, &mut old.missing);
+                Self::Stm32(new)
+            }
+            Self::Classic(old) => Self::Classic(Box::new(old.restarted(clock_hz))),
+            Self::Rp2040(old) => {
+                let mut new = old.restarted();
+                std::mem::swap(&mut new.log, &mut old.log);
+                std::mem::swap(&mut new.typed, &mut old.typed);
+                std::mem::swap(&mut new.missing, &mut old.missing);
+                Self::Rp2040(Box::new(new))
+            }
         }
     }
 
-    fn log(&self) -> &Log {
-        either!(self, p => &p.log)
-    }
-
-    /// What it was sent, what is typed to it, and what the program lacks.
-    fn swap_records(&mut self, other: &mut Self) {
-        let (a, b) = either!(self, p => (&mut p.log, &mut p.typed));
-        let (c, d) = either!(other, p => (&mut p.log, &mut p.typed));
-        std::mem::swap(a, c);
-        std::mem::swap(b, d);
-        let missing = either!(self, p => &mut p.missing);
-        std::mem::swap(missing, either!(other, p => &mut p.missing));
+    fn text(&self) -> String {
+        match self {
+            Self::Stm32(p) => p.log.text(),
+            Self::Classic(p) => p.text(),
+            Self::Rp2040(p) => p.log.text(),
+        }
     }
 
     /// Something runs and needs its ticks.
     fn is_busy(&self) -> bool {
         match self {
             Self::Stm32(p) => p.busy,
-            Self::Rp2040(_) => true,
+            Self::Classic(_) | Self::Rp2040(_) => true,
         }
     }
 
@@ -134,6 +159,7 @@ impl Around {
         match self {
             Self::Stm32(p) if p.busy => 4,
             Self::Stm32(_) => 1 << 24,
+            Self::Classic(p) => p.quiet_for(),
             Self::Rp2040(p) => p.quiet_for(),
         }
     }
@@ -142,6 +168,7 @@ impl Around {
     fn is_fast(&self) -> bool {
         match self {
             Self::Stm32(p) => p.spi_is_busy(),
+            Self::Classic(p) => p.is_fast(),
             Self::Rp2040(p) => p.is_fast(),
         }
     }
@@ -149,6 +176,7 @@ impl Around {
     fn drive(&self, port: usize, bit: u32, wires: &Wires) -> McuPinDrive {
         match self {
             Self::Stm32(p) => p.drive(port, bit, wires),
+            Self::Classic(p) => p.drive(port, bit, wires),
             Self::Rp2040(p) => p.drive(port as u32 * 16 + bit, wires),
         }
     }
@@ -170,11 +198,16 @@ struct Cpu {
     /// Exceptions that run, the innermost last.
     active: Vec<u8>,
     /// Exceptions that wait to run, by their number.
-    pending: u64,
-    enabled: u32,
+    pending: u128,
+    /// The interrupts that are switched on, by their number.
+    enabled: u128,
     /// Interrupts as the peripherals ask for them, to see what is new.
-    asked: u32,
-    priorities: [u8; 48],
+    asked: u128,
+    priorities: [u8; EXCEPTIONS],
+    /// Which bits of a priority only choose among those that wait.
+    grouping: u32,
+    /// Interrupts with this priority or a lower one are held back, if it is not 0.
+    base_priority: u8,
     vectors: u32,
     /// Control, reload value and count of `SysTick`.
     systick: [u32; 3],
@@ -185,6 +218,16 @@ struct Cpu {
     event: bool,
     /// Its program came to an end.
     ended: bool,
+    /// The conditions for the next instructions.
+    it: u8,
+    /// What signal instructions leave behind.
+    greater: u32,
+    saturated: bool,
+    /// It read something to change it, and nothing came between.
+    exclusive: bool,
+    float: [u32; 32],
+    fpscr: u32,
+    coprocessors: u32,
 }
 
 impl Default for Cpu {
@@ -202,13 +245,22 @@ impl Default for Cpu {
             pending: 0,
             enabled: 0,
             asked: 0,
-            priorities: [0; 48],
+            priorities: [0; EXCEPTIONS],
+            grouping: 0,
+            base_priority: 0,
             vectors: 0,
             systick: [0; 3],
             sleeping: false,
             for_event: false,
             event: false,
             ended: false,
+            it: 0,
+            greater: 0,
+            saturated: false,
+            exclusive: false,
+            float: [0; 32],
+            fpscr: 0,
+            coprocessors: 0,
         }
     }
 }
@@ -229,6 +281,16 @@ pub struct ArmM0Mcu {
     flash_base: u32,
     flash: Arc<[u8]>,
     sram: Memory,
+    /// Memory of an STM32F4 that only its processor reaches.
+    near: Memory,
+    /// It understands ARMv7-M. A Cortex-M4 also calculates with floating point.
+    is_m3: bool,
+    /// What the BOOT0 pin of an STM32 gets, which it looks at once after a reset.
+    boot0: f64,
+    starting: bool,
+    pub(crate) crystal: Crystal,
+    /// The cycle in which the cycle counter was at 0.
+    counted_from: u64,
     cpu: Cpu,
     /// The second processor of an RP2040 while it runs, and what is left of its last instruction.
     second: Option<(Box<Cpu>, u32)>,
@@ -278,6 +340,9 @@ impl ArmM0Mcu {
             flash_base,
             flash: Arc::from(flash_bytes.into_boxed_slice()),
             sram: Memory::new(0),
+            near: Memory::new(0),
+            is_m3: matches!(variant, McuVariant::Stm32F1 | McuVariant::Stm32F4),
+            counted_from: 0,
             cpu: Cpu::default(),
             second: None,
             signalled: false,
@@ -297,30 +362,38 @@ impl ArmM0Mcu {
             },
             in_brownout_reset: false,
             in_pin_reset: false,
+            boot0: 0.0,
+            starting: true,
+            crystal: Crystal::Unknown,
         };
         mcu.reset();
         mcu
     }
 
     pub fn reset(&mut self) {
-        // What it was sent and what the program lacks are the same after a reset.
-        let mut io = self.io.restarted(self.variant, self.f_cpu_hz);
-        io.swap_records(&mut self.io);
-        self.io = io;
+        self.io = self.io.restarted(self.variant, self.f_cpu_hz);
         self.cpu = Cpu::default();
         self.second = None;
         self.fault = None;
+        self.starting = true;
 
         self.cpu.vectors = self.find_vectors();
         let stack = self.read_flash_u32(self.cpu.vectors);
         let start = self.read_flash_u32(self.cpu.vectors.wrapping_add(4));
         // A program puts its stack at the end of the memory, which tells how much there is.
         let size = stack.wrapping_sub(SRAM_BASE) as usize;
-        let size = if self.is_rp2040() {
-            MOST_SRAM
-        } else {
-            if size <= MOST_SRAM { size } else { 0 }.max(SRAM_SIZE)
+        let least = match self.variant {
+            McuVariant::Rp2040 => MOST_SRAM,
+            McuVariant::Stm32F1 => 20 * 1024,
+            McuVariant::Stm32F4 => 64 * 1024,
+            _ => SRAM_SIZE,
         };
+        let near = stack >> 16 == NEAR_SRAM >> 16;
+        let size = if near { 128 * 1024 } else { size };
+        let size = if size <= MOST_SRAM { size } else { 0 }.max(least);
+        if self.variant == McuVariant::Stm32F4 {
+            self.near = Memory::new(64 * 1024);
+        }
         self.sram = Memory::new(size);
         self.cpu.regs[13] = if stack == 0 || stack == u32::MAX {
             SRAM_BASE + SRAM_SIZE as u32
@@ -334,11 +407,17 @@ impl ArmM0Mcu {
             start & !1
         };
         either!(&mut self.io, p => p.read_pins(&self.wires));
-        self.set_clock(if self.is_rp2040() {
-            rp2040::ROSC_HZ
-        } else {
-            self.f_cpu_hz
+        self.set_clock(match self.variant {
+            McuVariant::Rp2040 => rp2040::ROSC_HZ,
+            // The clock inside, until the program chooses another.
+            McuVariant::Stm32F1 => 8e6,
+            McuVariant::Stm32F4 => 16e6,
+            _ => self.f_cpu_hz,
         });
+    }
+
+    const fn has_float(&self) -> bool {
+        matches!(self.variant, McuVariant::Stm32F4)
     }
 
     const fn is_rp2040(&self) -> bool {
@@ -347,7 +426,12 @@ impl ArmM0Mcu {
 
     /// Go on at another speed, from this cycle on.
     fn set_clock(&mut self, hz: f64) {
-        let hz = hz.clamp(1e3, if self.is_rp2040() { 420e6 } else { 64e6 });
+        let most = match self.variant {
+            McuVariant::Rp2040 => 420e6,
+            McuVariant::Stm32F1 | McuVariant::Stm32F4 => 250e6,
+            _ => 64e6,
+        };
+        let hz = hz.clamp(1e3, most);
         let (time, cycle) = self.clock_since;
         let now = time + (self.cycles - cycle) as f64 / self.clock_hz;
         self.clock_since = (now, self.cycles);
@@ -369,7 +453,8 @@ impl ArmM0Mcu {
             .find(|&at| {
                 let stack = self.read_flash_u32(at);
                 let start = self.read_flash_u32(at.wrapping_add(4));
-                (SRAM_BASE..=SRAM_BASE + MOST_SRAM as u32).contains(&stack)
+                let near = self.has_float() && stack.wrapping_sub(NEAR_SRAM) <= 1 << 16;
+                (near || (SRAM_BASE..=SRAM_BASE + MOST_SRAM as u32).contains(&stack))
                     && start & 1 == 1
                     && (start.wrapping_sub(self.flash_base) as usize) < self.flash.len()
             })
@@ -415,7 +500,7 @@ impl ArmM0Mcu {
 
     #[must_use]
     pub fn uart_tx(&self) -> String {
-        self.io.log().text()
+        self.io.text()
     }
 
     #[must_use]
@@ -446,6 +531,7 @@ impl ArmM0Mcu {
             "VCC" => self.wires.vdd = volts,
             "GND" => self.wires.gnd = volts,
             "AREF" => self.wires.reference = Some(volts),
+            "BOOT0" => self.boot0 = volts,
             "NRST" | "RESET" => {
                 if level < 0.25 && !self.in_pin_reset {
                     self.in_pin_reset = true;
@@ -490,6 +576,11 @@ impl ArmM0Mcu {
             self.held_cycles += target.saturating_sub(self.cycles);
             self.cycles = self.cycles.max(target);
             return;
+        }
+        if std::mem::take(&mut self.starting)
+            && self.boot0 > self.wires.gnd + 0.5 * (self.wires.vdd - self.wires.gnd)
+        {
+            self.fault = Some("it runs the loader of its maker, because BOOT0 is high".to_string());
         }
         while self.cycles < target {
             if self.owed == 0 {
@@ -687,6 +778,17 @@ impl ArmM0Mcu {
                 };
                 self.write(due.to, val, due.bytes);
             }
+            // Copying takes some cycles for each piece.
+            for _ in 0..(cycles / 4).clamp(1, 16) {
+                let Around::Classic(p) = &mut self.io else {
+                    break;
+                };
+                let Some(due) = p.next_move() else {
+                    break;
+                };
+                let val = self.read(due.from, due.width);
+                self.write(due.to, val, due.to_width);
+            }
             self.look_at_interrupts();
         }
     }
@@ -699,46 +801,68 @@ impl ArmM0Mcu {
     }
 
     fn look_at_interrupts(&mut self) {
-        let asked = either!(&self.io, p => p.interrupts());
+        let asked = match &self.io {
+            Around::Stm32(p) => p.interrupts().into(),
+            Around::Classic(p) => p.interrupts(),
+            Around::Rp2040(p) => p.interrupts().into(),
+        };
         let running = self
             .cpu
             .active
             .iter()
             .filter(|e| **e >= 16)
-            .fold(0_u32, |all, e| all | 1 << (e - 16));
+            .fold(0_u128, |all, e| all | 1 << (e - 16));
         // One that is still asked for when its handler ends runs again.
-        self.cpu.pending |= u64::from(asked & (!self.cpu.asked | !running)) << 16;
+        self.cpu.pending |= (asked & (!self.cpu.asked | !running)) << 16;
         self.cpu.asked = asked;
     }
 
-    fn ready_mask(&self) -> u64 {
-        u64::from(self.cpu.enabled) << 16 | 0xFFFF
+    const fn ready_mask(&self) -> u128 {
+        self.cpu.enabled << 16 | 0xFFFF
     }
 
     fn priority(&self, exception: u8) -> i16 {
         match exception {
             HARD_FAULT => -1,
-            _ => i16::from(self.cpu.priorities[usize::from(exception)] >> 6),
+            _ => i16::from(self.cpu.priorities[usize::from(exception)]),
         }
     }
 
+    /// The part of a priority that decides whether one interrupts another.
+    fn rank(&self, priority: i16) -> i16 {
+        if priority < 0 {
+            return priority;
+        }
+        priority >> (self.cpu.grouping + 1) << (self.cpu.grouping + 1)
+    }
+
     fn next_exception(&self) -> Option<u8> {
-        let ready = self.cpu.pending & self.ready_mask();
+        let mut ready = self.cpu.pending & self.ready_mask();
         if ready == 0 {
             return None;
         }
+        let base = self.cpu.base_priority;
         let now = self
             .cpu
             .active
             .iter()
-            .map(|e| self.priority(*e))
+            .map(|e| self.rank(self.priority(*e)))
             .chain(self.cpu.primask.then_some(0))
+            .chain((base != 0).then(|| self.rank(base.into())))
             .min()
-            .unwrap_or(4);
-        (0..48)
-            .filter(|e| ready >> e & 1 != 0)
-            .min_by_key(|e| self.priority(*e))
-            .filter(|e| self.priority(*e) < now)
+            .unwrap_or(256);
+        let mut first: Option<(i16, u8)> = None;
+        while ready != 0 {
+            let exception = ready.trailing_zeros() as u8;
+            ready &= ready - 1;
+            let priority = self.priority(exception);
+            if first.map_or(true, |f| priority < f.0) {
+                first = Some((priority, exception));
+            }
+        }
+        first
+            .filter(|(priority, _)| self.rank(*priority) < now)
+            .map(|f| f.1)
     }
 
     /// The program status: flags, the running exception.
@@ -747,6 +871,8 @@ impl ArmM0Mcu {
             | u32::from(self.cpu.flag_z) << 30
             | u32::from(self.cpu.flag_c) << 29
             | u32::from(self.cpu.flag_v) << 28
+            | u32::from(self.cpu.saturated) << 27
+            | self.cpu.greater << 16
             | u32::from(self.cpu.active.last().copied().unwrap_or(0))
     }
 
@@ -765,10 +891,15 @@ impl ArmM0Mcu {
     }
 
     fn enter(&mut self, exception: u8) {
-        self.cpu.pending &= !(1 << exception);
+        self.cpu.pending &= !(1_u128 << exception);
         self.cpu.event = true;
-        let frame = self.cpu.regs[13].wrapping_sub(32) & !7;
+        self.cpu.exclusive = false;
+        // With floating point in use, half of its registers are saved too.
+        let with_float = self.cpu.control & 4 != 0;
+        let size = if with_float { 104 } else { 32 };
+        let frame = self.cpu.regs[13].wrapping_sub(size) & !7;
         let padded = self.cpu.regs[13] & 4 != 0;
+        let it = u32::from(self.cpu.it);
         let saved = [
             self.cpu.regs[0],
             self.cpu.regs[1],
@@ -777,17 +908,25 @@ impl ArmM0Mcu {
             self.cpu.regs[12],
             self.cpu.regs[14],
             self.cpu.regs[15],
-            self.status() | 1 << 24 | u32::from(padded) << 9,
+            self.status() | 1 << 24 | u32::from(padded) << 9 | (it & 3) << 25 | (it >> 2) << 10,
         ];
+        self.cpu.it = 0;
         for (n, word) in saved.into_iter().enumerate() {
             self.write_u32(frame.wrapping_add(4 * n as u32), word);
+        }
+        if with_float {
+            for n in 0..16 {
+                self.write_u32(frame.wrapping_add(32 + 4 * n), self.cpu.float[n as usize]);
+            }
+            self.write_u32(frame.wrapping_add(96), self.cpu.fpscr);
+            self.cpu.control &= !4;
         }
         self.cpu.regs[13] = frame;
         self.cpu.regs[14] = match (self.cpu.active.is_empty(), self.cpu.control & 2 != 0) {
             (false, _) => 0xFFFF_FFF1,
             (true, false) => 0xFFFF_FFF9,
             (true, true) => 0xFFFF_FFFD,
-        };
+        } & !(u32::from(with_float) << 4);
         self.use_stack(false);
         self.cpu.active.push(exception);
         let handler = self.read_u32(self.cpu.vectors.wrapping_add(4 * u32::from(exception)));
@@ -799,12 +938,13 @@ impl ArmM0Mcu {
 
     /// Jump, or return from an interrupt, which is a jump to an address that stands for that.
     fn jump(&mut self, target: u32) {
-        if target < 0xFFFF_FFF0 || self.cpu.active.is_empty() {
+        if target < 0xFFFF_FFE0 || self.cpu.active.is_empty() {
             self.cpu.regs[15] = target & !1;
             return;
         }
         self.cpu.active.pop();
         self.cpu.event = true;
+        self.cpu.exclusive = false;
         self.use_stack(target & 0xF == 0xD);
         let frame = self.cpu.regs[13];
         let mut word = [0; 8];
@@ -816,7 +956,22 @@ impl ArmM0Mcu {
         self.cpu.regs[14] = word[5];
         self.cpu.regs[15] = word[6] & !1;
         self.set_flags(word[7]);
-        self.cpu.regs[13] = frame.wrapping_add(32) | (word[7] >> 9 & 1) << 2;
+        let mut size = 32;
+        if self.is_m3 {
+            self.cpu.saturated = word[7] >> 27 & 1 != 0;
+            self.cpu.greater = word[7] >> 16 & 0xF;
+            self.cpu.it = (word[7] >> 25 & 3 | (word[7] >> 10 & 0x3F) << 2) as u8;
+            self.cpu.control &= !4;
+            if target & 0x10 == 0 {
+                for n in 0..16 {
+                    self.cpu.float[n as usize] = self.read_u32(frame.wrapping_add(32 + 4 * n));
+                }
+                self.cpu.fpscr = self.read_u32(frame.wrapping_add(96));
+                self.cpu.control |= 4;
+                size = 104;
+            }
+        }
+        self.cpu.regs[13] = frame.wrapping_add(size) | (word[7] >> 9 & 1) << 2;
         self.look_at_interrupts();
     }
 
@@ -881,13 +1036,17 @@ impl ArmM0Mcu {
             in_reset: self.in_reset(),
             adc_last: either!(&self.io, p => p.adc_last),
             adc_bits: self.variant.adc_bits(),
-            uart_tx: self.io.log().text(),
+            uart_tx: self.io.text(),
             pc_symbol: None,
             pin_states,
             registers,
             moments: Vec::new(),
             moment_count: 0,
             not_simulated: self.not_simulated(),
+            mistakes: match &self.io {
+                Around::Classic(p) => p.mistakes(self.crystal),
+                _ => Vec::new(),
+            },
             fault: self.fault.clone(),
         }
     }
@@ -904,11 +1063,38 @@ impl ArmM0Mcu {
                 _ => 0,
             };
         }
+        if self.is_m3 {
+            if let Some(val) = self.engraved(addr & !3) {
+                return val.to_le_bytes()[(addr & 3) as usize];
+            }
+        }
         // The flash is also at 0.
+        self.flash_at(addr, 1).map_or(0xFF, |b| b[0])
+    }
+
+    /// So many bytes of the flash of an STM32, which is also at 0.
+    fn flash_at(&self, addr: u32, count: usize) -> Option<&[u8]> {
+        let at = |off: u32| self.flash.get(off as usize..off as usize + count);
         addr.checked_sub(self.flash_base)
             .and_then(at)
             .or_else(|| at(addr))
-            .unwrap_or(0xFF)
+    }
+
+    /// What the maker wrote into each chip: how much flash it has, its number, how it was measured.
+    fn engraved(&self, addr: u32) -> Option<u32> {
+        let (number, size) = if self.has_float() {
+            (0x1FFF_7A10, 0x1FFF_7A20)
+        } else {
+            (0x1FFF_F7E8, 0x1FFF_F7E0)
+        };
+        Some(match addr {
+            _ if addr == size => (self.variant.max_flash_bytes() / 1024) as u32 * 0x1_0001,
+            _ if (number..number + 12).contains(&addr) => 0x5072_6F62 ^ (addr - number),
+            // At 3.3 V: the reference, and the temperature sensor at 30 and 110 °C.
+            0x1FFF_7A28 if self.has_float() => 1502 << 16,
+            0x1FFF_7A2C if self.has_float() => 0x04AB_03BF,
+            _ => return None,
+        })
     }
 
     fn read_flash_u32(&self, addr: u32) -> u32 {
@@ -930,16 +1116,32 @@ impl ArmM0Mcu {
             let bytes = self.flash.get(at..at + 2)?;
             return Some(u16::from_le_bytes([bytes[0], bytes[1]]));
         }
-        let end = self.flash.len() as u32;
-        (addr < end || addr.wrapping_sub(self.flash_base) < end).then(|| {
-            u16::from_le_bytes([
-                self.read_flash_u8(addr),
-                self.read_flash_u8(addr.wrapping_add(1)),
-            ])
-        })
+        let bytes = self.flash_at(addr, 2)?;
+        Some(u16::from_le_bytes([bytes[0], bytes[1]]))
+    }
+
+    /// A bit of the memory or of a register that has an address of its own: the word it is in, and
+    /// which one it is.
+    const fn single_bit(&self, addr: u32) -> Option<(u32, u32)> {
+        if !self.is_m3 || !matches!(addr >> 24, 0x22 | 0x23 | 0x42 | 0x43) {
+            return None;
+        }
+        let bit = addr >> 2 & 0x7F_FFFF;
+        Some((addr & 0xF000_0000 | bit >> 5 << 2, bit & 31))
+    }
+
+    fn near_at(&self, addr: u32, width: u32) -> Option<usize> {
+        let off = addr.wrapping_sub(NEAR_SRAM) as usize;
+        (self.has_float() && off + width as usize <= self.near.len()).then_some(off)
     }
 
     fn read(&mut self, addr: u32, width: u32) -> u32 {
+        if addr % width != 0 && self.is_m3 && addr < 0x4000_0000 {
+            // Several reads for the processor, and not for the program.
+            return (0..width)
+                .rev()
+                .fold(0, |v, n| v << 8 | self.read(addr.wrapping_add(n), 1));
+        }
         if addr % width != 0 {
             self.stop(&format!(
                 "it read {width} bytes from the odd address 0x{addr:X}"
@@ -949,6 +1151,17 @@ impl ArmM0Mcu {
         if let Some(off) = self.sram_at(addr, width) {
             return self.sram.read(off, width as usize);
         }
+        if self.is_m3 && addr < 0x4000_0000 {
+            if let Some(bytes) = self.flash_at(addr, width as usize) {
+                return bytes.iter().rev().fold(0, |v, b| v << 8 | u32::from(*b));
+            }
+            if let Some(off) = self.near_at(addr, width) {
+                return self.near.read(off, width as usize);
+            }
+        }
+        if let Some((word, bit)) = self.single_bit(addr) {
+            return self.read(word, 4) >> bit & 1;
+        }
         if addr >= 0xE000_0000 {
             self.catch_up();
             return self.read_system(addr & !3) >> (8 * (addr & 3));
@@ -957,6 +1170,7 @@ impl ArmM0Mcu {
             self.catch_up();
             let val = match &mut self.io {
                 Around::Stm32(p) => p.read(addr & !3, width),
+                Around::Classic(p) => p.read(addr & !3),
                 Around::Rp2040(p) => p.read(addr & !3),
             };
             // To read the pins or the time changes nothing.
@@ -981,6 +1195,12 @@ impl ArmM0Mcu {
     }
 
     fn write(&mut self, addr: u32, val: u32, width: u32) {
+        if addr % width != 0 && self.is_m3 && addr < 0x4000_0000 {
+            for n in 0..width {
+                self.write(addr.wrapping_add(n), val >> (8 * n) & 0xFF, 1);
+            }
+            return;
+        }
         if addr % width != 0 {
             self.stop(&format!(
                 "it wrote {width} bytes to the odd address 0x{addr:X}"
@@ -989,10 +1209,24 @@ impl ArmM0Mcu {
         }
         if let Some(off) = self.sram_at(addr, width) {
             self.sram.write(off, width as usize, val);
+        } else if let Some(off) = self.near_at(addr, width) {
+            self.near.write(off, width as usize, val);
+        } else if let Some((word, bit)) = self.single_bit(addr) {
+            let was = self.read(word, 4);
+            self.write(word, was & !(1 << bit) | (val & 1) << bit, 4);
         } else if addr >= 0xE000_0000 {
             self.catch_up();
             self.calm = 0;
-            self.write_system(addr & !3, val << (8 * (addr & 3)));
+            let (word, shift) = (addr & !3, 8 * (addr & 3));
+            // Priorities can be written one by one.
+            let by_byte = matches!(word, 0xE000_E400..=0xE000_E4EF | 0xE000_ED18..=0xE000_ED20);
+            let val = if width < 4 && self.is_m3 && by_byte {
+                let part = (u32::MAX >> (32 - 8 * width)) << shift;
+                self.read_system(word) & !part | val << shift & part
+            } else {
+                val << shift
+            };
+            self.write_system(word, val);
         } else if self.is_register(addr) {
             self.catch_up();
             self.calm = 0;
@@ -1009,6 +1243,24 @@ impl ArmM0Mcu {
     fn write_register(&mut self, addr: u32, val: u32, width: u32) {
         let io = match &mut self.io {
             Around::Stm32(io) => io,
+            Around::Classic(io) => {
+                let (word, shift) = (addr & !3, 8 * (addr & 3));
+                let mask = u32::MAX >> (32 - 8 * width);
+                let val = (val & mask) << shift;
+                let val = if width < 4 && io.is_setting(word) {
+                    io.read(word) & !(mask << shift) | val
+                } else {
+                    val
+                };
+                io.write(word, val);
+                io.read_pins(&self.wires);
+                if io.is_clock_control(word) {
+                    let hz = io.clock_chosen(self.f_cpu_hz, self.crystal);
+                    self.set_clock(hz);
+                }
+                self.look_at_interrupts();
+                return;
+            }
             Around::Rp2040(io) => {
                 if addr >> 12 == 0x5_0100 {
                     // This is memory, and takes parts of a word.
@@ -1082,18 +1334,32 @@ impl ArmM0Mcu {
             }
             0xE000_E014 => self.cpu.systick[1],
             0xE000_E018 => self.cpu.systick[2],
-            0xE000_E100 | 0xE000_E180 => self.cpu.enabled,
-            0xE000_E200 | 0xE000_E280 => (self.cpu.pending >> 16) as u32,
-            0xE000_E400..=0xE000_E41C => self.read_priorities(16 + addr - 0xE000_E400),
-            0xE000_ED00 => 0x410C_C200,
+            0xE000_E100..=0xE000_E108 | 0xE000_E180..=0xE000_E188 => {
+                (self.cpu.enabled >> (8 * (addr & 0xF))) as u32
+            }
+            0xE000_E200..=0xE000_E208 | 0xE000_E280..=0xE000_E288 => {
+                (self.cpu.pending >> (16 + 8 * (addr & 0xF))) as u32
+            }
+            0xE000_E400..=0xE000_E45C => self.read_priorities(16 + addr - 0xE000_E400),
+            0xE000_1000 if self.is_m3 => 0x4000_0001,
+            0xE000_1004 if self.is_m3 => (self.cycles - self.counted_from) as u32,
+            0xE000_ED00 => match self.variant {
+                McuVariant::Stm32F1 => 0x411F_C231,
+                McuVariant::Stm32F4 => 0x410F_C241,
+                _ => 0x410C_C200,
+            },
+            0xE000_ED88 => self.cpu.coprocessors,
+            0xE000_EDFC if self.is_m3 => 1 << 24,
+            0xE004_2000 if self.has_float() => 0x1007_6413,
+            0xE004_2000 if self.is_m3 => 0x2003_6410,
             0xE000_ED04 => {
                 u32::from(self.cpu.active.last().copied().unwrap_or(0))
                     | u32::from(self.cpu.pending >> SYS_TICK & 1 != 0) << 26
                     | u32::from(self.cpu.pending >> PEND_SV & 1 != 0) << 28
             }
             0xE000_ED08 => self.cpu.vectors,
-            0xE000_ED0C => 0xFA05_0000,
-            0xE000_ED1C | 0xE000_ED20 => self.read_priorities(addr - 0xE000_ED14),
+            0xE000_ED0C => 0xFA05_0000 | self.cpu.grouping << 8,
+            0xE000_ED18..=0xE000_ED20 => self.read_priorities(addr - 0xE000_ED14),
             _ => 0,
         }
     }
@@ -1111,28 +1377,43 @@ impl ArmM0Mcu {
                 self.cpu.systick[2] = 0;
                 self.cpu.systick[0] &= !(1 << 16);
             }
-            0xE000_E100 => self.cpu.enabled |= val,
-            0xE000_E180 => self.cpu.enabled &= !val,
-            0xE000_E200 => self.cpu.pending |= u64::from(val) << 16,
-            0xE000_E280 => self.cpu.pending &= !(u64::from(val) << 16),
-            0xE000_E400..=0xE000_E41C => self.write_priorities(16 + addr - 0xE000_E400, val),
+            0xE000_E100..=0xE000_E108 => {
+                self.cpu.enabled |= u128::from(val) << (8 * (addr & 0xF));
+            }
+            0xE000_E180..=0xE000_E188 => {
+                self.cpu.enabled &= !(u128::from(val) << (8 * (addr & 0xF)));
+            }
+            0xE000_E200..=0xE000_E208 => {
+                self.cpu.pending |= u128::from(val) << (16 + 8 * (addr & 0xF));
+            }
+            0xE000_E280..=0xE000_E288 => {
+                self.cpu.pending &= !(u128::from(val) << (16 + 8 * (addr & 0xF)));
+            }
+            0xE000_EF00 if self.is_m3 => self.cpu.pending |= 1 << (16 + val.min(95)),
+            0xE000_1004 if self.is_m3 => {
+                self.counted_from = self.cycles.wrapping_sub(u64::from(val));
+            }
+            0xE000_ED88 if self.has_float() => self.cpu.coprocessors = val,
+            0xE000_E400..=0xE000_E45C => self.write_priorities(16 + addr - 0xE000_E400, val),
             0xE000_ED04 => {
-                self.cpu.pending |= u64::from(val >> 28 & 1) << PEND_SV;
-                self.cpu.pending |= u64::from(val >> 26 & 1) << SYS_TICK;
-                self.cpu.pending &= !(u64::from(val >> 27 & 1) << PEND_SV);
-                self.cpu.pending &= !(u64::from(val >> 25 & 1) << SYS_TICK);
+                self.cpu.pending |= u128::from(val >> 28 & 1) << PEND_SV;
+                self.cpu.pending |= u128::from(val >> 26 & 1) << SYS_TICK;
+                self.cpu.pending &= !(u128::from(val >> 27 & 1) << PEND_SV);
+                self.cpu.pending &= !(u128::from(val >> 25 & 1) << SYS_TICK);
             }
             0xE000_ED08 if self.variant != McuVariant::Stm32F0 => self.cpu.vectors = val & !0xFF,
             0xE000_ED0C if val >> 16 == 0x05FA && val & 4 != 0 => self.reset(),
-            0xE000_ED1C | 0xE000_ED20 => self.write_priorities(addr - 0xE000_ED14, val),
+            0xE000_ED0C if val >> 16 == 0x05FA && self.is_m3 => self.cpu.grouping = val >> 8 & 7,
+            0xE000_ED18..=0xE000_ED20 => self.write_priorities(addr - 0xE000_ED14, val),
             _ => {}
         }
     }
 
     fn write_priorities(&mut self, from: u32, val: u32) {
         let from = from as usize;
-        // Only the two highest bits exist.
-        self.cpu.priorities[from..from + 4].copy_from_slice(&(val & 0xC0C0_C0C0).to_le_bytes());
+        // Only the highest bits exist.
+        let bits = if self.is_m3 { 0xF0F0_F0F0 } else { 0xC0C0_C0C0 };
+        self.cpu.priorities[from..from + 4].copy_from_slice(&(val & bits).to_le_bytes());
     }
 
     /// `MRS`, `MSR` and the barriers.
@@ -1141,33 +1422,59 @@ impl ArmM0Mcu {
         if first & 0xFFE0 == 0xF3E0 && second & 0xF000 == 0x8000 {
             let process = self.cpu.control & 2 != 0;
             let val = match special {
-                0..=3 => self.status() & 0xF000_0000,
+                0..=3 => self.status() & 0xF80F_0000,
                 5 => u32::from(self.cpu.active.last().copied().unwrap_or(0)),
                 8 if process => self.cpu.other_sp,
                 9 if !process => self.cpu.other_sp,
                 8 | 9 => self.cpu.regs[13],
                 16 => u32::from(self.cpu.primask),
+                17 | 18 => u32::from(self.cpu.base_priority),
                 20 => self.cpu.control,
                 _ => 0,
             };
             self.cpu.regs[usize::from(second >> 8 & 0xF)] = val;
             return true;
         }
-        if first & 0xFFF0 == 0xF380 && second & 0xFF00 == 0x8800 {
+        if first & 0xFFF0 == 0xF380 && second & 0xF300 == 0x8000 {
             let val = self.cpu.regs[usize::from(first & 0xF)];
             let process = self.cpu.control & 2 != 0;
             match special {
-                0..=3 => self.set_flags(val),
+                0..=3 => {
+                    if second & 0x800 != 0 {
+                        self.set_flags(val);
+                        self.cpu.saturated = self.is_m3 && val >> 27 & 1 != 0;
+                    }
+                    if second & 0x400 != 0 {
+                        self.cpu.greater = val >> 16 & 0xF;
+                    }
+                }
                 8 if process => self.cpu.other_sp = val & !3,
                 9 if !process => self.cpu.other_sp = val & !3,
                 8 | 9 => self.cpu.regs[13] = val & !3,
                 16 => self.cpu.primask = val & 1 != 0,
+                17 if self.is_m3 => self.cpu.base_priority = val as u8 & 0xF0,
+                18 if self.is_m3 => {
+                    // This only holds back more than before.
+                    let (new, old) = (val as u8 & 0xF0, self.cpu.base_priority);
+                    if new != 0 && (old == 0 || new < old) {
+                        self.cpu.base_priority = new;
+                    }
+                }
                 20 if self.cpu.active.is_empty() => {
                     self.use_stack(val & 2 != 0);
-                    self.cpu.control = self.cpu.control & 2 | val & 1;
+                    self.cpu.control = self.cpu.control & 6 | val & 1;
                 }
                 _ => {}
             }
+            return true;
+        }
+        if self.is_m3 && first == 0xF3BF && second == 0x8F2F {
+            self.cpu.exclusive = false;
+            return true;
+        }
+        if self.is_m3 && first == 0xF3AF && second & 0xFF00 == 0x8000 {
+            self.cpu.sleeping |= second == 0x8003;
+            self.cpu.for_event = false;
             return true;
         }
         // DSB, DMB and ISB have nothing to wait for.
@@ -1321,6 +1628,45 @@ impl ArmM0Mcu {
     }
 
     fn step_instruction(&mut self) -> u32 {
+        if !self.is_m3 {
+            return self.step_basic();
+        }
+        let pc = self.cpu.regs[15];
+        let Some(insn) = self.fetch(pc) else {
+            self.stop("it jumped to where there is no program");
+            return 1;
+        };
+        let is_long = insn >= 0xE800;
+        let depends = self.cpu.it & 0xF != 0;
+        if !self.condition_holds() {
+            self.cpu.regs[15] = pc.wrapping_add(if is_long { 4 } else { 2 });
+            return 1;
+        }
+        if is_long {
+            let second = self.fetch(pc.wrapping_add(2)).unwrap_or(0xFFFF);
+            self.cpu.regs[15] = pc.wrapping_add(4);
+            return self.step_long(pc, insn, second);
+        }
+        if insn >> 12 == 0xB {
+            self.cpu.regs[15] = pc.wrapping_add(2);
+            if let Some(cycles) = self.step_short(pc, insn) {
+                return cycles;
+            }
+            self.cpu.regs[15] = pc;
+        }
+        // Where a condition decides, only comparisons change the flags.
+        let compares = insn >> 11 == 5 || matches!(insn >> 6, 0x108 | 0x10A | 0x10B);
+        if depends && insn < 0x4400 && !compares {
+            let flags = self.status();
+            let cycles = self.step_basic();
+            self.set_flags(flags);
+            return cycles;
+        }
+        self.step_basic()
+    }
+
+    /// An instruction that every Cortex-M has.
+    fn step_basic(&mut self) -> u32 {
         let pc = self.cpu.regs[15];
         if pc < rom::SIZE && self.is_rp2040() {
             return self.call_rom(pc);
@@ -2106,6 +2452,106 @@ pub(crate) fn builtin_rp2040_hex() -> String {
     a.str_imm(1, 7, 0x18);
     a.b("loop");
     encode_bytes_to_ihex(XIP_BASE, &a.finish())
+}
+
+/// The same for an STM32F1 or an STM32F4: PA1 sets the duty of PA6, PA5 is on while it is over half
+/// of the supply and so is the LED of a Blue Pill or a Black Pill, from PC13 to the supply, and PA9
+/// says "ARM" and repeats what comes in on PA10.
+#[must_use]
+pub(crate) fn builtin_classic_hex(f4: bool) -> String {
+    const TIM3: u32 = 0x4000_0400;
+    let one = |f1: u32, of_f4: u32| if f4 { of_f4 } else { f1 };
+    let base = 0x0800_0000_u32;
+    let mut a = ThumbAsm::new(base);
+    a.emit32(SRAM_BASE + 0x2000);
+    for _ in 0..3 {
+        a.emit32((base + 0x10) | 1);
+    }
+    let store = |a: &mut ThumbAsm, at: u32, words: &[(u32, u16)]| {
+        a.ldr_lit(0, at);
+        for &(value, offset) in words {
+            a.ldr_lit(1, value);
+            a.str_imm(1, 0, offset);
+        }
+    };
+    // The clocks of the parts first, then what the pins do.
+    if f4 {
+        store(
+            &mut a,
+            0x4002_3800,
+            &[(0b101, 0x30), (1 << 1, 0x40), (1 << 4 | 1 << 8, 0x44)],
+        );
+        store(&mut a, 0x4002_0800, &[(1 << 26, 0x00)]);
+        let functions = [(2 << 24, 0x20), (0x770, 0x24), (0xA828_240C, 0x00)];
+        store(&mut a, 0x4002_0000, &functions);
+    } else {
+        let clocks = 1 << 14 | 1 << 9 | 1 << 4 | 1 << 2;
+        store(&mut a, 0x4002_1000, &[(clocks, 0x18), (1 << 1, 0x1C)]);
+        store(&mut a, 0x4001_1000, &[(0x4424_4444, 0x04)]);
+        store(
+            &mut a,
+            0x4001_0800,
+            &[(0x4B24_4404, 0x00), (0x4444_44B4, 0x04)],
+        );
+    }
+    let pwm = [(0x60, 0x18), (255, 0x2C), (1, 0x20), (1, 0x00)];
+    store(&mut a, TIM3, &pwm);
+    let usart = one(0x4001_3800, 0x4001_1000);
+    store(&mut a, usart, &[(one(69, 139), 0x08), (0x200C, 0x0C)]);
+    let adc = one(0x4001_2400, 0x4001_2000);
+    store(&mut a, adc, &[(1, 0x34), (1, 0x08)]);
+
+    a.ldr_lit(0, one(0x4001_0800, 0x4002_0000));
+    a.ldr_lit(2, TIM3);
+    a.ldr_lit(3, usart);
+    a.ldr_lit(4, adc);
+    a.ldr_lit(7, one(0x4001_1000, 0x4002_0800));
+    for (ch, room) in b"ARM\n".iter().zip(["a", "r", "m", "end"]) {
+        a.label(room);
+        a.ldr_imm(5, 3, 0x00);
+        a.movs(6, 0x80);
+        a.tst(5, 6);
+        a.b_cond(0x0, room);
+        a.movs(1, *ch);
+        a.str_imm(1, 3, 0x04);
+    }
+
+    a.label("loop");
+    a.ldr_imm(5, 3, 0x00);
+    a.movs(6, 0x20); // something came in
+    a.tst(5, 6);
+    a.b_cond(0x0, "skip_rx");
+    a.ldr_imm(5, 3, 0x04);
+    a.str_imm(5, 3, 0x04);
+    a.label("skip_rx");
+
+    a.ldr_lit(1, one(1 | 7 << 17 | 1 << 20 | 1 << 22, 1 | 1 << 30));
+    a.str_imm(1, 4, 0x08);
+    a.label("wait_adc");
+    a.ldr_imm(5, 4, 0x00);
+    a.movs(6, 0x02); // converted
+    a.tst(5, 6);
+    a.b_cond(0x0, "wait_adc");
+    a.ldr_imm(5, 4, 0x4C);
+    a.lsrs(6, 5, 4);
+    a.str_imm(6, 2, 0x34);
+
+    let set = if f4 { 0x18 } else { 0x10 };
+    a.ldr_lit(6, 2048);
+    a.cmp_reg(5, 6);
+    a.b_cond(0x3, "led_off");
+    a.ldr_lit(1, 1 << 5);
+    a.str_imm(1, 0, set);
+    a.ldr_lit(1, 1 << 29);
+    a.str_imm(1, 7, set);
+    a.b("loop");
+    a.label("led_off");
+    a.ldr_lit(1, 1 << 21);
+    a.str_imm(1, 0, set);
+    a.ldr_lit(1, 1 << 13);
+    a.str_imm(1, 7, set);
+    a.b("loop");
+    encode_bytes_to_ihex(base, &a.finish())
 }
 
 /// Built-in genuine ARMv6-M (Cortex-M0 / STM32F0) machine-code firmware (Intel HEX at `0x0800_0000`):

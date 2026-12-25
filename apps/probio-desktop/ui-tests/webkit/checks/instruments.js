@@ -216,10 +216,10 @@ await screenshot('mcu-watch');
 $('#mcu-watch-off').click();
 await wait(100);
 check('and it can be turned off', window.__watch === null && !$('#mcu-moment-go'));
-window.__mcu = { ...cpu, pc_symbol: 'main+0x1a', fault: 'it read 4 bytes from the odd address 0x1, at 0x8000112', not_simulated: ['DMA', 'Watchdog'] };
+window.__mcu = { ...cpu, pc_symbol: 'main+0x1a', fault: 'it read 4 bytes from the odd address 0x1, at 0x8000112', not_simulated: ['DMA', 'Watchdog'], mistakes: ['TIM3 has no clock'] };
 $('#btn-run').click();
 await wait(500);
-check('a crash of the firmware is shown, and what it uses that is not simulated', $('#mcu-fault').innerText.includes('odd address') && $('#mcu-missing').innerText.includes('DMA; Watchdog') && $('#inspector, .inspector, body').innerText.includes('CRASHED'), $('#mcu-fault')?.innerText);
+check('a crash of the firmware is shown, and what it uses that is not simulated', $('#mcu-fault').innerText.includes('odd address') && $('#mcu-missing').innerText.includes('DMA; Watchdog') && $('#mcu-mistakes').innerText.includes('TIM3') && $('#inspector, .inspector, body').innerText.includes('CRASHED'), $('#mcu-fault')?.innerText);
 $('#mcu-fault').scrollIntoView({ block: 'center' });
 await screenshot('mcu-crash');
 // A chip without a program does nothing, says so, and offers one.

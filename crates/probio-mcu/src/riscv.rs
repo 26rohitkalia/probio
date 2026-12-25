@@ -600,6 +600,7 @@ impl Rv32Mcu {
             moments: Vec::new(),
             moment_count: 0,
             not_simulated: self.lost.then(|| lost.to_string()).into_iter().collect(),
+            mistakes: Vec::new(),
             fault: self.fault.clone(),
         }
     }

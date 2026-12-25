@@ -4257,7 +4257,7 @@ function isMcuComponent(comp) {
   if (dev === 'MCU' || dev === 'AVR' || dev === 'ARM' || dev === 'RISCV' || dev === 'RV32') return true;
   if (props['Sim.Firmware']) return true;
   const hay = `${comp.lib_id || ''} ${comp.value || ''}`.toUpperCase();
-  return /ATMEGA|ATTINY|STM32F0|STM32G0|RP2040|CORTEX-M0|RV32|RISCV|RISC-V|MCU_|ARDUINO|GENUINO|32U4|RASPBERRY|\bPICO( W)?$/.test(hay.trim());
+  return /ATMEGA|ATTINY|STM32(F[014]|G0)|BLUE_?PILL|BLACK_?PILL|RP2040|CORTEX-M0|RV32|RISCV|RISC-V|MCU_|ARDUINO|GENUINO|32U4|RASPBERRY|\bPICO( W)?$/.test(hay.trim());
 }
 
 function isPotComponent(comp) {
@@ -4542,6 +4542,7 @@ function renderInspector(comp) {
         <div class="kv-row"><span class="t-dim">Firmware</span><span class="mono" style="font-size:var(--fs-xs);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:170px" title="${escapeHtml(fwLabel)}">${escapeHtml(fwLabel)}</span></div>
         ${mcuTel?.fault ? `<div class="insp-note" id="mcu-fault"><b>Crashed</b> ${escapeHtml(mcuTel.fault)}</div>` : ''}
         ${mcuTel?.not_simulated?.length ? `<div class="insp-note" id="mcu-missing"><b>Used but not simulated</b> ${escapeHtml(mcuTel.not_simulated.join('; '))}</div>` : ''}
+        ${mcuTel?.mistakes?.length ? `<div class="insp-note" id="mcu-mistakes"><b>Set up wrongly</b> ${escapeHtml(mcuTel.mistakes.join('; '))}</div>` : ''}
         <div class="kv-row"><span class="t-dim">CPU Cycles</span><strong class="mono">${mcuTel ? mcuTel.cycles_executed.toLocaleString() : '—'}</strong></div>
         ${pcSymRow}
         <div class="kv-row"><span class="t-dim">Supply / BOR</span><strong class="mono" style="color:${mcuTel && (mcuTel.in_reset || mcuTel.fault) ? 'var(--crimson)' : 'var(--accent-text)'}">${mcuTel ? `${mcuTel.vcc_v.toFixed(2)} V · ${mcuTel.fault ? 'CRASHED' : mcuTel.in_reset ? 'RESET' : 'RUN'}` : '—'}</strong></div>

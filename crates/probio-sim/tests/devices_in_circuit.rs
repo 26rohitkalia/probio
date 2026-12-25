@@ -131,7 +131,7 @@ struct Chip {
     reading: &'static str,
 }
 
-const CHIPS: [Chip; 4] = [
+const CHIPS: [Chip; 6] = [
     Chip {
         value: "ATmega328P",
         firmware: "buses-avr.elf",
@@ -144,6 +144,20 @@ const CHIPS: [Chip; 4] = [
         firmware: "buses-arm.elf",
         supply: "3.3",
         pins: "VCC=vcc GND=GND PB7=sda PB6=scl PA7=mosi PA6=miso PA5=sck PA3=latch PA4=cs PA9=tx",
+        reading: "155",
+    },
+    Chip {
+        value: "STM32F103C8T6",
+        firmware: "buses-m3.elf",
+        supply: "3.3",
+        pins: "VDD=vcc VSS=GND PB7=sda PB6=scl PA7=mosi PA6=miso PA5=sck PA3=latch PA4=cs PA9=tx",
+        reading: "155",
+    },
+    Chip {
+        value: "STM32F407VGT6",
+        firmware: "buses-m4.elf",
+        supply: "3.3",
+        pins: "VDD=vcc VSS=GND PB7=sda PB6=scl PA7=mosi PA6=miso PA5=sck PA3=latch PA4=cs PA9=tx",
         reading: "155",
     },
     Chip {

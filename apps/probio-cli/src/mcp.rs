@@ -528,6 +528,7 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
                         "in_function": m.pc_symbol,
                         "crash": m.fault,
                         "not_simulated": m.not_simulated,
+                        "setup_mistakes": m.mistakes,
                     })
                 })
                 .collect();

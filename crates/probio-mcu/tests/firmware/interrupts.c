@@ -57,10 +57,26 @@ __attribute__((used)) void bad(void) { for (;;) {} }
 
 #elif defined(__arm__)
 #define REG(a) (*(volatile uint32_t *)(a))
+#ifdef __ARM_ARCH_6M__
 static void put(char c) {
   while (!(REG(0x4001381C) & 0x80)) {}
   REG(0x40013828) = (uint8_t)c;
 }
+#else /* an STM32F1 or an STM32F4 */
+#ifdef __ARM_ARCH_7M__
+#define USART 0x40013800
+#define ADC 0x40012400
+#define EXTI 0x40010400
+#else
+#define USART 0x40011000
+#define ADC 0x40012000
+#define EXTI 0x40013C00
+#endif
+static void put(char c) {
+  while (!(REG(USART) & 0x80)) {}
+  REG(USART + 4) = (uint8_t)c;
+}
+#endif
 static volatile uint32_t other_task;
 uint32_t *volatile task_stack;
 static uint32_t stack_b[64];
@@ -75,6 +91,55 @@ static void task_b(void) { for (;;) other_task++; }
 __attribute__((naked)) void SVCall(void) { /* gives back twice what it was given */
   __asm__(" mrs r0, psp\n ldr r1, [r0]\n add r1, r1\n str r1, [r0]\n bx lr\n");
 }
+#ifndef __ARM_ARCH_6M__
+void Exti0(void) { REG(EXTI + 0x14) = 1; pressed = 1; }
+void Adc(void) { reading = REG(ADC + 0x4C); converted = 1; }
+void Tim4(void) { REG(0x40000810) = 0; others++; }
+void Usart1(void) { if (REG(USART) & 0x20) inbox[arrived++ & 7] = REG(USART + 4); }
+static void setup(void) {
+#ifdef __ARM_ARCH_7M__
+  /* 72 MHz from a crystal of 8, and half of that for the slower bus. */
+  REG(0x40021000) |= 1 << 16; while (!(REG(0x40021000) & 1 << 17)) {}
+  REG(0x40022000) = 0x12;
+  REG(0x40021004) = 7 << 18 | 1 << 16 | 2 << 14 | 4 << 8;
+  REG(0x40021000) |= 1 << 24; while (!(REG(0x40021000) & 1 << 25)) {}
+  REG(0x40021004) |= 2; while ((REG(0x40021004) & 0xC) != 8) {}
+  REG(0x40021018) = 1 << 14 | 1 << 9 | 1 << 3 | 1 << 2 | 1; REG(0x4002101C) = 6;
+  REG(0x40010800) = 0x4B444408; REG(0x40010804) = 0x444444B4; REG(0x4001080C) = 1; /* PA0 with a pull-up, PA1 analog, PA6 PA9 with a function */
+  REG(USART + 8) = 625; /* 115200 */
+#define MHZ 72
+#else
+  /* 168 MHz from a crystal of 8, and a quarter and half of that for the buses. */
+  REG(0x40023800) |= 1 << 16; while (!(REG(0x40023800) & 1 << 17)) {}
+  REG(0x40023C00) = 0x705;
+  REG(0x40023804) = 1 << 22 | 7 << 24 | 336 << 6 | 8;
+  REG(0x40023808) = 4 << 13 | 5 << 10;
+  REG(0x40023800) |= 1 << 24; while (!(REG(0x40023800) & 1 << 25)) {}
+  REG(0x40023808) |= 2; while ((REG(0x40023808) & 0xC) != 8) {}
+  REG(0x40023830) = 3; REG(0x40023844) = 1 << 4 | 1 << 8 | 1 << 14; REG(0x40023840) = 6;
+  REG(0x40020000) = 0xA828200C; REG(0x4002000C) = 1; REG(0x40020020) = 2 << 24; REG(0x40020024) = 0x770;
+  REG(USART + 8) = 729; /* 115200 */
+#define MHZ 84
+#endif
+  REG(USART + 12) = 0x202C;
+  REG(0x40000428) = MHZ - 1; REG(0x4000042C) = 999; REG(0x40000434) = 250; /* TIM3: 1 kHz, a quarter */
+  REG(0x40000418) = 0x68; REG(0x40000420) = 1; REG(0x40000414) = 1; REG(0x40000400) = 0x81;
+  REG(0x40000828) = MHZ - 1; REG(0x4000082C) = 499; REG(0x40000814) = 1; REG(0x40000810) = 0; /* TIM4: 2 kHz */
+  REG(0x4000080C) = 1; REG(0x40000800) = 1;
+  REG(EXTI + 12) = 1; REG(EXTI) = 1;
+  REG(ADC + 0x10) = 7 << 3; REG(ADC + 0x34) = 1; REG(ADC + 4) = 1 << 5;
+#ifdef __ARM_ARCH_7M__
+  REG(ADC + 8) = 1; REG(ADC + 8) = 5; while (REG(ADC + 8) & 4) {}
+  REG(ADC + 8) = 1 | 1 << 20 | 7 << 17; REG(ADC + 8) |= 1 << 22;
+#else
+  REG(ADC + 0x304) = 1 << 16; REG(ADC + 8) = 1; REG(ADC + 8) |= 1 << 30;
+#endif
+  REG(0xE000E100) = 1u << 6 | 1u << 18 | 1u << 30; REG(0xE000E104) = 1 << 5;
+  *(volatile uint8_t *)0xE000ED22 = 0xF0; /* PendSV after all others */
+  REG(0xE000E014) = (MHZ == 72 ? 72000 : 168000) - 1; REG(0xE000E018) = 0; REG(0xE000E010) = 7;
+}
+#define PORT_B(r) REG((MHZ == 72 ? 0x40010C00 : 0x40020400) + (r))
+#else
 void Exti0(void) { REG(0x40010414) = 1; pressed = 1; }
 void Adc(void) { reading = REG(0x40012440); converted = 1; }
 void Tim14(void) { REG(0x40002010) = 0; others++; }
@@ -103,11 +168,18 @@ static void setup(void) {
   REG(0xE000ED20) = 0x00C00000; /* PendSV after all others */
   REG(0xE000E014) = 47999; REG(0xE000E018) = 0; REG(0xE000E010) = 7;
 }
+#endif
 static void special(void) {
   static uint32_t stack_a[256];
   /* Part of a register: BRR through the upper half of BSRR. */
+#ifdef __ARM_ARCH_6M__
   REG(0x48000400) = 0x5; REG(0x48000414) = 3; *(volatile uint16_t *)0x4800041A = 1;
   put(REG(0x48000414) == 2 ? 'H' : 'h');
+#else
+  enum { OUT = MHZ == 72 ? 12 : 0x14, SET = MHZ == 72 ? 16 : 0x18 };
+  PORT_B(0) = MHZ == 72 ? 0x44444433 : 0x285; PORT_B(OUT) = 3; *(volatile uint16_t *)&PORT_B(SET + 2) = 1;
+  put(PORT_B(OUT) == 2 ? 'H' : 'h');
+#endif
   stack_b[63] = 1u << 24; stack_b[62] = (uint32_t)task_b;
   __asm__("cpsid i");
   task_stack = &stack_b[48];
@@ -121,7 +193,11 @@ static uint32_t doubled(uint32_t v) {
   return r0;
 }
 static void sleep(void) { __asm__("wfi"); }
+#ifdef __ARM_ARCH_6M__
 #define HANDLERS [11] = SVCall, [14] = PendSV, [15] = SysTick, [21] = Exti0, [28] = Adc, [35] = Tim14, [43] = Usart1
+#else
+#define HANDLERS [11] = SVCall, [14] = PendSV, [15] = SysTick, [22] = Exti0, [34] = Adc, [46] = Tim4, [53] = Usart1
+#endif
 
 #else
 #define REG(a) (*(volatile uint32_t *)(a))

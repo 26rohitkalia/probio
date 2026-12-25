@@ -4,6 +4,8 @@
 const RP2040: u32 = 0xE48B_FF56;
 const STM32F0: u32 = 0x6478_24B6;
 const STM32G0: u32 = 0x300F_5633;
+const STM32F1: u32 = 0x5EE2_1072;
+const STM32F4: u32 = 0x5775_5A57;
 
 const BLOCK: usize = 512;
 
@@ -26,6 +28,8 @@ pub fn parse_uf2(file: &[u8], variant: McuVariant) -> Result<(u32, Vec<u8>), Str
         McuVariant::Rp2040 => Some(RP2040),
         McuVariant::Stm32F0 => Some(STM32F0),
         McuVariant::Stm32G0 => Some(STM32G0),
+        McuVariant::Stm32F1 => Some(STM32F1),
+        McuVariant::Stm32F4 => Some(STM32F4),
         _ => None,
     };
     let mut blocks: Vec<(u32, &[u8])> = Vec::new();

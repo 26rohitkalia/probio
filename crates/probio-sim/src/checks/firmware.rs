@@ -16,6 +16,20 @@ pub(super) fn check(board: &mut Board) {
         for part in &mcu.not_simulated {
             skipped.push(format!("{}: not simulated: {part}", mcu.reference));
         }
+        for mistake in &mcu.mistakes {
+            board.findings.push(CircuitLintFinding {
+                reference: mcu.reference.clone(),
+                severity: RISK.to_string(),
+                headline: "Its firmware sets the chip up wrongly".to_string(),
+                explanation: format!("In this program {mistake}."),
+                rule: "firmware-setup".to_string(),
+                basis: Basis::Simulated,
+                fix: "The real chip behaves the same way. Correct it where the program starts."
+                    .to_string(),
+                place: None,
+                remedy: Vec::new(),
+            });
+        }
         let Some(fault) = &mcu.fault else {
             continue;
         };
@@ -23,16 +37,30 @@ pub(super) fn check(board: &mut Board) {
             .pc_symbol
             .as_ref()
             .map_or_else(String::new, |s| format!(" (in {s})"));
+        let boots_elsewhere = fault.contains("BOOT0");
+        let (headline, explanation, fix) = if boots_elsewhere {
+            (
+                "Its program does not start",
+                format!("After reset {fault}."),
+                "Pull BOOT0 to ground with 10k. A jumper or button to the supply is only for \
+                 loading a program over the serial port or USB.",
+            )
+        } else {
+            (
+                "Its firmware crashes",
+                format!("After that it does nothing: {fault}{place}."),
+                "Look at that place in the program. If it runs on the real chip, the file may be \
+                 for another one, or use a part of it that Probio does not simulate.",
+            )
+        };
         board.findings.push(CircuitLintFinding {
             reference: mcu.reference.clone(),
             severity: PROBLEM.to_string(),
-            headline: "Its firmware crashes".to_string(),
-            explanation: format!("After that it does nothing: {fault}{place}."),
+            headline: headline.to_string(),
+            explanation,
             rule: "firmware-crash".to_string(),
             basis: Basis::Simulated,
-            fix: "Look at that place in the program. If it runs on the real chip, the file may be \
-                  for another one, or use a part of it that Probio does not simulate."
-                .to_string(),
+            fix: fix.to_string(),
             place: None,
             remedy: Vec::new(),
         });

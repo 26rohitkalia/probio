@@ -17,8 +17,8 @@ use probio_kicad::{
     SchematicComponent, SchematicDocument, SourceSettings,
 };
 use probio_mcu::{
-    builtin_firmware_hex_for_variant, is_mcu_gpio_pin, read_firmware, Chips, DeviceSpec, ElfSymbol,
-    McuRunSpec, McuVariant, McuWatch, EXAMPLE_FIRMWARE,
+    builtin_firmware_hex_for_variant, is_mcu_gpio_pin, read_firmware, Chips, Crystal, DeviceSpec,
+    ElfSymbol, McuRunSpec, McuVariant, McuWatch, EXAMPLE_FIRMWARE,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -1425,8 +1425,7 @@ pub fn build_spice_deck(
                     add_note(&mut model_notes, comp, true, reason.to_string());
                     continue;
                 };
-                let default_clk = variant.default_clock_hz();
-                let f_cpu_hz = comp
+                let clock_hz = comp
                     .prop("Sim.Clock")
                     .and_then(|s| parse_engineering_value(s).ok().map(|p| p.value))
                     .or_else(|| {
@@ -1450,8 +1449,8 @@ pub fn build_spice_deck(
                             }
                         })
                     })
-                    .filter(|&f| f > 1e3 && f <= 64e6)
-                    .unwrap_or(default_clk);
+                    .filter(|&f| f > 1e3 && f <= 64e6);
+                let f_cpu_hz = clock_hz.unwrap_or_else(|| variant.default_clock_hz());
 
                 let sim_firmware = comp
                     .prop("Sim.Firmware")
@@ -1513,7 +1512,7 @@ pub fn build_spice_deck(
                     } else if matches!(canon.as_str(), "GND" | "AGND" | "VSS") {
                         gnd_node.clone_from(&sp_node);
                         pin_nodes.insert("GND".to_string(), sp_node);
-                    } else if matches!(canon.as_str(), "AREF" | "RESET" | "NRST") {
+                    } else if matches!(canon.as_str(), "AREF" | "RESET" | "NRST" | "BOOT0") {
                         pin_nodes.insert(canon, sp_node);
                     } else if firmware_hex.is_some() && is_mcu_gpio_pin(&canon) {
                         // Boards such as the Arduino Uno R3 bring some pins out twice.
@@ -1574,6 +1573,11 @@ pub fn build_spice_deck(
                         let net = net_map.get(&w.net)?.clone();
                         Some(McuWatch { net, ..w.clone() })
                     }),
+                    crystal: match clock_hz {
+                        Some(_) => Crystal::Drawn,
+                        None if lacks_crystal(doc, comp) => Crystal::Missing,
+                        None => Crystal::Unknown,
+                    },
                 });
             }
             ComponentClass::DnpMechanical => {}
@@ -2074,6 +2078,21 @@ pub fn mcu_variant(comp: &SchematicComponent) -> Option<McuVariant> {
                 _ => None,
             },
         )
+}
+
+/// Nothing is connected to the pin of a bare STM32 that a crystal belongs to.
+fn lacks_crystal(doc: &SchematicDocument, comp: &SchematicComponent) -> bool {
+    if comp.lib_id.starts_with("MCU_Module") {
+        return false;
+    }
+    let pins = || comp.pins.iter().filter_map(|p| doc.pins.get(p.0 as usize));
+    let named = |name: &str| pins().find(|p| p.name.split(['/', '-']).any(|w| w == name));
+    // The smaller STM32F1 have it on PD0.
+    let pin = ["OSC_IN", "PH0", "PD0"].iter().find_map(|n| named(n));
+    pin.is_some_and(|pin| {
+        let net = pin.net.and_then(|n| doc.nets.get(n.0 as usize));
+        net.map_or(true, |n| n.pins.len() < 2)
+    })
 }
 
 fn load_sandboxed_firmware(raw_path: &str, policy: &SanitizePolicy) -> Result<Vec<u8>, String> {

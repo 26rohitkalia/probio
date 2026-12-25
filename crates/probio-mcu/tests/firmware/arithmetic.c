@@ -24,6 +24,28 @@ static void put(char c) {
   while (!(REG(0xC0) & 0x20)) {}
   REG(0xC6) = (uint8_t)c;
 }
+#elif defined(__ARM_ARCH_7M__) || defined(__ARM_ARCH_7EM__)
+#define REG(a) (*(volatile uint32_t *)(a))
+#ifdef __ARM_ARCH_7M__ /* an STM32F1, or else an STM32F4 */
+#define USART 0x40013800
+#else
+#define USART 0x40011000
+#endif
+static void uart_on(void) {
+#ifdef __ARM_ARCH_7M__
+  REG(0x40021018) = 1 << 14 | 1 << 2;
+  REG(0x40010804) = 0x444444B4;
+#else
+  REG(0x40023844) = 1 << 4;
+  REG(0xE000ED88) = 0xF << 20;
+#endif
+  REG(USART + 8) = 16;
+  REG(USART + 12) = 0x200C;
+}
+static void put(char c) {
+  while (!(REG(USART) & 0x80)) {}
+  REG(USART + 4) = (uint8_t)c;
+}
 #elif defined(__arm__)
 #define REG(a) (*(volatile uint32_t *)(a))
 static void uart_on(void) {

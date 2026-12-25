@@ -1,7 +1,8 @@
 //! Which chip a KiCad symbol stands for, and which pin a name on it means.
 
 use probio_mcu::McuVariant::{
-    self, ATmega2560, ATmega328P, ATmega32U4, ATtiny85, Rp2040, Rv32Imac, Stm32F0, Stm32G0,
+    self, ATmega2560, ATmega328P, ATmega32U4, ATtiny85, Rp2040, Rv32Imac, Stm32F0, Stm32F1,
+    Stm32F4, Stm32G0,
 };
 
 #[test]
@@ -33,8 +34,14 @@ fn only_chips_whose_programs_run_here_are_known() {
         ("Arduino_Nano_Every", None),
         ("Arduino_Due", None),
         ("Arduino_Nano_ESP32", None),
-        ("STM32F103C8T6", None),
-        ("STM32F407VGTx", None),
+        ("STM32F103C8T6", Some(Stm32F1)),
+        ("STM32F407VGTx", Some(Stm32F4)),
+        ("NUCLEO64-F411RE", Some(Stm32F4)),
+        ("NUCLEO144-H743ZI", None),
+        ("Maple_Mini", Some(Stm32F1)),
+        ("BluePill", Some(Stm32F1)),
+        ("WeAct_BlackPill", Some(Stm32F4)),
+        ("STM32H743ZITx", None),
         ("ESP32-WROOM-32", None),
         ("ATmega4809-A", None),
         ("ProMicro_ESP32-S3", None),
@@ -69,6 +76,16 @@ fn pins_go_by_the_names_kicad_gives_them() {
         (Rp2040, "Arduino_Nano_RP2040_Connect", "SDA/A4", "GP12"),
         (Stm32F0, "STM32F030F4Px", "PC14-OSC32_IN", "PC14"),
         (Stm32G0, "STM32G031K8Tx", "PF2-NRST", "NRST"),
+        (Stm32F1, "BluePill", "B12", "PB12"),
+        (Stm32F1, "BluePill", "PC13", "PC13"),
+        (Stm32F1, "BluePill", "3V3", "VCC"),
+        (Stm32F1, "Maple_Mini", "BUT/D32", "PB8"),
+        (Stm32F1, "Maple_Mini", "D6/SCK1", "PA5"),
+        (Stm32F1, "STM32F103C8Tx", "PC13", "PC13"),
+        (Stm32F1, "STM32F103C8Tx", "BOOT0", "BOOT0"),
+        (Stm32F4, "NUCLEO64-F411RE", "STLINK_TMS/PA13", "PA13"),
+        (Stm32F4, "NUCLEO64-F411RE", "~{RESET}", "RESET"),
+        (Stm32F4, "STM32F407VGTx", "VREF+", "AREF"),
         (Rp2040, "RaspberryPi_Pico", "GPIO26_ADC0", "GP26"),
         (Rp2040, "RP2040", "GPIO7", "GP7"),
         (Rp2040, "RaspberryPi_Pico", "3V3_EN", "3V3_EN"),

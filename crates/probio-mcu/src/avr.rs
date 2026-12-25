@@ -161,7 +161,7 @@ impl McuArch {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Avr8 => "AVR8",
-            Self::ArmCortexM0 => "ARM Cortex-M0",
+            Self::ArmCortexM0 => "ARM Cortex-M",
             Self::RiscV32 => "RISC-V RV32IMAC",
         }
     }
@@ -176,6 +176,8 @@ pub enum McuVariant {
     ATtiny85,
     Stm32F0,
     Stm32G0,
+    Stm32F1,
+    Stm32F4,
     Rp2040,
     Rv32Imac,
 }
@@ -195,6 +197,17 @@ impl McuVariant {
             );
         if (is_pico || has(&["RP2040"])) && !has(&["RP2350", "PICO2", "PICO_2", "PICO 2"]) {
             return Some(Self::Rp2040);
+        }
+        if has(&["NUCLEO"]) {
+            // NUCLEO64-F411RE, NUCLEO-F103RB: the family of the chip on it.
+            let family = [
+                ("-F0", Self::Stm32F0),
+                ("-G0", Self::Stm32G0),
+                ("-F1", Self::Stm32F1),
+                ("-F4", Self::Stm32F4),
+            ];
+            let found = family.iter().find(|(name, _)| up.contains(name));
+            return found.map(|(_, chip)| *chip);
         }
         if has(&["MEGA2560", "MEGA2561", "MEGA1280", "MEGA1281", "MEGA640"]) {
             return Some(Self::ATmega2560);
@@ -224,6 +237,16 @@ impl McuVariant {
             Some(Self::Stm32G0)
         } else if has(&["STM32F0", "CORTEX-M0", "CORTEX_M0", "ARM_M0", "ARMM0"]) {
             Some(Self::Stm32F0)
+        } else if has(&[
+            "STM32F1",
+            "BLUEPILL",
+            "BLUE_PILL",
+            "BLUE PILL",
+            "MAPLE_MINI",
+        ]) {
+            Some(Self::Stm32F1)
+        } else if has(&["STM32F4", "BLACKPILL", "BLACK_PILL", "BLACK PILL"]) {
+            Some(Self::Stm32F4)
         } else if has(&["RV32"]) {
             Some(Self::Rv32Imac)
         } else {
@@ -238,6 +261,9 @@ impl McuVariant {
         match self {
             Self::Stm32G0 if up.contains("STM32C0") => {
                 Some("simulated as an STM32G0, whose registers and pin functions may differ")
+            }
+            Self::Stm32F1 if up.contains("STM32F105") || up.contains("STM32F107") => {
+                Some("simulated as an STM32F103, whose clock is set up in another way")
             }
             _ => None,
         }
@@ -301,6 +327,32 @@ impl McuVariant {
                 }
             }
         }
+        if matches!(self, Self::Stm32F1 | Self::Stm32F4) {
+            let symbol = symbol.to_ascii_uppercase();
+            let words = || up.split(['/', ' ', '~', '{', '}', '(', ')', '-']);
+            if symbol.contains("MAPLE") {
+                // The pins of a Maple Mini: D0 to D33.
+                const MAPLE: [&str; 34] = [
+                    "PB11", "PB10", "PB2", "PB0", "PA7", "PA6", "PA5", "PA4", "PA3", "PA2", "PA1",
+                    "PA0", "PC15", "PC14", "PC13", "PB7", "PB6", "PB5", "PB4", "PB3", "PA15",
+                    "PA14", "PA13", "PA12", "PA11", "PA10", "PA9", "PA8", "PB15", "PB14", "PB13",
+                    "PB12", "PB8", "PB1",
+                ];
+                let pin = |w: &str| MAPLE.get(w.strip_prefix('D')?.parse::<usize>().ok()?);
+                if let Some(pin) = words().find_map(pin) {
+                    return (*pin).to_string();
+                }
+            } else if symbol.contains("PILL") {
+                // Many symbols call the pins what is printed next to them: A0, B12, C13.
+                let pin = |w: &str| port_pin_name(&format!("P{w}"));
+                if let Some(pin) = words().find_map(pin) {
+                    return pin;
+                }
+            }
+            if words().any(|w| w == "BOOT0") {
+                return "BOOT0".to_string();
+            }
+        }
         canonical_mcu_pin(name)
     }
 
@@ -310,7 +362,9 @@ impl McuVariant {
             Self::ATmega328P | Self::ATmega2560 | Self::ATmega32U4 | Self::ATtiny85 => {
                 McuArch::Avr8
             }
-            Self::Stm32F0 | Self::Stm32G0 | Self::Rp2040 => McuArch::ArmCortexM0,
+            Self::Stm32F0 | Self::Stm32G0 | Self::Stm32F1 | Self::Stm32F4 | Self::Rp2040 => {
+                McuArch::ArmCortexM0
+            }
             Self::Rv32Imac => McuArch::RiscV32,
         }
     }
@@ -328,7 +382,8 @@ impl McuVariant {
             Self::ATtiny85 => 4_096,
             Self::Stm32F0 | Self::Stm32G0 | Self::Rv32Imac => 262_144,
             // 2 MB, as on a Pico.
-            Self::Rp2040 => 1_048_576,
+            Self::Stm32F1 => 524_288,
+            Self::Stm32F4 | Self::Rp2040 => 1_048_576,
         }
     }
 
@@ -344,7 +399,12 @@ impl McuVariant {
             Self::ATmega2560 => 0x21FF,
             Self::ATmega32U4 => 0x0AFF,
             Self::ATtiny85 => 0x025F,
-            Self::Stm32F0 | Self::Stm32G0 | Self::Rp2040 | Self::Rv32Imac => 0x3FFF,
+            Self::Stm32F0
+            | Self::Stm32G0
+            | Self::Stm32F1
+            | Self::Stm32F4
+            | Self::Rp2040
+            | Self::Rv32Imac => 0x3FFF,
         }
     }
 
@@ -357,8 +417,8 @@ impl McuVariant {
             | Self::Stm32G0
             | Self::Rv32Imac => 16_000_000.0,
             Self::Rp2040 => 12_000_000.0,
-            // The clock inside, which it starts with.
-            Self::ATtiny85 | Self::Stm32F0 => 8_000_000.0,
+            // The clock inside, which it starts with, or the usual crystal.
+            Self::ATtiny85 | Self::Stm32F0 | Self::Stm32F1 | Self::Stm32F4 => 8_000_000.0,
         }
     }
 
@@ -419,6 +479,8 @@ impl McuVariant {
             Self::ATtiny85 => "ATtiny85",
             Self::Stm32F0 => "STM32F0 (Cortex-M0)",
             Self::Stm32G0 => "STM32G0 (Cortex-M0+)",
+            Self::Stm32F1 => "STM32F1 (Cortex-M3)",
+            Self::Stm32F4 => "STM32F4 (Cortex-M4F)",
             Self::Rp2040 => "RP2040 (Cortex-M0+)",
             Self::Rv32Imac => "RV32IMAC (RISC-V)",
         }
@@ -466,6 +528,9 @@ pub struct McuTelemetry {
     /// Parts of the chip that the program uses and that do nothing here.
     #[serde(default)]
     pub not_simulated: Vec<String>,
+    /// What the program does that can't work on the real chip either, and does not stop it.
+    #[serde(default)]
+    pub mistakes: Vec<String>,
     /// Why the program stopped, if it crashed.
     #[serde(default)]
     pub fault: Option<String>,
@@ -949,6 +1014,7 @@ impl AvrMcu {
             moments: Vec::new(),
             moment_count: 0,
             not_simulated: self.missing.iter().map(ToString::to_string).collect(),
+            mistakes: Vec::new(),
             fault: None,
         }
     }

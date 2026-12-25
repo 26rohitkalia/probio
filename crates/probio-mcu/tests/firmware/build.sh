@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds each program here with real compilers for the three kinds of chip, and says what it prints
+# Builds each program here with real compilers for the kinds of chip, and says what it prints
 # on this computer. The results are checked in: only whoever changes a program needs the compilers.
 #   CLANG=clang with the avr, riscv32 and thumb targets, LLD=ld.lld, ARM_GCC=arm-none-eabi-gcc
 #   AVR_GCC=avr-gcc for the two bigger AVRs, with avr-libc's names for their registers
@@ -11,6 +11,13 @@ flags="-w -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdl
 cflags="-w -ffreestanding -fno-builtin -I$here"
 work=$(mktemp -d); trap 'rm -r "$work"' EXIT
 arm() { "$gcc" -mcpu=cortex-m0 -mthumb "-$2" $flags -T "$here/arm.ld" -o "$3" "$here/$1.c" -lgcc; }
+gcc_for() {
+  chip=$1; shift
+  case $chip in m3) cpu="cortex-m3";; m4) cpu="cortex-m4 -mfpu=fpv4-sp-d16 -mfloat-abi=hard -fno-math-errno -ffp-contract=off";; esac
+  "$gcc" -mcpu=$cpu -mthumb "-$2" $flags -T "$here/arm.ld" -o "$3" "$here/$1.c" -lgcc
+}
+m3() { gcc_for m3 "$@"; }
+m4() { gcc_for m4 "$@"; }
 arm_clang() {
   "$clang" --target=thumbv6m-none-eabi "-$2" $cflags -c -o "$work/a.o" "$here/$1.c"
   "$gcc" -mcpu=cortex-m0 -mthumb -nostdlib -T "$here/arm.ld" -o "$3" "$work/a.o" -lgcc
@@ -27,14 +34,16 @@ avr_chip() {
 }
 if [ $# -gt 0 ]; then
   mkdir -p "$1"
-  for o in O0 O1 O2 Os; do for f in arm arm_clang riscv avr; do "$f" arithmetic "$o" "$1/$f-$o.elf"; done; done
+  for o in O0 O1 O2 Os; do for f in arm arm_clang m3 m4 riscv avr; do "$f" arithmetic "$o" "$1/$f-$o.elf"; done; done
   exit
 fi
-for f in arm riscv avr; do
+for f in arm m3 m4 riscv avr; do
   "$f" arithmetic Os "$here/arithmetic-$f.elf"
   "$f" interrupts Os "$here/interrupts-$f.elf"
   "$f" buses Os "$here/buses-$f.elf"
 done
+m4 signals O2 "$here/signals.elf"
+for f in m3 m4; do "$f" classic Os "$here/classic-$f.elf"; done
 tiny tiny Os "$here/tiny.elf"
 for chip in 2560 32u4; do
   "${AVR_GCC:-avr-gcc}" "-mmcu=atmega$chip" -Os $flags -T "$here/big.ld" -o "$here/big-$chip.elf" "$here/big.c" -lgcc
@@ -57,3 +66,5 @@ for n in "" -DNARROW; do
   "${HOST_CC:-cc}" -DHOST $n -O1 -w -o "$work/host" "$here/arithmetic.c"
   "$work/host" > "$here/arithmetic${n:+-avr}.txt"
 done
+"${HOST_CC:-cc}" -DHOST -O1 -w -ffp-contract=off -o "$work/host" "$here/signals.c"
+"$work/host" > "$here/signals.txt"

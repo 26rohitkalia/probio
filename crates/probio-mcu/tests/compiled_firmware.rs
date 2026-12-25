@@ -9,10 +9,12 @@
 use std::collections::HashMap;
 
 use probio_mcu::{
-    encode_bytes_to_ihex, parse_mcu_elf, read_firmware, McuCore, McuRunSpec, McuVariant,
+    encode_bytes_to_ihex, parse_mcu_elf, read_firmware, Crystal, McuCore, McuRunSpec, McuVariant,
 };
 
 const ARM: McuVariant = McuVariant::Stm32F0;
+const M3: McuVariant = McuVariant::Stm32F1;
+const M4: McuVariant = McuVariant::Stm32F4;
 const RISCV: McuVariant = McuVariant::Rv32Imac;
 const AVR: McuVariant = McuVariant::ATmega328P;
 
@@ -27,6 +29,7 @@ fn load(elf: &[u8], variant: McuVariant, f_cpu_hz: f64) -> McuCore {
         uart_rx_input: String::new(),
         symbols: program.symbols,
         watch: None,
+        crystal: Crystal::default(),
     })
     .unwrap();
     core.set_analog_pin_voltage("GND", 0.0);
@@ -122,6 +125,13 @@ fn every_core_computes_what_this_computer_does() {
             ARM,
             expected,
         ),
+        (include_bytes!("firmware/arithmetic-m3.elf"), M3, expected),
+        (include_bytes!("firmware/arithmetic-m4.elf"), M4, expected),
+        (
+            include_bytes!("firmware/signals.elf"),
+            M4,
+            include_str!("firmware/signals.txt"),
+        ),
         (
             include_bytes!("firmware/arithmetic-riscv.elf"),
             RISCV,
@@ -195,6 +205,85 @@ fn an_arm_works_by_interrupts_and_switches_tasks() {
         (pwm.0 - 0.25).abs() < 0.01 && (99..=101).contains(&pwm.1),
         "{pwm:?}"
     );
+}
+
+#[test]
+fn an_stm32f1_and_an_stm32f4_work_by_interrupts_too() {
+    for (elf, variant) in [
+        (&include_bytes!("firmware/interrupts-m3.elf")[..], M3),
+        (include_bytes!("firmware/interrupts-m4.elf"), M4),
+    ] {
+        let mut core = load(elf, variant, 8e6);
+        let text = work_through(&mut core, "PA9", "PA0", "PA1");
+        let (start, end) = text.split_once('=').unwrap();
+        assert!(
+            ["HSabffttbtIBMtttttt", "HSac00ttbtIBMtttttt"].contains(&start),
+            "{start}"
+        );
+        // TIM4 twice a millisecond.
+        let count = u32::from_str_radix(&end[..4], 16).unwrap();
+        assert!((185..=192).contains(&count) && end.ends_with('B'), "{end}");
+        let [pwm] = watch(&mut core, [0.1, 0.2], ["PA6"], |_, _| {});
+        assert!(
+            (pwm.0 - 0.25).abs() < 0.01 && (99..=101).contains(&pwm.1),
+            "{pwm:?}"
+        );
+        assert_eq!(core.telemetry("", &[]).mistakes, Vec::<String>::new());
+    }
+}
+
+/// DMA, a timer that starts the ADC, one that times a pulse, an encoder and a half bridge.
+#[test]
+fn the_parts_of_an_stm32f1_and_an_stm32f4_work_by_themselves() {
+    for (elf, variant) in [
+        (&include_bytes!("firmware/classic-m3.elf")[..], M3),
+        (include_bytes!("firmware/classic-m4.elf"), M4),
+    ] {
+        let mut core = load(elf, variant, 8e6);
+        for (pin, v) in [
+            ("PA0", 0.0),
+            ("PA1", 1.25),
+            ("PA2", 2.5),
+            ("PB4", 0.0),
+            ("PB5", 0.0),
+        ] {
+            core.set_analog_pin_voltage(pin, v);
+        }
+        core.advance_to_time(0.005);
+        core.set_analog_pin_voltage("PA0", 3.3);
+        core.advance_to_time(0.0053);
+        core.set_analog_pin_voltage("PA0", 0.0);
+        // Eighty steps of the encoder one way and twenty back.
+        for step in 0..100_i32 {
+            let at = if step < 80 { step + 1 } else { 159 - step };
+            core.advance_to_time(0.007 + f64::from(step) * 1e-4);
+            let high = |on: bool| if on { 3.3 } else { 0.0 };
+            core.set_analog_pin_voltage("PB4", high(matches!(at & 3, 1 | 2)));
+            core.set_analog_pin_voltage("PB5", high(matches!(at & 3, 2 | 3)));
+        }
+        core.advance_to_time(0.05);
+        assert_eq!(
+            printed(&core),
+            "sent alone dA60c1P012cE003cCdf8a8a2bB.",
+            "{variant:?}"
+        );
+        // The two transistors of the half bridge are never on together.
+        let pins = ["PA8", "PB13", "PB6"];
+        let mut on = [0; 3];
+        for step in 1..=20_000 {
+            core.advance_to_time(0.05 + f64::from(step) * 1e-7);
+            let now = pins.map(|p| core.pin_drive(p).voltage_v > 1.5);
+            assert!(!(now[0] && now[1]), "{variant:?}");
+            for (n, high) in on.iter_mut().zip(now) {
+                *n += u32::from(high);
+            }
+        }
+        for (n, share) in on.into_iter().zip([0.45, 0.45, 0.25]) {
+            let is = f64::from(n) / 20_000.0;
+            assert!((is - share).abs() < 0.01, "{variant:?} {is} for {share}");
+        }
+        assert_eq!(core.telemetry("", &[]).fault, None);
+    }
 }
 
 #[test]
@@ -300,13 +389,23 @@ fn time_in_reset_is_not_made_up_for() {
             "PC6",
         ),
         (include_bytes!("firmware/interrupts-arm.elf"), ARM, "NRST"),
+        (include_bytes!("firmware/interrupts-m3.elf"), M3, "NRST"),
+        (include_bytes!("firmware/interrupts-m4.elf"), M4, "NRST"),
         (
             include_bytes!("firmware/interrupts-riscv.elf"),
             RISCV,
             "NRST",
         ),
     ] {
-        let mut core = load(elf, variant, if variant == ARM { 8e6 } else { 16e6 });
+        let mut core = load(
+            elf,
+            variant,
+            if button == "NRST" && variant != RISCV {
+                8e6
+            } else {
+                16e6
+            },
+        );
         core.set_analog_pin_voltage(button, 0.0);
         core.advance_to_time(0.05);
         assert_eq!(core.telemetry("", &[]).cycles_executed, 0);
@@ -332,6 +431,7 @@ fn a_crash_is_reported() {
             uart_rx_input: String::new(),
             symbols: Vec::new(),
             watch: None,
+            crystal: Crystal::default(),
         })
         .unwrap();
         core.set_analog_pin_voltage("VCC", variant.nominal_vdd_v());
@@ -355,6 +455,46 @@ fn a_crash_is_reported() {
     assert!(ebreak.contains("breakpoint"), "{ebreak}");
     let past_the_end = start(RISCV, &0x0000_0013_u32.to_le_bytes());
     assert!(past_the_end.contains("no program"), "{past_the_end}");
+}
+
+/// What the board does to a program that is right by itself.
+#[test]
+fn boot0_and_the_crystal_count() {
+    let elf = include_bytes!("firmware/interrupts-m4.elf");
+    let program = parse_mcu_elf(elf, M4.max_flash_bytes()).unwrap();
+    let run = |mhz: f64, crystal, boot0| {
+        let mut core = McuCore::from_spec(&McuRunSpec {
+            reference: "U1".into(),
+            variant: M4,
+            f_cpu_hz: mhz * 1e6,
+            firmware_hex: encode_bytes_to_ihex(program.base_addr, &program.image_bytes),
+            pin_nodes: HashMap::new(),
+            uart_rx_input: String::new(),
+            symbols: Vec::new(),
+            watch: None,
+            crystal,
+        })
+        .unwrap();
+        core.set_analog_pin_voltage("VCC", 3.3);
+        core.set_analog_pin_voltage("BOOT0", boot0);
+        core.advance_to_time(1e-3);
+        let told = core.telemetry("", &[]);
+        (told.uart_tx, told.fault.unwrap_or_default(), told.mistakes)
+    };
+    let (text, fault, mistakes) = run(8.0, Crystal::Drawn, 0.0);
+    assert!(
+        text.starts_with("HSa") && fault.is_empty(),
+        "{text} {fault}"
+    );
+    assert!(mistakes.is_empty(), "{mistakes:?}");
+    let (_, _, mistakes) = run(25.0, Crystal::Drawn, 0.0);
+    assert!(mistakes[0].contains("8 MHz, and this one has 25"));
+    // A module has the crystal its programs are for.
+    assert!(run(25.0, Crystal::Unknown, 0.0).2.is_empty());
+    let (_, _, mistakes) = run(8.0, Crystal::Missing, 0.0);
+    assert!(mistakes[0].contains("PH0"), "{mistakes:?}");
+    let (text, fault, _) = run(8.0, Crystal::Drawn, 3.3);
+    assert!(text.is_empty() && fault.contains("BOOT0"), "{fault}");
 }
 
 #[test]
@@ -389,6 +529,8 @@ fn garbage_never_panics() {
             McuVariant::ATtiny85,
             ARM,
             McuVariant::Stm32G0,
+            M3,
+            M4,
             McuVariant::Rp2040,
             RISCV,
         ] {
@@ -407,8 +549,15 @@ fn garbage_never_panics() {
                     0x4001_3800,
                     0xE000_E100,
                     0x4000_5400,
+                    0x4001_0800,
+                    0x4002_1000,
+                    0x4002_3800,
+                    0x4001_2000,
+                    0x4002_6000,
+                    0x4001_2C00,
+                    0xE000_ED00,
                 ];
-                let at = bases[round % 5].to_le_bytes();
+                let at = bases[round % bases.len()].to_le_bytes();
                 code[8..12].copy_from_slice(&[0, 0x4C, 0x01, 0xE0]); // ldr r4, base; b on
                 code[12..16].copy_from_slice(&at);
             }
@@ -421,6 +570,7 @@ fn garbage_never_panics() {
                 uart_rx_input: "hello".into(),
                 symbols: Vec::new(),
                 watch: None,
+                crystal: Crystal::default(),
             })
             .unwrap();
             for step in 1..=40 {
@@ -476,33 +626,41 @@ fn a_program_for_the_rp2040_runs() {
 }
 
 #[test]
-fn the_example_for_the_rp2040_shows_its_pins() {
-    let mut core = McuCore::from_spec(&McuRunSpec {
-        reference: "U1".into(),
-        variant: McuVariant::Rp2040,
-        f_cpu_hz: 12e6,
-        firmware_hex: probio_mcu::builtin_firmware_hex_for_variant(McuVariant::Rp2040),
-        pin_nodes: HashMap::new(),
-        uart_rx_input: "hi".into(),
-        symbols: Vec::new(),
-        watch: None,
-    })
-    .unwrap();
-    core.set_analog_pin_voltage("GND", 0.0);
-    core.set_analog_pin_voltage("VCC", 3.3);
-    let mut t = 0.0;
-    for (volts, led, duty) in [(2.475, "OUT·H", 0.75), (0.825, "OUT·L", 0.25)] {
-        core.set_analog_pin_voltage("GP26", volts);
-        let mut high = 0;
-        t += 1e-3;
-        core.advance_to_time(t);
-        for _ in 0..2000 {
-            t += 0.37e-6;
+fn the_examples_show_the_pins_of_their_chip() {
+    for (variant, [analog, pwm, led], says) in [
+        (McuVariant::Rp2040, ["GP26", "GP16", "GP25"], "PICO\nhi"),
+        (M3, ["PA1", "PA6", "PA5"], "ARM\nhi"),
+        (M4, ["PA1", "PA6", "PA5"], "ARM\nhi"),
+    ] {
+        let mut core = McuCore::from_spec(&McuRunSpec {
+            reference: "U1".into(),
+            variant,
+            f_cpu_hz: variant.default_clock_hz(),
+            firmware_hex: probio_mcu::builtin_firmware_hex_for_variant(variant),
+            pin_nodes: HashMap::new(),
+            uart_rx_input: "hi".into(),
+            symbols: Vec::new(),
+            watch: None,
+            crystal: Crystal::default(),
+        })
+        .unwrap();
+        core.set_analog_pin_voltage("GND", 0.0);
+        core.set_analog_pin_voltage("VCC", 3.3);
+        let mut t = 0.0;
+        for (volts, lit, duty) in [(2.475, "OUT·H", 0.75), (0.825, "OUT·L", 0.25)] {
+            core.set_analog_pin_voltage(analog, volts);
+            let mut high = 0;
+            t += 1e-3;
             core.advance_to_time(t);
-            high += u32::from(core.pin_drive("GP16").mode_tag == "PWM·H");
+            for _ in 0..2000 {
+                t += 0.37e-6;
+                core.advance_to_time(t);
+                high += u32::from(core.pin_drive(pwm).mode_tag == "PWM·H");
+            }
+            assert_eq!(core.pin_drive(led).mode_tag, lit, "{variant:?}");
+            assert!((f64::from(high) / 2000.0 - duty).abs() < 0.02, "{high}");
         }
-        assert_eq!(core.pin_drive("GP25").mode_tag, led);
-        assert!((f64::from(high) / 2000.0 - duty).abs() < 0.02, "{high}");
+        assert_eq!(printed(&core), says);
+        assert_eq!(core.telemetry("", &[]).mistakes, Vec::<String>::new());
     }
-    assert_eq!(printed(&core), "PICO\nhi");
 }

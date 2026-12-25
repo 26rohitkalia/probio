@@ -19,6 +19,9 @@ mod rp2040;
 mod rp2040_rom;
 mod serial;
 mod stm32;
+mod stm32_classic;
+mod stm32_pins;
+mod stm32_timer;
 mod uf2;
 
 use serde::{Deserialize, Serialize};
@@ -65,6 +68,20 @@ pub struct McuRunSpec {
     /// Note what it is doing each time this happens in the circuit.
     #[serde(default)]
     pub watch: Option<McuWatch>,
+    /// Where `f_cpu_hz` is from.
+    #[serde(default)]
+    pub crystal: Crystal,
+}
+
+/// What the schematic says about the crystal of a chip.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Crystal {
+    /// Nothing: it may be on a module, or not drawn.
+    #[default]
+    Unknown,
+    Drawn,
+    /// The pin for it is there and goes nowhere.
+    Missing,
 }
 
 /// The chips of a circuit that run along with it.
@@ -203,6 +220,9 @@ impl McuCore {
                 &spec.firmware_hex,
             )?),
         };
+        if let Self::ArmM0(arm) = &mut core {
+            arm.crystal = spec.crystal;
+        }
         if !spec.uart_rx_input.is_empty() {
             core.queue_uart_rx(spec.uart_rx_input.as_bytes());
         }
@@ -354,6 +374,9 @@ pub fn builtin_firmware_hex_for_variant(variant: McuVariant) -> String {
     match variant.arch() {
         McuArch::Avr8 => builtin_avr_adc_pwm_hex(),
         McuArch::ArmCortexM0 if variant == McuVariant::Rp2040 => arm::builtin_rp2040_hex(),
+        _ if matches!(variant, McuVariant::Stm32F1 | McuVariant::Stm32F4) => {
+            arm::builtin_classic_hex(variant == McuVariant::Stm32F4)
+        }
         McuArch::ArmCortexM0 => builtin_arm_m0_adc_pwm_hex(),
         McuArch::RiscV32 => builtin_riscv_adc_pwm_hex(),
     }

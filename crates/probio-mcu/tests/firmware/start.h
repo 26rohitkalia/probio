@@ -22,10 +22,15 @@ __attribute__((noreturn, used)) void start(void) {
 }
 #if defined(__arm__)
 extern uint8_t STACK_TOP[];
+#if defined(__ARM_ARCH_7M__) || defined(__ARM_ARCH_7EM__)
+#define VECTOR_COUNT 112
+#else
+#define VECTOR_COUNT 48
+#endif
 #ifndef HANDLERS
 #define HANDLERS
 #endif
-__attribute__((section(".vectors"), used)) void *const VECTORS[48] = {STACK_TOP, (void *)start, HANDLERS};
+__attribute__((section(".vectors"), used)) void *const VECTORS[VECTOR_COUNT] = {STACK_TOP, (void *)start, HANDLERS};
 #elif defined(__AVR__)
 #ifndef HANDLERS
 #define HANDLERS

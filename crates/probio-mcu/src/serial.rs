@@ -119,6 +119,25 @@ impl Uart {
             && (wire == Some(true)) == self.idle
     }
 
+    /// For so many cycles nothing happens but that time passes.
+    pub fn quiet_for(&self, typed: &VecDeque<u8>, listening: bool, wire: Option<bool>) -> u32 {
+        let mut soon = 1 << 24;
+        if self.bits_left > 0 {
+            soon = self.left;
+        }
+        if !listening {
+            return soon.max(1);
+        }
+        if self.listening_bits > 0 {
+            soon = soon.min(self.listening_left);
+        } else if (wire == Some(true)) != self.idle {
+            soon = 1;
+        } else if self.received.is_none() && !typed.is_empty() {
+            soon = soon.min(self.typed_left);
+        }
+        soon.max(1)
+    }
+
     /// `typed` is what the user sends to the chip, `wire` the level of its receiving pin.
     pub fn tick(
         &mut self,
@@ -324,6 +343,16 @@ impl I2c {
         self.reading = true;
         self.more = more;
         self.data_low = false;
+    }
+
+    /// Whether the byte that comes in is answered. That may change until its last bit.
+    pub fn answer(&mut self, more: bool) {
+        self.more = more;
+    }
+
+    /// Cycles until something changes on the wires.
+    pub const fn left(&self) -> u32 {
+        self.left
     }
 
     pub fn is_busy(&self) -> bool {
