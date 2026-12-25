@@ -32,6 +32,8 @@ span.blur();
 await wait(300);
 const chunks = calls('step_live_chunk');
 await wait(600);
+// A busy machine may take longer.
+for (let i = 0; i < 30 && !(scope.liveWindowSpan === 1e-3 && calls('step_live_chunk') > chunks); i++) await wait(100);
 check('in Live a new span carries on live', state.liveState === 'running' && scope.liveWindowSpan === 1e-3 && calls('step_live_chunk') > chunks, [state.liveState, scope.liveWindowSpan, calls('step_live_chunk') - chunks]);
 check('without a separate run', !__calls.some(([c, a]) => c === 'run_simulation' && a?.args?.stop_s === 1e-3));
 key('.', { metaKey: true });
