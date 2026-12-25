@@ -114,6 +114,29 @@ impl Near {
                 n.sides.map(|v| round(v).max(1.0) / 16.0 * h),
             )
         };
+        // Two sheets matter by how far the close images are from each other, not by which they are.
+        // On a board of many layers most pairs are alike.
+        let mut apart: Vec<Vec<(f64, f64)>> = Vec::new();
+        let mut alike = HashMap::new();
+        let sheets = depths.len();
+        let kinds: Vec<usize> = (0..sheets * sheets)
+            .map(|k| {
+                let close: Vec<(f64, f64)> = images[k / sheets]
+                    .iter()
+                    .map(|(z, weight)| ((z - depths[k % sheets]).abs(), *weight))
+                    .filter(|(z, w)| *z < 2.0 * h && w.abs() > 1e-3)
+                    .collect();
+                let nanometres = |v: f64| (v * 1e6).round() as i64;
+                let key: Vec<[i64; 2]> = close
+                    .iter()
+                    .map(|&(z, w)| [nanometres(z), nanometres(w)])
+                    .collect();
+                *alike.entry(key).or_insert_with(|| {
+                    apart.push(close);
+                    apart.len() - 1
+                })
+            })
+            .collect();
         let mut known = HashMap::new();
         let mut near = Self {
             start: vec![0],
@@ -136,14 +159,16 @@ impl Near {
                             }
                             let (dx, dy) = (p as f64 - x as f64, q as f64 - y as f64);
                             for sheet in sheets.clone() {
-                                let key = (c.sheet, sheet, dx as i8, dy as i8, look(a), look(b));
+                                let kind = kinds[c.sheet * depths.len() + sheet];
+                                // Seen from the other one, it is the same again.
+                                let there = (dx as i8, dy as i8, look(a), look(b));
+                                let back = (-dx as i8, -dy as i8, look(b), look(a));
+                                let key = (kind, there.min(back));
                                 let at = *known.entry(key).or_insert_with(|| {
                                     let ((ma, sa), (mb, sb)) = (shape(a), shape(b));
-                                    let wrong: f64 = images[c.sheet]
+                                    let wrong: f64 = apart[kind]
                                         .iter()
-                                        .map(|(z, weight)| (z - depths[sheet], weight))
-                                        .filter(|(z, w)| z.abs() < 2.0 * h && w.abs() > 1e-3)
-                                        .map(|(z, weight)| {
+                                        .map(|&(z, weight)| {
                                             let (rx, ry) = (dx + mb[0] - ma[0], dy + mb[1] - ma[1]);
                                             let real =
                                                 mean_inverse_of_two(rx * h, ry * h, z, sa, sb);
