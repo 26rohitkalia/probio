@@ -25,7 +25,7 @@ use super::board::planned_change;
 use crate::demos::{demo_schematic_source, DemoMetadata, DEMOS};
 use crate::state::{
     compute_readiness_summary, infer_default_stop_s, AppRuntimeState, DesktopEnvironmentPayload,
-    LoadedProjectPayload, SimulationReadinessSummary,
+    LoadedProjectPayload, SimulationReadinessSummary, Wires,
 };
 use crate::worker_pool::ensure_primary_worker;
 
@@ -220,6 +220,7 @@ pub fn load_demo(
     rt.last_plot = None;
     rt.last_flows = None;
     rt.board_file = None;
+    rt.wires = Wires::default();
     rt.limits.clear();
     rt.loads.clear();
     rt.mcu_firmware_overrides.clear();
@@ -435,6 +436,7 @@ pub fn load_project(
         rt.last_plot = None;
         rt.last_flows = None;
         rt.board_file = None;
+        rt.wires = Wires::default();
         rt.limits.clear();
         rt.loads.clear();
         rt.mcu_firmware_overrides.clear();

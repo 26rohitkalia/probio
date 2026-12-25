@@ -7,6 +7,7 @@ use probio_kicad::layout::{distance, set_track_widths as widths_in, BoardLayout,
 use probio_kicad::{compute_contextual_diff, content_hash_fnv64, SchematicDocument};
 use probio_sim::copper::room::{room_for, stretch, width_for};
 use probio_sim::copper::view::point_size;
+use probio_sim::copper::wiring::WiringReport;
 use probio_sim::BoardCopper;
 use serde::Serialize;
 use tauri::ipc::Response;
@@ -402,6 +403,20 @@ pub fn get_track_advice(
         tracks,
         sources,
     })
+}
+
+/// Simulate the board, with its copper between the parts, or the schematic with ideal wires. The
+/// copper is worked out by the next run.
+#[tauri::command]
+pub fn set_board_wires(on: bool, state: State<'_, AppRuntimeState>) -> Result<(), String> {
+    lock(&state)?.wires.on = on;
+    Ok(())
+}
+
+/// What the copper between the parts was worth in the last run with it.
+#[tauri::command(async)]
+pub fn get_wiring(state: State<'_, AppRuntimeState>) -> Result<Option<WiringReport>, String> {
+    Ok(lock(&state)?.wires.report())
 }
 
 /// Give tracks other widths in every run from now on, by what they are in the file. Replaces the

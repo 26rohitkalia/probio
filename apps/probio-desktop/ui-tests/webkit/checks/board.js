@@ -140,8 +140,34 @@ window.__board = makeBoard('2');
 $('#btn-run').click();
 await wait(600);
 check('a board saved in KiCad is drawn again', board.board.hash === '2');
+
+// Simulating with its copper.
+const wires = (which) => $(`#wires-seg [data-wires="${which}"]`);
+const runs = () => window.__calls.filter(([c]) => c === 'run_simulation').length;
+check('a project with a board can be simulated with its copper', !$('#wires-seg').classList.contains('hidden') && wires('ideal').classList.contains('on'));
+window.__wiring = { nets: [{ net: 'vdd', from: 'V2', places: [{ part: 'R2', milliohms: 4.2, nanohenries: 6.31 }], picofarads: 3.4 }], not_routed: ['out: R9'], grid_mm: 0.2, stackup_from_board: false };
+const runsBefore = runs();
+wires('board').click();
+await wait(700);
+check('the switch tells the simulator and runs once', window.__wires === true && runs() === runsBefore + 1, [window.__wires, runs() - runsBefore]);
+check('it says what was assumed', /not routed yet.*R9.*no stackup/.test($('#status-msg').textContent), $('#status-msg').textContent);
+window.__t.showNetInInspector?.('vdd');
+await wait(200);
+const inspector = $('#dock-right').textContent;
+check('a net shows what its copper is worth', /Copper from V2/.test(inspector) && /R2/.test(inspector) && /6\.31 ?nH/.test(inspector), inspector.slice(0, 400));
+await screenshot('board-wires');
+wires('board').click();
+await wait(200);
+check('pressing it again does nothing', runs() === runsBefore + 1);
+wires('ideal').click();
+await wait(600);
+check('ideal wires are back', window.__wires === false && !/Copper from/.test($('#dock-right').textContent));
+wires('board').click();
+await wait(500);
+
 window.__board = null;
 $('#btn-run').click();
 await wait(600);
+check('without its board wires are ideal', $('#wires-seg').classList.contains('hidden') && window.__wires === false);
 check('without its board the schematic is back', !view.on && $('#view-board').classList.contains('hidden'));
 check('no script errors', !__errs.length, __errs.join('\n'));

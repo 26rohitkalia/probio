@@ -23,6 +23,7 @@ import { dropHtml, dropsByPin, loadsHtml, parseAmps, suppliesOf } from './chip_l
 import { createLimitsPanel, scopeLimitLines, tally } from './limits.js';
 import { workOut } from './value_math.js';
 import { createBoardView } from './board_view.js';
+import { createBoardWires } from './board_wires.js';
 import { createCircuitAnswers, effects } from './circuit_answers.js';
 import { createMarks } from './circuit_marks.js';
 import { powerTreeHtml } from './power_tree.js';
@@ -1440,6 +1441,7 @@ function rememberProjectView() {
     acStopHz: state.acStopHz,
     sheet: schCanvas.sheetPath,
     widths: boardView.saved,
+    wires: boardWires.on,
     added: state.virtualStimuli,
     firmware: [...state.mcuFirmwarePaths].map(([id, path]) => ({ uuid: compById(id)?.uuid, reference: compById(id)?.reference, path })),
     senses: [...state.senses].map(([id, values]) => ({ uuid: compById(id)?.uuid, reference: compById(id)?.reference, values })),
@@ -1463,6 +1465,7 @@ function applyLoadedProject(payload, saved = null) {
   state.probedNets = new Set(saved?.probes || payload.default_probes || []);
   state.pinnedCallouts = [];
   boardView.forget();
+  boardWires.forget(saved?.wires);
   state.valueOverrides.clear();
   for (const e of saved?.edits || []) state.valueOverrides.set(e.id, e.value);
   state.propertyPatches.clear();
@@ -1601,7 +1604,7 @@ async function runSimulation(opts = {}) {
 /** What a run was made with: runs can only be compared if they cover the same stretch of time. */
 function runSetup() {
   const changes = state.valueOverrides.size + state.propertyPatches.size + state.faults.size + state.potWipers.size + state.senses.size
-    + state.switchStates.size + boardView.edits.length + (state.virtualStimuli?.length || 0);
+    + state.switchStates.size + boardView.edits.length + (state.virtualStimuli?.length || 0) + (boardWires.on ? 1 : 0);
   return { changes, covers: `${state.analysis}|${state.stopS}`, analysis: state.analysis };
 }
 
@@ -1816,6 +1819,7 @@ async function applySimulationSummary(summary, isWarm, setup = null) {
   refreshDecodeNetSelectors();
   if (state.decodeActive) runScopeProtocolDecode();
   if (summary.verdict) boardView.onRun(summary.board);
+  await boardWires.onRun();
   syncRunBeacon(0);
   _countNextFrame = true;
   await applyTimeFrame(state.playFrac, true);
@@ -1828,7 +1832,7 @@ async function applySimulationSummary(summary, isWarm, setup = null) {
 
   elReadSolveVal.textContent = `${summary.elapsed_ms.toFixed(1)} ms`;
   elStatusStats.textContent = `${summary.point_count} pts · ${summary.elapsed_ms.toFixed(1)} ms`;
-  setStatus(isWarm ? `Updated in ${summary.elapsed_ms.toFixed(1)} ms` : `Solved ${summary.plot_name} in ${summary.elapsed_ms.toFixed(1)} ms`);
+  setStatus(isWarm ? `Updated in ${summary.elapsed_ms.toFixed(1)} ms` : `Solved ${summary.plot_name} in ${summary.elapsed_ms.toFixed(1)} ms${boardWires.note()}`);
 
   if (!isWarm) {
     const maxSoa = (summary.soa || []).reduce((m, r) => Math.max(m, r.max_stress_pct || 0), 0);
@@ -2265,6 +2269,7 @@ function renderNetInspector() {
       <div class="insp-stat"><span class="eyebrow">Peak to peak</span><span class="figure">${escapeHtml(stats?.vpp_formatted ?? '—')}</span></div>
     </div>
     ${boardView.trackHtml()}
+    ${boardWires.html(net.name)}
     ${net.is_ground ? '' : answers.html(net.name, stats?.avg_formatted ?? (Number.isFinite(v) ? formatEngUnit(v, 'V', 3) : ''))}
     ${places.map((p) => `
     <section class="insp-sec open net-place">
@@ -2495,6 +2500,7 @@ const boardView = createBoardView(invoke, {
   selectNet: (name) => { state.selectedComp = null; schCanvas.setSelectedComponentId(null); schCanvas.selectedNetName = name; showNetInInspector(name); },
   clear: () => { schCanvas.selectedNetName = null; selectComponent(null); },
   edited: () => updateUnsyncedBadge(),
+  loaded: (there) => boardWires.available(there),
   run: () => (state.liveState === 'stopped' ? runSimulation({ silentHistory: true }) : null),
   record,
   say: setStatus,
@@ -2515,6 +2521,11 @@ const boardView = createBoardView(invoke, {
     placeInspector();
     if (state.selectedNet) renderNetInspector();
   },
+});
+
+const boardWires = createBoardWires(invoke, {
+  changed: () => { rememberProjectView(); if (!state.liveMode) runSimulation(); },
+  synced: () => syncSegmentedThumbs(),
 });
 
 /** Get the board of the project ready, with the widths that were being tried when it was last open. */
@@ -5114,6 +5125,8 @@ function openCommandPalette({ partsOnly = false } = {}) {
     { label: 'Write Changes to KiCad…', hint: '⌥↵', run: () => openDiffGate() },
     ...INSTRUMENT_GROUPS.flatMap((g) => g.items.map((it) => ({ ...it, group: g.name }))).map((it) => ({ label: `Instrument: ${it.name}`, hint: it.tag, words: `${it.desc} ${it.group}`, run: () => openInstrument(it.kind) })),
     ...(boardView.available ? [
+      { label: 'Simulate With the Board’s Copper', hint: 'Wires', run: () => boardWires.use(true) },
+      { label: 'Simulate With Ideal Wires', hint: 'Wires', run: () => boardWires.use(false) },
       { label: 'Show the Board', hint: 'G', run: () => boardView.show(true) },
       { label: 'Show the Schematic', hint: 'G', run: () => boardView.show(false) },
       ...[['volts', 'Voltage Lost'], ['amps', 'Current'], ['heat', 'Heat']].map(([mode, name]) => ({ label: `Board: ${name}`, hint: 'Board', run: () => { boardView.show(true); boardView.setMode(mode); } })),

@@ -2859,3 +2859,6 @@ body.reduced-motion .refused { animation-name: probioValFlash; }
 .sense-row { display: flex; flex-direction: column; gap: 6px; }
 .device-screen { width: 100%; image-rendering: pixelated; border: 1px solid var(--rule-strong); border-radius: var(--r-xs); background: #06080c; }
 .device-light { height: 26px; border: 1px solid var(--rule-strong); border-radius: var(--r-xs); background: var(--light); }
+
+/* Copper of a net in its inspector: resistance and inductance in columns. */
+.wire-nh { min-width: 68px; text-align: right; }

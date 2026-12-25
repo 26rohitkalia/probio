@@ -324,6 +324,8 @@ fn main() {
             board::get_board_flow,
             board::get_track_advice,
             board::set_track_widths,
+            board::set_board_wires,
+            board::get_wiring,
             sweeps::run_bode_spice,
             sweeps::run_fft_spice,
             sweeps::run_monte_carlo_suite,

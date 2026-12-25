@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { closedOutlines, rampColors, readFlow, valueAt } from '../ui/board_canvas.js';
 import { parseWidth, widthsOf, withEdit } from '../ui/board_view.js';
+import { placesOf } from '../ui/board_wires.js';
 
 test('an outline is joined from lines in any order and direction', () => {
   const square = [[[0, 0], [10, 0]], [[10, 10], [10, 0]], [[10, 10], [0, 10]], [[0, 0], [0, 10]]];
@@ -44,4 +45,13 @@ test('the flow of a run is read from its message', () => {
   assert.equal(valueAt(flow.zones[0].volts, [2, 2]), 0.25);
   assert.ok(Number.isNaN(valueAt(flow.zones[0].volts, [4, 2])) && Number.isNaN(valueAt(flow.zones[0].volts, [9, 2])));
   assert.equal(flow.sources.get(3), 'J1');
+});
+
+test('the places of a net are listed by what their copper is worth', () => {
+  const at = (part, milliohms, nanohenries) => ({ part, milliohms, nanohenries });
+  const report = { nets: [{ net: 'vdd', from: 'U1', picofarads: 12, places: [at('R1', 9, null), at('C1', 2, 3), at('R2', 20, null), at('C2', 1, 8)] }] };
+  assert.deepEqual(placesOf(report, 'vdd').places.map((p) => p.part), ['C2', 'C1', 'R2', 'R1']);
+  assert.equal(report.nets[0].places[0].part, 'R1');
+  assert.equal(placesOf(report, 'gnd'), null);
+  assert.equal(placesOf(null, 'vdd'), null);
 });

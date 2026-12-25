@@ -37,7 +37,7 @@ export const widthsOf = (edits) => new Map(edits.flatMap((e) => e.sources.map((s
 
 /**
  * `hooks`: `selectPart(reference)`, `selectNet(name)`, `clear()`, `changed()` after an edit, `record(entry)`,
- * `say(text)`, `warn(text)`, `menu(x, y, html, wire)`, `shown(on)`, `redraw()` for the inspector.
+ * `loaded(there)` once it is known whether there is a board, `say(text)`, `warn(text)`, `menu(x, y, html, wire)`, `shown(on)`, `redraw()` for the inspector.
  */
 export function createBoardView(invoke, hooks) {
   const $ = (id) => document.getElementById(id);
@@ -134,6 +134,7 @@ export function createBoardView(invoke, hooks) {
     $('view-sep').classList.toggle('hidden', !board);
     $('view-schematic').classList.toggle('hidden', !board);
     if (!board && on) show(false);
+    hooks.loaded(!!board);
     if (canvas) { canvas.widths = widthsOf(edits); canvas.setBoard(board); syncLayer(); }
     if (on) await fetchFlow();
   }

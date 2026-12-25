@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
@@ -20,6 +20,7 @@ use probio_kicad::{
     ImportedSpiceModel, ParameterIssue, SchematicDocument, SheetAnalysis, SpecAssertion,
 };
 use probio_mcu::{ChipStates, ElfSymbol, McuRunSpec, McuWatch};
+use probio_sim::copper::wiring::{Effort, Wiring, WiringReport};
 use probio_sim::{
     applies_to, audit_soa_stress, check_board, check_spec, extract_real_component_vi,
     pin_voltage_at_idx, resolve_ordered_pin_ids, sanitize_node_name, BoardCopper, BoardFlows,
@@ -84,6 +85,7 @@ pub struct DesktopRuntime {
     pub battery: crate::commands::supplies::BatterySetup,
     pub board_file: Option<BoardFile>,
     pub last_flows: Option<BoardRun>,
+    pub wires: Wires,
     /// Last full simulation arguments snapshot so live-tuning MCU circuits can perform a fast
     /// coalesced full re-simulation without failing.
     pub last_value_overrides: HashMap<u32, String>,
@@ -140,6 +142,7 @@ impl DesktopRuntime {
             pot_wipers: by_component(&self.pot_wipers),
             switch_states: by_component(&self.switch_states),
             senses: by_component(&self.senses),
+            wiring: self.wires.ready(self)?,
             ..DeckOptions::default()
         };
         Ok((doc, opts))
@@ -540,6 +543,117 @@ impl BoardFile {
         let widths: Vec<(usize, f64)> = self.widths.iter().map(|(&t, &w)| (t, w)).collect();
         (!widths.is_empty()).then_some(TriedWidths { path, hash, widths })
     }
+}
+
+impl BoardFile {
+    /// The board with the widths that are being tried.
+    fn as_tried(&self) -> Option<&Arc<BoardCopper>> {
+        self.widened.as_ref().or(self.copper.as_ref())
+    }
+}
+
+/// The copper between the parts, for simulating the board and not only the schematic.
+#[derive(Debug, Default)]
+pub struct Wires {
+    /// The user asked for it.
+    pub on: bool,
+    /// The last one worked out, with the board and the fingerprint of the schematic it is for.
+    made: Option<(Arc<BoardCopper>, u64, Arc<Wiring>)>,
+}
+
+/// Which pins are on which nets, as a number.
+fn fingerprint(doc: &SchematicDocument) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for pin in &doc.pins {
+        let part = doc.components.get(pin.component.0 as usize);
+        let net = pin.net.and_then(|n| doc.nets.get(n.0 as usize));
+        (part.map(|c| (&c.part, c.dnp)), &pin.number).hash(&mut h);
+        net.map(|n| (n.id.0, &n.name)).hash(&mut h);
+    }
+    h.finish()
+}
+
+impl Wires {
+    /// What the last one found, whether or not the switch is still on.
+    pub fn report(&self) -> Option<WiringReport> {
+        self.made.as_ref().map(|(_, _, w)| w.report())
+    }
+
+    fn fits(&self, copper: &Arc<BoardCopper>, doc: &SchematicDocument) -> Option<Arc<Wiring>> {
+        let (of, print, wiring) = self.made.as_ref()?;
+        (Arc::ptr_eq(of, copper) && *print == fingerprint(doc)).then(|| Arc::clone(wiring))
+    }
+
+    /// What an analysis starts with. An error if it is asked for and not worked out yet, so that
+    /// ideal wires are never passed off as the board.
+    pub fn ready(&self, rt: &DesktopRuntime) -> Result<Option<Arc<Wiring>>, String> {
+        if !self.on {
+            return Ok(None);
+        }
+        let copper = rt.board_file.as_ref().and_then(BoardFile::as_tried);
+        let fits = copper
+            .zip(rt.doc.as_ref())
+            .and_then(|(c, d)| self.fits(c, d));
+        fits.map(Some).ok_or_else(|| {
+            "The board or the schematic changed. Press Run to work out its copper again."
+                .to_string()
+        })
+    }
+}
+
+/// The copper of the open board as part of the circuit, if the user asked for it. Worked out again
+/// when the board or the schematic has changed, without holding up anything else.
+pub fn wiring(
+    app: &AppHandle,
+    rt: &Mutex<DesktopRuntime>,
+    cancel: &AtomicBool,
+) -> Result<Option<Arc<Wiring>>, String> {
+    const TASK: &str = "Board copper";
+    let lock = || rt.lock().unwrap_or_else(PoisonError::into_inner);
+    if !lock().wires.on {
+        return Ok(None);
+    }
+    // The switch is only shown for a project with a board, which may be gone since.
+    let Some(copper) = board_facts(rt).copper else {
+        lock().wires.on = false;
+        return Ok(None);
+    };
+    let doc = lock().doc.clone().ok_or("no schematic loaded")?;
+    if let Some(found) = lock().wires.fits(&copper, &doc) {
+        return Ok(Some(found));
+    }
+    let tell = |share: f64| {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let step = (share * 100.0) as usize;
+        emit_progress(
+            app,
+            TASK,
+            step.min(99),
+            100,
+            "Solving the board's copper…",
+            false,
+        );
+        !cancel.load(Ordering::SeqCst)
+    };
+    tell(0.0);
+    let made = Wiring::of(&doc, &copper, Effort::default(), &mut { tell });
+    let stopped = cancel.load(Ordering::SeqCst);
+    emit_progress(
+        app,
+        TASK,
+        100,
+        100,
+        if stopped { STOPPED } else { "Done" },
+        true,
+    );
+    let made = Arc::new(made.ok_or(if stopped {
+        "Stopped"
+    } else {
+        "The copper of this board could not be put on a grid."
+    })?);
+    lock().wires.made = Some((copper, fingerprint(&doc), Arc::clone(&made)));
+    Ok(Some(made))
 }
 
 /// What a run sends through a board, with that board.

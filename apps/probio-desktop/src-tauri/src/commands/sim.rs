@@ -30,7 +30,7 @@ use tauri::{ipc::Response, AppHandle, State};
 
 use crate::state::{
     board_facts, build_time_frame, by_component, emit_progress, infer_default_stop_s,
-    is_internal_trace_name, summarize_plot, summarize_traces, AppRuntimeState,
+    is_internal_trace_name, summarize_plot, summarize_traces, wiring, AppRuntimeState,
     CursorReadoutPayload, DesktopRuntime, PendingTune, RunSetup, SimRunArgs,
     SimulationSummaryPayload, TimeFramePayload, VirtualStimulusEntry, STOPPED,
 };
@@ -111,6 +111,14 @@ pub async fn run_simulation(
     );
     state.cancel_flag.store(false, Ordering::SeqCst);
 
+    let wires = {
+        let (app, rt) = (app.clone(), Arc::clone(&state.rt));
+        let cancel = Arc::clone(&state.cancel_flag);
+        tauri::async_runtime::spawn_blocking(move || wiring(&app, &rt, &cancel))
+            .await
+            .map_err(|e| e.to_string())??
+    };
+
     // 1. Snapshot inputs quickly under the state lock, then release immediately!
     let (doc, current_path, gen, stop_val) = {
         let mut rt = state
@@ -167,6 +175,7 @@ pub async fn run_simulation(
             sanitize_policy: policy,
             initial_node_voltages: args.initial_node_voltages.clone(),
             initial_inductor_currents: args.initial_inductor_currents.clone(),
+            wiring: wires,
             ..DeckOptions::default()
         };
         for (&id, val) in &args.value_overrides {
@@ -470,6 +479,7 @@ pub async fn warm_tune_component(
             switch_states,
             senses,
             added_elements,
+            wires,
         ) = {
             let rt = rt_arc
                 .lock()
@@ -527,6 +537,7 @@ pub async fn warm_tune_component(
                 rt.switch_states.clone(),
                 by_component(&rt.senses),
                 rt.added_elements(),
+                rt.wires.ready(&rt)?,
             )
         };
 
@@ -645,6 +656,7 @@ pub async fn warm_tune_component(
             inject_ammeters: true,
             extra_models,
             sanitize_policy: policy,
+            wiring: wires,
             ..DeckOptions::default()
         };
         for (&id, val) in &value_overrides {

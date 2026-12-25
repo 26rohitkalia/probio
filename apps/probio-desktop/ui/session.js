@@ -62,6 +62,7 @@ export function restoreView(view, schematic) {
     stopS: positive(view?.stopS),
     acStartHz: positive(view?.acStartHz),
     acStopHz: positive(view?.acStopHz),
+    wires: view?.wires === true,
     sheet: (schematic.sub_sheets || []).some((v) => v.path === view?.sheet) ? view.sheet : '/',
     // Signals and supplies added for the simulation, where the net still exists.
     added: (Array.isArray(view?.added) ? view.added : []).filter((s) => isText(s?.id) && nets.has(s.net_name) && s.element?.kind),

@@ -254,6 +254,11 @@ window.__TAURI__ = {
           const same = window.__board.tracks.map((o, i) => i).filter((i) => window.__board.tracks[i].net === t.net && window.__board.tracks[i].layer === t.layer);
           return { tracks: same, sources: same.map((i) => window.__board.tracks[i].source), length_mm: 20, enough_mm: a.amps ? 0.8 : null, comfortable_c: 10, room_mm: 1.2, beside: 'R2 pin 1', clearance_mm: 0.2 };
         }
+        case 'set_board_wires':
+          window.__wires = a.on;
+          return null;
+        case 'get_wiring':
+          return window.__wiring ?? null;
         case 'set_track_widths':
           if (a.hash !== window.__board.hash) throw 'The board has changed since';
           window.__widths = a.widths;

@@ -32,6 +32,11 @@
           <button data-analysis="op">DC</button>
         </div>
 
+        <div class="seg hidden" id="wires-seg" role="group" aria-label="Wires in the Simulation">
+          <button class="on" data-wires="ideal" title="Simulate the schematic: every net is one point">Ideal</button>
+          <button data-wires="board" title="Simulate the board: with the resistance, inductance and capacitance of its copper between the parts. A capacitor without an ESR gets 1 mΩ. Live uses ideal wires.">Board</button>
+        </div>
+
         <div class="span-pill" title="Transient stop time (e.g. 500u, 2m) or AC range (e.g. 10..1Meg) · ↑↓ to nudge">
           <span class="span-lbl">Span</span>
           <input id="sim-range-input" class="span-input mono" value="2m" aria-label="Simulation Span" />
