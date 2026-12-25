@@ -120,6 +120,17 @@ fn along(from: Point, to: Point, p: Point) -> (f64, f64) {
 /// None if its tracks join no two pads, as where a zone does it.
 #[must_use]
 pub fn route(layout: &BoardLayout, net: usize, first: &[usize]) -> Option<Route> {
+    route_to(layout, net, first, &[])
+}
+
+/// The same, ending at one of `last` if any of them can be reached.
+#[must_use]
+pub fn route_to(
+    layout: &BoardLayout,
+    net: usize,
+    first: &[usize],
+    last: &[usize],
+) -> Option<Route> {
     let tracks: Vec<usize> = (0..layout.tracks.len())
         .filter(|&i| layout.tracks[i].net == net)
         .collect();
@@ -248,8 +259,11 @@ pub fn route(layout: &BoardLayout, net: usize, first: &[usize]) -> Option<Route>
     let mut best: Option<(f64, Route)> = None;
     for a in starts {
         let reach = graph.from(pad_nodes[a]);
+        let can = |b: &usize| *b != a && reach[pad_nodes[*b]].0.is_finite();
+        let is_named = |b: &usize| last.contains(&pads[*b]);
+        let has_named = (0..pads.len()).any(|b| can(&b) && is_named(&b));
         let furthest = (0..pads.len())
-            .filter(|&b| b != a && reach[pad_nodes[b]].0.is_finite())
+            .filter(|b| can(b) && (!has_named || is_named(b)))
             .max_by(|&x, &y| reach[pad_nodes[x]].0.total_cmp(&reach[pad_nodes[y]].0));
         let Some(b) = furthest else { continue };
         let mm = reach[pad_nodes[b]].0;

@@ -76,6 +76,9 @@ Each is merged on its own, once it passes.
 30. EMCCalc, *EN 55032 radiated emission limits*. https://emccalc.com/limits/en55032-class-b-re/, https://emccalc.com/limits/en55032-class-a-re/
 31. Hammerstad, Jensen, *Accurate models for microstrip computer-aided design*, IEEE MTT-S, 1980. https://doi.org/10.1109/MWSYM.1980.1124303
 32. *Measuring the bulk dielectric constant (Dk) on a microstrip with a TDR*, Signal Integrity Journal. https://www.signalintegrityjournal.com/articles/2378-measuring-the-bulk-dielectric-constant-dk-on-a-microstrip-with-a-tdr
+33. Texas Instruments, *High-Speed Interface Layout Guidelines* (SPRAAR7). https://www.ti.com/lit/pdf/spraar7
+34. Texas Instruments, *Ethernet PHY PCB Design Layout Checklist* (SNLA387). https://www.ti.com/lit/pdf/snla387
+35. Casper, Haycock, Mooney, *An accurate and efficient analysis method for multi-Gb/s chip-to-chip signaling schemes*, Symposium on VLSI Circuits, 2002. https://doi.org/10.1109/VLSIC.2002.1015043
 
 ## Validation record
 
@@ -387,3 +390,28 @@ What it leaves out, and what is assumed:
 - 25 Ω inside an output and 5 pF for an input. 3.3 V and 1 ns for a neighbour that no run shows. 400 mV is what a logic input has to spare.
 - Where there is no plane at all, a fixed rough guess of the coupling, on the large side. It says so.
 - A symbol that names no outputs gives no hint of what switches. Any pin of such a chip is taken to be one, and the result is then never called more than risky.
+
+### Differential pairs (`crates/probio-sim/src/copper/pairs.rs`)
+
+Two nets are a pair if their names say so, and their parts say what it carries or they run side by side for more than
+half of the way. Both halves are followed from part to part, through resistors of up to 60 Ω, and solved together with
+the coupled lines above: once with an edge on each half. The sum is the differential step and what turns into noise
+common to both. From the step comes the worst eye by peak distortion analysis [35]: one bit at its best moment, less
+the size of every echo of the bits around it.
+
+The limits for USB high speed are those of TI [33], for Ethernet those of [34]. A pair outside of them whose eye stays
+open is called outside the guidelines, not broken.
+
+| Case | Known answer | Ours |
+|---|---|---|
+| A straight pair near 90 Ω with matched ends | an open eye, no common noise | over 99 % open, below 0.1 % |
+| One half 12 mm longer | about 6.4 % common noise, by the slope of the edge | 5.9 % |
+| A resistor of 22 Ω in each half | the length of both parts together | within 0.05 mm |
+| A width that is offered, once tried | the target impedance | within 10 % |
+
+What it leaves out, and what is assumed:
+
+- 75 % open is good and below 50 % fails. These two are ours, and no standard. It is no compliance test against the mask of USB or Ethernet.
+- Drivers and loads are typical ones: 45 Ω at both ends for USB high speed, 36 Ω and an open input for full speed, 50 Ω for Ethernet and LVDS.
+- Vias, branches, connectors, transformers, ESD parts, cables and jitter are not in the eye. Vias and branches are checked on their own.
+- USB on a microcontroller or a serial bridge is taken to be full speed, all other USB high speed, until told otherwise.

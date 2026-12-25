@@ -10,6 +10,7 @@ pub mod impedance;
 pub mod kicad;
 pub mod magnetics;
 pub mod mcu;
+pub mod pairs;
 pub mod share;
 pub mod sim;
 pub mod supplies;

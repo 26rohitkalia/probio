@@ -18,6 +18,7 @@ pub mod emission;
 mod grid;
 pub mod heat;
 pub mod impedance;
+pub mod pairs;
 mod planes;
 pub mod room;
 pub mod route;

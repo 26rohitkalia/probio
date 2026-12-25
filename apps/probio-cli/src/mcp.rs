@@ -24,6 +24,7 @@ use probio_sim::copper::cooling::Surroundings;
 use probio_sim::copper::crosstalk::CrosstalkQuestion;
 use probio_sim::copper::emission::EmissionQuestion;
 use probio_sim::copper::impedance::ImpedanceQuestion;
+use probio_sim::copper::pairs::PairQuestion;
 use probio_sim::copper::supply::{UP_TO_HZ, USUAL_SHARE, USUAL_STEP_A};
 use probio_sim::copper::switching::Given;
 use probio_sim::magnetics::{Question, CORES, MATERIALS};
@@ -311,6 +312,19 @@ fn mcp_tool_definitions() -> Value {
                     "limit_v": { "type": "number", "exclusiveMinimum": 0, "default": 0.4, "description": "How much it may take. Give less for an analog input" },
                     "rise_s": { "type": "number", "exclusiveMinimum": 0, "default": 1e-9, "description": "Rise time of the neighbours in seconds" },
                     "swing_v": { "type": "number", "exclusiveMinimum": 0, "default": 3.3 }
+                },
+                "required": ["project"]
+            }
+        },
+        {
+            "name": "analyze_pairs",
+            "description": "Judge the differential pairs of a board (USB, Ethernet, CAN, LVDS), followed through series resistors: impedance, length match, length, vias, branches and planes against the limits that chip makers publish, and the worst-case eye at the far end solved from the real copper. A verdict of `risky` means outside the guidelines with an open eye. Without `net` it details the pair that is worst off; `pairs` lists all.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project": { "type": "string" },
+                    "net": { "type": "string", "description": "One half of a pair" },
+                    "kind": { "type": "string", "enum": ["usb_high", "usb_full", "ethernet_1000", "ethernet_100", "can", "lvds"], "description": "What `net` carries, if the guess is wrong" }
                 },
                 "required": ["project"]
             }
@@ -824,6 +838,19 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
             for drawing in ["map", "wave"] {
                 found[drawing].take();
             }
+            Ok(found)
+        }
+        "analyze_pairs" => {
+            let text = |key: &str| args.get(key).and_then(Value::as_str);
+            let proj = text("project").ok_or("missing required `project` argument")?;
+            let sch = resolve_sch_path(&resolve_scoped_path(workspace_root, proj)?)?;
+            let question = PairQuestion {
+                net: text("net").map(String::from),
+                kind: text("kind").map(crate::board::pair_kind).transpose()?,
+            };
+            let report = crate::board::pairs(&sch, &question)?;
+            let mut found = serde_json::to_value(report).map_err(|e| e.to_string())?;
+            found["traces"].take();
             Ok(found)
         }
         "analyze_impedance" => {

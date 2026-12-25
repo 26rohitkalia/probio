@@ -31,6 +31,8 @@ fn lines(n: usize, kl: f64, kc: f64, is_backwards: bool) -> CoupledLines {
             .collect(),
         loud_ends: matched,
         quiet_ends: matched,
+        loud_series: Vec::new(),
+        quiet_series: Vec::new(),
     }
 }
 
@@ -119,4 +121,24 @@ fn finer_cells_change_little_and_nothing_blows_up() {
         .wave
         .iter()
         .all(|w| w[1].abs() < 2.1 && w[2].abs() < 1.5));
+}
+
+#[test]
+fn a_resistor_in_the_way_divides_and_can_match() {
+    let mut l = lines(100, 0.0, 0.0, false);
+    l.loud_series = vec![(49, 30.0)];
+    // In the end 50 Ω at each end and 30 Ω between.
+    let d = l.edge_for(0.3, 12.0, 200);
+    assert!(is_close(d.wave.last().unwrap()[1], 50.0 / 130.0, 0.002));
+    // At the start of an open line it takes the place of a matched driver.
+    l.loud_series = vec![(0, 45.0)];
+    l.loud_ends = Ends {
+        source_ohm: 5.0,
+        load_pf: 0.0,
+        load_ohm: f64::INFINITY,
+    };
+    let top = |l: &CoupledLines| l.edge(0.3).wave.iter().fold(0.0_f64, |m, w| m.max(w[1]));
+    assert!(is_close(top(&l), 1.0, 0.02));
+    l.loud_series.clear();
+    assert!(top(&l) > 1.5);
 }

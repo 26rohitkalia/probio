@@ -44,6 +44,9 @@ pub struct CoupledLines {
     pub mates: Vec<Option<Mate>>,
     pub loud_ends: Ends,
     pub quiet_ends: Ends,
+    /// Resistors in the way: after which cell, and their ohms.
+    pub loud_series: Vec<(usize, f64)>,
+    pub quiet_series: Vec<(usize, f64)>,
 }
 
 /// What a step of 1 V on the loud line leaves on the quiet one.
@@ -63,6 +66,12 @@ impl CoupledLines {
     /// Send an edge down the loud line. `edge_ns` is its rise time from 10 to 90 %.
     #[must_use]
     pub fn edge(&self, edge_ns: f64) -> Disturbance {
+        self.edge_for(edge_ns, 0.0, KEPT)
+    }
+
+    /// Also at least so many ns long, and with this many points kept.
+    #[must_use]
+    pub fn edge_for(&self, edge_ns: f64, at_least_ns: f64, kept: usize) -> Disturbance {
         let (n, m) = (self.loud.len(), self.quiet.len());
         if n < 2 || m < 2 || self.mates.len() != m {
             return Disturbance::default();
@@ -81,7 +90,7 @@ impl CoupledLines {
         let ramp = edge_ns / 0.59;
         #[allow(clippy::cast_precision_loss)]
         let flight = (n.max(m) as f64) * h / (0.5 * LIGHT_MM_NS);
-        let until = 1.2 * ramp + 8.0 * flight + 0.5;
+        let until = (1.2 * ramp + 8.0 * flight + 0.5).max(at_least_ns);
 
         // Inverse of what cells hold, for a pair or on their own.
         let mut mate_of = vec![None; n];
@@ -113,7 +122,7 @@ impl CoupledLines {
                 .collect()
         });
         // Currents that run side by side: index on the loud line, nH shared, with a sign for their direction.
-        let pairs: Vec<Option<(usize, f64)>> = (0..m - 1)
+        let mut pairs: Vec<Option<(usize, f64)>> = (0..m - 1)
             .map(|j| {
                 let (a, b) = (mate(j)?, mate(j + 1)?);
                 let shared = (a.l + b.l) / 2.0 * h;
@@ -126,15 +135,36 @@ impl CoupledLines {
                 }
             })
             .collect();
+        // A resistor between two cells slows the current through it, taken halfway through the step.
+        let series = |at: &[(usize, f64)], cells: usize| -> Vec<f64> {
+            let mut ohms = vec![0.0; cells - 1];
+            for &(k, ohm) in at {
+                if let Some(o) = ohms.get_mut(k) {
+                    *o += ohm;
+                }
+            }
+            ohms
+        };
+        let r = [series(&self.loud_series, n), series(&self.quiet_series, m)];
+        for (j, p) in pairs.iter_mut().enumerate() {
+            // Tracks don't run side by side through a resistor.
+            if p.is_some_and(|p| r[0][p.0] > 0.0 || r[1][j] > 0.0) {
+                *p = None;
+            }
+        }
         let mut has_pair = vec![false; n - 1];
         for p in pairs.iter().flatten() {
             has_pair[p.0] = true;
         }
+        let alone = |i: &mut f64, volts: f64, l: f64, r: f64| {
+            let half = dt * r / (2.0 * l);
+            *i = (*i * (1.0 - half) + dt * volts / l) / (1.0 + half);
+        };
 
         let mut out = Disturbance::default();
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let steps = (until / dt).ceil() as usize;
-        let every = steps.div_ceil(KEPT).max(1);
+        let every = steps.div_ceil(kept.max(2)).max(1);
         let mut dv = [vec![0.0; n], vec![0.0; m]];
         for step in 0..steps {
             #[allow(clippy::cast_precision_loss)]
@@ -142,7 +172,7 @@ impl CoupledLines {
             // ns times V over nH is A.
             for k in 0..n - 1 {
                 if !has_pair[k] {
-                    i[0][k] += dt * (v[0][k] - v[0][k + 1]) / l[0][k];
+                    alone(&mut i[0][k], v[0][k] - v[0][k + 1], l[0][k], r[0][k]);
                 }
             }
             for j in 0..m - 1 {
@@ -154,7 +184,7 @@ impl CoupledLines {
                     i[0][k] += dt * (b * loud - shared * quiet) / det;
                     i[1][j] += dt * (a * quiet - shared * loud) / det;
                 } else {
-                    i[1][j] += dt * quiet / l[1][j];
+                    alone(&mut i[1][j], quiet, l[1][j], r[1][j]);
                 }
             }
             // Charge that arrives, in pC: A times ns is nC.

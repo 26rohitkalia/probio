@@ -492,95 +492,39 @@ impl Study<'_> {
                 .fold(0.0, f64::max)
         };
         let at_least = apart(&loud.name);
-        let mut has_loose = false;
-        let mut alone = |cells: &[(usize, Point)]| -> Vec<Cell> {
-            cells
-                .iter()
-                .map(|&(track, at)| {
-                    let t = &self.layout.tracks[track];
-                    self.slicer.beside(t, at, None, 0.0).map_or_else(
-                        || {
-                            has_loose = true;
-                            LOOSE
-                        },
-                        |l| Cell {
-                            c: l.c[0][0],
-                            l: l.l[0][0],
-                        },
-                    )
-                })
-                .collect()
-        };
         let (on_q, on_l) = (cells_of(&q, pitch), cells_of(&l, pitch));
-        let (mut quiet_cells, mut loud_cells) = (alone(&on_q), alone(&on_l));
-        if quiet_cells.len() < 2 || loud_cells.len() < 2 {
-            return None;
-        }
-        let mut taken = vec![false; loud_cells.len()];
-        let mut mates = vec![None; quiet_cells.len()];
+        let joined = join(
+            &self.slicer,
+            self.layout,
+            [&on_q, &on_l],
+            &[loud.on_board],
+            pitch,
+            at_least,
+        )?;
         let mut found = Meeting {
             lines: CoupledLines {
                 pitch,
-                loud: Vec::new(),
-                quiet: Vec::new(),
-                mates: Vec::new(),
+                loud: joined.loud,
+                quiet: joined.quiet,
+                mates: joined.mates,
                 loud_ends: loud.ends,
                 quiet_ends: quiet.ends,
+                loud_series: Vec::new(),
+                quiet_series: Vec::new(),
             },
             beside_mm: 0.0,
             gap_mm: f64::INFINITY,
             layer: 0,
             at: [0.0; 2],
             places: Vec::new(),
-            has_loose: false,
+            has_loose: joined.has_loose,
         };
-        for (j, &(track, at)) in on_q.iter().enumerate() {
+        for &(j, gap, share) in &joined.beside {
+            let (track, at) = on_q[j];
             let t = &self.layout.tracks[track];
-            let Some(gap) = self.slicer.gap(t, at, loud.on_board) else {
-                continue;
-            };
-            // The cell of the other line that is right across.
-            let nearest = (0..on_l.len())
-                .filter(|&i| !taken[i] && self.layout.tracks[on_l[i].0].layer == t.layer)
-                .map(|i| (i, distance(on_l[i].1, at)))
-                .min_by(|a, b| a.1.total_cmp(&b.1));
-            let Some((i, far)) = nearest else { continue };
-            let middle = gap + (t.width + self.layout.tracks[on_l[i].0].width) / 2.0;
-            if far > 1.05 * middle + 1.1 * pitch {
-                continue;
-            }
-            let share = if let Some(both) = self.slicer.beside(t, at, Some(loud.on_board), at_least)
-            {
-                quiet_cells[j] = Cell {
-                    c: both.c[0][0],
-                    l: both.l[0][0],
-                };
-                loud_cells[i] = Cell {
-                    c: both.c[1][1],
-                    l: both.l[1][1],
-                };
-                let mate = Mate {
-                    index: i,
-                    c: -both.c[0][1],
-                    l: both.l[0][1],
-                };
-                mates[j] = Some(mate);
-                mate.l / both.l[0][0]
-            } else {
-                has_loose = true;
-                let share = LOOSE_SHARE / (1.0 + gap.max(at_least));
-                (quiet_cells[j], loud_cells[i]) = (LOOSE, LOOSE);
-                mates[j] = Some(Mate {
-                    index: i,
-                    c: share * LOOSE.c,
-                    l: share * LOOSE.l,
-                });
-                share
-            };
-            taken[i] = true;
             found.beside_mm += pitch;
-            if gap.max(at_least) < found.gap_mm {
-                (found.gap_mm, found.layer, found.at) = (gap.max(at_least), t.layer, at);
+            if gap < found.gap_mm {
+                (found.gap_mm, found.layer, found.at) = (gap, t.layer, at);
             }
             found
                 .places
@@ -589,10 +533,6 @@ impl Study<'_> {
         if found.beside_mm <= 0.0 {
             return None;
         }
-        found.has_loose = has_loose;
-        found.lines.quiet = quiet_cells;
-        found.lines.loud = loud_cells;
-        found.lines.mates = mates;
         found.lines.quiet_ends.load_pf += tried
             .iter()
             .filter(|c| c.kind == ChangeKind::Capacitor && c.net == quiet.name)
@@ -635,8 +575,109 @@ impl Study<'_> {
     }
 }
 
+/// Two ways with their cross-sections, joined where they run side by side.
+pub(super) struct Joined {
+    pub quiet: Vec<Cell>,
+    pub loud: Vec<Cell>,
+    pub mates: Vec<Option<Mate>>,
+    /// Cell of the quiet line, gap in mm, and the share of its field that the other takes.
+    pub beside: Vec<(usize, f64, f64)>,
+    /// Somewhere nothing returns the current, and the lines are a guess.
+    pub has_loose: bool,
+}
+
+/// `ways` are track and place of each cell, of the quiet line first. `others` are the nets of the loud one.
+pub(super) fn join(
+    slicer: &Slicer,
+    layout: &BoardLayout,
+    ways: [&[(usize, Point)]; 2],
+    others: &[usize],
+    pitch: f64,
+    at_least: f64,
+) -> Option<Joined> {
+    let mut has_loose = false;
+    let [mut quiet, mut loud] = ways.map(|cells| -> Vec<Cell> {
+        cells
+            .iter()
+            .map(|&(track, at)| {
+                let t = &layout.tracks[track];
+                slicer.beside(t, at, None, 0.0).map_or_else(
+                    || {
+                        has_loose = true;
+                        LOOSE
+                    },
+                    |l| Cell {
+                        c: l.c[0][0],
+                        l: l.l[0][0],
+                    },
+                )
+            })
+            .collect()
+    });
+    let [on_q, on_l] = ways;
+    if quiet.len() < 2 || loud.len() < 2 {
+        return None;
+    }
+    let mut taken = vec![false; loud.len()];
+    let mut mates = vec![None; quiet.len()];
+    let mut beside = Vec::new();
+    for (j, &(track, at)) in on_q.iter().enumerate() {
+        let t = &layout.tracks[track];
+        let near = |&net: &usize| slicer.gap(t, at, net).map(|gap| (gap, net));
+        let Some((gap, other)) = others.iter().find_map(near) else {
+            continue;
+        };
+        // The cell of the other line that is right across.
+        let nearest = (0..on_l.len())
+            .filter(|&i| !taken[i] && layout.tracks[on_l[i].0].layer == t.layer)
+            .map(|i| (i, distance(on_l[i].1, at)))
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        let Some((i, far)) = nearest else { continue };
+        let middle = gap + (t.width + layout.tracks[on_l[i].0].width) / 2.0;
+        if far > 1.05 * middle + 1.1 * pitch {
+            continue;
+        }
+        let gap = gap.max(at_least);
+        let share = if let Some(both) = slicer.beside(t, at, Some(other), at_least) {
+            quiet[j] = Cell {
+                c: both.c[0][0],
+                l: both.l[0][0],
+            };
+            loud[i] = Cell {
+                c: both.c[1][1],
+                l: both.l[1][1],
+            };
+            mates[j] = Some(Mate {
+                index: i,
+                c: -both.c[0][1],
+                l: both.l[0][1],
+            });
+            both.l[0][1] / both.l[0][0]
+        } else {
+            has_loose = true;
+            let share = LOOSE_SHARE / (1.0 + gap);
+            (quiet[j], loud[i]) = (LOOSE, LOOSE);
+            mates[j] = Some(Mate {
+                index: i,
+                c: share * LOOSE.c,
+                l: share * LOOSE.l,
+            });
+            share
+        };
+        taken[i] = true;
+        beside.push((j, gap, share));
+    }
+    Some(Joined {
+        quiet,
+        loud,
+        mates,
+        beside,
+        has_loose,
+    })
+}
+
 /// Track and middle of each cell along a way.
-fn cells_of(way: &Route, pitch: f64) -> Vec<(usize, Point)> {
+pub(super) fn cells_of(way: &Route, pitch: f64) -> Vec<(usize, Point)> {
     let mut out = Vec::new();
     let mut next = pitch / 2.0;
     let mut done = 0.0;

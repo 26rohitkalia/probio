@@ -1,0 +1,266 @@
+//! Pairs on boards that are right, and on ones with a single thing wrong.
+
+#![allow(clippy::format_push_string)]
+
+use std::path::Path;
+
+use probio_kicad::layout::read_layout;
+use probio_kicad::{parse_kicad_sch_str, SchematicDocument};
+use probio_sim::copper::pairs::{judge, PairKind, PairQuestion, PairReport};
+use probio_sim::copper::switching::LoopVerdict;
+use probio_sim::copper::BoardCopper;
+
+/// `U1` to `J1` by a pair, with resistors after the chip if their value is given.
+fn schematic(names: [&str; 2], series: Option<&str>, chip: &str) -> SchematicDocument {
+    let pins = r#"(pin passive line (at 0 0 0) (length 0) (name "A") (number "1")) (pin passive line (at 0 -10 0) (length 0) (name "B") (number "2")) (pin power_in line (at 0 -20 0) (length 0) (name "G") (number "3"))"#;
+    let mut text = format!(
+        r#"(kicad_sch (version 20231120) (lib_symbols (symbol "{chip}" (symbol "s_1_1" {pins})) (symbol "Conn:Plug" (symbol "s_1_1" {pins}))
+        (symbol "Device:R" (symbol "R_1_1" (pin passive line (at 0 0 0) (length 0) (name "~") (number "1")) (pin passive line (at 10 0 0) (length 0) (name "~") (number "2")))))"#
+    );
+    for (part, lib, x) in [("U1", chip, 100), ("J1", "Conn:Plug", 200)] {
+        text += &format!(
+            r#"(symbol (lib_id "{lib}") (at {x} 100 0) (unit 1) (uuid "{part}") (property "Reference" "{part}") (property "Value" "X")) (label "GND" (at {x} 120 0) (uuid "{part}g"))"#
+        );
+        for (k, name) in names.iter().enumerate() {
+            let inner = if part == "U1" && series.is_some() {
+                format!("IN{k}")
+            } else {
+                (*name).to_string()
+            };
+            text += &format!(
+                r#"(label "{inner}" (at {x} {} 0) (uuid "{part}{k}"))"#,
+                100 + 10 * k
+            );
+        }
+    }
+    if let Some(value) = series {
+        for (k, name) in names.iter().enumerate() {
+            let y = 200 + 20 * k;
+            text += &format!(
+                r#"(symbol (lib_id "Device:R") (at 100 {y} 0) (unit 1) (uuid "R{k}") (property "Reference" "R{k}") (property "Value" "{value}"))
+                (label "IN{k}" (at 100 {y} 0) (uuid "r{k}a")) (label "{name}" (at 110 {y} 0) (uuid "r{k}b"))"#
+            );
+        }
+    }
+    text += ")";
+    parse_kicad_sch_str(&text, Path::new("t.kicad_sch")).unwrap()
+}
+
+const USB: [&str; 2] = ["USB_DP", "USB_DM"];
+const SOLID: &str = "(xy 0 0) (xy 200 0) (xy 200 60) (xy 0 60)";
+
+/// Track of one net through some points.
+fn line(net: &str, width: f64, points: &[[f64; 2]]) -> String {
+    let mut text = String::new();
+    for w in points.windows(2) {
+        text += &format!(
+            r#"(segment (start {} {}) (end {} {}) (width {width}) (layer "F.Cu") (net "{net}"))"#,
+            w[0][0], w[0][1], w[1][0], w[1][1]
+        );
+    }
+    text
+}
+
+fn pad(part: &str, number: usize, net: &str, at: [f64; 2]) -> String {
+    format!(
+        r#"(footprint "p" (layer "F.Cu") (at {} {}) (property "Reference" "{part}") (pad "{number}" smd rect (at 0 0) (size 0.2 0.2) (layers "F.Cu") (net "{net}")))"#,
+        at[0], at[1]
+    )
+}
+
+/// 0.2 mm above a plane, where 0.27 mm wide tracks 0.2 mm apart have about 90 Ω.
+fn board(copper: &str, plane: &str) -> BoardCopper {
+    let text = format!(
+        r#"(kicad_pcb (general (thickness 0.27)) (layers (0 "F.Cu" signal) (31 "B.Cu" signal))
+        (setup (stackup (layer "F.Cu" (type "copper") (thickness 0.035)) (layer "dielectric 1" (type "core") (thickness 0.2) (epsilon_r 4.3) (loss_tangent 0.02)) (layer "B.Cu" (type "copper") (thickness 0.035))))
+        (gr_rect (start 0 0) (end 200 60) (layer "Edge.Cuts")) {copper}
+        (zone (net "GND") (net_name "GND") (layer "B.Cu") (filled_polygon (layer "B.Cu") (pts {plane}))))"#
+    );
+    BoardCopper::new(read_layout(&text).unwrap())
+}
+
+const W: f64 = 0.27;
+const APART: f64 = 0.47;
+
+/// Straight from `x = 10`, this long.
+fn straight(names: [&str; 2], long: f64, width: f64, apart: f64) -> String {
+    names
+        .iter()
+        .enumerate()
+        .map(|(k, net)| {
+            let y = if k == 0 { 30.0 } else { 30.0 + apart };
+            let (a, b) = ([10.0, y], [10.0 + long, y]);
+            pad("U1", k + 1, net, a) + &pad("J1", k + 1, net, b) + &line(net, width, &[a, b])
+        })
+        .collect()
+}
+
+fn ask(doc: &SchematicDocument, copper: &BoardCopper, kind: PairKind) -> PairReport {
+    let q = PairQuestion {
+        net: Some(USB[1].into()),
+        kind: Some(kind),
+    };
+    let r = judge(doc, copper, &q).unwrap();
+    println!(
+        "{}: {} {}\n  eye {:?} common {:?} skew {}",
+        r.row.headline, r.because, r.todo, r.row.eye, r.common, r.skew_ps
+    );
+    for c in &r.checks {
+        println!(
+            "  {} {} [{}] {:?} {}",
+            c.name, c.value, c.limit, c.verdict, c.text
+        );
+    }
+    r
+}
+
+fn verdict(r: &PairReport, name: &str) -> LoopVerdict {
+    r.checks.iter().find(|c| c.name == name).unwrap().verdict
+}
+
+#[test]
+fn a_good_pair_passes_with_an_open_eye() {
+    let doc = schematic(USB, None, "Chip:Hub");
+    let r = ask(
+        &doc,
+        &board(&straight(USB, 80.0, W, APART), SOLID),
+        PairKind::UsbHigh,
+    );
+    assert!(r.row.verdict == LoopVerdict::Good && r.todo.is_empty() && r.fixes.is_empty());
+    assert!(r.row.eye.unwrap() > 0.93 && r.common.unwrap() < 0.02 && r.skew_ps < 0.1);
+    assert!((r.length_mm[0] - 80.0).abs() < 0.01);
+    // 32 patterns between the two levels.
+    assert_eq!(r.traces.len(), 32);
+    let most = r
+        .traces
+        .iter()
+        .flatten()
+        .fold(0.0_f64, |m, p| m.max(p[1].abs()));
+    assert!((0.95..1.2).contains(&most), "{most}");
+}
+
+#[test]
+fn one_that_is_longer_is_named_and_makes_common_noise() {
+    let doc = schematic(USB, None, "Chip:Hub");
+    let mut copper = pad("U1", 1, USB[0], [10.0, 30.0]) + &pad("J1", 1, USB[0], [90.0, 30.0]);
+    copper += &line(
+        USB[0],
+        W,
+        &[
+            [10.0, 30.0],
+            [40.0, 30.0],
+            [40.0, 24.0],
+            [41.0, 24.0],
+            [41.0, 30.0],
+            [90.0, 30.0],
+        ],
+    );
+    let y = 30.0 + APART;
+    copper += &(pad("U1", 2, USB[1], [10.0, y]) + &pad("J1", 2, USB[1], [90.0, y]));
+    copper += &line(USB[1], W, &[[10.0, y], [90.0, y]]);
+    let r = ask(&doc, &board(&copper, SOLID), PairKind::UsbHigh);
+    assert!((r.length_mm[0] - r.length_mm[1] - 12.0).abs() < 0.01);
+    assert!((60.0..90.0).contains(&r.skew_ps));
+    assert!(
+        verdict(&r, "Length match") != LoopVerdict::Good
+            && r.todo.contains("USB_DM 12.0 mm longer")
+    );
+    // By hand: 69 ps at the steepest part of the edge are 6.4 %.
+    assert!((0.05..0.07).contains(&r.common.unwrap()));
+    // It works all the same, so it is no fault.
+    assert_eq!(r.row.verdict, LoopVerdict::Risky);
+}
+
+#[test]
+fn wrong_width_comes_with_the_right_one() {
+    let doc = schematic(USB, None, "Chip:Hub");
+    let thin = board(&straight(USB, 150.0, 0.1, 0.8), SOLID);
+    let r = ask(&doc, &thin, PairKind::UsbHigh);
+    let good = ask(
+        &doc,
+        &board(&straight(USB, 150.0, W, APART), SOLID),
+        PairKind::UsbHigh,
+    );
+    assert!(verdict(&r, "Impedance") != LoopVerdict::Good && !r.fixes.is_empty());
+    assert!(r.row.eye.unwrap() < good.row.eye.unwrap() - 0.02);
+    let f = &r.fixes[0];
+    let wider = thin.with_widths(&f.sources.iter().map(|&s| (s, f.width)).collect::<Vec<_>>());
+    let after = ask(&doc, &wider, PairKind::UsbHigh);
+    assert!(verdict(&after, "Impedance") == LoopVerdict::Good && after.row.eye > r.row.eye);
+}
+
+#[test]
+fn a_hole_in_the_plane_and_a_branch_are_found() {
+    let doc = schematic(USB, None, "Chip:Hub");
+    let half = "(xy 0 0) (xy 60 0) (xy 60 60) (xy 0 60)";
+    let r = ask(
+        &doc,
+        &board(&straight(USB, 80.0, W, APART), half),
+        PairKind::UsbHigh,
+    );
+    assert!(verdict(&r, "Plane") != LoopVerdict::Good && r.todo.contains("ground under it"));
+    let stub = straight(USB, 80.0, W, APART) + &line(USB[0], W, &[[50.0, 30.0], [50.0, 22.0]]);
+    let r = ask(&doc, &board(&stub, SOLID), PairKind::UsbHigh);
+    let c = r.checks.iter().find(|c| c.name == "Branches").unwrap();
+    assert!(
+        c.verdict != LoopVerdict::Good && c.value == "8.0 mm",
+        "{}",
+        c.value
+    );
+}
+
+#[test]
+fn resistors_in_the_way_are_followed() {
+    let doc = schematic(USB, Some("22"), "MCU_ST:STM32");
+    let mut copper = String::new();
+    for (k, net) in USB.iter().enumerate() {
+        #[allow(clippy::cast_precision_loss)]
+        let y = 30.0 + APART * k as f64;
+        let inner = format!("IN{k}");
+        copper +=
+            &(pad("U1", k + 1, &inner, [10.0, y]) + &pad(&format!("R{k}"), 1, &inner, [20.0, y]));
+        copper += &(pad(&format!("R{k}"), 2, net, [21.0, y]) + &pad("J1", k + 1, net, [70.0, y]));
+        copper +=
+            &(line(&inner, W, &[[10.0, y], [20.0, y]]) + &line(net, W, &[[21.0, y], [70.0, y]]));
+    }
+    let copper = board(&copper, SOLID);
+    let r = judge(&doc, &copper, &PairQuestion::default()).unwrap();
+    assert!((r.length_mm[0] - 59.0).abs() < 0.05, "{:?}", r.length_mm);
+    // A microcontroller, so 12 Mbit/s, where nearly any layout does.
+    assert!(
+        r.row.kind == PairKind::UsbFull && r.is_kind_guess && r.row.verdict == LoopVerdict::Good
+    );
+    assert!(r.row.eye.unwrap() > 0.9 && r.pairs.len() == 1);
+}
+
+#[test]
+fn boards_without_a_pair_and_wrong_names_say_so() {
+    let doc = schematic(["A", "B"], None, "Chip:Hub");
+    let copper = board(&straight(["A", "B"], 50.0, W, APART), SOLID);
+    let none = judge(&doc, &copper, &PairQuestion::default()).unwrap_err();
+    assert!(none.contains("No pair"));
+    // Names of a pair, but each goes its own way.
+    let names = ["RAW_P", "RAW_N"];
+    let doc = schematic(names, None, "Chip:Hub");
+    let apart = board(&straight(names, 50.0, W, 12.0), SOLID);
+    assert!(judge(&doc, &apart, &PairQuestion::default())
+        .unwrap_err()
+        .contains("run together"));
+    let beside = judge(
+        &doc,
+        &board(&straight(names, 50.0, W, APART), SOLID),
+        &PairQuestion::default(),
+    )
+    .unwrap();
+    assert!(beside.notes.iter().any(|n| n.contains("only assumed")) && beside.together > 0.9);
+    let doc = schematic(USB, None, "Chip:Hub");
+    let copper = board(&straight(USB, 50.0, W, APART), SOLID);
+    let q = PairQuestion {
+        net: Some("GND".into()),
+        kind: None,
+    };
+    assert!(judge(&doc, &copper, &q).is_err());
+    // Without a word it is taken to be the fast kind.
+    let r = judge(&doc, &copper, &PairQuestion::default()).unwrap();
+    assert!(r.row.kind == PairKind::UsbHigh && r.row.net == "USB_DP");
+}

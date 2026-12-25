@@ -24,8 +24,8 @@ use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_window_state::StateFlags;
 
 use crate::commands::{
-    analyses, blocks, board, crosstalk, emission, heat, impedance, kicad, magnetics, mcu, share,
-    sim, supplies, supply, sweeps, switching,
+    analyses, blocks, board, crosstalk, emission, heat, impedance, kicad, magnetics, mcu, pairs,
+    share, sim, supplies, supply, sweeps, switching,
 };
 use crate::state::AppRuntimeState;
 
@@ -61,7 +61,11 @@ const INSTRUMENTS: &[(&str, &[(&str, &str)])] = &[
     ),
     (
         "Signal Integrity",
-        &[("line", "Track Impedance"), ("xtalk", "Crosstalk")],
+        &[
+            ("line", "Track Impedance"),
+            ("xtalk", "Crosstalk"),
+            ("pair", "Differential Pairs"),
+        ],
     ),
     ("EMC", &[("emc", "Radiated Emissions")]),
     (
@@ -362,6 +366,7 @@ fn main() {
             emission::study_emissions,
             impedance::judge_impedance,
             crosstalk::judge_crosstalk,
+            pairs::judge_pairs,
             switching::switching_stages,
             switching::run_switching_loop,
             supplies::run_abuse,

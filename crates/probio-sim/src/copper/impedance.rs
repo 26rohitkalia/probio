@@ -567,6 +567,8 @@ pub fn partner_name(net: &str) -> Option<String> {
         .or_else(|| swap("_N", "_P"))
         .or_else(|| swap("DP", "DM"))
         .or_else(|| swap("DM", "DP"))
+        .or_else(|| swap("CANH", "CANL"))
+        .or_else(|| swap("CANL", "CANH"))
         .or_else(|| swap("_p", "_n"))
         .or_else(|| swap("_n", "_p"))
 }

@@ -28,6 +28,7 @@ use probio_sim::copper::cooling::Surroundings;
 use probio_sim::copper::crosstalk::CrosstalkQuestion;
 use probio_sim::copper::emission::EmissionQuestion;
 use probio_sim::copper::impedance::ImpedanceQuestion;
+use probio_sim::copper::pairs::PairQuestion;
 use probio_sim::copper::switching::Given;
 use probio_sim::magnetics::Question;
 use probio_sim::yield_bench::YieldQuestion;
@@ -256,6 +257,20 @@ enum SubCmd {
         /// Swing of its neighbours in volts. 3.3 V if not given
         #[arg(long)]
         swing: Option<f64>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Judge the pairs of a board that carry USB, Ethernet and the like: impedance, match, vias,
+    /// planes, and the eye at the far end
+    Pairs {
+        /// Path to `.kicad_pro`, `.kicad_sch`, or project directory
+        project: PathBuf,
+        /// One half of the pair to look at. The one that is worst off if not given
+        #[arg(long)]
+        net: Option<String>,
+        /// What it carries, if the guess is wrong: usb-high, usb-full, ethernet-1000, ethernet-100, can, lvds
+        #[arg(long)]
+        kind: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -1278,6 +1293,29 @@ fn main() -> ExitCode {
                     serde_json::to_string_pretty(&found).unwrap_or_else(|_| "{}".to_string())
                 ),
                 Ok(found) => board::print_crosstalk(&found),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(2);
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        SubCmd::Pairs {
+            project,
+            net,
+            kind,
+            json,
+        } => {
+            let answer = resolve_sch_path(&project).and_then(|sch| {
+                let kind = kind.as_deref().map(board::pair_kind).transpose()?;
+                board::pairs(&sch, &PairQuestion { net, kind })
+            });
+            match answer {
+                Ok(found) if json => println!(
+                    "{}",
+                    serde_json::to_string_pretty(&found).unwrap_or_else(|_| "{}".to_string())
+                ),
+                Ok(found) => board::print_pairs(&found),
                 Err(e) => {
                     eprintln!("error: {e}");
                     return ExitCode::from(2);

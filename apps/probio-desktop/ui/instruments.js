@@ -5,6 +5,7 @@ import { renderFrequencyResponse, renderSpectrum } from './frequency_views.js';
 import { renderCrosstalk } from './crosstalk_view.js';
 import { renderEmissions } from './emission_view.js';
 import { renderImpedance } from './impedance_view.js';
+import { renderPairs } from './pair_view.js';
 import { renderBoardHeat } from './heat_view.js';
 import { renderMagneticCore } from './magnetics_view.js';
 import { renderFindValues } from './find_values.js';
@@ -38,6 +39,7 @@ const VIEWS = {
   heat: renderBoardHeat,
   line: renderImpedance,
   xtalk: renderCrosstalk,
+  pair: renderPairs,
   emc: renderEmissions,
   soa: renderStress,
   curve: renderCurveTracer,

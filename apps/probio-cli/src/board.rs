@@ -13,6 +13,7 @@ use probio_sim::copper::emission::{
 use probio_sim::copper::impedance::{
     choices, judge, ImpedanceQuestion, ImpedanceReport, NetChoice,
 };
+use probio_sim::copper::pairs::{PairKind, PairQuestion, PairReport};
 use probio_sim::copper::supply::{loads, Need, SupplyCopper};
 use probio_sim::copper::switching::{improve, inspect, rail_volts, stages, Given};
 use probio_sim::copper::wiring::{Effort, NetReport, Wiring, WiringReport};
@@ -460,6 +461,50 @@ pub fn yield_of(
         cancel: &AtomicBool::new(false),
     }
     .yield_of(question, |_| {})
+}
+
+/// `usb-high` as a kind of pair.
+pub fn pair_kind(name: &str) -> Result<PairKind, String> {
+    serde_json::from_value(serde_json::Value::from(name.replace('-', "_"))).map_err(|_| {
+        format!("{name} is no kind of pair. Known: usb-high, usb-full, ethernet-1000, ethernet-100, can, lvds")
+    })
+}
+
+/// The pairs of a board, and one of them in detail.
+pub fn pairs(sch: &Path, question: &PairQuestion) -> Result<PairReport, String> {
+    let doc = load_hierarchical_schematic(sch).map_err(|e| e.to_string())?;
+    let (_, copper) = crate::board_facts(sch)?;
+    let copper = copper.ok_or("there is no board next to this schematic")?;
+    probio_sim::copper::pairs::judge(&doc, &copper, question)
+}
+
+pub fn print_pairs(r: &PairReport) {
+    println!("{}", r.row.headline);
+    for line in [&r.because, &r.todo] {
+        if !line.is_empty() {
+            println!("  {line}");
+        }
+    }
+    for c in &r.checks {
+        let limit = if c.limit.is_empty() {
+            String::new()
+        } else {
+            format!(" (asked: {})", c.limit)
+        };
+        println!(
+            "  {:<13} {:<18} {:?}{limit}  {}",
+            c.name, c.value, c.verdict, c.text
+        );
+    }
+    for f in &r.fixes {
+        println!("  → {}", f.text);
+    }
+    for p in r.pairs.iter().filter(|p| p.net != r.row.net) {
+        println!("  Also: {} ({})", p.headline, p.kind_name);
+    }
+    for n in &r.notes {
+        println!("  {n}");
+    }
 }
 
 /// What its neighbours do to a net.
