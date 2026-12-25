@@ -216,6 +216,12 @@ await screenshot('mcu-watch');
 $('#mcu-watch-off').click();
 await wait(100);
 check('and it can be turned off', window.__watch === null && !$('#mcu-moment-go'));
+window.__mcu = { ...cpu, pc_symbol: 'main+0x1a', fault: 'it read 4 bytes from the odd address 0x1, at 0x8000112', not_simulated: ['DMA', 'Watchdog'] };
+$('#btn-run').click();
+await wait(500);
+check('a crash of the firmware is shown, and what it uses that is not simulated', $('#mcu-fault').innerText.includes('odd address') && $('#mcu-missing').innerText.includes('DMA; Watchdog') && $('#inspector, .inspector, body').innerText.includes('CRASHED'), $('#mcu-fault')?.innerText);
+$('#mcu-fault').scrollIntoView({ block: 'center' });
+await screenshot('mcu-crash');
 chip.properties = chipFields;
 window.__mcu = null;
 

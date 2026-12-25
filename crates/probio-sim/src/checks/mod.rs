@@ -5,6 +5,7 @@
 
 mod abuse;
 mod copper;
+mod firmware;
 mod layout;
 mod parts;
 mod power;
@@ -23,7 +24,7 @@ use probio_kicad::layout::BoardLayout;
 use probio_kicad::{
     is_fitted, ChipLoad, ComponentClass, PinKind, PlacedPin, SchematicComponent, SchematicDocument,
 };
-use probio_mcu::McuRunSpec;
+use probio_mcu::{McuRunSpec, McuTelemetry};
 use serde::{Deserialize, Serialize};
 
 use crate::analyses::{
@@ -66,6 +67,8 @@ pub struct CheckInput<'a> {
     pub rails: &'a [Rail],
     pub stress: &'a [SoaComponentReport],
     pub mcu_specs: &'a [McuRunSpec],
+    /// How the chips with firmware fared.
+    pub mcus: &'a [McuTelemetry],
     /// What the user says chips draw.
     pub loads: &'a [ChipLoad],
     /// The board that goes with the schematic, if there is one.
@@ -715,6 +718,7 @@ pub fn check_board(input: &CheckInput) -> BoardReport {
             .findings
             .extend(audit_mcu_pin_stress(plot, input.mcu_specs));
         board.cover("Microcontroller pins", input.mcu_specs.len(), Vec::new());
+        firmware::check(&mut board);
     }
     let rank = |f: &CircuitLintFinding| match f.severity.as_str() {
         PROBLEM => 0,

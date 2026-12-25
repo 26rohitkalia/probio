@@ -139,6 +139,7 @@ fn review_board(
         rails: &gen.rails,
         stress: &stress,
         mcu_specs: &gen.mcu_specs,
+        mcus: &[],
         loads,
         copper,
     }))
@@ -774,6 +775,7 @@ fn why(doc: &SchematicDocument, net: &str) -> Option<Why> {
         rails: &gen.rails,
         stress: &[],
         mcu_specs: &gen.mcu_specs,
+        mcus: &[],
         loads: &[],
         copper: None,
     };

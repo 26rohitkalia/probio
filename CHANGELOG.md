@@ -85,6 +85,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sweeps run one simulation per physical core and leave room for the app. Release builds are optimised across crates.
 
 ### Fixed
+- Chips with firmware, on all three architectures: interrupts, SysTick or the machine timer, sleep, every timer with its PWM modes, and serial ports that take the time they take. Programs built with ordinary compilers for the ATmega328P, ATtiny85, STM32F0/G0 and RISC-V now run as on the chip; before, one that waited for a millisecond tick waited forever.
+- ATtiny85: it has its own registers, memory and interrupts instead of those of an ATmega328P.
+- STM32: PWM comes out of the timer and pin the firmware chose, ports C, D and F exist, and the chip runs at the clock the program switches to.
+- The edges of a chip's pins are sharp to 125 ns in the circuit instead of as wide as a step, so duty cycles and fast serial signals are right. Runs with a chip take about half the time.
+- A chip held in reset no longer makes up for the lost time when it is let go.
+- A breakpoint on the circuit shows the chip after the pin has switched, not just before.
+- `Sim.Firmware` can name an `.elf`. A file for another kind of chip, or one too large, is refused with the reason.
+- A crash of the firmware is a finding, and parts of the chip that a program uses and that are not simulated are listed. A chip that is only simulated as a similar one says so.
+- MCP: firmware runs in `run_simulation` and `verify_specs`, and the result has what each chip sent.
 - Nets such as `+3V3`, `USB_D-` or `SDA` show their voltage and waveform. The simulator renames them to `_pos_3v3` and `sda`, and results kept those names, so the schematic and the scope could not match them. Labels that differ only in case, `SDA` and `sda`, are two nets, as in KiCad.
 - A run that ngspice gives up on partway is reported. What it had solved until then used to pass for the whole run.
 - A bandwidth limit made in the app always failed, because `bw(V(out))` was not understood.

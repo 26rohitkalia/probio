@@ -665,6 +665,7 @@ pub fn summarize_plot(
         rails: setup.rails,
         stress: &soa,
         mcu_specs: setup.mcu_specs,
+        mcus: &summary.mcu_telemetry,
         loads: &setup.facts.loads,
         copper: setup.facts.copper.as_deref(),
     });

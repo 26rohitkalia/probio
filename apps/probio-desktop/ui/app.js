@@ -4480,9 +4480,11 @@ function renderInspector(comp) {
       <button class="insp-sec-head" type="button">${CHEV_SVG}<span>${escapeHtml(archTitle)}</span><span class="insp-aside mono">${escapeHtml(mcuTel ? mcuTel.variant : 'MCU')} · ${clkMhz} MHz</span></button>
       <div class="insp-sec-body">
         <div class="kv-row"><span class="t-dim">Firmware</span><span class="mono" style="font-size:var(--fs-xs);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:170px" title="${escapeHtml(fwLabel)}">${escapeHtml(fwLabel)}</span></div>
+        ${mcuTel?.fault ? `<div class="insp-note" id="mcu-fault"><b>Crashed</b> ${escapeHtml(mcuTel.fault)}</div>` : ''}
+        ${mcuTel?.not_simulated?.length ? `<div class="insp-note" id="mcu-missing"><b>Used but not simulated</b> ${escapeHtml(mcuTel.not_simulated.join('; '))}</div>` : ''}
         <div class="kv-row"><span class="t-dim">CPU Cycles</span><strong class="mono">${mcuTel ? mcuTel.cycles_executed.toLocaleString() : '—'}</strong></div>
         ${pcSymRow}
-        <div class="kv-row"><span class="t-dim">Supply / BOR</span><strong class="mono" style="color:${mcuTel && mcuTel.in_reset ? 'var(--crimson)' : 'var(--accent-text)'}">${mcuTel ? `${mcuTel.vcc_v.toFixed(2)} V · ${mcuTel.in_reset ? 'RESET' : 'RUN'}` : '—'}</strong></div>
+        <div class="kv-row"><span class="t-dim">Supply / BOR</span><strong class="mono" style="color:${mcuTel && (mcuTel.in_reset || mcuTel.fault) ? 'var(--crimson)' : 'var(--accent-text)'}">${mcuTel ? `${mcuTel.vcc_v.toFixed(2)} V · ${mcuTel.fault ? 'CRASHED' : mcuTel.in_reset ? 'RESET' : 'RUN'}` : '—'}</strong></div>
         <div class="stack gap-4 mt-2">
           <div class="kv-row"><span class="t-dim">${adcBits}-bit ADC</span><strong class="mono">${adcCode} / ${adcMax} (${adcEstV} V)</strong></div>
           <div class="cand-bar"><div class="cand-bar-fill" style="width:${adcPct.toFixed(1)}%"></div></div>

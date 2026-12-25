@@ -459,8 +459,8 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
             let mut client = WarmWorkerClient::spawn(worker_bin, env.libngspice_path)
                 .map_err(|e| e.to_string())?;
             client.set_include_policy(project_dir, allowed_roots);
-            let (db, _log, elapsed_ms) = client
-                .run_deck(&gen.spice_deck, "mcp_run")
+            let (db, _log, elapsed_ms, mcus) = client
+                .run_deck_with_mcus(&gen.spice_deck, &gen.mcu_specs, "mcp_run")
                 .map_err(|e| e.to_string())?;
             let mut plot = db
                 .plots
@@ -509,10 +509,26 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
                 rails: &gen.rails,
                 stress: &soa_rows,
                 mcu_specs: &gen.mcu_specs,
+                mcus: &mcus,
                 loads: &loads,
                 copper: copper.as_ref(),
             };
             let checks = check_board(&input);
+            let chips: Vec<Value> = mcus
+                .iter()
+                .map(|m| {
+                    json!({
+                        "reference": m.reference,
+                        "runs_as": m.variant,
+                        "clock_hz": m.f_cpu_hz,
+                        "serial_output": m.uart_tx,
+                        "pins": m.pin_states,
+                        "in_function": m.pc_symbol,
+                        "crash": m.fault,
+                        "not_simulated": m.not_simulated,
+                    })
+                })
+                .collect();
             let why: serde_json::Map<String, Value> = args
                 .get("why")
                 .and_then(Value::as_array)
@@ -539,6 +555,7 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
                 "chip_supplies": checks.supplies,
                 "power": checks.power,
                 "why": why,
+                "chips": chips,
                 "parts_not_simulated_as_themselves": gen.model_notes,
             }))
         }
@@ -614,8 +631,8 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
                 if !runs.iter().any(|(n, _, _)| *n == name) {
                     let gen = build_spice_deck(&doc, &config_for(name), &opts)
                         .map_err(|e| e.to_string())?;
-                    let (db, _log, ms) = client
-                        .run_deck(&gen.spice_deck, "mcp_verify")
+                    let (db, _log, ms, _) = client
+                        .run_deck_with_mcus(&gen.spice_deck, &gen.mcu_specs, "mcp_verify")
                         .map_err(|e| e.to_string())?;
                     elapsed_ms += ms;
                     let mut plot = db

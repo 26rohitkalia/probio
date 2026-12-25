@@ -2182,6 +2182,7 @@ textarea.inst-text { flex: 1; min-height: 190px; resize: vertical; }
   color: var(--ink-2);
   font-size: var(--fs-sm);
 }
+.insp-sec-body .insp-note { padding: 8px 10px; border-bottom: 0; border-radius: var(--r-xs); }
 
 .status-q-btn {
   width: 18px;

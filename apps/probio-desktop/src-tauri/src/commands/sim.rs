@@ -343,6 +343,7 @@ pub fn explain_voltage(net: String, state: State<'_, AppRuntimeState>) -> Result
             rails: &rt.last_rails,
             stress: &[],
             mcu_specs: &[],
+            mcus: &[],
             loads: &rt.loads,
             copper: None,
         },

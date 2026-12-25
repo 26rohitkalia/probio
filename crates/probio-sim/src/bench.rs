@@ -6,6 +6,7 @@ use probio_core::dsp::{measure_waveform, WaveformMeasurements};
 use probio_core::signal::PlotData;
 use probio_core::ComponentId;
 use probio_kicad::{ChipLoad, SchematicDocument};
+use probio_mcu::McuTelemetry;
 use serde::Serialize;
 
 use crate::analyses::{harvest_toleranced_parts, SoaComponentReport, TolerancedPart, TornadoBar};
@@ -50,6 +51,7 @@ pub struct PartEffect {
 pub struct Solved {
     pub plot: PlotData,
     pub deck: GeneratedDeck,
+    pub mcus: Vec<McuTelemetry>,
 }
 
 impl Solved {
@@ -77,6 +79,7 @@ impl Solved {
             rails: &self.deck.rails,
             stress,
             mcu_specs: &self.deck.mcu_specs,
+            mcus: &self.mcus,
             loads,
             copper: None,
         }
@@ -115,7 +118,7 @@ impl Bench<'_> {
                 build_spice_deck(self.doc, self.analysis, &opts).map_err(|e| e.to_string())
             })
             .collect::<Result<Vec<_>, _>>()?;
-        self.batch(&decks, measure, progress)
+        self.batch(&decks, |plot, deck, _| measure(plot, deck), progress)
     }
 
     /// Solve the circuit once with each set of options.
@@ -124,18 +127,22 @@ impl Bench<'_> {
             .iter()
             .map(|opts| build_spice_deck(self.doc, self.analysis, opts).map_err(|e| e.to_string()))
             .collect::<Result<Vec<_>, _>>()?;
-        let plots = self.batch(&decks, |plot, _| Ok(plot.clone()), |_| {})?;
-        Ok(plots
+        let runs = self.batch(
+            &decks,
+            |plot, _, mcus| Ok((plot.clone(), mcus.to_vec())),
+            |_| {},
+        )?;
+        Ok(runs
             .into_iter()
             .zip(decks)
-            .map(|(plot, deck)| Ok(Solved { plot: plot?, deck }))
+            .map(|(run, deck)| run.map(|(plot, mcus)| Solved { plot, deck, mcus }))
             .collect())
     }
 
     fn batch<T: Send>(
         &self,
         decks: &[GeneratedDeck],
-        measure: impl Fn(&PlotData, &GeneratedDeck) -> Result<T, String> + Sync,
+        measure: impl Fn(&PlotData, &GeneratedDeck, &[McuTelemetry]) -> Result<T, String> + Sync,
         progress: impl Fn(usize) + Sync,
     ) -> Result<Vec<Result<T, String>>, String> {
         self.pool
@@ -152,8 +159,8 @@ impl Bench<'_> {
                     Ok(match ran {
                         Err(WorkerError::Cancelled) => return Err(WorkerError::Cancelled),
                         Err(e) => Err(e.to_string()),
-                        Ok((db, ..)) => match db.plots.first() {
-                            Some(plot) => measure(plot, gen),
+                        Ok((db, _, _, mcus)) => match db.plots.first() {
+                            Some(plot) => measure(plot, gen, &mcus),
                             None => Err("no result".to_string()),
                         },
                     })
