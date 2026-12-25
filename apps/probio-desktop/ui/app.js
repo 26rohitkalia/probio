@@ -599,7 +599,7 @@ listenEvent('sim-progress', (ev) => {
   const frac = p.total > 0 ? Math.min(1, p.current / p.total) : 0.5;
   const pct = Math.round(frac * 100);
   if (state.simRunning) elRunProgFill.style.transform = `scaleX(${Math.max(0.15, frac)})`;
-  setStatus(p.done ? `${p.task} done` : p.total > 2 ? `${p.task}: ${p.current} of ${p.total}` : `${p.task}…`);
+  setStatus(p.done ? `${p.task} done` : p.total === 100 ? `${p.task}: ${p.current} %` : p.total > 2 ? `${p.task}: ${p.current} of ${p.total}` : `${p.task}…`);
   elStatusMsg.title = p.detail || '';
   setActivity(p.done ? 'Idle' : `Solving (${pct}%)`, !p.done);
   const instTabBtn = document.getElementById('active-instrument-tab');
@@ -1832,7 +1832,7 @@ async function applySimulationSummary(summary, isWarm, setup = null) {
 
   elReadSolveVal.textContent = `${summary.elapsed_ms.toFixed(1)} ms`;
   elStatusStats.textContent = `${summary.point_count} pts · ${summary.elapsed_ms.toFixed(1)} ms`;
-  setStatus(isWarm ? `Updated in ${summary.elapsed_ms.toFixed(1)} ms` : `Solved ${summary.plot_name} in ${summary.elapsed_ms.toFixed(1)} ms${boardWires.note()}`);
+  setStatus(isWarm ? `Updated in ${summary.elapsed_ms.toFixed(1)} ms` : `Solved in ${summary.elapsed_ms.toFixed(1)} ms${boardWires.note()}`);
 
   if (!isWarm) {
     const maxSoa = (summary.soa || []).reduce((m, r) => Math.max(m, r.max_stress_pct || 0), 0);
