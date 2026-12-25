@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use serde_json::{json, Value};
+
 fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -605,6 +607,214 @@ fn cli_mcp_server_end_to_end_stdio_and_path_traversal_guard() {
         .as_str()
         .unwrap()
         .contains("access denied"));
+}
+
+/// What the MCP server says to each of these.
+fn ask_mcp(workspace: &Path, requests: &[Value]) -> Vec<Value> {
+    use std::io::Write;
+    let mut child = Command::new(probio_bin())
+        .args(["mcp", "--workspace", workspace.to_str().unwrap()])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    for r in requests {
+        // A string is sent as it is, so that it may be no JSON at all.
+        let line = r.as_str().map_or_else(|| r.to_string(), str::to_string);
+        writeln!(stdin, "{line}").unwrap();
+    }
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    text.lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+#[allow(clippy::needless_pass_by_value)]
+fn mcp_call(tool: &str, arguments: Value) -> Value {
+    json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": tool, "arguments": arguments } })
+}
+
+#[test]
+fn mcp_serves_old_and_new_clients() {
+    let key = "io.modelcontextprotocol/protocolVersion";
+    let ask = |method: &str, params: Value| json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
+    let said = ask_mcp(
+        &workspace_root().join("examples"),
+        &[
+            ask("initialize", json!({ "protocolVersion": "2025-06-18" })),
+            ask("initialize", json!({ "protocolVersion": "1999-01-01" })),
+            ask("server/discover", json!({ "_meta": { key: "2026-07-28" } })),
+            ask("tools/list", json!({ "_meta": { key: "2026-07-28" } })),
+            ask("tools/list", json!({ "_meta": { key: "1900-01-01" } })),
+            ask("tools/list", json!({})),
+            json!("this is { no json"),
+            json!([ask("ping", json!({})), { "jsonrpc": "2.0", "method": "notifications/initialized" }]),
+            json!({ "jsonrpc": "2.0", "method": "notifications/cancelled" }),
+            json!({ "jsonrpc": "2.0", "id": 9, "result": {} }),
+            json!({ "jsonrpc": "2.0", "id": 9 }),
+            ask("no/such", json!({})),
+            mcp_call("no_such_tool", json!({})),
+        ],
+    );
+    assert_eq!(said.len(), 11, "{said:#?}");
+    assert_eq!(said[0]["result"]["protocolVersion"], "2025-06-18");
+    assert_eq!(said[1]["result"]["protocolVersion"], "2025-11-25");
+    let found = &said[2]["result"];
+    assert_eq!(found["supportedVersions"][0], "2026-07-28");
+    assert_eq!(found["resultType"], "complete");
+    assert!(found["instructions"]
+        .as_str()
+        .unwrap()
+        .contains("probio.toml"));
+    assert_eq!(said[3]["result"]["resultType"], "complete");
+    assert_eq!(said[4]["error"]["code"], -32022);
+    assert_eq!(said[4]["error"]["data"]["requested"], "1900-01-01");
+    // Older clients are told nothing they don't know.
+    assert!(said[5]["result"].get("resultType").is_none());
+    assert_eq!(said[6]["error"]["code"], -32700);
+    assert_eq!(said[7].as_array().unwrap().len(), 1);
+    assert_eq!(said[8]["error"]["code"], -32600);
+    assert_eq!(said[9]["error"]["code"], -32601);
+    assert_eq!(said[10]["error"]["code"], -32602);
+    for tool in said[5]["result"]["tools"].as_array().unwrap() {
+        assert!(tool["title"].is_string(), "{tool}");
+        assert_eq!(tool["annotations"]["readOnlyHint"], true);
+        assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+    }
+}
+
+#[test]
+fn mcp_never_answers_another_question_than_the_one_asked() {
+    let dir = workspace_root().join("examples");
+    let project = "rc-mosfet-test/rc-mosfet-test.kicad_sch";
+    let refused = [
+        (
+            mcp_call(
+                "run_simulation",
+                json!({ "project": project, "overrides": { "R99": "1k" } }),
+            ),
+            "no part `R99`",
+        ),
+        (
+            mcp_call(
+                "run_simulation",
+                json!({ "project": project, "bypasses": { "R1": "MAYBE" } }),
+            ),
+            "one of OPEN, SHORT",
+        ),
+        (
+            mcp_call(
+                "run_simulation",
+                json!({ "project": project, "stopp": "1m" }),
+            ),
+            "can't have `stopp`",
+        ),
+        (
+            mcp_call(
+                "run_simulation",
+                json!({ "project": project, "nets": ["NOPE"] }),
+            ),
+            "nothing called `NOPE`",
+        ),
+        (
+            mcp_call("inspect_schematic", json!({ "project": "nope" })),
+            "Projects in the workspace: ",
+        ),
+        (
+            mcp_call(
+                "inspect_schematic",
+                json!({ "project": project, "net": "NOPE" }),
+            ),
+            "no net `NOPE`",
+        ),
+        (
+            mcp_call(
+                "design_calculator",
+                json!({ "kind": "buck_converter", "params": { "v_in": 12 } }),
+            ),
+            "needs `v_out`",
+        ),
+        (
+            mcp_call(
+                "design_calculator",
+                json!({ "kind": "pcb_trace", "params": { "current_a": 1, "v_in": 5 } }),
+            ),
+            "doesn't use `v_in`",
+        ),
+        (
+            mcp_call(
+                "analyze_crosstalk",
+                json!({ "project": project, "limit_v": -1 }),
+            ),
+            "more than 0",
+        ),
+    ];
+    let asked: Vec<Value> = refused.iter().map(|(r, _)| r.clone()).collect();
+    for (said, (_, why)) in ask_mcp(&dir, &asked).iter().zip(&refused) {
+        assert_eq!(said["result"]["isError"], true, "{said}");
+        let text = said["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains(why), "{why}: {text}");
+    }
+
+    // The folder of a single project needs no name, and a number is as good as its text.
+    let one = dir.join("rc-mosfet-test");
+    let said = ask_mcp(
+        &one,
+        &[
+            mcp_call("inspect_schematic", json!({})),
+            mcp_call("inspect_schematic", json!({ "part": "R1" })),
+            mcp_call(
+                "run_simulation",
+                json!({ "analysis": "OP", "overrides": { "R1": 4700 } }),
+            ),
+        ],
+    );
+    let whole = &said[0]["result"]["structuredContent"];
+    let around = &said[1]["result"]["structuredContent"];
+    assert_eq!(around["component_count"], 1);
+    let pins = |of: &Value| -> usize {
+        let nets = of["nets"].as_object().unwrap().values();
+        nets.map(|p| p.as_array().unwrap().len()).sum()
+    };
+    assert!(pins(around) > 0 && pins(around) < pins(whole), "{around}");
+    let text = around["nets"].to_string();
+    assert!(text.contains("R1.1") && text.contains("R1.2"), "{text}");
+    let run = &said[2]["result"];
+    assert_eq!(run["isError"], false, "{run}");
+    let signals = run["structuredContent"]["signals"].as_object().unwrap();
+    assert!(signals.values().all(|s| s["value"].is_number()));
+}
+
+#[test]
+fn mcp_gives_waveforms_when_asked() {
+    let one = workspace_root().join("examples/rc-mosfet-test");
+    let inspect = ask_mcp(&one, &[mcp_call("inspect_schematic", json!({}))]);
+    let nets = &inspect[0]["result"]["structuredContent"]["nets"];
+    let net = nets
+        .as_object()
+        .unwrap()
+        .keys()
+        .find(|n| *n != "0")
+        .unwrap();
+    let said = ask_mcp(
+        &one,
+        &[mcp_call(
+            "run_simulation",
+            json!({ "stop": "1m", "nets": [net, "I(R1)"], "points": 50 }),
+        )],
+    );
+    let found = &said[0]["result"]["structuredContent"];
+    assert_eq!(found["signals"].as_object().unwrap().len(), 2, "{found}");
+    let waves = &found["waveforms"];
+    for of in [&waves["x"], &waves["y"][net.as_str()], &waves["y"]["I(R1)"]] {
+        assert_eq!(of.as_array().unwrap().len(), 50);
+    }
 }
 
 #[test]

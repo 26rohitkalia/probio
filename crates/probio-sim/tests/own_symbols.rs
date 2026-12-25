@@ -231,6 +231,7 @@ fn a_chip_drawn_as_one_box_has_all_its_amplifiers() {
 }
 
 #[test]
+#[allow(clippy::type_complexity)]
 fn a_supply_behind_a_bead_is_fed_through_it() {
     let two = |name,
                a,

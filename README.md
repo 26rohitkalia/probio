@@ -92,6 +92,35 @@ In a GitHub workflow, put the report on the page of the run. Fetch the history (
 
 `probio export-html hardware/ --out result.html` writes the result as one page that opens in any browser, to keep with a release or send to someone.
 
+## With an AI assistant
+
+`probio mcp` lets an assistant read a design, simulate it and judge the board, on this computer and without a network. Add it to any client that speaks the Model Context Protocol:
+
+```json
+{
+  "mcpServers": {
+    "probio": { "command": "probio", "args": ["mcp", "--workspace", "/path/to/your/boards"] }
+  }
+}
+```
+
+It has sixteen tools, from the pins on a net to crosstalk and heat. Each answer has a verdict, its evidence, what was assumed, and fixes that were solved again. It sees only the workspace and writes nothing: a change to KiCad comes back as a diff. A misspelt part, net or argument is refused instead of being skipped, so that an answer always belongs to the question.
+
+What you know about a net, a part or the board goes into `probio.toml` next to the project. The app, the command line and the assistant all use it:
+
+```toml
+[[assumptions]]
+net = "SCK"
+hertz = 8e6
+rise_seconds = 5e-9
+note = "slew rate set in firmware"
+
+[[assumptions]]
+part = "U3"
+watts = 0.8
+note = "datasheet, at 1 A"
+```
+
 ## Docs
 
 - [Verified Performance Report](docs/PERFORMANCE.md)

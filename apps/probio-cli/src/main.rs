@@ -1,6 +1,9 @@
 //! Headless CLI & Hardware CI Gate (`probio doctor`, `check`, `run`, `verify`, `export-html`).
 //! 100% project-agnostic: zero hardcoded stop times, frequencies, or silent trace fallbacks.
 
+// The list of MCP tools is one large `json!`.
+#![recursion_limit = "256"]
+
 mod board;
 mod mcp;
 mod revision;
