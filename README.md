@@ -57,9 +57,12 @@ Requirements:
 cargo build -p probio-sim-worker
 cargo test --workspace
 
-# Optional: stage SHA-256 verified libngspice + XSPICE codemodels for zero-setup Tauri packaging
-./scripts/bundle_spice_runtime.sh
+# An installer for this computer, with ngspice and the command line inside (needs npx)
+./scripts/build_ngspice.sh
+./scripts/package.sh
 ```
+
+A tag such as `v0.2.0` makes a draft of a release with the installers for macOS 12 and later (Intel and Apple silicon), Linux and Windows. They are not signed by Apple or Microsoft: on a Mac, open Probio once, then allow it under System Settings → Privacy & Security.
 
 ## Checking a board on every commit
 

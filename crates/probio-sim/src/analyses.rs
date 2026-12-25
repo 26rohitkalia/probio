@@ -45,12 +45,17 @@ pub fn discover_environment_with_bundle_dir(bundle_dir: Option<&Path>) -> Enviro
     let mut bundled_lib: Option<PathBuf> = None;
     let mut bundled_cm_dir: Option<PathBuf> = None;
 
-    if let Some(dir) = bundle_dir {
+    // One that is asked for comes before the one Probio brings, with its own code models: they only
+    // fit the library they came with.
+    let chosen = std::env::var_os("PROBIO_LIBNGSPICE")
+        .map(PathBuf::from)
+        .filter(|p| p.exists());
+    if let Some(dir) = bundle_dir.filter(|_| chosen.is_none()) {
         if dir
             .join(crate::bundled::BUNDLED_MANIFEST_FILENAME)
             .is_file()
         {
-            match crate::bundled::verify_bundled_spice_dir(dir) {
+            match crate::bundled::verify_once(dir) {
                 Ok(verified) => {
                     bundled_runtime_verified = true;
                     bundled_lib = Some(verified.libngspice_path);
@@ -67,7 +72,9 @@ pub fn discover_environment_with_bundle_dir(bundle_dir: Option<&Path>) -> Enviro
     }
 
     let lib_candidates = [
+        "/Applications/KiCad/KiCad.app/Contents/PlugIns/sim/libngspice.0.dylib",
         "/Applications/KiCad.app/Contents/PlugIns/sim/libngspice.0.dylib",
+        "/Applications/KiCad/KiCad.app/Contents/PlugIns/sim/libngspice.dylib",
         "/Applications/KiCad.app/Contents/PlugIns/sim/libngspice.dylib",
         "/opt/homebrew/lib/libngspice.dylib",
         "/usr/local/lib/libngspice.dylib",
@@ -81,18 +88,15 @@ pub fn discover_environment_with_bundle_dir(bundle_dir: Option<&Path>) -> Enviro
         r"C:\Program Files\KiCad\8.0\bin\ngspice.dll",
         r"C:\Program Files\KiCad\7.0\bin\ngspice.dll",
     ];
-    let libngspice_path = std::env::var_os("PROBIO_LIBNGSPICE")
-        .map(PathBuf::from)
-        .filter(|p| p.exists())
-        .or(bundled_lib)
-        .or_else(|| {
-            lib_candidates
-                .iter()
-                .map(PathBuf::from)
-                .find(|p| p.exists())
-        });
+    let libngspice_path = chosen.or(bundled_lib).or_else(|| {
+        lib_candidates
+            .iter()
+            .map(PathBuf::from)
+            .find(|p| p.exists())
+    });
 
     let codemodel_candidates = [
+        "/Applications/KiCad/KiCad.app/Contents/PlugIns/sim/ngspice",
         "/Applications/KiCad.app/Contents/PlugIns/sim/ngspice",
         "/opt/homebrew/lib/ngspice",
         "/usr/local/lib/ngspice",
@@ -116,6 +120,7 @@ pub fn discover_environment_with_bundle_dir(bundle_dir: Option<&Path>) -> Enviro
     });
 
     let kicad_cli_candidates = [
+        "/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli",
         "/Applications/KiCad.app/Contents/MacOS/kicad-cli",
         "/usr/bin/kicad-cli",
         "/usr/local/bin/kicad-cli",

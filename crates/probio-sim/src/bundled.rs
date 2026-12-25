@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
@@ -285,6 +286,19 @@ pub fn verify_bundled_spice_dir(bundle_dir: &Path) -> Result<VerifiedBundledRunt
     })
 }
 
+/// The same, but only the first time: to read all of it takes a slow computer a while, and it is
+/// asked for with every worker that starts.
+pub(crate) fn verify_once(bundle_dir: &Path) -> Result<VerifiedBundledRuntime, String> {
+    static KNOWN: Mutex<Option<(PathBuf, VerifiedBundledRuntime)>> = Mutex::new(None);
+    let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, runtime)) = known.as_ref().filter(|(dir, _)| dir == bundle_dir) {
+        return Ok(runtime.clone());
+    }
+    let runtime = verify_bundled_spice_dir(bundle_dir)?;
+    *known = Some((bundle_dir.to_path_buf(), runtime.clone()));
+    Ok(runtime)
+}
+
 /// Locate candidate bundled resource directories next to the current executable or via env override.
 #[must_use]
 pub fn bundled_spice_candidate_dirs() -> Vec<PathBuf> {
@@ -303,13 +317,14 @@ pub fn bundled_spice_candidate_dirs() -> Vec<PathBuf> {
                 if mac_res.is_dir() {
                     dirs.push(mac_res);
                 }
-                let linux_lib = contents_dir.join("lib").join("probio").join("spice");
+                // `/usr/bin/probio-desktop` -> `/usr/lib/Probio/spice`, also inside an AppImage.
+                let linux_lib = contents_dir.join("lib").join("Probio").join("spice");
                 if linux_lib.is_dir() {
                     dirs.push(linux_lib);
                 }
             }
-            // Linux/Windows Tauri resource dir adjacent to binary
-            let local_res = exe_dir.join("resources").join("spice");
+            // On Windows, and in a build folder, it is next to the program.
+            let local_res = exe_dir.join("spice");
             if local_res.is_dir() {
                 dirs.push(local_res);
             }
@@ -399,10 +414,13 @@ mod tests {
         // discover_environment_with_bundle_dir must reject tampered bundle & gracefully fall back!
         let fallback_env = crate::discover_environment_with_bundle_dir(Some(&dir));
         assert!(!fallback_env.bundled_runtime_verified);
-        assert!(fallback_env
+        // Where another library is asked for, as on some CI machines, it is not even looked at.
+        let asked_for_another = std::env::var_os("PROBIO_LIBNGSPICE").is_some();
+        let says_so = fallback_env
             .degraded_mode_note
             .as_deref()
-            .is_some_and(|n| n.contains("SHA-256 verification")));
+            .is_some_and(|n| n.contains("SHA-256 verification"));
+        assert_eq!(says_so, !asked_for_another);
 
         let _ = fs::remove_dir_all(&dir);
     }

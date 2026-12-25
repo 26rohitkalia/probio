@@ -1,0 +1,120 @@
+name: Installers
+
+# A tag such as v0.2.0 makes a draft of a release, to be looked at and published by hand.
+# Otherwise the installers are only built, to see that they still can be.
+on:
+  push:
+    tags: ["v*"]
+    branches: ["**"]
+    paths:
+      - .github/workflows/release.yml
+      - scripts/**
+      - apps/probio-desktop/src-tauri/tauri*.json
+  workflow_dispatch:
+
+concurrency:
+  group: installers-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macOS, os: macos-latest }
+          # The oldest there is, as what is built there runs on newer ones but not the other way.
+          - { name: Linux, os: ubuntu-22.04 }
+          - { name: Windows, os: windows-latest }
+    runs-on: ${{ matrix.os }}
+    steps:
+      # This repository uses SHA-256 object ids, which actions/checkout cannot fetch.
+      - name: Check out the commit
+        run: |
+          git config --global core.autocrlf false
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch -q --depth 1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+
+      - name: The tag is the version
+        if: github.ref_type == 'tag'
+        run: grep -q "\"version\". \"${GITHUB_REF_NAME#v}\"" apps/probio-desktop/src-tauri/tauri.conf.json
+
+      - name: Install Linux system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf bison flex squashfs-tools
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ runner.os == 'macOS' && 'x86_64-apple-darwin,aarch64-apple-darwin' || '' }}
+
+      - name: Build ngspice
+        if: runner.os != 'Windows'
+        run: scripts/build_ngspice.sh
+
+      # The library its makers build, and two that it needs and their archive leaves out.
+      - name: Get ngspice
+        if: runner.os == 'Windows'
+        run: |
+          get() { curl -sSfL --retry 3 -o "$1" "$2" && echo "$3 *$1" | sha256sum -c; }
+          cd "$RUNNER_TEMP"
+          get ngspice.7z https://downloads.sourceforge.net/project/ngspice/ng-spice-rework/47/ngspice-47_dll_64.7z 5bf5eec7db989f74849cdb32f7df62693f4f149cceeebcbd222eb35c2bb821eb
+          get sndfile.zip https://github.com/libsndfile/libsndfile/releases/download/1.2.2/libsndfile-1.2.2-win64.zip 2173935c0c1ed13cf627951d34483f9d405ead2eb473190461c42ba220643a3f
+          get samplerate.zip https://github.com/libsndfile/libsamplerate/releases/download/0.2.2/libsamplerate-0.2.2-win64.zip 35686fa4cae633a7418e40eb4cc520c4d9c53438cbdd75007b10859e468bc5da
+          7z x -y -ongspice ngspice.7z > /dev/null
+          dir="$PWD/ngspice/Spice64_dll/dll-vs"
+          7z e -y "-o$dir" sndfile.zip "*/bin/sndfile.dll" > /dev/null
+          7z e -y "-o$dir" samplerate.zip "*/bin/samplerate.dll" > /dev/null
+          ls "$dir"; find ngspice -name "*.cm"
+          echo "PROBIO_LIBNGSPICE=$dir/ngspice.dll" >> "$GITHUB_ENV"
+          echo "PROBIO_XSPICE_DIR=$(dirname "$(find "$PWD/ngspice" -name analog.cm | head -1)")" >> "$GITHUB_ENV"
+
+      - name: Build the installer
+        run: .github/report-failures.sh "The installer was not built" scripts/package.sh
+
+      - name: Install it and simulate a board with it
+        run: .github/report-failures.sh "The installed program does not work" scripts/try_installer.sh
+
+      - name: Keep it
+        uses: actions/upload-artifact@v6
+        with:
+          name: Probio ${{ matrix.name }}
+          if-no-files-found: error
+          path: |
+            target/*/release/bundle/dmg/*.dmg
+            target/*/release/bundle/deb/*.deb
+            target/*/release/bundle/appimage/*.AppImage
+            target/*/release/bundle/nsis/*.exe
+
+  draft:
+    name: Draft of the release
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          path: files
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd files && sha256sum * > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" * --repo "$GITHUB_REPOSITORY" --draft --title "Probio ${GITHUB_REF_NAME#v}" --notes "See CHANGELOG.md."

@@ -1,0 +1,11 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "targets": ["app", "dmg", "deb", "appimage", "nsis"],
+    "externalBin": ["binaries/probio-sim-worker", "binaries/probio"],
+    "category": "DeveloperTool",
+    "shortDescription": "Simulates your KiCad board and tells you what is wrong with it",
+    "macOS": { "minimumSystemVersion": "12.0", "signingIdentity": "-", "entitlements": "entitlements.plist" },
+    "windows": { "nsis": { "installMode": "currentUser" } }
+  }
+}

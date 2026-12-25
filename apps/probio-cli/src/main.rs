@@ -224,10 +224,12 @@ struct AnalysisFlags<'a> {
 }
 
 pub(crate) fn resolve_sch_path(input: &Path) -> Result<PathBuf, String> {
+    // A bare file name has no folder, in which the files that belong to it would be looked for.
+    let input = std::path::absolute(input).map_err(|e| format!("`{}`: {e}", input.display()))?;
     if input.is_dir() {
         let mut pro_files = Vec::new();
         let mut sch_files = Vec::new();
-        if let Ok(entries) = fs::read_dir(input) {
+        if let Ok(entries) = fs::read_dir(&input) {
             for e in entries.flatten() {
                 let p = e.path();
                 if let Some(ext) = p.extension().and_then(|s| s.to_str()) {
@@ -270,7 +272,7 @@ pub(crate) fn resolve_sch_path(input: &Path) -> Result<PathBuf, String> {
         ));
     }
     if input.is_file() {
-        Ok(input.to_path_buf())
+        Ok(input)
     } else {
         Err(format!("project file `{}` does not exist", input.display()))
     }
@@ -684,7 +686,20 @@ fn what_changed(
     ))
 }
 
+/// `probio run … | head` stops reading early. That is no reason for a message about a crash.
+fn end_quietly_when_nobody_reads() {
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let said = info.payload().downcast_ref::<String>();
+        if said.is_some_and(|s| s.starts_with("failed printing to std")) {
+            std::process::exit(141);
+        }
+        usual(info);
+    }));
+}
+
 fn main() -> ExitCode {
+    end_quietly_when_nobody_reads();
     let cli = Cli::parse();
 
     match cli.command {

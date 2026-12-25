@@ -7,12 +7,16 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 OUT_DIR="${1:-$ROOT_DIR/apps/probio-desktop/src-tauri/resources/spice}"
 CM_OUT="$OUT_DIR/ngspice"
 
+# What an earlier run left would no longer match the manifest.
+find "$OUT_DIR" -type f ! -name README.md -delete 2>/dev/null || true
 mkdir -p "$CM_OUT"
 
 find_libngspice() {
   for cand in \
     "${PROBIO_LIBNGSPICE:-}" \
+    "/Applications/KiCad/KiCad.app/Contents/PlugIns/sim/libngspice.0.dylib" \
     "/Applications/KiCad.app/Contents/PlugIns/sim/libngspice.0.dylib" \
+    "/Applications/KiCad/KiCad.app/Contents/PlugIns/sim/libngspice.dylib" \
     "/Applications/KiCad.app/Contents/PlugIns/sim/libngspice.dylib" \
     "/opt/homebrew/lib/libngspice.dylib" \
     "/usr/local/lib/libngspice.dylib" \
@@ -30,6 +34,7 @@ find_libngspice() {
 find_codemodel_dir() {
   for cand in \
     "${PROBIO_XSPICE_DIR:-}" \
+    "/Applications/KiCad/KiCad.app/Contents/PlugIns/sim/ngspice" \
     "/Applications/KiCad.app/Contents/PlugIns/sim/ngspice" \
     "/opt/homebrew/lib/ngspice" \
     "/usr/local/lib/ngspice" \
@@ -62,6 +67,18 @@ CM_SRC="$(find_codemodel_dir)" || {
 
 LIB_NAME="$(basename "$LIB_SRC")"
 cp -L "$LIB_SRC" "$OUT_DIR/$LIB_NAME"
+chmod u+w "$OUT_DIR/$LIB_NAME"
+case "$LIB_NAME" in
+  *.dylib)
+    # It must not name the folder it was built in. A changed library has to be signed again.
+    install_name_tool -id "@rpath/$LIB_NAME" "$OUT_DIR/$LIB_NAME"
+    codesign --force --sign - "$OUT_DIR/$LIB_NAME"
+    ;;
+  *.dll)
+    # The libraries it needs itself are beside it.
+    cp -n "$(dirname "$LIB_SRC")"/*.dll "$OUT_DIR/"
+    ;;
+esac
 LIB_SHA="$(sha256_file "$OUT_DIR/$LIB_NAME")"
 
 CM_JSON=""

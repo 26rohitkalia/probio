@@ -25,7 +25,7 @@ mod ngspice_ffi {
     use std::collections::HashMap;
     use std::ffi::{CStr, CString};
     use std::os::raw::{c_char, c_int, c_short, c_void};
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::sync::Mutex;
 
     use libloading::{Library, Symbol};
@@ -684,33 +684,27 @@ mod ngspice_ffi {
                 stop_s: None,
                 version_str: String::new(),
             };
-            // Pre-load trusted standard XSPICE codemodels (`spice2poly`, `analog`, `digital`,
-            // `table`, `xtradev`, `xtraevt`). When Probio's zero-setup bundled runtime is active,
-            // load ONLY the SHA-256-verified codemodel list; otherwise fall back to KiCad / system.
-            let env = probio_sim::discover_environment();
-            if env.bundled_runtime_verified && !env.verified_codemodels.is_empty() {
-                for path in &env.verified_codemodels {
+            // The code models have to be of the same version as the library, or it crashes. Whoever
+            // started this has checked the files that Probio brings.
+            let beside = std::env::var_os("PROBIO_LIBNGSPICE")
+                .and_then(|lib| Some(Path::new(&lib).parent()?.join("ngspice")))
+                .filter(|dir| dir.join("digital.cm").is_file());
+            let given = || std::env::var_os("PROBIO_XSPICE_DIR").map(PathBuf::from);
+            let xspice_dir = beside
+                .or_else(given)
+                .or_else(|| probio_sim::discover_environment().xspice_codemodels_dir);
+            if let Some(dir) = xspice_dir {
+                for cm in [
+                    "spice2poly.cm",
+                    "analog.cm",
+                    "digital.cm",
+                    "table.cm",
+                    "xtradev.cm",
+                    "xtraevt.cm",
+                ] {
+                    let path = dir.join(cm);
                     if path.is_file() {
-                        let _ = eng.command(&load_codemodel(path));
-                    }
-                }
-            } else {
-                let xspice_dir = std::env::var_os("PROBIO_XSPICE_DIR")
-                    .map(std::path::PathBuf::from)
-                    .or(env.xspice_codemodels_dir);
-                if let Some(dir) = xspice_dir {
-                    for cm in [
-                        "spice2poly.cm",
-                        "analog.cm",
-                        "digital.cm",
-                        "table.cm",
-                        "xtradev.cm",
-                        "xtraevt.cm",
-                    ] {
-                        let path = dir.join(cm);
-                        if path.is_file() {
-                            let _ = eng.command(&load_codemodel(&path));
-                        }
+                        let _ = eng.command(&load_codemodel(&path));
                     }
                 }
             }

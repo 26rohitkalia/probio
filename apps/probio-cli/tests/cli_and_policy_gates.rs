@@ -581,3 +581,29 @@ fn cli_mcp_server_end_to_end_stdio_and_path_traversal_guard() {
         .unwrap()
         .contains("access denied"));
 }
+
+#[test]
+fn a_bare_file_name_means_the_folder_one_is_in() {
+    let dir = std::env::temp_dir().join(format!("probio-bare-name-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let board = r#"(kicad_sch (version 20231120)
+      (lib_symbols (symbol "MCU:RP2040" (symbol "RP2040_1_1"
+        (pin bidirectional line (at 0 0 0) (length 2.54) (name "GPIO0") (number "2"))
+        (pin power_in line (at 0 10 0) (length 2.54) (name "GND") (number "57")))))
+      (symbol (lib_id "MCU:RP2040") (at 50 50 0) (unit 1) (uuid "a")
+        (property "Reference" "U1") (property "Value" "RP2040")
+        (property "Sim.Firmware" "blink.hex"))
+      (global_label "led" (at 50 50 0) (uuid "b"))
+      (global_label "GND" (at 50 40 0) (uuid "c")))"#;
+    fs::write(dir.join("board.kicad_sch"), board).unwrap();
+    fs::write(dir.join("blink.hex"), ":00000001FF\n").unwrap();
+    let out = Command::new(probio_bin())
+        .current_dir(&dir)
+        .args(["review", "board.kicad_sch"])
+        .output()
+        .unwrap();
+    let said = [out.stdout, out.stderr].concat();
+    let said = String::from_utf8_lossy(&said);
+    assert!(said.contains("U1") && !said.contains("outside"), "{said}");
+    fs::remove_dir_all(&dir).unwrap();
+}
