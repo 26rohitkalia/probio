@@ -248,7 +248,7 @@ export class BoardCanvas {
         const grid = { ...loop.map, rows: values.length / loop.map.columns, values };
         return [layer, grid];
       })),
-      max: most(loop.map.layers.flatMap(([, values]) => values.filter((v) => v > 0))) || 1,
+      max: loop.max || most(loop.map.layers.flatMap(([, values]) => values.filter((v) => v > 0))) || 1,
     };
     this._recolor();
   }

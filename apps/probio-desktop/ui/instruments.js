@@ -2,6 +2,7 @@
 
 import { renderCurveTracer, renderMagneticCore, renderStress } from './device_views.js';
 import { renderFrequencyResponse, renderSpectrum } from './frequency_views.js';
+import { renderBoardHeat } from './heat_view.js';
 import { renderFindValues } from './find_values.js';
 import { instrumentName } from './instrument_catalog.js';
 import { emptyCard, escapeHtml } from './instrument_kit.js';
@@ -29,6 +30,7 @@ const VIEWS = {
   pvt: renderCorners,
   fmea: renderFaultSweep,
   abuse: renderAbuse,
+  heat: renderBoardHeat,
   soa: renderStress,
   curve: renderCurveTracer,
   opt: renderFindValues,

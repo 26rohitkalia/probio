@@ -16,7 +16,8 @@ export const INSTRUMENT_GROUPS = [
     { kind: 'battery', name: 'Battery Life', tag: 'mAh', desc: 'How long a battery lasts through sleep, work and radio bursts', icon: '<rect x="2.5" y="6" width="13" height="8" rx="1.5"/><path d="M17.5 9V11M5.5 9V11M8.5 9V11"/>' },
   ] },
   { name: 'Thermal', items: [
-    { kind: 'soa', name: 'Stress & Heat', tag: 'SOA', desc: 'How hard each part is driven, and how hot it gets', icon: '<path d="M10 3V12.5M10 12.5A2.5 2.5 0 1010 17.5A2.5 2.5 0 1010 12.5Z"/>' },
+    { kind: 'heat', name: 'Board Temperature', tag: '°C', desc: 'How warm the board and its parts get, and what would cool the hottest', icon: '<path d="M3 12.5L10 16L17 12.5L10 9L3 12.5Z"/><path d="M7 7.5C6 6 8 5 7 3.5M10 6.5C9 5 11 4 10 2.5M13 7.5C12 6 14 5 13 3.5"/>' },
+    { kind: 'soa', name: 'Component Stress', tag: 'SOA', desc: 'How hard each part is driven, and how hot it gets', icon: '<path d="M10 3V12.5M10 12.5A2.5 2.5 0 1010 17.5A2.5 2.5 0 1010 12.5Z"/>' },
     { kind: 'bh', name: 'Magnetic Core', tag: 'B–H', desc: 'Hysteresis and loss of an inductor core', icon: '<path d="M4 15C8 15 9 5 16 5C12 5 11 15 4 15Z"/>' },
   ] },
   { name: 'Reliability', items: [

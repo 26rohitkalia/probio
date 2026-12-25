@@ -256,8 +256,8 @@ export function createBoardView(invoke, hooks) {
     el.classList.remove('hidden');
     el.innerHTML = `<div class="row-apart"><strong>${escapeHtml(loops.title)}</strong><button type="button" class="icon-btn" data-close title="Close (Esc)" aria-label="Close">×</button></div>
       ${loops.options.map((o, i) => `<button type="button" class="loop-option${i === loops.chosen ? ' on' : ''}" aria-pressed="${i === loops.chosen}" data-loop="${i}"><span>${escapeHtml(o.label)}</span><span class="mono">${escapeHtml(o.value)}</span></button>`).join('')}
-      <div class="board-ramp"></div><div class="row-apart"><span>Little current</span><span>Most</span></div>
-      <span>${loops.chosen ? 'Dashed: what changes. Nothing is written to KiCad.' : 'Where the fast current goes.'}</span>`;
+      <div class="board-ramp"></div><div class="row-apart"><span>${escapeHtml(loops.ends?.[0] ?? 'Little current')}</span><span>${escapeHtml(loops.ends?.[1] ?? 'Most')}</span></div>
+      <span>${loops.chosen ? 'Dashed: what changes. Nothing is written to KiCad.' : loops.note ?? 'Where the fast current goes.'}</span>`;
     el.querySelector('[data-close]').addEventListener('click', closeLoops);
     el.querySelectorAll('[data-loop]').forEach((b) => b.addEventListener('click', () => { chooseLoop(Number(b.dataset.loop)); $('board-scale').querySelector('.loop-option.on').focus(); }));
   }

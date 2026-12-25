@@ -377,6 +377,13 @@ window.__TAURI__ = {
           const up = (net, from, part, volts, tau, peak_amps = null) => ({ net, from, part, volts, ready_s: a.stopS > 5 * tau ? 2.3 * tau : null, over: 0, peak_amps, ys: X.map((_, i) => volts * (1 - Math.exp(-(i / X.length) * a.stopS / tau))) });
           return { x: X.map((_, i) => (i / X.length) * a.stopS), supplies: [up('vdd', 'source', 'V1', 12, 3e-4, 0.4), up('+3V3', 'regulator', 'U1', 3.3, 9e-4)], chips: [{ part: 'U3', nets: ['vdd', '+3V3'], apart_s: 1.4e-3 }] };
         }
+        case 'run_board_heat': {
+          if (window.__heatFails) throw window.__heatFails;
+          const [report, fixes] = window.__heat(a);
+          window.__listeners['board-heat']?.({ payload: report });
+          await new Promise((r) => setTimeout(r, 60));
+          return fixes;
+        }
         case 'supply_loads':
           return window.__loads || [];
         case 'run_supply_impedance': {

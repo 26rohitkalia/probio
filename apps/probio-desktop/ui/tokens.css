@@ -2844,6 +2844,8 @@ body.reduced-motion .refused { animation-name: probioValFlash; }
 .mode-table th { text-align: left; font-weight: 400; color: var(--ink-3); white-space: nowrap; }
 .mode-table .eng-input { width: 104px; }
 .share-bar { display: block; min-width: 120px; }
+.inst-table .eng-input { width: 110px; }
+.eng-input[aria-invalid="true"] { border-color: var(--crimson); }
 .inst-notes { display: flex; flex-direction: column; gap: 4px; max-width: 72ch; font-size: var(--fs-sm); color: var(--ink-3); }
 .inst-notes p { margin: 0; }
 .ab-test { margin-bottom: 14px; }

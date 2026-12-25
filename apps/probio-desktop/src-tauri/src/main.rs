@@ -24,7 +24,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_window_state::StateFlags;
 
 use crate::commands::{
-    analyses, blocks, board, kicad, mcu, share, sim, supplies, supply, sweeps, switching,
+    analyses, blocks, board, heat, kicad, mcu, share, sim, supplies, supply, sweeps, switching,
 };
 use crate::state::AppRuntimeState;
 
@@ -52,7 +52,11 @@ const INSTRUMENTS: &[(&str, &[(&str, &str)])] = &[
     ),
     (
         "Thermal",
-        &[("soa", "Stress && Heat"), ("bh", "Magnetic Core")],
+        &[
+            ("heat", "Board Temperature"),
+            ("soa", "Component Stress"),
+            ("bh", "Magnetic Core"),
+        ],
     ),
     (
         "Reliability",
@@ -348,6 +352,7 @@ fn main() {
             supplies::run_power_up,
             supply::supply_loads,
             supply::run_supply_impedance,
+            heat::run_board_heat,
             switching::switching_stages,
             switching::run_switching_loop,
             supplies::run_abuse,
