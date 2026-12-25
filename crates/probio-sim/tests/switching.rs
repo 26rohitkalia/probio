@@ -62,6 +62,30 @@ fn buck() -> SchematicDocument {
     ])
 }
 
+#[test]
+fn a_chip_with_two_switching_pins_and_small_letters_is_found() {
+    let doc = schematic(&[
+        (
+            "antmicroDCDCConverters:SIC431AED-T1-GE3",
+            "U1",
+            "SIC431AED-T1-GE3",
+            &[
+                ("PHASE", "PHASE"),
+                ("V_{IN}", "+12V"),
+                ("P_{GND}", "GND"),
+                ("SW", "SW"),
+                ("BOOT", "BOOT"),
+            ],
+        ),
+        ("Device:C", "C1", "100n", &[("1", "BOOT"), ("2", "PHASE")]),
+        ("Device:C", "C2", "10u", &[("1", "+12V"), ("2", "GND")]),
+        ("Device:L", "L1", "1u", &[("1", "SW"), ("2", "+5V")]),
+    ]);
+    let found = stages(&doc);
+    assert_eq!(found.len(), 1);
+    assert!(found[0].kind == StageKind::StepDown && found[0].capacitors == ["C2"]);
+}
+
 /// The chip with its input pins at the top, and its capacitor `far` millimetres above them.
 fn board(far: f64, layers: usize, more: &str) -> BoardCopper {
     let pad = |name: &str, number: u8, x: f64, y: f64, net: &str| {

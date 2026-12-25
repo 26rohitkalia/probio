@@ -51,10 +51,13 @@ impl FeedbackDesign {
     }
 }
 
-/// The pin's own name in capitals, without the marks KiCad uses for overlines.
+/// The pin's own name in capitals, without the marks KiCad uses for overlines and small letters:
+/// `V_{IN}` is `VIN`.
 pub(crate) fn pin_name(pin: &PlacedPin) -> String {
     pin.name
         .to_ascii_uppercase()
+        .replace("_{", "")
+        .replace("^{", "")
         .replace(['~', '{', '}', '*', ' '], "")
 }
 
@@ -80,11 +83,28 @@ pub(crate) fn net_of_pin(
         .and_then(|p| p.net)
 }
 
+/// Net that a regulator switches: the one with a coil. Some chips have both `SW` and `PHASE`, one of
+/// them for the bootstrap capacitor alone.
+pub(crate) fn switch_net(doc: &SchematicDocument, comp: &SchematicComponent) -> Option<NetId> {
+    let switches = || {
+        pins_of(doc, comp)
+            .filter(|p| SWITCH.contains(&pin_name(p).as_str()))
+            .filter_map(|p| p.net)
+    };
+    switches()
+        .find(|n| {
+            neighbours(doc, *n, ComponentClass::Inductor)
+                .next()
+                .is_some()
+        })
+        .or_else(|| switches().next())
+}
+
 pub(crate) const INPUT: &[&str] = &["VIN", "IN", "VI", "PVIN", "VCC", "VIN1", "+VIN", "VIN+"];
 pub(crate) const OUTPUT: &[&str] = &["VOUT", "OUT", "VO", "+VOUT", "VOUT+"];
 pub(crate) const GROUND: &[&str] = &["GND", "AGND", "PGND", "VSS", "GND/PAD", "COM"];
 const FEEDBACK: &[&str] = &["FB", "VFB", "ADJ", "FBX", "VSENSE", "FEEDBACK"];
-pub(crate) const SWITCH: &[&str] = &["SW", "LX", "PH", "PHASE", "SWITCH", "VSW", "BOOT_SW"];
+const SWITCH: &[&str] = &["SW", "LX", "PH", "PHASE", "SWITCH", "VSW", "BOOT_SW"];
 
 pub(crate) fn regulator_input(doc: &SchematicDocument, comp: &SchematicComponent) -> Option<NetId> {
     net_of_pin(doc, comp, INPUT)
@@ -174,7 +194,7 @@ pub fn feedback_design<S: std::hash::BuildHasher>(
     } else {
         (side(to_output), side(to_ground))
     };
-    let shape = if let Some(switch) = net_of_pin(doc, comp, SWITCH) {
+    let shape = if let Some(switch) = switch_net(doc, comp) {
         let coils: Vec<NetId> = neighbours(doc, switch, ComponentClass::Inductor)
             .map(|(_, far)| far)
             .collect();
@@ -209,7 +229,7 @@ fn fixed_step_down(
     input: NetId,
 ) -> Option<FeedbackDesign> {
     let (volts, _) = fixed_volts(comp)?;
-    let switch = net_of_pin(doc, comp, SWITCH).or_else(|| net_of_pin(doc, comp, OUTPUT))?;
+    let switch = switch_net(doc, comp).or_else(|| net_of_pin(doc, comp, OUTPUT))?;
     (switch != output
         && input != output
         && neighbours(doc, switch, ComponentClass::Inductor).any(|(_, far)| far == output))

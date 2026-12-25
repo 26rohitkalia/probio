@@ -20,7 +20,7 @@ use super::wiring::{around, places, Effort, ACCURACY, EDGE_HZ, MARGIN_MM};
 use super::BoardCopper;
 use crate::deck::resolve_ordered_pin_ids;
 use crate::regulators::{
-    is_ground, neighbours, net_of_pin, ohms, pins_of, GROUND, INPUT, OUTPUT, SWITCH,
+    is_ground, neighbours, net_of_pin, ohms, pins_of, switch_net, GROUND, INPUT, OUTPUT,
 };
 
 /// A resistor that measures the current, and the net between it and the switch.
@@ -169,10 +169,10 @@ fn stage_at(doc: &SchematicDocument, node: NetId) -> Option<Stage> {
                 }
             }
             ComponentClass::Regulator | ComponentClass::Subcircuit
-                if net_of_pin(doc, comp, SWITCH) == Some(node)
+                if switch_net(doc, comp) == Some(node)
                     || net_of_pin(doc, comp, OUTPUT) == Some(node) =>
             {
-                let named = net_of_pin(doc, comp, SWITCH) == Some(node);
+                let named = switch_net(doc, comp) == Some(node);
                 if let Some(ground) = net_of_pin(doc, comp, GROUND).filter(|_| named) {
                     add(2, ground, false, true);
                 }
