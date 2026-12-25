@@ -470,7 +470,7 @@ impl ArmM0Mcu {
             self.status() | 1 << 24 | u32::from(padded) << 9,
         ];
         for (n, word) in saved.into_iter().enumerate() {
-            self.write_u32(frame + 4 * n as u32, word);
+            self.write_u32(frame.wrapping_add(4 * n as u32), word);
         }
         self.regs[13] = frame;
         self.regs[14] = match (self.active.is_empty(), self.control & 2 != 0) {
@@ -480,7 +480,7 @@ impl ArmM0Mcu {
         };
         self.use_stack(false);
         self.active.push(exception);
-        let handler = self.read_u32(self.vectors + 4 * u32::from(exception));
+        let handler = self.read_u32(self.vectors.wrapping_add(4 * u32::from(exception)));
         self.regs[15] = handler & !1;
         if handler & 1 == 0 || handler == u32::MAX {
             self.stop(&format!("it has no handler for exception {exception}"));
@@ -611,8 +611,12 @@ impl ArmM0Mcu {
             return Some(u16::from_le_bytes([self.sram[off], self.sram[off + 1]]));
         }
         let end = self.flash.len() as u32;
-        (addr < end || addr.wrapping_sub(self.flash_base) < end)
-            .then(|| u16::from_le_bytes([self.read_flash_u8(addr), self.read_flash_u8(addr + 1)]))
+        (addr < end || addr.wrapping_sub(self.flash_base) < end).then(|| {
+            u16::from_le_bytes([
+                self.read_flash_u8(addr),
+                self.read_flash_u8(addr.wrapping_add(1)),
+            ])
+        })
     }
 
     fn read(&mut self, addr: u32, width: u32) -> u32 {

@@ -321,6 +321,70 @@ fn a_file_for_another_chip_is_refused() {
     assert!(good.symbols.iter().all(|s| s.name != "STACK_TOP"));
 }
 
+/// Damaged or random programs do whatever they do, but never take the simulator down.
+#[test]
+fn garbage_never_panics() {
+    let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut random = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    let rounds = std::env::var("PROBIO_ROUNDS").map_or(60, |n| n.parse().unwrap());
+    for round in 0..rounds {
+        for variant in [
+            AVR,
+            McuVariant::ATtiny85,
+            ARM,
+            McuVariant::Stm32G0,
+            McuVariant::Rp2040,
+            RISCV,
+        ] {
+            let mut code: Vec<u8> = (0..512).flat_map(|_| random().to_le_bytes()).collect();
+            let base = if variant == RISCV || variant.is_avr() {
+                0
+            } else {
+                0x0800_0000
+            };
+            if base != 0 {
+                code[..8].copy_from_slice(&[0, 0x10, 0, 0x20, 9, 0, 0, 8]);
+                // Bases of peripherals in the registers, so that random stores land on them.
+                let bases = [
+                    0x4800_0000_u32,
+                    0x4000_0400,
+                    0x4001_3800,
+                    0xE000_E100,
+                    0x4000_5400,
+                ];
+                let at = bases[round % 5].to_le_bytes();
+                code[8..12].copy_from_slice(&[0, 0x4C, 0x01, 0xE0]); // ldr r4, base; b on
+                code[12..16].copy_from_slice(&at);
+            }
+            let mut core = McuCore::from_spec(&McuRunSpec {
+                reference: "U1".into(),
+                variant,
+                f_cpu_hz: 16e6,
+                firmware_hex: encode_bytes_to_ihex(base, &code),
+                pin_nodes: HashMap::new(),
+                uart_rx_input: "hello".into(),
+                symbols: Vec::new(),
+                watch: None,
+            })
+            .unwrap();
+            for step in 1..=40 {
+                let pin = ["PB1", "PA3", "GPIO4", "NRST", "VCC"][random() as usize % 5];
+                let volts = (random() % 60) as f64 / 10.0 - 0.5;
+                core.set_analog_pin_voltage(pin, volts);
+                core.advance_to_time(f64::from(step) * 20e-6);
+                let told = core.telemetry("U1", &[pin.to_string()]);
+                assert!(told.adc_last < 1 << told.adc_bits);
+            }
+            core.reset_epoch();
+        }
+    }
+}
+
 /// Every program in the folder named by `PROBIO_FIRMWARE`, or nothing.
 #[test]
 fn whatever_else_is_at_hand() {

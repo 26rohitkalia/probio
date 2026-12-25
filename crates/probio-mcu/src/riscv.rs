@@ -408,7 +408,7 @@ impl Rv32Mcu {
         self.csr.status = 0x1800 | if was_on { MPIE } else { 0 };
         let base = self.csr.vector & !3;
         self.pc = if interrupt && self.csr.vector & 3 == 1 {
-            base + 4 * (cause & 0x1F)
+            base.wrapping_add(4 * (cause & 0x1F))
         } else {
             base
         };

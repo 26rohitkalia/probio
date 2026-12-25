@@ -832,7 +832,9 @@ impl AvrMcu {
     /// registers there, where an ATmega328P has more of them.
     fn tiny_slot(addr: usize) -> usize {
         match addr {
-            0x60.. => addr - 0x60 + 0x100,
+            0x60..=0x25F => addr - 0x60 + 0x100,
+            // No memory there.
+            0x260.. => usize::MAX,
             TINY_TCCR0B => TCCR0B,
             0x20..=0x5C => TINY
                 .iter()
