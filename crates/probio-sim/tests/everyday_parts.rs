@@ -1,9 +1,11 @@
 //! One board with the symbols KiCad ships for the parts found on almost any design, each wired the
 //! usual way. Every part has to do what it does on a real board.
 
+#![allow(clippy::cast_precision_loss, clippy::format_push_string)]
+
 use std::path::Path;
 
-use probio_kicad::load_hierarchical_schematic;
+use probio_kicad::{load_hierarchical_schematic, parse_kicad_sch_str};
 use probio_sim::{
     build_spice_deck, discover_environment, AnalysisConfig, DeckOptions, RailSource,
     WarmWorkerClient,
@@ -81,4 +83,92 @@ fn everyday_parts_do_their_job() {
     // A Schmitt trigger with a resistor and a capacitor starts to oscillate by itself.
     let (min, max) = range("OSC");
     assert!(min < 0.2 && max > 4.7, "OSC: {min} to {max}");
+}
+
+/// A TP4056 between USB power and a cell: the current its resistor sets, less for an empty or a
+/// full cell, and the light that says so.
+#[test]
+fn a_charger_charges() {
+    // Cell voltage, PROG resistor, chip, then the current in amperes and whether CHRG is low.
+    for (cell, prog, chip, amps, charging) in [
+        (3.7, "1.2k", "TP4056-42-ESOP8", 1.0, true),
+        (3.7, "10k", "TP4056-42-ESOP8", 0.12, true),
+        (2.5, "1.2k", "TP4056-42-ESOP8", 0.1, true),
+        (4.2, "1.2k", "TP4056-42-ESOP8", 0.0, false),
+        (3.7, "2k", "MCP73831-2-OT", 0.5, true),
+        (4.3, "2k", "MCP73831-3-OT", 0.5, true),
+    ] {
+        let pins = [
+            ("V_{CC}", "vcc", "power_in"),
+            ("GND", "GND", "power_in"),
+            ("BAT", "bat", "power_out"),
+            ("PROG", "prog", "input"),
+            ("~{CHRG}", "light", "open_collector"),
+        ];
+        let mut library = String::new();
+        for (n, (pin, _, kind)) in pins.iter().enumerate() {
+            library += &format!(
+                "(pin {kind} line (at 0 {} 0) (length 0) (name \"{pin}\") (number \"{n}\"))",
+                -5.08 * n as f64
+            );
+        }
+        let two = "(pin passive line (at 0 0 0) (length 0) (name \"1\") (number \"1\")) \
+                   (pin passive line (at 0 -5.08 0) (length 0) (name \"2\") (number \"2\"))";
+        let id = format!("Battery_Management:{chip}");
+        let mut text = format!(
+            "(kicad_sch (version 20231120) (lib_symbols \
+             (symbol \"{id}\" (symbol \"{chip}_1_1\" {library})) \
+             (symbol \"Device:R\" (symbol \"R_1_1\" {two})) \
+             (symbol \"Simulation_SPICE:VDC\" (symbol \"VDC_1_1\" {two})))"
+        );
+        let cell = cell.to_string();
+        let nets: Vec<&str> = pins.iter().map(|p| p.1).collect();
+        for (n, (lib, name, value, nets)) in [
+            (id.as_str(), "U1", chip, &nets[..]),
+            ("Simulation_SPICE:VDC", "V1", "5", &["vcc", "GND"]),
+            ("Simulation_SPICE:VDC", "V2", &cell, &["cell", "GND"]),
+            ("Device:R", "R1", prog, &["prog", "GND"]),
+            ("Device:R", "R2", "1k", &["vcc", "light"]),
+            ("Device:R", "R3", "10m", &["bat", "cell"]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let x = 25.4 * (n + 1) as f64;
+            text += &format!(
+                "(symbol (lib_id \"{lib}\") (at {x} 50.8 0) (unit 1) (uuid \"u{n}\") \
+                 (property \"Reference\" \"{name}\") (property \"Value\" \"{value}\"))"
+            );
+            for (k, net) in nets.iter().enumerate() {
+                let y = 50.8 + 5.08 * k as f64;
+                text += &format!("(global_label \"{net}\" (at {x} {y} 0) (uuid \"l{n}{k}\"))");
+            }
+        }
+        let doc = parse_kicad_sch_str(&(text + ")"), Path::new("charger.kicad_sch")).unwrap();
+        let run = AnalysisConfig::Transient {
+            step_s: 1e-6,
+            stop_s: 1e-4,
+            start_s: 0.0,
+            max_step_s: None,
+            uic: false,
+        };
+        let deck = build_spice_deck(&doc, &run, &DeckOptions::default()).unwrap();
+        assert!(deck.model_notes.iter().all(|n| !n.left_out));
+        let env = discover_environment();
+        let (Some(bin), Some(lib)) = (env.worker_bin_path, env.libngspice_path) else {
+            eprintln!("skipped: ngspice or the worker binary is not available");
+            return;
+        };
+        let mut worker = WarmWorkerClient::spawn(bin, Some(lib)).unwrap();
+        let (signals, _, _) = worker.run_deck(&deck.spice_deck, "charger").unwrap();
+        let last = |net: &str| {
+            let all = &signals.plots[0].traces;
+            let trace = all.iter().find(|t| t.name.eq_ignore_ascii_case(net));
+            *trace.unwrap().values.as_real().last().unwrap()
+        };
+        let is = (last("bat") - last("cell")) / 0.01;
+        assert!((is - amps).abs() < 0.02, "{chip} {cell} V {prog}: {is} A");
+        let low = last("light") < 1.0;
+        assert_eq!(low, charging, "{chip} {cell} V: {}", last("light"));
+    }
 }

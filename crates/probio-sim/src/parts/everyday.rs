@@ -221,6 +221,9 @@ pub(super) fn place(comp: &SchematicComponent, pins: &[Pin], safe_ref: &str) -> 
     if up.contains("RELAY") || library(comp) == "Relay" {
         return relay(comp, pins, out);
     }
+    if let Some(placed) = charger(&up, pins, safe_ref) {
+        return Some(placed);
+    }
     if library(comp) == "Reference_Voltage" || up.contains("LM4040") || up.contains("LM4041") {
         return reference(comp, pins, out);
     }
@@ -642,6 +645,103 @@ fn reference(comp: &SchematicComponent, pins: &[Pin], mut out: Lines) -> Option<
     Some(Placed {
         ammeter: Some(ammeter),
         ..out.done(Some(format!("simulated as a generic {volts} V reference")))
+    })
+}
+
+/// Chargers for one lithium cell: a constant current that a resistor sets, then a constant voltage.
+fn charger(up: &str, pins: &[Pin], safe_ref: &str) -> Option<Placed> {
+    // Name, how much more flows into the cell than out of PROG, and the volts below which a flat
+    // cell gets a tenth.
+    const CHARGERS: &[(&str, f64, f64)] = &[
+        ("TP4056", 1200.0, 2.9),
+        ("TP4054", 1000.0, 2.9),
+        ("TP4057", 1000.0, 2.9),
+        ("LTC4054", 1000.0, 2.9),
+        ("MCP73831", 1000.0, 2.8),
+        ("MCP73832", 1000.0, 2.8),
+    ];
+    let (name, ratio, flat) = CHARGERS.iter().find(|(n, ..)| up.contains(n))?;
+    let volts = match up.split_once(name)?.1.as_bytes() {
+        [b'T', b'-', kind, ..] | [b'-', kind, ..] if name.starts_with("MCP") => match kind {
+            b'3' => 4.35,
+            b'4' => 4.4,
+            b'5' => 4.5,
+            _ => 4.2,
+        },
+        _ => 4.2,
+    };
+    let supply = node(pins, &["VCC", "VDD"])?;
+    let cell = node(pins, &["BAT", "VBAT"])?;
+    let ground = node(pins, &["GND", "VSS"])?;
+    let prog = node(pins, &["PROG"])?;
+    let mut out = Lines::new(safe_ref);
+    let (vcc, vbat) = (
+        format!("v({supply},{ground})"),
+        format!("v({cell},{ground})"),
+    );
+
+    let mut allowed = above(&vcc, "3.8", 20.0);
+    if let Some(enable) = node(pins, &["CE"]) {
+        out.resistor(enable, ground, 1e8);
+        let on = above(&format!("v({enable},{ground})"), "0.9", 20.0);
+        allowed = format!("{allowed}*{on}");
+    }
+    if let Some(sensor) = node(pins, &["TEMP"]) {
+        // Too hot below 45 % of the supply and too cold above 80 %. At ground it is not used.
+        out.resistor(sensor, ground, 1e8);
+        let at = format!("v({sensor},{ground})");
+        let cold = above(&at, &format!("0.8*{vcc}"), 50.0);
+        let used = above(&at, "0.2", 50.0);
+        let hot = format!("(1-{})", above(&at, &format!("0.45*{vcc}"), 50.0));
+        allowed = format!("{allowed}*(1-{cold})*(1-{used}*{hot})");
+    }
+    // PROG is held at 1 V, less as the cell gets full or the supply too low for it.
+    let share = out.inner("share");
+    let filling = format!("min(1,max(0,min(({volts}-{vbat})*40,({vcc}-{vbat}-0.05)*5)))");
+    let gentle = format!("(0.1+0.9*{})", above(&vbat, &flat.to_string(), 40.0));
+    out.add(
+        'B',
+        &format!("{share} {ground} V={allowed}*min({filling},{gentle})"),
+    );
+    let sense = out.inner("prog");
+    let set = out.add('V', &format!("{share} {sense} dc 0"));
+    out.resistor(&sense, prog, 1.0);
+    out.resistor(prog, ground, 1e8);
+    let middle = out.inner("out");
+    out.add('B', &format!("{supply} {middle} I={ratio}*max(0,i({set}))"));
+    let ammeter = out.add('V', &format!("{middle} {cell} dc 0"));
+    out.add('B', &format!("{supply} {ground} I=150u*tanh({vcc})"));
+
+    // Below a tenth of the current that was set, the cell is full.
+    let level = format!("v({share},{ground})");
+    let busy = format!("{allowed}*{}", above(&level, "0.095", 200.0));
+    let full = format!("{allowed}*(1-{})", above(&level, "0.095", 200.0));
+    if let Some(pin) = node(pins, &["CHRG", "STAT"]) {
+        out.add(
+            'B',
+            &format!("{pin} {ground} I={busy}*v({pin},{ground})/30"),
+        );
+        if *name == "MCP73831" {
+            out.add(
+                'B',
+                &format!("{supply} {pin} I={full}*v({supply},{pin})/100"),
+            );
+        }
+        out.resistor(pin, ground, 1e8);
+    }
+    if let Some(pin) = node(pins, &["STDBY"]) {
+        out.add(
+            'B',
+            &format!("{pin} {ground} I={full}*v({pin},{ground})/30"),
+        );
+        out.resistor(pin, ground, 1e8);
+    }
+    Some(Placed {
+        ammeter: Some(ammeter),
+        ..out.done(Some(format!(
+            "simulated as a charger for one cell up to {volts} V, without the timer and without \
+             charging less when it gets hot"
+        )))
     })
 }
 
