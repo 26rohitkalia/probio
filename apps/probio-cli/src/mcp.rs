@@ -20,6 +20,7 @@ use probio_kicad::{
     audit_component_parameters, load_hierarchical_schematic, plan_project_patches, ComponentClass,
     ParameterSeverity, ProbioConfig, SymbolPatch,
 };
+use probio_sim::copper::cooling::Surroundings;
 use probio_sim::copper::supply::{UP_TO_HZ, USUAL_SHARE, USUAL_STEP_A};
 use probio_sim::copper::switching::Given;
 use probio_sim::{
@@ -274,6 +275,22 @@ fn mcp_tool_definitions() -> Value {
                     "step_ma": { "type": "number", "exclusiveMinimum": 0, "default": 250, "description": "Largest sudden change in the current of the chip" },
                     "up_to_mhz": { "type": "number", "minimum": 1, "maximum": 1000, "default": 50 },
                     "fixes": { "type": "boolean", "default": true, "description": "Also try more capacitors next to the chip" }
+                },
+                "required": ["project"]
+            }
+        },
+        {
+            "name": "analyze_heat",
+            "description": "Solve how warm the .kicad_pcb gets: heat of the parts from a simulation (or given in watts) and of the current in tracks, zones and vias, through every copper layer, into still air. Gives a verdict with its reason, each part's board and inside temperature, the warmest tracks, chips whose heat is not known, and what would cool the hottest place (thermal vias, more copper, a wider track), each solved. Off by about 15 % of the warming.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project": { "type": "string" },
+                    "air_c": { "type": "number", "minimum": -60, "maximum": 150, "default": 25, "description": "Air around the board" },
+                    "limit_c": { "type": "number", "maximum": 300, "default": 125, "description": "What the inside of the parts may reach" },
+                    "watts": { "type": "object", "additionalProperties": { "type": "number", "minimum": 0 }, "description": "Heat by part, such as {\"U3\": 1.2}, in place of what the simulation gives" },
+                    "stop": { "type": "string", "default": "2m", "description": "How long to simulate" },
+                    "fixes": { "type": "boolean", "default": true, "description": "Also try what would cool the hottest place" }
                 },
                 "required": ["project"]
             }
@@ -672,6 +689,30 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
                 most: 3,
             };
             crate::board::supply(&doc, copper.as_ref(), &ask)
+        }
+        "analyze_heat" => {
+            let proj = args
+                .get("project")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "missing required `project` argument".to_string())?;
+            let sch = resolve_sch_path(&resolve_scoped_path(workspace_root, proj)?)?;
+            let doc = load_hierarchical_schematic(&sch).map_err(|e| e.to_string())?;
+            let usual = Surroundings::default();
+            let number = |key: &str| args.get(key).and_then(Value::as_f64);
+            let given = args.get("watts").and_then(Value::as_object);
+            let around = Surroundings {
+                air_c: number("air_c").unwrap_or(usual.air_c),
+                limit_c: number("limit_c").unwrap_or(usual.limit_c),
+                watts: given
+                    .into_iter()
+                    .flatten()
+                    .map(|(part, w)| Some((part.clone(), w.as_f64()?)))
+                    .collect::<Option<_>>()
+                    .ok_or("the watts of a part must be a number")?,
+            };
+            let stop = args.get("stop").and_then(Value::as_str).unwrap_or("2m");
+            let fixes = args.get("fixes").and_then(Value::as_bool).unwrap_or(true);
+            crate::board::heat(&sch, &doc, around, stop, fixes)
         }
         "verify_specs" => {
             let proj = args

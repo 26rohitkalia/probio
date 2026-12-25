@@ -3,6 +3,8 @@
 use std::path::Path;
 
 use probio_kicad::SchematicDocument;
+use probio_sim::checks::BoardFlows;
+use probio_sim::copper::cooling::{BoardHeat, Surroundings};
 use probio_sim::copper::supply::{loads, Need, SupplyCopper};
 use probio_sim::copper::switching::{improve, inspect, rail_volts, stages, Given};
 use probio_sim::copper::wiring::{Effort, NetReport, Wiring, WiringReport};
@@ -283,5 +285,101 @@ pub fn print_supply(found: &Value) {
             text(&o["net"]),
             text(&o["why"])
         );
+    }
+}
+
+/// How warm the board and its parts get with what a run of `stop` seconds sends through them, and
+/// with `fixes`, what would cool the hottest.
+pub fn heat(
+    sch: &Path,
+    doc: &SchematicDocument,
+    around: Surroundings,
+    stop: &str,
+    fixes: bool,
+) -> Result<Value, String> {
+    let around = around.checked()?;
+    let (_, copper) = crate::board_facts(sch)?;
+    let copper = copper.ok_or("there is no .kicad_pcb with a board beside the schematic")?;
+    if let Some(p) = around
+        .watts
+        .keys()
+        .find(|p| !copper.layout.footprints.iter().any(|f| f.reference == **p))
+    {
+        return Err(format!("{p} is not on the board"));
+    }
+    let config = crate::build_analysis(&crate::AnalysisFlags {
+        kind: crate::CliAnalysis::Tran,
+        stop,
+        start: "0",
+        max_step: None,
+        uic: false,
+        f_start: "10",
+        f_stop: "1Meg",
+        points: 35,
+    })?;
+    let (flows, not_run) = match crate::run_sim_for_doc(sch, doc, &config, None, false) {
+        Ok(run) => (run.checks.flows, None),
+        Err(e) if !around.watts.is_empty() => (BoardFlows::default(), Some(e)),
+        Err(e) => return Err(format!("{e}. Give the heat of parts to do without a run")),
+    };
+    let solved = BoardHeat::new(doc, &copper, &flows, around.clone());
+    let r = &solved.report;
+    let found = if fixes {
+        solved.improve(&mut |_| true).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let fixes: Vec<Value> = found
+        .iter()
+        .map(|f| json!({ "do": f.text, "hottest_c": f.c, "verdict": f.verdict }))
+        .collect();
+    Ok(json!({
+        "verdict": r.verdict, "headline": r.headline, "because": r.because, "todo": r.todo,
+        "watts": r.watts, "copper_watts": r.copper_watts, "parts": r.parts, "tracks": r.tracks,
+        "heat_not_known": r.unknown, "fixes": fixes, "simulation_failed": not_run,
+        "assumed": {
+            "air_c": around.air_c, "air": "still, on both sides of the board",
+            "off_by": "about 15 % of the warming, from comparisons with published measurements",
+        },
+    }))
+}
+
+pub fn print_heat(r: &Value) {
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    let c = |v: &Value| {
+        v.as_f64()
+            .map_or("    ?".to_string(), |c| format!("{c:5.0}"))
+    };
+    println!("{}", text(&r["headline"]));
+    for key in ["because", "todo"] {
+        if !text(&r[key]).is_empty() {
+            println!("  {}", text(&r[key]));
+        }
+    }
+    let list = |key: &str| r[key].as_array().cloned().unwrap_or_default();
+    if !list("parts").is_empty() {
+        println!("  {:<10} {:>8}  board °C  inside °C", "part", "W");
+    }
+    for p in list("parts").iter().take(10) {
+        println!(
+            "  {:<10} {:8.3}     {}      {}",
+            text(&p["part"]),
+            p["watts"].as_f64().unwrap_or_default(),
+            c(&p["board_c"]),
+            c(&p["inside_c"])
+        );
+    }
+    for t in list("tracks").iter().take(3) {
+        println!(
+            "  track of {} on {}, {} mm: {:.2} A, {} °C",
+            text(&t["net"]),
+            text(&t["layer"]),
+            t["width"],
+            t["amps"].as_f64().unwrap_or_default(),
+            c(&t["c"]).trim()
+        );
+    }
+    for f in list("fixes") {
+        println!("  → {}: {} °C", text(&f["do"]), c(&f["hottest_c"]).trim());
     }
 }

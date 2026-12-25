@@ -24,6 +24,7 @@ use probio_kicad::{
     audit_component_parameters, load_hierarchical_schematic, ChipLoad, ParameterSeverity,
     ProbioConfig, SchematicDocument, SpecAssertion,
 };
+use probio_sim::copper::cooling::Surroundings;
 use probio_sim::copper::switching::Given;
 use probio_sim::{
     build_spice_deck, check_board, check_spec, discover_environment, explain_net, name_traces,
@@ -128,6 +129,26 @@ enum SubCmd {
         #[arg(long, default_value_t = 50.0)]
         up_to_mhz: f64,
         /// Output full structured JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Solve how warm the board, its tracks and its parts get, name the hottest, and try what would
+    /// cool it: vias, more copper, wider tracks.
+    Heat {
+        /// Path to `.kicad_pro`, `.kicad_sch`, or project directory
+        project: PathBuf,
+        /// Temperature of the air around the board, in °C
+        #[arg(long, default_value_t = 25.0, allow_negative_numbers = true)]
+        air: f64,
+        /// What the inside of the parts may reach, in °C
+        #[arg(long, default_value_t = 125.0)]
+        limit: f64,
+        /// Heat of a part in watts, such as `U3=1.2`, in place of what the simulation gives
+        #[arg(long = "watts", value_parser = part_watts)]
+        watts: Vec<(String, f64)>,
+        /// Transient stop time (e.g., `2m`, `500u`)
+        #[arg(long, default_value = "2m")]
+        stop: String,
         #[arg(long)]
         json: bool,
     },
@@ -388,6 +409,15 @@ fn build_analysis(flags: &AnalysisFlags<'_>) -> Result<AnalysisConfig, String> {
             })
         }
     }
+}
+
+/// `U3=1.2` or `U3=800m`.
+fn part_watts(text: &str) -> Result<(String, f64), String> {
+    let (part, watts) = text.split_once('=').ok_or("write it as U3=1.2")?;
+    let watts = parse_engineering_value(watts)
+        .map_err(|e| e.to_string())?
+        .value;
+    Ok((part.trim().to_string(), watts))
 }
 
 struct SimRun {
@@ -969,6 +999,36 @@ fn main() -> ExitCode {
                     serde_json::to_string_pretty(&found).unwrap_or_else(|_| "{}".to_string())
                 ),
                 Ok(found) => board::print_supply(&found),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(2);
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        SubCmd::Heat {
+            project,
+            air,
+            limit,
+            watts,
+            stop,
+            json,
+        } => {
+            let answer = resolve_sch_path(&project).and_then(|sch| {
+                let doc = load_hierarchical_schematic(&sch).map_err(|e| e.to_string())?;
+                let around = Surroundings {
+                    air_c: air,
+                    limit_c: limit,
+                    watts: watts.into_iter().collect(),
+                };
+                board::heat(&sch, &doc, around, &stop, true)
+            });
+            match answer {
+                Ok(found) if json => println!(
+                    "{}",
+                    serde_json::to_string_pretty(&found).unwrap_or_else(|_| "{}".to_string())
+                ),
+                Ok(found) => board::print_heat(&found),
                 Err(e) => {
                     eprintln!("error: {e}");
                     return ExitCode::from(2);

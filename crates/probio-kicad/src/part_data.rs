@@ -535,6 +535,52 @@ pub fn package_heating(footprint: &str) -> Option<f64> {
         .map(|&(_, heating)| heating)
 }
 
+/// How much hotter than the board next to it the inside of a part gets, in °C per watt. For chips,
+/// ψJB from TI's datasheets of LM317 (SOT-223, TO-263), TPS7B81-Q1 (TO-252), TPS54331 (SOIC-8,
+/// `HSOIC`) and TLV755P (SOT-23). For chip resistors, as measured by Vishay, “Thermal Management in
+/// Surface-Mounted Resistor Applications”. None if the package is not one of them.
+#[must_use]
+pub fn inside_heating(footprint: &str) -> Option<f64> {
+    const PACKAGES: [(&str, f64); 14] = [
+        ("SOT-223", 17.0),
+        ("SOT223", 17.0),
+        ("SOT-23", 64.0),
+        ("SOT23", 64.0),
+        ("TO-252", 10.0),
+        ("DPAK", 10.0),
+        ("TO-263", 23.0),
+        ("D2PAK", 23.0),
+        ("HSOIC", 25.0),
+        ("ESOIC", 25.0),
+        ("HSOP", 25.0),
+        ("POWERPAD", 25.0),
+        ("SOIC-8", 57.0),
+        ("SO-8", 57.0),
+    ];
+    const RESISTORS: [(&str, f64); 4] = [
+        ("R_0402", 90.0),
+        ("R_0603", 63.0),
+        ("R_0805", 38.0),
+        ("R_1206", 32.0),
+    ];
+    let name = footprint.rsplit(':').next()?.to_ascii_uppercase();
+    let resistor = RESISTORS.iter().find(|(p, _)| name.starts_with(p));
+    // A TO-263 is also called D2PAK, which has DPAK's letters in it.
+    let package = || {
+        let of = |known: &&(&str, f64)| name.contains(known.0);
+        PACKAGES.iter().filter(of).max_by_key(|(p, _)| p.len())
+    };
+    resistor.or_else(package).map(|&(_, heating)| heating)
+}
+
+/// The package stands on its leads, so its heat goes to the air around it and not into the board.
+#[must_use]
+pub fn stands_free(footprint: &str) -> bool {
+    let name = footprint.to_ascii_uppercase();
+    let upright = ["TO-220", "TO-247", "TO-92", "TO-3P"];
+    upright.iter().any(|p| name.contains(p)) && !name.contains("SMD")
+}
+
 /// Load capacitance a crystal asks for, in farads, as the lowest and highest value it accepts.
 #[must_use]
 pub fn crystal_load(comp: &SchematicComponent) -> Option<(f64, f64)> {

@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use probio_kicad::layout::read_layout;
 
+pub mod cooling;
 mod grid;
 pub mod heat;
 pub mod room;

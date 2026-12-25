@@ -23,7 +23,7 @@ Each is merged on its own, once it passes.
 | 2 | Field engine: resistance, inductance, capacitance of real copper; “Ideal / Board” switch | PEEC on a uniform grid with FFT [1, 2] | agrees with closed forms, FastHenry and published measurements |
 | 3 | Switching: loop inductance, ringing, peak voltage, which copper causes it | step 2 on the loop alone, a damped LC with a finite edge | loop inductance of published layouts |
 | 4 | Supply impedance on real planes, and the fewest capacitors that meet a target | step 2 with a loop for each capacitor, greedy search with removal | spreading inductance between planes [9], what ceramics keep at voltage [7, 8], step 2 |
-| 5 | Heat: Joule heating and copper resistance solved together, vias, layers; core loss of real materials | finite volumes, iGSE [4] | closed forms, IPC-2152 trends, published via arrays, MagNet |
+| 5 | Heat: Joule heating and copper resistance solved together, vias, layers; core loss of real materials | finite volumes, iGSE [4] | closed forms, IPC-2152 trends, packages on the JEDEC board [11 to 14], measured core loss |
 | 6 | Yield: what causes the spread, probability of failure with its confidence | low-discrepancy sampling, variance-based sensitivity | distributions with a known answer |
 | 7 | EMC: the most that board and cables can radiate, and the net to blame | common-mode models [5] | the published examples |
 | 8 | Signal integrity: impedance, loss and crosstalk of the real cross-section | 2D boundary elements | exact stripline, published microstrip, reciprocity |
@@ -53,6 +53,13 @@ Each is merged on its own, once it passes.
 7. Analog Devices, “Temperature and voltage variation of ceramic capacitors”. https://www.analog.com/en/resources/technical-articles/temperature-and-voltage-variation-ceramic-capacitor.html
 8. European Passive Components Institute, “High CV MLCC DC bias and ageing capacitance loss explained”. https://passive-components.eu/high-cv-mlcc-dc-bias-and-ageing-capacitance-loss-explained-2/
 9. M. Xu, H. Wang, T. Hubing, “Application of the cavity model to lossy power-return plane structures in printed circuit boards”, IEEE Trans. Advanced Packaging 26 (1), 2003. https://cecas.clemson.edu/cvel/pdf/ADVP03-073.pdf
+10. D. Brooks, J. Adam, “Trace Currents and Temperatures Revisited”, 2015, with a fit to the measurements of IPC-2152. https://mathscinotes.com/wp-content/uploads/2016/06/pcbtempr.pdf
+11. Texas Instruments, LM317 datasheet. https://www.ti.com/lit/ds/symlink/lm317.pdf
+12. Texas Instruments, TLV755P datasheet. https://www.ti.com/lit/ds/symlink/tlv755p.pdf
+13. Texas Instruments, LP2985 datasheet. https://ti.com/document-viewer/LP2985/datasheet
+14. Texas Instruments, TPS54331 datasheet. https://www.ti.com/lit/ds/symlink/tps54331.pdf
+15. Y. Shen, H. Wang, F. Blaabjerg et al., “Thermal Modeling and Design Optimization of PCB Vias and Pads”, IEEE Trans. Power Electron., 2019. https://vbn.aau.dk/ws/files/335464153/Thermal_Modeling_and_Design_Optimization_of_PCB_Vias_and_Pads.pdf
+16. Vishay Beyschlag, “Thermal Management in Surface-Mounted Resistor Applications”. https://www.vishay.com/docs/28844/tmismra.pdf
 
 ## Validation record
 
@@ -182,3 +189,46 @@ What it leaves out, and what is assumed:
 
 Capacitors to add are 0603, put next to supply pins on a copy of the board where there is room, and solved with
 the rest. Nothing is written to KiCad.
+
+### Board temperature (`crates/probio-sim/src/copper/heat.rs`, `cooling.rs`)
+
+Every copper layer is a sheet of squares with the laminate between them, and vias and plated holes join the
+sheets. Heat enters under the pads of the parts and along the copper that carries current, and leaves to still air
+by convection and radiation from both sides. Copper resists more as it warms and warm surfaces shed more, so both are
+worked out together. A track is narrower than a square, so what it is warmer than its surroundings comes from how
+heat spreads from a strip into laminate. The four hottest parts are solved again on squares of a fraction of a
+millimetre. Nothing was tuned: conductivities are those of [15], and the air is that of textbooks.
+
+| Case | Known answer | Ours |
+|---|---|---|
+| Heat that goes in | comes out | within 0.0001 % |
+| Sheet of copper with heat in the middle | 28 °C and more, from Bessel's K₀ | passes |
+| Track 0.25 mm, 1 oz, 2 A | 45 °C warmer, IPC-2152 [10] | 48 °C |
+| Track 0.5 mm, 1 oz, 3 A | 46 °C, IPC-2152 | 49 °C |
+| Track 1.27 mm, 1 oz, 5 A | 43 °C, IPC-2152 | 46 °C |
+| Track 2.54 mm, 1 oz, 8 A | 50 °C, IPC-2152 | 52 °C |
+| Track 2.54 mm, 2 oz, 16 A | 100 °C, IPC-2152 | 115 °C |
+| Track 5.08 mm, 1 oz, 15 A | 79 °C, IPC-2152 | 70 °C |
+| The last one with copper behind it | 0.51 of that, simulated in [10] | 0.48 |
+| with copper 0.25 mm below it | 0.36 of that, simulated in [10] | 0.36 |
+| 2 inches long instead of 6 | 0.86 of that, simulated in [10] | 0.82 |
+| SOT-223 on the JEDEC board, inside to air | 60 to 67 °C/W [11] | 68 °C/W |
+| SOIC-8 on the JEDEC board | 116 °C/W [14] | 106 °C/W |
+| SOT-23-5 on the JEDEC board | 179 to 231 °C/W [12, 13] | 166 °C/W |
+| 9 and 25 vias through 1.6 mm | worked out by hand | within 8 % |
+| A track on squares three times as large | no change | within 8 % |
+
+For the packages, what the inside is warmer than the board (ψJB) is taken from the maker, and the board from here.
+The answers are off by up to about 15 % of the warming, and the verdict keeps that much away from a limit.
+
+What it leaves out, and what is assumed:
+
+- Still air around a board that hangs free. A case or a fan is not counted.
+- Heat that leaves through the top of a part. Parts that stand on their leads, such as a TO-220, heat only the air.
+- In packages of five or six leads, half of the heat goes through the ground pads, where the chip sits.
+- A package that is not in the table has only the board under it judged, and the report says so.
+- Chips whose current is not known are named, and the answer stays open.
+- FR-4 with 105 °C as the limit for the board.
+
+Vias, copper and wider tracks that it suggests are put on a copy of the board, away from other nets, and solved again.
+Only what helps by 5 % of the warming is shown. Nothing is written to KiCad.

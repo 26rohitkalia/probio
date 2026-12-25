@@ -545,8 +545,13 @@ fn cli_mcp_server_end_to_end_stdio_and_path_traversal_guard() {
     // 2. tools/list has them all
     let tools = lines[1]["result"]["tools"].as_array().unwrap();
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
-    assert_eq!(tools.len(), 9, "{names:?}");
-    for name in ["analyze_copper", "analyze_switching", "analyze_supply"] {
+    assert_eq!(tools.len(), 10, "{names:?}");
+    for name in [
+        "analyze_copper",
+        "analyze_switching",
+        "analyze_supply",
+        "analyze_heat",
+    ] {
         assert!(names.contains(&name), "{name}");
     }
     // 3. inspect_schematic succeeded on real KiCad 9 schematic
