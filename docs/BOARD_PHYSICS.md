@@ -52,7 +52,7 @@ Each is merged on its own, once it passes.
 6. H. Shi et al., “An experimental procedure for characterizing interconnects to the DC power bus on a multilayer printed circuit board”, IEEE Trans. EMC 39 (4), 1997. https://cecas.clemson.edu/cvel/pdf/EMCT97-279.pdf
 7. Analog Devices, “Temperature and voltage variation of ceramic capacitors”. https://www.analog.com/en/resources/technical-articles/temperature-and-voltage-variation-ceramic-capacitor.html
 8. European Passive Components Institute, “High CV MLCC DC bias and ageing capacitance loss explained”. https://passive-components.eu/high-cv-mlcc-dc-bias-and-ageing-capacitance-loss-explained-2/
-9. M. Xu, Y. Ji, T. Hubing and others, power bus models of planes as a cavity, IEEE Trans. Advanced Packaging 26 (1), 2003. https://cecas.clemson.edu/cvel/pdf/ADVP03-073.pdf
+9. M. Xu, H. Wang, T. Hubing, “Application of the cavity model to lossy power-return plane structures in printed circuit boards”, IEEE Trans. Advanced Packaging 26 (1), 2003. https://cecas.clemson.edu/cvel/pdf/ADVP03-073.pdf
 
 ## Validation record
 
