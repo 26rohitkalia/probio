@@ -21,14 +21,14 @@ use super::{BoardCopper, PLATING_MM, RHO_MM};
 use crate::parts;
 
 /// How far answers may be from settled. The energy is good to a tenth of it.
-const ACCURACY: f64 = 0.03;
+pub(super) const ACCURACY: f64 = 0.03;
 
 /// The frequency edges of a switching circuit are at, for what depends on it.
 pub const EDGE_HZ: f64 = 5e7;
 /// Laminate of a board that doesn't say.
 pub const USUAL_PERMITTIVITY: f64 = 4.4;
 /// Copper this far around the parts that switch is still counted, in millimetres.
-const MARGIN_MM: f64 = 4.0;
+pub(super) const MARGIN_MM: f64 = 4.0;
 /// Zones smaller than this are left out unless their net is asked for, in square millimetres.
 const SMALL_ZONE_MM2: f64 = 6.0;
 /// Capacitances below this are not worth an element, in picofarads.
@@ -164,7 +164,10 @@ fn is_connector(comp: &SchematicComponent) -> bool {
 }
 
 /// Parts of the schematic on each net, with their pads, that are on the board.
-fn places(doc: &SchematicDocument, layout: &BoardLayout) -> BTreeMap<u32, Vec<Terminal>> {
+pub(super) fn places(
+    doc: &SchematicDocument,
+    layout: &BoardLayout,
+) -> BTreeMap<u32, Vec<Terminal>> {
     let mut pads: HashMap<(&str, &str), Vec<usize>> = HashMap::new();
     for (i, p) in layout.pads.iter().enumerate() {
         let key = (p.reference.as_str(), p.number.as_str());
@@ -316,7 +319,7 @@ impl Wiring {
             .map(|&p| &layout.pads[p])
             .collect();
         let nets: HashSet<usize> = pads.iter().filter_map(|p| p.net).collect();
-        let metal = around(layout, &pads, &nets, effort)?;
+        let metal = around(layout, &pads, &nets, MARGIN_MM, effort)?;
         self.grid_mm = metal.grid.pitch;
         self.cells = metal.nodes.len();
         if !progress(0.35) {
@@ -702,11 +705,12 @@ fn area(points: &[Point]) -> f64 {
     twice.abs() / 2.0
 }
 
-/// All copper that matters around some pads, on a grid.
-fn around(
+/// All copper that matters up to `margin` around some pads, on a grid.
+pub(super) fn around(
     layout: &BoardLayout,
     pads: &[&Pad],
     nets: &HashSet<usize>,
+    margin: f64,
     effort: Effort,
 ) -> Option<Conductors> {
     let (mut low, mut high) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
@@ -717,7 +721,7 @@ fn around(
         }
     };
     for pad in pads {
-        grow(pad.at, pad.reach() + MARGIN_MM);
+        grow(pad.at, pad.reach() + margin);
     }
     if !(low[0] < high[0] && low[1] < high[1]) {
         return None;

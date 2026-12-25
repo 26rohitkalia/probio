@@ -20,6 +20,7 @@ use probio_kicad::{
     audit_component_parameters, load_hierarchical_schematic, plan_project_patches, ComponentClass,
     ParameterSeverity, ProbioConfig, SymbolPatch,
 };
+use probio_sim::copper::switching::Given;
 use probio_sim::{
     build_spice_deck, check_board, check_spec, discover_environment, explain_net, name_traces,
     required_analysis, stress_reports, suggest_tran_step, AcSweepKind, AnalysisConfig, CheckInput,
@@ -238,6 +239,22 @@ fn mcp_tool_definitions() -> Value {
                 "properties": {
                     "project": { "type": "string" },
                     "net": { "type": "string", "description": "Only this net" }
+                },
+                "required": ["project"]
+            }
+        },
+        {
+            "name": "analyze_switching",
+            "description": "Solve the switching loop of every regulator and half bridge on the .kicad_pcb: inductance of its copper by net, how the capacitors share the current, a verdict with its reason, a target to stay under, and changes to the layout that were solved again to see how much they help. The inductance is computed; ringing is an estimate, given as a range. Without a layout it still gives the target.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project": { "type": "string" },
+                    "stage": { "type": "string", "description": "Only this stage, such as U1" },
+                    "volts": { "type": "number", "exclusiveMinimum": 0, "description": "Voltage it switches, if the name of its supply doesn't say" },
+                    "edge_ns": { "type": "number", "exclusiveMinimum": 0, "description": "Time its switch takes, in nanoseconds" },
+                    "node_pf": { "type": "number", "exclusiveMinimum": 0, "description": "Capacitance of its switch node, in picofarads" },
+                    "fixes": { "type": "boolean", "default": true, "description": "Also try changes to the layout" }
                 },
                 "required": ["project"]
             }
@@ -595,6 +612,26 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
             let wiring = crate::board::wiring(&sch, &doc, copper.as_ref())?;
             let net = args.get("net").and_then(Value::as_str);
             serde_json::to_value(crate::board::report(&wiring, net)?).map_err(|e| e.to_string())
+        }
+        "analyze_switching" => {
+            let proj = args
+                .get("project")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "missing required `project` argument".to_string())?;
+            let sch = resolve_sch_path(&resolve_scoped_path(workspace_root, proj)?)?;
+            let doc = load_hierarchical_schematic(&sch).map_err(|e| e.to_string())?;
+            let (_, copper) = crate::board_facts(&sch)?;
+            let number = |key: &str| args.get(key).and_then(Value::as_f64);
+            let given = Given {
+                rail_volts: number("volts"),
+                edge_ns: number("edge_ns"),
+                node_pf: number("node_pf"),
+            }
+            .checked()?;
+            let stage = args.get("stage").and_then(Value::as_str);
+            let fixes = args.get("fixes").and_then(Value::as_bool).unwrap_or(true);
+            let loops = crate::board::switching(&doc, copper.as_ref(), stage, &given, fixes)?;
+            Ok(json!({ "stages": loops }))
         }
         "verify_specs" => {
             let proj = args

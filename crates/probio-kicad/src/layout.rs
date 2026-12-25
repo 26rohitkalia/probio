@@ -127,6 +127,40 @@ pub fn is_inside(outline: &[Point], [x, y]: Point) -> bool {
 }
 
 impl Pad {
+    /// A pad that isn't on the board yet, `half` its sides wide each way.
+    #[must_use]
+    pub fn rectangle(reference: &str, net: usize, at: Point, layer: usize, half: Point) -> Self {
+        Self {
+            reference: reference.to_string(),
+            number: String::new(),
+            net: Some(net),
+            at,
+            layers: vec![layer],
+            angle: 0.0,
+            half,
+            round: false,
+            hole: 0.0,
+            outlines: Vec::new(),
+        }
+    }
+
+    /// The same pad after its part is turned around `pivot` and put with it at `to`.
+    #[must_use]
+    pub fn moved(&self, pivot: Point, to: Point, degrees: f64) -> Self {
+        let p = turn([self.at[0] - pivot[0], self.at[1] - pivot[1]], degrees);
+        Self {
+            at: [to[0] + p[0], to[1] + p[1]],
+            angle: self.angle + degrees,
+            ..self.clone()
+        }
+    }
+
+    /// Half of its sides, before it is turned.
+    #[must_use]
+    pub fn half(&self) -> Point {
+        self.half
+    }
+
     /// The point is on the pad, or no further than `margin` from it.
     #[must_use]
     pub fn contains(&self, point: Point, margin: f64) -> bool {

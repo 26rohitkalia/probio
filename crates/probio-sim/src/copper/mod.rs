@@ -14,6 +14,7 @@ use probio_kicad::layout::read_layout;
 mod grid;
 pub mod heat;
 pub mod room;
+pub mod switching;
 pub mod view;
 pub mod wiring;
 

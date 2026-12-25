@@ -24,6 +24,7 @@ use probio_kicad::{
     audit_component_parameters, load_hierarchical_schematic, ChipLoad, ParameterSeverity,
     ProbioConfig, SchematicDocument, SpecAssertion,
 };
+use probio_sim::copper::switching::Given;
 use probio_sim::{
     build_spice_deck, check_board, check_spec, discover_environment, explain_net, name_traces,
     required_analysis, stress_reports, suggest_tran_step, AcSweepKind, AnalysisConfig, Basis,
@@ -100,6 +101,26 @@ enum SubCmd {
         /// Only this net
         #[arg(long)]
         net: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Solve the switching loop of every regulator and half bridge on the board: its inductance, how
+    /// far it may ring, and what would make it smaller.
+    Switching {
+        /// Path to `.kicad_pro`, `.kicad_sch`, or project directory
+        project: PathBuf,
+        /// Only this stage, such as `U1`
+        #[arg(long)]
+        stage: Option<String>,
+        /// Voltage it switches, if the name of its supply doesn't say
+        #[arg(long)]
+        volts: Option<f64>,
+        /// Time its switch takes, in nanoseconds
+        #[arg(long)]
+        edge_ns: Option<f64>,
+        /// Capacitance of its switch node, in picofarads
+        #[arg(long)]
+        node_pf: Option<f64>,
         #[arg(long)]
         json: bool,
     },
@@ -883,6 +904,38 @@ fn main() -> ExitCode {
                     serde_json::to_string_pretty(&r).unwrap_or_else(|_| "{}".to_string())
                 ),
                 Ok(r) => board::print(&r),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(2);
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        SubCmd::Switching {
+            project,
+            stage,
+            volts,
+            edge_ns,
+            node_pf,
+            json,
+        } => {
+            let answer = resolve_sch_path(&project).and_then(|sch| {
+                let doc = load_hierarchical_schematic(&sch).map_err(|e| e.to_string())?;
+                let (_, copper) = board_facts(&sch)?;
+                let given = Given {
+                    rail_volts: volts,
+                    edge_ns,
+                    node_pf,
+                }
+                .checked()?;
+                board::switching(&doc, copper.as_ref(), stage.as_deref(), &given, true)
+            });
+            match answer {
+                Ok(loops) if json => println!(
+                    "{}",
+                    serde_json::to_string_pretty(&loops).unwrap_or_else(|_| "[]".to_string())
+                ),
+                Ok(loops) => board::print_switching(&loops),
                 Err(e) => {
                     eprintln!("error: {e}");
                     return ExitCode::from(2);

@@ -21,7 +21,7 @@ Each is merged on its own, once it passes.
 |---|---|---|---|
 | 1 | Instruments by discipline | | names and menu agree |
 | 2 | Field engine: resistance, inductance, capacitance of real copper; “Ideal / Board” switch | PEEC on a uniform grid with FFT [1, 2] | agrees with closed forms, FastHenry and published measurements |
-| 3 | Switching: loop inductance, ringing, peak voltage, which copper causes it | step 2 as a network in ngspice | loop inductance of published layouts |
+| 3 | Switching: loop inductance, ringing, peak voltage, which copper causes it | step 2 on the loop alone, a damped LC with a finite edge | loop inductance of published layouts |
 | 4 | Supply impedance on real planes, and the fewest capacitors that meet a target | multilayer finite differences [3], greedy search with removal | plane resonances, spreading inductance, step 2 |
 | 5 | Heat: Joule heating and copper resistance solved together, vias, layers; core loss of real materials | finite volumes, iGSE [4] | closed forms, IPC-2152 trends, published via arrays, MagNet |
 | 6 | Yield: what causes the spread, probability of failure with its confidence | low-discrepancy sampling, variance-based sensitivity | distributions with a known answer |
@@ -117,3 +117,30 @@ What it leaves out, and what is assumed:
 
 Time on an Apple A18 Pro: about 3 s for a two-layer board and 8 to 12 s for large boards of four to six layers, in four threads.
 It is done once and kept until the board or the schematic changes.
+
+### Switching loops (`crates/probio-sim/src/copper/switching.rs`)
+
+The loop runs from the capacitors at the rail, through both switches, and back. It is found from the
+schematic, and every piece of its copper is solved together with the couplings between the pieces. The
+capacitors are in parallel and share the current as their own ways allow.
+
+| Case | Known answer | Ours |
+|---|---|---|
+| Two strips 0.8 mm wide, 3 mm apart, for each millimetre of length | 1.11 nH, two-wire line | 1.04 nH, less as fast current keeps to the near sides |
+| Pieces of a loop | add up to the whole | within 2 % |
+| A plane under the loop | helps, and more the nearer it is | passes |
+| Overshoot of an edge up to half a period long | the circuit stepped through time | within 1 % |
+| Longer edges | never more than the bound shown | passes |
+
+**Only the inductance is claimed.** It rests on the engine above, which is checked against measurements. Few
+published layouts give their full geometry together with a measured waveform, so ringing and peak voltage are
+called estimates and shown as a range:
+
+- An edge of 2 to 8 ns inside a chip and 5 to 20 ns for separate transistors, 50 to 300 pF and 150 to 800 pF at
+  the node, and typical leads, unless the user enters the datasheet's figures.
+- The verdict needs the voltage rating of the parts to say that one is exceeded. Without it, more than about half of
+  the rail on top counts as risky.
+- Losses that would calm the ringing are left out.
+
+Every change it suggests was put on a copy of the board, with clearance to its surroundings, and solved again. Only
+those that help by a tenth or more are shown. Nothing is written to KiCad.

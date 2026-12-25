@@ -43,7 +43,7 @@ pub struct Room {
 }
 
 /// Least distance between a point and a line.
-fn off_line(p: Point, a: Point, b: Point) -> f64 {
+pub(super) fn off_line(p: Point, a: Point, b: Point) -> f64 {
     let d = [b[0] - a[0], b[1] - a[1]];
     let len2 = d[0] * d[0] + d[1] * d[1];
     let k = if len2 < 1e-18 {

@@ -80,11 +80,11 @@ pub(crate) fn net_of_pin(
         .and_then(|p| p.net)
 }
 
-const INPUT: &[&str] = &["VIN", "IN", "VI", "PVIN", "VCC", "VIN1", "+VIN", "VIN+"];
-const OUTPUT: &[&str] = &["VOUT", "OUT", "VO", "+VOUT", "VOUT+"];
-const GROUND: &[&str] = &["GND", "AGND", "PGND", "VSS", "GND/PAD", "COM"];
+pub(crate) const INPUT: &[&str] = &["VIN", "IN", "VI", "PVIN", "VCC", "VIN1", "+VIN", "VIN+"];
+pub(crate) const OUTPUT: &[&str] = &["VOUT", "OUT", "VO", "+VOUT", "VOUT+"];
+pub(crate) const GROUND: &[&str] = &["GND", "AGND", "PGND", "VSS", "GND/PAD", "COM"];
 const FEEDBACK: &[&str] = &["FB", "VFB", "ADJ", "FBX", "VSENSE", "FEEDBACK"];
-const SWITCH: &[&str] = &["SW", "LX", "PH", "PHASE", "SWITCH", "VSW", "BOOT_SW"];
+pub(crate) const SWITCH: &[&str] = &["SW", "LX", "PH", "PHASE", "SWITCH", "VSW", "BOOT_SW"];
 
 pub(crate) fn regulator_input(doc: &SchematicDocument, comp: &SchematicComponent) -> Option<NetId> {
     net_of_pin(doc, comp, INPUT)
