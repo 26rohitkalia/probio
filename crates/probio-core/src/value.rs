@@ -220,7 +220,17 @@ fn extract_kicad_primary_token(norm: &str) -> String {
                 || parse_single_literal(second).is_err();
             // Do not break genuine math division expressions with whitespace like `5V / 20mA`
             let is_math_div = norm.contains(" / ");
-            if !is_math_div && second_is_bom_meta && parse_single_literal(first).is_ok() {
+            // but `10 / 2W pulse`, `100R / 300 W` and `2.2n / safety Y1` state a rating.
+            let word = second_up.split_whitespace().next().unwrap_or("");
+            let states_rating = word.ends_with(['W', '%'])
+                || second_up.replace(' ', "").ends_with('W')
+                || (word.len() > 2 && word.bytes().all(|b| b.is_ascii_alphabetic()));
+            if (if is_math_div {
+                states_rating
+            } else {
+                second_is_bom_meta
+            }) && parse_single_literal(first).is_ok()
+            {
                 return first.to_string();
             }
         }
@@ -943,6 +953,19 @@ impl ESeries {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rating_after_a_spaced_slash_is_not_a_division() {
+        for (text, value) in [
+            ("10 / 2W pulse", 10.0),
+            ("100R / 300 W", 100.0),
+            ("2.2n / safety Y1", 2.2e-9),
+            ("5V / 20mA", 250.0),
+        ] {
+            let got = parse_kicad_component_value(text, true).unwrap().value;
+            assert!((got / value - 1.0).abs() < 1e-9, "{text}: {got}");
+        }
+    }
 
     #[test]
     fn a_capacitor_with_a_bare_voltage_rating_is_not_a_division() {

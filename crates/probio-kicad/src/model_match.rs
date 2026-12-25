@@ -138,6 +138,12 @@ pub fn match_model(
             },
         ),
         ComponentClass::Led => led(&up, &hay),
+        ComponentClass::OpAmp if swings_to_its_rails(&up, &hay) => generated(
+            "OPAMP_RAIL".to_string(),
+            RAIL_TO_RAIL_CARD.to_string(),
+            5,
+            "generic rail-to-rail op-amp".to_string(),
+        ),
         ComponentClass::OpAmp => stand_in("LM358", "generic op-amp (LM358)"),
         ComponentClass::Comparator => stand_in("LM393", "generic open-collector comparator (LM393)"),
         ComponentClass::Regulator if negative_volts(&up, about).is_some() => {
@@ -214,6 +220,21 @@ fn negative_regulator(v: f64) -> ModelMatch {
     generated(name, card, 3, format!("generic -{v} V linear regulator"))
 }
 
+/// 3 MHz, 2 V/µs. The stage that integrates is held within the supplies, so it neither winds up nor
+/// leaves the solver a corner to trip over.
+const RAIL_TO_RAIL_CARD: &str = ".subckt OPAMP_RAIL inp inn vcc vee out\nRin inp inn 1T\nBq vcc vee I=0.5m*min(1,max(0,v(vcc,vee)))\nBgm 0 n2 I=10.6m*tanh(9.4*v(inp,inn))\nRp n2 0 1Meg\nCp n2 0 5.3n\nBhi nh 0 V=v(vcc)-0.14\nBlo nl 0 V=v(vee)+0.14\nDhi n2 nh DLIM\nDlo nl n2 DLIM\n.model DLIM D(Is=1e-12 N=0.2)\nEout n_int 0 n2 0 1\nRout n_int out 50\n.ends OPAMP_RAIL";
+
+fn swings_to_its_rails(part: &str, hay: &str) -> bool {
+    hay.contains("RAIL-TO-RAIL")
+        || hay.contains("RAIL TO RAIL")
+        || [
+            "TLV9", "TLV24", "TLV23", "MCP60", "LMV3", "LMC6", "TSV", "OPA3", "OPA23", "OPA43",
+            "AD820", "AD822", "AD860", "AD855",
+        ]
+        .iter()
+        .any(|p| part.starts_with(p))
+}
+
 fn darlington(side: Polarity) -> ModelMatch {
     let (name, kind) = match side {
         Polarity::N => ("DARLINGTON_N", "NPN"),
@@ -279,6 +300,8 @@ fn fet_amps(part: &str, about: &str) -> Option<f64> {
         ("AO3", 4.0),
         ("AO4", 10.0),
         ("SI23", 3.0),
+        ("CSD", 30.0),
+        ("JMSH", 30.0),
         ("DMG", 3.0),
         ("DMP", 3.0),
         ("DMN", 3.0),
@@ -291,6 +314,7 @@ fn fet_amps(part: &str, about: &str) -> Option<f64> {
             .iter()
             .find(|(start, _)| part.starts_with(start))
             .map(|&(_, a)| a)
+            .or_else(|| channel_in_number(part).map(|(_, amps)| amps))
     })
 }
 
@@ -407,8 +431,9 @@ const PNP_PARTS: &[&str] = &[
     "MPSA64", "MPSA92", "MPSA93", "BC177", "BC212", "BC307", "BC327", "BC328", "BC55", "BC560",
     "BC807", "BC808", "BC85", "BC860", "BCP51", "BCP52", "BCP53", "BD136", "BD138", "BD140",
     "BD238", "BD242", "TIP30", "TIP32", "TIP42", "TIP105", "TIP107", "TIP125", "TIP126", "TIP127",
-    "TIP147", "TIP2955", "MJ2955", "MJE2955", "MMBT2907", "MMBT3906", "MMBT4403", "MMBT5401",
-    "MMBTA56", "MMBTA92", "S8550", "SS8550", "S9012", "S9015", "2SA", "2SB",
+    "TIP147", "TIP2955", "MMDT3906", "BCX51", "BCX52", "BCX53", "MJ2955", "MJE2955", "MMBT2907",
+    "MMBT3906", "MMBT4403", "MMBT5401", "MMBTA56", "MMBTA92", "S8550", "SS8550", "S9012", "S9015",
+    "2SA", "2SB",
 ];
 const NPN_PARTS: &[&str] = &[
     "2N2219", "2N2222", "2N3055", "2N3904", "2N4401", "2N5088", "2N5551", "MPSA05", "MPSA06",
@@ -416,20 +441,46 @@ const NPN_PARTS: &[&str] = &[
     "BC337", "BC338", "BC54", "BC550", "BC817", "BC818", "BC84", "BC850", "BCP54", "BCP55",
     "BCP56", "BD135", "BD137", "BD139", "BD237", "BD241", "TIP29", "TIP31", "TIP41", "TIP100",
     "TIP102", "TIP120", "TIP121", "TIP122", "TIP142", "TIP3055", "MJE3055", "MMBT2222", "MMBT3904",
-    "MMBT4401", "MMBT5551", "MMBTA06", "MMBTA42", "S8050", "SS8050", "S9013", "S9014", "2SC",
-    "2SD",
+    "MMDT3904", "BCX54", "BCX55", "BCX56", "MMBT4401", "MMBT5551", "MMBTA06", "MMBTA42", "S8050",
+    "SS8050", "S9013", "S9014", "2SC", "2SD",
 ];
 const PMOS_PARTS: &[&str] = &[
     "BS250", "BSS84", "IRF9", "IRFR9", "IRLML5", "IRLML64", "IRLML22", "AO3401", "AO3407",
     "AO4407", "SI2301", "SI2305", "SI2307", "SI2323", "DMP", "FDN340", "FDN338", "FDN306",
-    "NDS352", "NDS332P", "FQP27P06", "2SJ", "DMG2305", "DMG3415",
+    "AO3413", "AO3415", "BSH205", "CSD2", "NDS352", "NDS332P", "FQP27P06", "2SJ", "DMG2305",
+    "DMG3415",
 ];
 const NMOS_PARTS: &[&str] = &[
     "2N7000", "2N7002", "BS170", "BSS123", "BSS138", "IRF1", "IRF2", "IRF3", "IRF5", "IRF6",
     "IRF7", "IRF8", "IRFZ", "IRLZ", "IRLB", "IRL5", "IRLML25", "IRLML63", "IRLML00", "IRLML28",
     "AO3400", "AO3402", "AO3404", "SI2300", "SI2302", "SI2304", "DMN", "FDN337", "FQP30N06", "2SK",
-    "DMG2302", "DMG3414",
+    "DMG2302", "DMG3414", "AO3406", "AO3414", "AO3416", "CSD1", "CSD8", "JMSH",
 ];
+
+/// The channel and the amps of `STF40N60M2` and `FQP27P06`: 40 A, N, 600 V.
+fn channel_in_number(part: &str) -> Option<(Polarity, f64)> {
+    let maker = part.bytes().take_while(u8::is_ascii_alphabetic).count();
+    if !(2..=4).contains(&maker) {
+        return None;
+    }
+    let rest = &part[maker..];
+    let amps = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let mut after = rest[amps..].chars();
+    let side = match after.next() {
+        Some('N') => Polarity::N,
+        Some('P') => Polarity::P,
+        _ => return None,
+    };
+    (amps > 0 && after.take(2).filter(char::is_ascii_digit).count() == 2)
+        .then(|| Some((side, rest[..amps].parse().ok()?)))?
+}
+
+pub(crate) fn is_known_mosfet(part: &str) -> bool {
+    NMOS_PARTS
+        .iter()
+        .chain(PMOS_PARTS)
+        .any(|p| part.starts_with(p))
+}
 
 fn polarity_of(class: ComponentClass, part: &str, hay: &str) -> Option<Polarity> {
     let named = |list: &[&str]| list.iter().any(|p| part.starts_with(p));
@@ -440,8 +491,12 @@ fn polarity_of(class: ComponentClass, part: &str, hay: &str) -> Option<Polarity>
             says(&["NPN"]) || named(NPN_PARTS),
         ),
         ComponentClass::Mosfet => (
-            says(&["PMOS", "P-MOS", "P_MOS", "PCH", "P-CH"]) || named(PMOS_PARTS),
-            says(&["NMOS", "N-MOS", "N_MOS", "NCH", "N-CH"]) || named(NMOS_PARTS),
+            says(&["PMOS", "P-MOS", "P_MOS", "PCH", "P-CH"])
+                || named(PMOS_PARTS)
+                || channel_in_number(part).is_some_and(|(side, _)| side == Polarity::P),
+            says(&["NMOS", "N-MOS", "N_MOS", "NCH", "N-CH"])
+                || named(NMOS_PARTS)
+                || channel_in_number(part).is_some_and(|(side, _)| side == Polarity::N),
         ),
         ComponentClass::Jfet => (
             says(&["PJF", "P-JF", "PCH", "P-CH"]),

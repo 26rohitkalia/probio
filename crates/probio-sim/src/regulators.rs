@@ -12,6 +12,7 @@ use probio_kicad::part_data::{fixed_volts, is_three_pin_adjustable, regulator_re
 use probio_kicad::{ComponentClass, PlacedPin, SchematicComponent, SchematicDocument};
 
 use crate::deck::power_name_volts;
+use crate::supply_names::named_supplies;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegulatorShape {
@@ -334,15 +335,12 @@ pub(crate) fn plan(
         return out;
     }
 
-    let mut named: Vec<NetId> = doc
-        .components
-        .iter()
-        .filter(|c| c.is_power_symbol() && power_name_volts(&c.value).is_some())
-        .filter_map(|c| pins_of(doc, c).next()?.net)
-        .filter(|n| !is_ground(doc, *n))
+    let mut named: Vec<NetId> = named_supplies(doc)
+        .into_iter()
+        .filter(|(_, volts)| volts.is_some())
+        .map(|(net, _)| net)
         .collect();
     named.sort_unstable_by_key(|n| n.0);
-    named.dedup();
 
     let mut live = driven.clone();
     live.extend(

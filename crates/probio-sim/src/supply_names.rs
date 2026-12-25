@@ -1,0 +1,168 @@
+//! Which nets of a drawing are supplies, and the voltage their names state.
+//!
+//! KiCad has power symbols for this, but many drawings name a supply with an ordinary label: `V33`,
+//! `5V`, `VBUS`. A label can be anything, so it has to be plainer than a symbol to count.
+
+use std::collections::{HashMap, HashSet};
+
+use probio_core::NetId;
+use probio_kicad::{is_fitted, PinKind, SchematicDocument};
+
+use crate::deck::power_name_volts;
+use crate::regulators::{is_ground, pins_of, stated_volts};
+
+/// `V33` is how a drawing without decimal points writes 3.3 V.
+const SHORT_NAMES: [(&str, f64); 14] = [
+    ("V09", 0.9),
+    ("V11", 1.1),
+    ("V12", 12.0),
+    ("V15", 15.0),
+    ("V18", 1.8),
+    ("V24", 24.0),
+    ("V25", 2.5),
+    ("V28", 2.8),
+    ("V33", 3.3),
+    ("V36", 36.0),
+    ("V48", 48.0),
+    ("V5", 5.0),
+    ("V9", 9.0),
+    ("V10", 10.0),
+];
+
+const SUPPLY_WORDS: [&str; 20] = [
+    "VCC", "VDD", "VBUS", "VIN", "VBAT", "VM", "VMOT", "VSUP", "VAA", "AVCC", "AVDD", "DVCC",
+    "DVDD", "VCCA", "VDDA", "VCCIO", "VDDIO", "VSYS", "V3", "VEE",
+];
+
+/// Every supply once, with the voltage its name states, if it states one.
+pub(crate) fn named_supplies(doc: &SchematicDocument) -> Vec<(NetId, Option<f64>)> {
+    let mut out: Vec<(NetId, Option<f64>)> = Vec::new();
+    let mut place: HashMap<NetId, usize> = HashMap::new();
+    let mut add = |net: NetId, volts: Option<f64>| {
+        if is_ground(doc, net) {
+            return;
+        }
+        let i = *place.entry(net).or_insert_with(|| {
+            out.push((net, None));
+            out.len() - 1
+        });
+        out[i].1 = out[i].1.or(volts);
+    };
+    for comp in &doc.components {
+        if comp.is_power_symbol() && !comp.value.is_empty() {
+            if let Some(net) = pins_of(doc, comp).next().and_then(|p| p.net) {
+                add(net, symbol_volts(&comp.value));
+            }
+        }
+    }
+
+    let labels: Vec<(&str, NetId)> = doc
+        .labels
+        .iter()
+        .chain(doc.sub_sheets.iter().flat_map(|s| &s.labels))
+        .filter_map(|l| Some((l.name.as_str(), l.net?)))
+        .collect();
+    // `V1`, `V2`: these are counted, and so is a `V5` among them.
+    let counted = labels.iter().any(|(name, _)| {
+        matches!(
+            name.to_ascii_uppercase().as_str(),
+            "V0" | "V1" | "V2" | "V4"
+        )
+    });
+    let fed: HashSet<NetId> = doc
+        .components
+        .iter()
+        .filter(|c| is_fitted(c) && !c.is_power_symbol() && !c.is_pwr_flag())
+        .flat_map(|c| pins_of(doc, c))
+        .filter(|p| p.kind == PinKind::PowerIn)
+        .filter_map(|p| p.net)
+        .collect();
+    let mut from_labels: Vec<(NetId, Option<f64>)> = Vec::new();
+    for (name, net) in labels {
+        if doc.nets[net.0 as usize].is_return {
+            continue;
+        }
+        let upper = name.trim().to_ascii_uppercase();
+        let volts = label_volts(&upper, counted);
+        if volts.is_some() || (SUPPLY_WORDS.contains(&upper.as_str()) && fed.contains(&net)) {
+            from_labels.push((net, volts));
+        }
+    }
+    for (net, volts) in from_labels {
+        add(net, volts);
+    }
+    out
+}
+
+/// `+3V3`, `-12V`, and with the side it belongs to: `+12V_PRI`, `VCC_1V8`.
+fn symbol_volts(name: &str) -> Option<f64> {
+    power_name_volts(name)
+        .or_else(|| signed_with_side(name))
+        .or_else(|| stated_volts(name))
+}
+
+fn signed_with_side(name: &str) -> Option<f64> {
+    power_name_volts(name.trim().split('_').next()?)
+}
+
+fn label_volts(upper: &str, counted: bool) -> Option<f64> {
+    if upper.starts_with(['+', '-']) {
+        return signed_with_side(upper);
+    }
+    if upper.starts_with(|c: char| c.is_ascii_digit()) {
+        return power_name_volts(&format!("+{upper}"));
+    }
+    let analog = upper.strip_prefix(['A', 'D']).unwrap_or(upper);
+    if let Some(v) = analog
+        .strip_prefix('V')
+        .filter(|rest| rest.contains('V'))
+        .and_then(|rest| power_name_volts(&format!("+{rest}")))
+    {
+        return Some(v); // V3V3
+    }
+    SHORT_NAMES
+        .iter()
+        .find(|(short, _)| *short == analog && !counted)
+        .map(|(_, v)| *v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_label_has_to_be_plain() {
+        for (name, volts) in [
+            ("V33", 3.3),
+            ("AV33", 3.3),
+            ("V5", 5.0),
+            ("V12", 12.0),
+            ("V3V3", 3.3),
+            ("5V", 5.0),
+            ("3V3", 3.3),
+            ("+12V_PRI", 12.0),
+            ("-15V", -15.0),
+        ] {
+            assert_eq!(label_volts(name, false), Some(volts), "{name}");
+        }
+        for name in [
+            "V1",
+            "V3",
+            "V248",
+            "12V_SENSE",
+            "V5_OK",
+            "DIV5",
+            "VOUT",
+            "3",
+            "5V_EN",
+            "VREF",
+            "V",
+        ] {
+            assert_eq!(label_volts(name, false), None, "{name}");
+        }
+        assert_eq!(label_volts("V5", true), None);
+        assert_eq!(symbol_volts("-12V_PRI"), Some(-12.0));
+        assert_eq!(symbol_volts("VCC_1V8"), Some(1.8));
+        assert_eq!(symbol_volts("VCC"), None);
+    }
+}

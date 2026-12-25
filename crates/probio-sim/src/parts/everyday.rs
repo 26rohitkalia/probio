@@ -4,7 +4,7 @@ use probio_core::value::parse_kicad_component_value;
 use probio_kicad::library::{described_output_volts, volts_in};
 use probio_kicad::{match_model, ComponentClass, ModelMatch, SchematicComponent};
 
-use super::{above, node, Lines, Pin, Placed};
+use super::{above, find, node, Lines, Pin, Placed};
 
 fn symbol(comp: &SchematicComponent) -> &str {
     comp.lib_id.rsplit(':').next().unwrap_or("")
@@ -197,7 +197,15 @@ pub(super) fn place(comp: &SchematicComponent, pins: &[Pin], safe_ref: &str) -> 
     if let Some(placed) = load(comp, pins, name, &up, safe_ref) {
         return Some(placed);
     }
-    if library(comp) == "Diode_Bridge" || name.starts_with("D_Bridge") {
+    let alternating = pins
+        .iter()
+        .filter(|p| p.name.starts_with("AC") || p.name.is_empty())
+        .count();
+    let four = pins.len() == 4 && alternating == 2 && node(pins, &["+"]).is_some();
+    if library(comp) == "Diode_Bridge"
+        || name.starts_with("D_Bridge")
+        || (four && (numbered(comp, "BR") || numbered(comp, "D") || numbered(comp, "DB")))
+    {
         let (plus, minus) = (node(pins, &["+"])?, node(pins, &["-"])?);
         let ac: Vec<&Pin> = pins
             .iter()
@@ -227,10 +235,93 @@ pub(super) fn place(comp: &SchematicComponent, pins: &[Pin], safe_ref: &str) -> 
     if library(comp) == "Reference_Voltage" || up.contains("LM4040") || up.contains("LM4041") {
         return reference(comp, pins, out);
     }
-    if library(comp) == "Isolator" || up.contains("OPTO") {
+    let about = comp.about.to_ascii_uppercase();
+    if library(comp) == "Isolator" || up.contains("OPTO") || about.contains("OPTOCOUPLER") {
         return optocoupler(comp, pins, out);
     }
+    if let Some(placed) = amplifiers(comp, pins, safe_ref) {
+        return Some(placed);
+    }
     thermometer(&up, pins, out)
+}
+
+/// The op-amps or comparators of a chip that is drawn whole, as one box.
+fn amplifiers(comp: &SchematicComponent, pins: &[Pin], safe_ref: &str) -> Option<Placed> {
+    /// Out, minus and plus of each.
+    const DUAL: [[&str; 3]; 2] = [["1", "2", "3"], ["7", "6", "5"]];
+    const QUAD: [[&str; 3]; 4] = [
+        ["1", "2", "3"],
+        ["7", "6", "5"],
+        ["8", "9", "10"],
+        ["14", "13", "12"],
+    ];
+    const QUAD_COMPARATOR: [[&str; 3]; 4] = [
+        ["2", "4", "5"],
+        ["1", "6", "7"],
+        ["14", "8", "9"],
+        ["13", "10", "11"],
+    ];
+    let kind = probio_kicad::library::amplifier_kind(&comp.value)?;
+    let mut found: Vec<[&Pin; 3]> = Vec::new();
+    let (plus, minus);
+    if pins.iter().all(|p| p.name.is_empty() || p.name == p.number) {
+        let at = |n: &str| pins.iter().find(|p| p.number == n);
+        // Every maker keeps to these.
+        let (table, high, low): (&[[&str; 3]], _, _) = match (pins.len(), kind) {
+            (8, _) => (&DUAL, "8", "4"),
+            (14, ComponentClass::Comparator) => (&QUAD_COMPARATOR, "3", "12"),
+            (14, _) => (&QUAD, "4", "11"),
+            _ => return None,
+        };
+        for [o, n, p] in table {
+            found.push([at(o)?, at(n)?, at(p)?]);
+        }
+        (plus, minus) = (at(high)?, at(low)?);
+    } else {
+        for tag in ["A", "B", "C", "D", "1", "2", "3", "4"] {
+            let one = |forms: &[&str]| {
+                forms
+                    .iter()
+                    .find_map(|f| find(pins, &[f.replace('#', tag).as_str()]))
+            };
+            if let (Some(o), Some(n), Some(p)) = (
+                one(&["OUT#", "#OUT", "#O", "O#", "VO#", "VOUT#"]),
+                one(&["#-", "#IN-", "IN#-", "IN-#", "-IN#", "-#", "INN#", "INM#"]),
+                one(&["#+", "#IN+", "IN#+", "IN+#", "+IN#", "+#", "INP#"]),
+            ) {
+                found.push([o, n, p]);
+            }
+        }
+        plus = find(pins, &["V+", "VCC", "VDD", "VS", "VS+", "VCC+", "+VS"])?;
+        minus = find(pins, &["V-", "VEE", "VSS", "GND", "VS-", "VCC-", "-VS"])?;
+    }
+    if found.is_empty() || plus.net.is_none() || minus.net.is_none() {
+        return None;
+    }
+    let (model, card, note) = match match_model(kind, &comp.value, &comp.lib_id, "", &comp.about) {
+        ModelMatch::Exact(m) => (m.name.to_string(), m.spice_card.to_string(), None),
+        ModelMatch::StandIn {
+            name, card, reason, ..
+        } => (name, card, Some(format!("simulated as a {reason}"))),
+        ModelMatch::LeftOut { .. } => return None,
+    };
+    let mut out = Lines::new(safe_ref);
+    for [o, n, p] in found {
+        // One that is not used has no output to work out.
+        if o.net.is_some() {
+            out.add(
+                'X',
+                &format!(
+                    "{} {} {} {} {} {model}",
+                    p.node, n.node, plus.node, minus.node, o.node
+                ),
+            );
+        }
+    }
+    Some(Placed {
+        models: vec![card],
+        ..out.done(note)
+    })
 }
 
 /// An LED that opens a transistor, in the pinouts nearly all of them share.
@@ -248,15 +339,23 @@ fn optocoupler(comp: &SchematicComponent, pins: &[Pin], mut out: Lines) -> Optio
         ]
         .iter()
         .any(|w| about.contains(w))
-        || pins.iter().any(|p| !p.name.is_empty() && p.name != "NC")
     {
         return None;
     }
     let mut order: Vec<&Pin> = pins.iter().collect();
     order.sort_by_key(|p| p.number.parse::<u32>().unwrap_or(u32::MAX));
+    let silent = |p: &Pin| p.name.is_empty() || p.name == "NC" || p.name == p.number;
+    let named = [
+        &["A", "ANODE"],
+        &["K", "CATHODE"],
+        &["E", "EMITTER"],
+        &["C", "COLLECTOR"],
+    ]
+    .map(|names| find(pins, names));
     // Four pins per channel: anode, cathode, emitter, collector. Six with one for the base.
-    let [a, k, e, c] = match order[..] {
-        [a, k, e, c] | [a, k, _, e, c, _] => [a, k, e, c],
+    let [a, k, e, c] = match (named, &order[..]) {
+        ([Some(a), Some(k), Some(e), Some(c)], _) => [a, k, e, c],
+        (_, [a, k, e, c] | [a, k, _, e, c, _]) if pins.iter().all(silent) => [*a, *k, *e, *c],
         _ => return None,
     }
     .map(|p| p.node.as_str());

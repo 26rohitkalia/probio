@@ -7,7 +7,7 @@ use probio_core::value::{is_placeholder, parse_engineering_value, parse_kicad_co
 use probio_core::ComponentId;
 use serde::{Deserialize, Serialize};
 
-use crate::library::{battery_volts, class_in_library, is_battery};
+use crate::library::{amplifier_kind, battery_volts, class_in_library, is_battery};
 use crate::model_match::{curated_model_for_part, is_78xx, match_model, ModelMatch};
 use crate::part_data::{is_known_regulator, resistor_watts, written_ratings};
 use crate::schematic::SchematicComponent;
@@ -230,7 +230,8 @@ impl ComponentClass {
         {
             return Self::Inductor;
         }
-        if lib.contains("ZENER") || lib.contains("D_ZENER") {
+        let about = comp.about.to_ascii_uppercase();
+        if lib.contains("ZENER") || (rf.starts_with('D') && about.contains("ZENER")) {
             return Self::Zener;
         }
         if ["NMOS", "PMOS", "N-MOS", "P-MOS", "MOSFET"]
@@ -347,12 +348,15 @@ impl ComponentClass {
             };
         }
         if rf.starts_with('Q') {
-            if lib.contains("FET") {
+            if lib.contains("FET") || about.contains("MOSFET") {
                 return Self::Mosfet;
             }
             return Self::Bjt;
         }
         if rf.starts_with('U') {
+            if let Some(kind) = amplifier_kind(&comp.value) {
+                return kind;
+            }
             if lib.contains("COMPARATOR") || val.contains("LM393") || val.contains("LM311") {
                 return Self::Comparator;
             }
@@ -868,7 +872,7 @@ pub const CURATED_MODELS: &[CuratedModel] = &[
         v_max_v: 32.0,
         i_max_a: 0.04,
         p_max_w: 0.5,
-        spice_card: ".subckt LM358 inp inn vcc vee out\nRin inp inn 2Meg\nBq vcc vee I=0.7m*min(1,max(0,v(vcc,vee)))\nEgain n1 0 inp inn 100k\nRp n1 n2 1k\nCp n2 0 15.9u\nBout n_int 0 V=min(v(vcc)-1.2, max(v(vee)+0.05, v(n2)))\nRout n_int out 50\n.ends LM358",
+        spice_card: ".subckt LM358 inp inn vcc vee out\nRin inp inn 2Meg\nBq vcc vee I=0.7m*min(1,max(0,v(vcc,vee)))\nBgm 0 n2 I=8m*tanh(12.5*v(inp,inn))\nRp n2 0 1Meg\nCp n2 0 15.9n\nBhi nh 0 V=v(vcc)-1.32\nBlo nl 0 V=v(vee)+0.17\nDhi n2 nh DLIM\nDlo nl n2 DLIM\n.model DLIM D(Is=1e-12 N=0.2)\nEout n_int 0 n2 0 1\nRout n_int out 50\n.ends LM358",
     },
     CuratedModel {
         name: "TL072",
@@ -879,7 +883,7 @@ pub const CURATED_MODELS: &[CuratedModel] = &[
         v_max_v: 36.0,
         i_max_a: 0.04,
         p_max_w: 0.68,
-        spice_card: ".subckt TL072 inp inn vcc vee out\nRin inp inn 1T\nBq vcc vee I=1.4m*min(1,max(0,v(vcc,vee)))\nEgain n1 0 inp inn 200k\nRp n1 n2 1k\nCp n2 0 5.3u\nBout n_int 0 V=min(v(vcc)-1.5, max(v(vee)+1.5, v(n2)))\nRout n_int out 60\n.ends TL072",
+        spice_card: ".subckt TL072 inp inn vcc vee out\nRin inp inn 1T\nBq vcc vee I=1.4m*min(1,max(0,v(vcc,vee)))\nBgm 0 n2 I=138m*tanh(1.45*v(inp,inn))\nRp n2 0 1Meg\nCp n2 0 10.6n\nBhi nh 0 V=v(vcc)-1.63\nBlo nl 0 V=v(vee)+1.63\nDhi n2 nh DLIM\nDlo nl n2 DLIM\n.model DLIM D(Is=1e-12 N=0.2)\nEout n_int 0 n2 0 1\nRout n_int out 60\n.ends TL072",
     },
     CuratedModel {
         name: "LM7805",
@@ -923,7 +927,7 @@ pub const CURATED_MODELS: &[CuratedModel] = &[
         v_max_v: 36.0,
         i_max_a: 0.035,
         p_max_w: 0.5,
-        spice_card: ".subckt OPA2134 inp inn vcc vee out\nRin inp inn 1T\nBq vcc vee I=4m*min(1,max(0,v(vcc,vee)))\nEgain n1 0 inp inn 300k\nRp n1 n2 1k\nCp n2 0 5.9u\nBout n_int 0 V=min(v(vcc)-1.2, max(v(vee)+1.2, v(n2)))\nRout n_int out 15\n.ends OPA2134",
+        spice_card: ".subckt OPA2134 inp inn vcc vee out\nRin inp inn 1T\nBq vcc vee I=4m*min(1,max(0,v(vcc,vee)))\nBgm 0 n2 I=119m*tanh(2.52*v(inp,inn))\nRp n2 0 1Meg\nCp n2 0 5.97n\nBhi nh 0 V=v(vcc)-1.33\nBlo nl 0 V=v(vee)+1.33\nDhi n2 nh DLIM\nDlo nl n2 DLIM\n.model DLIM D(Is=1e-12 N=0.2)\nEout n_int 0 n2 0 1\nRout n_int out 15\n.ends OPA2134",
     },
     CuratedModel {
         name: "LM393",

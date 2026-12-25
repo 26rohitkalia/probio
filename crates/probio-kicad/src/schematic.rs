@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::design_block::limits_in_text;
+use crate::library::told_by_symbol;
 use crate::pcb_and_config::SpecAssertion;
+use crate::reference::settle_reference;
 use crate::schema::ComponentClass;
 use crate::sexpr::{content_hash_fnv64, parse_sexpr, CstError, SexP};
 use crate::sim_fields::{
@@ -293,6 +295,9 @@ pub struct ElectricalNet {
     pub id: NetId,
     pub name: String,
     pub is_ground: bool,
+    /// The zero-volt side of something else than `GND`, such as an isolated secondary: `AGND`, `SEC_RET`.
+    #[serde(default)]
+    pub is_return: bool,
     pub wires: Vec<WireId>,
     pub pins: Vec<PinId>,
 }
@@ -488,6 +493,9 @@ pub struct SchematicDocument {
     pub junctions: Vec<(f64, f64)>,
     pub labels: Vec<NetLabel>,
     pub nets: Vec<ElectricalNet>,
+    /// The net taken as zero volts because the drawing names none `GND` or `0`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assumed_ground: Option<String>,
     pub sheets: Vec<SheetInstance>,
     /// Sub-sheet boxes on the top sheet, whose own drawing is `wires`, `junctions` and `labels`.
     #[serde(default)]
@@ -514,6 +522,7 @@ pub fn parse_kicad_sch_str(
 ) -> Result<SchematicDocument, SchematicError> {
     let mut doc = parse_sheet(src, source_path, None)?;
     name_symbols(&mut doc);
+    settle_reference(&mut doc);
     Ok(doc)
 }
 
@@ -809,6 +818,18 @@ fn parse_sheet(
             bbox_min: (min_x, min_y),
             bbox_max: (max_x, max_y),
         });
+        if let Some(comp) = components.last_mut() {
+            if let Some(template) = lib_symbols.get(&comp.symbol) {
+                let names: Vec<&str> = template.pins.iter().map(|p| p.name.as_str()).collect();
+                if let Some(word) = told_by_symbol(comp, &names) {
+                    let known = comp.about.to_ascii_uppercase();
+                    if !known.contains(&word.to_ascii_uppercase()) {
+                        let sep = if known.is_empty() { "" } else { ", " };
+                        comp.about = format!("{}{sep}{word}", comp.about);
+                    }
+                }
+            }
+        }
     }
 
     let mut wires = Vec::new();
@@ -916,6 +937,7 @@ fn parse_sheet(
         labels,
         nets,
         sheets,
+        assumed_ground: None,
         spice_directives,
         analysis,
         limits,
@@ -1156,6 +1178,7 @@ pub fn load_hierarchical_schematic(root_sch: &Path) -> Result<SchematicDocument,
                 id: NetId(u32::try_from(new_idx).unwrap_or(u32::MAX)),
                 name: scoped_name,
                 is_ground: s_net.is_ground,
+                is_return: false,
                 wires: Vec::new(),
                 pins: Vec::new(),
             });
@@ -1297,6 +1320,7 @@ pub fn load_hierarchical_schematic(root_sch: &Path) -> Result<SchematicDocument,
         }
     }
     name_symbols(&mut doc);
+    settle_reference(&mut doc);
     // Update spatial index with merged components
     doc.spatial_index = SpatialIndex::build(&doc.components, &doc.wires);
     Ok(doc)
@@ -1840,6 +1864,7 @@ fn build_electrical_nets(
                 id: NetId(u32::try_from(idx).unwrap_or(u32::MAX)),
                 name: format!("Net_{}", idx + 1),
                 is_ground: false,
+                is_return: false,
                 wires: Vec::new(),
                 pins: Vec::new(),
             });
@@ -1856,6 +1881,7 @@ fn build_electrical_nets(
                 id: NetId(u32::try_from(idx).unwrap_or(u32::MAX)),
                 name: format!("Net_{}", idx + 1),
                 is_ground: false,
+                is_return: false,
                 wires: Vec::new(),
                 pins: Vec::new(),
             });

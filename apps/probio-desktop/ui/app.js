@@ -2587,7 +2587,13 @@ function renderCircuitPower() {
   if (sum.has_signal === false && state.analysis === 'tran') {
     rows.unshift('<div class="hrow model-note"><strong>Signal</strong><span class="grow"><b>None.</b> Every voltage stays steady</span><button class="link-btn" data-add-signal>Add…</button></div>');
   }
+  // Nothing gives it a voltage, and no supply has a name to offer one for.
+  const dead = !sum.rails?.length && Object.values(sum.node_dc_voltages || {}).every((v) => Math.abs(v) < 0.01);
+  if (dead) rows.push('<div class="hrow model-note"><strong>Supply</strong><span class="grow"><b>None.</b> Nothing on the sheet gives a voltage</span><button class="link-btn" data-add-supply>Add…</button></div>');
+  const zero = state.schematic?.assumed_ground;
+  if (zero) rows.push(`<div class="hrow model-note"><strong class="mono">${escapeHtml(zero)}</strong><span class="grow">Taken as 0 V, because no net is named GND</span></div>`);
   el.innerHTML = rows.join('') || '<div class="t-dim">Powered and driven by sources on the schematic.</div>';
+  el.querySelector('[data-add-supply]')?.addEventListener('click', () => openSupplyModal(null));
   el.querySelectorAll('[data-supply]').forEach((b) => b.addEventListener('click', () => openSupplyModal(b.dataset.supply)));
   el.querySelector('[data-add-signal]')?.addEventListener('click', () => openVirtualFuncGenModal(null));
 }
@@ -3114,18 +3120,19 @@ function showSpiceErrorBanner(err) {
   let cause = raw;
   const actions = [];
 
-  if (low.includes('timestep too small') || low.includes('convergence') || low.includes('no convergence')) {
-    title = 'Transient / DC Convergence Failed';
-    cause = 'Likely cause: sharp switching edge, uncharged reactive loop, or stiff nonlinear junction.';
-    actions.push({ label: 'Retry with UIC', run: () => { state.uic = true; elBtnUic.classList.add('on'); runSimulation(); } });
-    actions.push({ label: 'Retry + Gshunt (1e-9)', run: () => { state.gshunt = 1e-9; runSimulation({ gshunt: 1e-9 }); } });
+  const retry = { label: 'Try Again with Leaks', run: () => { state.gshunt = 1e-9; runSimulation({ gshunt: 1e-9 }); } };
+  if (low.includes('timestep too small') || low.includes('convergence')) {
+    title = 'The simulator could not settle on an answer';
+    cause = 'Often a very fast edge, or a coil or capacitor that starts in an impossible state. Starting from zero volts, or giving every net a tiny leak to ground, usually gets past it.';
+    actions.push({ label: 'Start from Zero', run: () => { state.uic = true; elBtnUic.classList.add('on'); runSimulation(); } });
+    actions.push(retry);
   } else if (low.includes('singular')) {
-    title = 'Singular Circuit Matrix (Floating Node)';
-    cause = 'Likely cause: a node has no DC path to ground (0), or two voltage sources/inductors form a short loop.';
-    actions.push({ label: 'Retry + Gshunt (1e-9)', run: () => { state.gshunt = 1e-9; runSimulation({ gshunt: 1e-9 }); } });
-  } else if (low.includes('ground')) {
-    title = 'Missing Ground Reference (0 / GND)';
-    cause = 'The circuit has no ground. Add a GND symbol so voltages have something to be measured against.';
+    title = 'Part of the circuit has no fixed voltage';
+    cause = 'Either a net has no path to ground, or two voltage sources or coils are connected straight across each other.';
+    actions.push(retry);
+  } else if (low.includes('nothing to simulate')) {
+    title = 'There is nothing to simulate here';
+    cause = 'No part on this drawing is connected to anything yet.';
   }
   actions.push({ label: 'Open Console', run: () => { hideSpiceErrorBanner(); setDockTab('console'); } });
   actions.push({ label: 'Dismiss', run: () => hideSpiceErrorBanner() });
@@ -3155,7 +3162,7 @@ function openSchematicContextMenu(comp, netName, x, y) {
     showContextMenu(x, y, `
       <div class="ctx-head">${escapeHtml(comp.reference)} · ${escapeHtml(val)}</div>
       <button class="ctx-item" data-cx="inline"><span>Edit Value…</span><span class="kbd">DblClick</span></button>
-      <button class="ctx-item" data-cx="pin"><span>${isPinned ? 'Unpin Live Card' : 'Pin Live Telemetry Card'}</span></button>
+      <button class="ctx-item" data-cx="pin"><span>${isPinned ? 'Unpin Readings' : 'Pin Readings Here'}</span></button>
       <button class="ctx-item" data-cx="bypass"><span>Bypass: ${FAULT_NAMES[fault]}</span><span class="kbd">⌘⇧D</span></button>
       <button class="ctx-item" data-cx="zoom"><span>Zoom to Selection</span><span class="kbd">Z</span></button>
       <hr class="ctx-hr" />
@@ -3354,12 +3361,16 @@ async function addStimulus(entry, message, opts) {
 }
 
 /** Hold a supply net at a voltage. */
-function openSupplyModal(netName) {
-  const now = state.virtualStimuli.find((s) => s.id === `vsup_${netName}`)?.element.volts
-    ?? state.simSummary?.rails?.find((r) => r.net === netName)?.volts;
-  openModal('vsupply', `Supply on ${netName}`, `
+/** Hold a net at a voltage, or without one, let the user pick which. */
+function openSupplyModal(fixedNet) {
+  const choices = fixedNet ? [] : signalInputs(state.schematic, []);
+  if (!fixedNet && !choices.length) { showToast('This circuit has no net to feed', { tone: 'warn' }); return; }
+  const now = state.virtualStimuli.find((s) => s.id === `vsup_${fixedNet}`)?.element.volts
+    ?? state.simSummary?.rails?.find((r) => r.net === fixedNet)?.volts;
+  openModal('vsupply', fixedNet ? `Supply on ${fixedNet}` : 'Add a Supply', `
     <div class="t-sm t-soft">Only for simulation. Your schematic is not changed.</div>
     <div class="funcgen-grid">
+      ${fixedNet ? '' : `<div class="funcgen-field"><label for="vsup-net">Net</label><select id="vsup-net" class="ctl-sm select-flat">${choices.map((n) => `<option>${escapeHtml(n)}</option>`).join('')}</select></div>`}
       <div class="funcgen-field"><label for="vsup-volts">Voltage (V)</label><input id="vsup-volts" value="${now ?? 5}" /></div>
     </div>
     <div class="row-end gap-8 mt-8">
@@ -3372,6 +3383,7 @@ function openSupplyModal(netName) {
   const apply = () => {
     const volts = parseEngNumber(input.value.trim().replace(/v$/i, ''), NaN);
     if (!Number.isFinite(volts)) { showToast('Type a voltage, such as 5 or 3.3', { tone: 'warn' }); return; }
+    const netName = fixedNet || document.getElementById('vsup-net').value;
     addStimulus({
       id: `vsup_${netName}`, net_name: netName, label: `${formatEngUnit(volts, 'V')} supply`, element: { kind: 'supply', net_name: netName, volts },
     }, `${netName} is held at ${formatEngUnit(volts, 'V')}`);

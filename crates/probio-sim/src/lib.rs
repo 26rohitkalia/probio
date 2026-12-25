@@ -17,6 +17,7 @@ pub mod regulators;
 pub mod sanitizer;
 pub mod small_signal;
 pub mod specs;
+mod supply_names;
 pub mod worker_client;
 pub mod worker_pool;
 

@@ -815,9 +815,10 @@ fn main() -> ExitCode {
                     f_stop: "1Meg",
                     points: 35,
                 })?;
-                run_sim_for_doc(&sch, &doc, &cfg, None)
+                let run = run_sim_for_doc(&sch, &doc, &cfg, None)?;
+                Ok((run, doc.assumed_ground))
             });
-            let run = match run {
+            let (run, zero) = match run {
                 Ok(r) => r,
                 Err(e) => {
                     eprintln!("error: {e}");
@@ -830,6 +831,9 @@ fn main() -> ExitCode {
                     serde_json::to_string_pretty(&run.checks).unwrap_or_else(|_| "{}".to_string())
                 );
             } else {
+                if let Some(zero) = zero {
+                    println!("Voltages are measured against {zero}, because no net is named GND.");
+                }
                 print_checks(&run.checks);
                 warn_about_models(&run.model_notes);
             }

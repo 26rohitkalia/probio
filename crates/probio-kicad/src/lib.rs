@@ -10,6 +10,7 @@ pub mod model_match;
 pub mod part_data;
 pub mod pcb_and_config;
 pub mod project_patch;
+mod reference;
 pub mod schema;
 pub mod schematic;
 pub mod sexpr;

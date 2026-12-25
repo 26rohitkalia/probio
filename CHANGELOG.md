@@ -95,6 +95,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sweeps run one simulation per physical core and leave room for the app. Release builds are optimised across crates.
 
 ### Fixed
+- A drawing without a net named `GND` was refused. Probio now measures against its return (`PRI0`, `SEC_RET`, `BAT_NEG`, or the net that most looks like one) and says which it took. The zero of an isolated side stays near 0 V, so its voltages read as expected.
+- Supplies named by an ordinary label (`V33`, `5V`, `+12V_PRI`) are recognised, not only power symbols. A circuit without any supply offers to add one.
+- Parts from your own libraries are recognised by their pins and part number: MOSFETs, optocouplers, bridge rectifiers, Zeners sold by voltage, and chips with two or four op-amps or comparators drawn as one box.
+- Surge protectors such as TPD1E05U06 and SM712 were simulated as diodes that shorted the supply. Diodes without pin names had their ends swapped, and a TL431 in SOT-23 was wired in the wrong order.
+- Op-amps settle where they used to stop the simulation, and have a slew rate. Rail-to-rail ones reach their supplies.
+- `10 / 2W pulse` and `2.2n / safety Y1` are read as a value with a rating.
 - An unconnected reset pin of an STM32, ATmega or Raspberry Pi chip is no longer a risk: it has a resistor inside.
 - A board that brings a pin out twice, such as the I²C pins of an Arduino Uno R3, can be simulated with a program. A Molex PicoBlade connector is no Raspberry Pi Pico, and an ATmega4809 no ATmega48.
 - Chips with many unconnected pins simulate up to twice as fast.

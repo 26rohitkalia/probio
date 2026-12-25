@@ -28,6 +28,7 @@ use crate::parts;
 use crate::regulators::{design_card, plan as plan_regulators};
 use crate::sanitizer::{sanitize_spice_deck, sanitize_spice_token, SanitizeError, SanitizePolicy};
 use crate::small_signal::{LoopInjection, LoopProbe, LOOP_PIN_NODE};
+use crate::supply_names::named_supplies;
 use crate::{AnalysisKind, FaultMode};
 
 /// Leak from every node to ground unless overridden: 1 TΩ, the same as ngspice's own `gmin`.
@@ -39,7 +40,7 @@ pub const DEFAULT_GSHUNT_S: f64 = 1e-12;
 pub enum DeckError {
     #[error("security sanitizer rejected deck: {0}")]
     Sanitize(#[from] SanitizeError),
-    #[error("schematic has no ground (`0`/`GND`) reference net")]
+    #[error("there is nothing to simulate: no pin on this drawing is connected to a net")]
     MissingGround,
     #[error("component `{0}` has insufficient connected pins for SPICE export")]
     DisconnectedComponent(String),
@@ -810,11 +811,11 @@ pub fn build_spice_deck(
         .map(|n| n.id)
         .collect();
     // Power that comes onto the board through a part, unless something else already gives it.
-    let named: HashSet<NetId> = doc
-        .components
+    let supplies = named_supplies(doc);
+    let named: HashSet<NetId> = supplies
         .iter()
-        .filter(|c| c.is_power_symbol() && power_name_volts(&c.value).is_some())
-        .filter_map(|c| doc.pins.get(c.pins.first()?.0 as usize)?.net)
+        .filter(|(_, volts)| volts.is_some())
+        .map(|(net, _)| *net)
         .collect();
     let mut outside = parts::fed_from_outside(doc);
     outside.retain(|(net, ..)| !held.contains(net) && !named.contains(net));
@@ -1621,8 +1622,7 @@ pub fn build_spice_deck(
             .filter_map(|n| net_map.get(&n.name).cloned()),
     );
 
-    // Auto-drive standard KiCad named voltage power symbols (e.g. `power:+3V3`, `power:+5V`,
-    // `power:+12V`, `power:-12V`) ONLY when no explicit `VSOURCE` already drives that rail!
+    // A supply named after its voltage (`+3V3`, `-12V`, a label `V33`) is held there ONLY when no explicit `VSOURCE` already drives that rail!
     let added: HashMap<&str, f64> = opts
         .virtual_bench
         .iter()
@@ -1647,46 +1647,32 @@ pub fn build_spice_deck(
             });
         }
     }
-    for comp in &doc.components {
-        if !comp.is_power_symbol() || comp.value.is_empty() {
+    for (net, by_name) in supplies {
+        let net_name = doc.nets[net.0 as usize].name.clone();
+        let Some(sp_node) = net_map.get(&net_name) else {
+            continue;
+        };
+        if rails.iter().any(|r| r.net == net_name) {
             continue;
         }
-        if let Some(&pid) = comp.pins.first() {
-            if let Some(net_name) = doc
-                .pins
-                .get(pid.0 as usize)
-                .and_then(|p| p.net)
-                .and_then(|nid| doc.nets.get(nid.0 as usize))
-                .filter(|n| !n.is_ground)
-                .map(|n| n.name.clone())
-            {
-                let Some(sp_node) = net_map.get(&net_name) else {
-                    continue;
-                };
-                if rails.iter().any(|r| r.net == net_name) {
-                    continue;
-                }
-                let by_name = power_name_volts(&comp.value);
-                let (volts, from) = if driven_power_nets.contains(sp_node) {
-                    (None, RailSource::Schematic)
-                } else if let Some(v) = added.get(net_name.as_str()) {
-                    (Some(*v), RailSource::Added)
-                } else if by_name.is_some() {
-                    (by_name, RailSource::Name)
-                } else {
-                    (None, RailSource::Unknown)
-                };
-                if let (Some(v), RailSource::Name) = (volts, from) {
-                    let _ = writeln!(body_lines, "V_PWR_{sp_node} {sp_node} 0 dc {v:e}");
-                }
-                rails.push(Rail {
-                    net: net_name,
-                    volts,
-                    from,
-                    part: None,
-                });
-            }
+        let (volts, from) = if driven_power_nets.contains(sp_node) {
+            (None, RailSource::Schematic)
+        } else if let Some(v) = added.get(net_name.as_str()) {
+            (Some(*v), RailSource::Added)
+        } else if by_name.is_some() {
+            (by_name, RailSource::Name)
+        } else {
+            (None, RailSource::Unknown)
+        };
+        if let (Some(v), RailSource::Name) = (volts, from) {
+            let _ = writeln!(body_lines, "V_PWR_{sp_node} {sp_node} 0 dc {v:e}");
         }
+        rails.push(Rail {
+            net: net_name,
+            volts,
+            from,
+            part: None,
+        });
     }
 
     // Both signals of the double-injection method; only one is active per run. The voltage source
@@ -1935,6 +1921,13 @@ pub fn build_spice_deck(
         }
     }
 
+    // The zero of an isolated side sits near ours, or its voltages would be split around it:
+    // 3.3 V would read as +1.6 V and -1.7 V. One gigaohm takes nothing from a circuit.
+    for net in doc.nets.iter().filter(|n| n.is_return) {
+        if let Some(node) = net_map.get(&net.name) {
+            let _ = writeln!(body_lines, "G_ZERO_{node} {node} 0 {node} 0 1e-9");
+        }
+    }
     let body_lines = apply_supply_case(&body_lines, &opts.supply_case, &net_map);
 
     for inc in &includes_needed {
@@ -2482,6 +2475,17 @@ fn device_card(
             // D G S B, with the bulk tied to the source on 3-pin parts
             three('M').map(|card| format!("{card} {} {model}", nodes.get(3).unwrap_or(&nodes[2])))
         }
+        // Its makers don't agree on which pin is which.
+        ComponentClass::Subcircuit
+            if model == "TL431"
+                && !comp
+                    .pins
+                    .iter()
+                    .filter_map(|p| doc.pins.get(p.0 as usize))
+                    .any(|p| p.name.trim().eq_ignore_ascii_case("REF")) =>
+        {
+            Err("its symbol doesn't say which pin is REF".to_string())
+        }
         _ => {
             let elem = ensure_prefix(safe_ref, 'X');
             let is_amp = matches!(class, ComponentClass::OpAmp | ComponentClass::Comparator);
@@ -2661,6 +2665,56 @@ pub fn resolve_ordered_pin_ids(doc: &SchematicDocument, comp: &SchematicComponen
                     return vec![num_sorted[ci].id, num_sorted[bi].id, num_sorted[ei].id];
                 }
             }
+        }
+    }
+
+    // 3b. The pins of the model by name: a TL431 comes as K-REF-A and as REF-A-K.
+    if class == ComponentClass::Subcircuit {
+        if let Some(model) = probio_kicad::find_curated_model(&comp.value) {
+            let same = |pin: &str, wanted: &str| {
+                let pin = pin.trim().to_ascii_uppercase();
+                pin == wanted
+                    || (pin == "A" && wanted == "ANODE")
+                    || (pin == "K" && wanted == "CATHODE")
+            };
+            let ordered: Option<Vec<PinId>> = model
+                .pins
+                .iter()
+                .map(|w| placed.iter().find(|p| same(&p.name, w)).map(|p| p.id))
+                .collect();
+            if let Some(ordered) = ordered {
+                return ordered;
+            }
+        }
+    }
+
+    // 3c. Symbols without pin names: the order the package has.
+    let unnamed = placed.iter().all(|p| {
+        let name = p.name.trim();
+        name.is_empty() || name == "~" || name == p.number
+    });
+    let numbered = |order: &[&str]| -> Option<Vec<PinId>> {
+        order
+            .iter()
+            .map(|n| placed.iter().find(|p| p.number == *n).map(|p| p.id))
+            .collect()
+    };
+    let order: &[&str] = match (class, placed.len()) {
+        // Pin 1 is the end with the stripe.
+        (ComponentClass::Diode | ComponentClass::Zener | ComponentClass::Led, 2) => &["2", "1"],
+        (ComponentClass::Mosfet, 3) => {
+            let package = comp.prop("Footprint").unwrap_or("").to_ascii_uppercase();
+            if package.contains("TO-2") || package.contains("TO2") {
+                &["2", "1", "3"]
+            } else {
+                &["3", "1", "2"]
+            }
+        }
+        _ => &[],
+    };
+    if unnamed && !order.is_empty() {
+        if let Some(pins) = numbered(order) {
+            return pins;
         }
     }
 

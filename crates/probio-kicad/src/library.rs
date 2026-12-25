@@ -3,9 +3,99 @@
 //! The library a symbol comes from is stronger evidence than the letters of its reference: `M1` from
 //! `Motor` is no transistor, and `Regulator_Switching` holds no switches.
 
-use crate::model_match::curated_model_for_part;
+use crate::model_match::{curated_model_for_part, is_known_mosfet};
 use crate::schema::ComponentClass;
 use crate::schematic::SchematicComponent;
+
+const COMPARATORS: [&str; 22] = [
+    "LM393", "LM2903", "LM293", "LM339", "LM2901", "LM239", "LM311", "TLV170", "TLV340", "TLV350",
+    "TLV360", "TLV701", "TLV702", "TLV703", "MCP654", "MCP656", "LMV331", "LMV393", "LMV339",
+    "TS391", "TS393", "AP331",
+];
+const OP_AMPS: [&str; 34] = [
+    "LM358", "LM324", "LM2904", "LM2902", "LM258", "LM224", "TL061", "TL062", "TL064", "TL071",
+    "TL072", "TL074", "TL081", "TL082", "TL084", "NE5532", "NE5534", "OPA", "LMV321", "LMV358",
+    "LMV324", "MCP600", "MCP602", "TLV900", "TLV905", "TLV906", "TLV246", "TLV247", "TLV237",
+    "TSV91", "LMC648", "LMC660", "LMC662", "RC4558",
+];
+
+/// Whether a part is an op-amp or a comparator, from its number.
+#[must_use]
+pub fn amplifier_kind(part: &str) -> Option<ComponentClass> {
+    let up = part.trim().to_ascii_uppercase();
+    let one_of = |list: &[&str]| list.iter().any(|p| up.starts_with(p));
+    if one_of(&COMPARATORS) {
+        Some(ComponentClass::Comparator)
+    } else {
+        one_of(&OP_AMPS).then_some(ComponentClass::OpAmp)
+    }
+}
+
+/// What a symbol says about its part without words: the names of its pins, and its part number. A
+/// symbol from KiCad's libraries has a description; one of the user's own often has nothing else.
+pub(crate) fn told_by_symbol(comp: &SchematicComponent, pins: &[&str]) -> Option<&'static str> {
+    if class_in_library(comp).is_some() {
+        return None;
+    }
+    let up = comp.value.trim().to_ascii_uppercase();
+    let begins = |list: &[&str]| list.iter().any(|p| up.starts_with(p));
+    let names: Vec<String> = pins
+        .iter()
+        .map(|n| {
+            let n = n.trim().to_ascii_uppercase();
+            n.trim_end_matches(|c: char| c.is_ascii_digit()).to_string()
+        })
+        .collect();
+    let has = |n: &str| names.iter().any(|p| p == n);
+    let unnamed = names.iter().all(|n| n.is_empty() || n == "~");
+    let letters = comp
+        .part
+        .trim_end_matches(|c: char| c.is_ascii_digit() || c == '?');
+    match letters {
+        "Q" | "M" | "T" if has("G") && has("D") && has("S") => {
+            let jfet = curated_model_for_part(&up).is_some_and(|m| m.class == ComponentClass::Jfet)
+                || comp.about.to_ascii_uppercase().contains("JFET");
+            (!jfet).then_some("MOSFET")
+        }
+        "Q" if unnamed && is_known_mosfet(&up) => Some("MOSFET"),
+        "D" | "Z" | "TVS" => {
+            let clamps = names.iter().any(|n| matches!(n.as_str(), "GND" | "VSS"))
+                || begins(&[
+                    "TVS", "SMAJ", "SMBJ", "SMCJ", "SMDJ", "SMF5", "P6KE", "P4KE", "1.5KE",
+                    "USBLC", "TPD", "PESD", "SM05", "SM12", "SM712", "SVSM712", "SP05", "SP30",
+                    "PRTR", "NUP", "RCLAMP", "SRV05", "CDSOT",
+                ]);
+            if clamps {
+                Some("TVS")
+            } else {
+                is_zener_value(&up).then_some("Zener")
+            }
+        }
+        "U" | "OK" | "OC" | "IC" if pins.len() == 4 || pins.len() == 6 => begins(&[
+            "PC817", "EL817", "LTV817", "LTV-817", "FOD817", "TLP785", "PC123", "SFH615", "SFH617",
+            "4N25", "4N26", "4N28", "4N35", "CNY17", "TCLT10",
+        ])
+        .then_some("Optocoupler"),
+        _ => None,
+    }
+}
+
+/// `13V`, `18V 1.5W`: a diode sold by nothing but a voltage holds that voltage.
+fn is_zener_value(up: &str) -> bool {
+    if ["BZX", "BZV", "BZT", "1N47", "MMSZ", "ZMM"]
+        .iter()
+        .any(|p| up.starts_with(p))
+    {
+        return true;
+    }
+    let mut words = up.split_whitespace();
+    let volts = words
+        .next()
+        .and_then(|w| w.strip_suffix('V'))
+        .and_then(|v| v.parse::<f64>().ok())
+        .is_some_and(|v| (1.8..=200.0).contains(&v));
+    volts && words.all(|w| w.ends_with(['W', '%']))
+}
 
 /// The kind of part, if its symbol is from one of KiCad's libraries that hold a single kind.
 /// None: the name and the reference must tell.
