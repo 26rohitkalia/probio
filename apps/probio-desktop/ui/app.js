@@ -5298,6 +5298,14 @@ const instApi = {
   runBatteryLife: (p) => invoke('run_battery_life', p),
   runPowerUp: (p) => invoke('run_power_up', p),
   runAbuse: () => invoke('run_abuse'),
+  switchingStages: () => invoke('switching_stages'),
+  runSwitchingLoop: (p) => invoke('run_switching_loop', p),
+  hasBoard: () => boardView.available,
+  /** Show a switching loop on the board, as it is or with a change to the layout. */
+  showLoop: (loops, chosen) => {
+    setViewMode('bench');
+    boardView.showLoops(loops, chosen);
+  },
   trySubstitute: (substitute) => invoke('try_substitute', { substitute }),
   limits: () => limitsPanel.withResults(),
   savedLimits: () => limitsPanel.saved(),
@@ -6088,6 +6096,7 @@ function handleEscape() {
     document.getElementById('btn-clear-spotlight').classList.add('hidden');
     return;
   }
+  if (boardView.on && boardView.closeLoops()) return;
   if (schCanvas.selectedNetName) { schCanvas.selectNet(null); return; }
   if (boardView.on && state.selectedNet) { selectComponent(null); return; }
   if (state.selectedComp) { selectComponent(null); return; }

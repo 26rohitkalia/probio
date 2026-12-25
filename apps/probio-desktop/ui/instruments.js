@@ -6,6 +6,7 @@ import { renderFindValues } from './find_values.js';
 import { instrumentName } from './instrument_catalog.js';
 import { emptyCard, escapeHtml } from './instrument_kit.js';
 import { renderDcSweep, renderLoopGain, renderNoise } from './small_signal_views.js';
+import { renderSwitchingLoop } from './switching_view.js';
 import { renderSubstitute } from './substitute.js';
 import { renderAbuse, renderBatteryLife, renderPowerUp } from './supply_views.js';
 import { renderEye, renderXY } from './waveform_views.js';
@@ -20,6 +21,7 @@ const VIEWS = {
   xy: renderXY,
   eye: renderEye,
   pdn: renderSupplyImpedance,
+  switching: renderSwitchingLoop,
   rise: renderPowerUp,
   battery: renderBatteryLife,
   mc: renderMonteCarlo,

@@ -147,6 +147,7 @@ export class BoardCanvas {
     this.cam = { x: 0, y: 0, scale: 8 };
     this.selected = { part: null, net: null, tracks: null };
     this.mark = null;            // a place that a finding is about
+    this.loop = null;            // { map, outline, layer } of a switching loop
     this.hovered = null;
     this.trackpadPanMode = true;
     this.spaceHeld = false;
@@ -171,6 +172,7 @@ export class BoardCanvas {
   setBoard(board) {
     this.board = board;
     this.flow = null;
+    this.loop = null;
     this.selected = { part: null, net: null, tracks: null };
     this.mark = null;
     this.hovered = null;
@@ -238,6 +240,19 @@ export class BoardCanvas {
     this._recolor();
   }
 
+  /** Show where the current of a switching loop goes. `outline` is what a change would add on `layer`. */
+  setLoop(loop) {
+    this.loop = loop && {
+      ...loop,
+      grids: new Map(loop.map.layers.map(([layer, values]) => {
+        const grid = { ...loop.map, rows: values.length / loop.map.columns, values };
+        return [layer, grid];
+      })),
+      max: most(loop.map.layers.flatMap(([, values]) => values.filter((v) => v > 0))) || 1,
+    };
+    this._recolor();
+  }
+
   setMode(mode) { this.mode = mode; this._recolor(); }
 
   setLayer(layer) { this.layer = layer; this._recolor(); }
@@ -284,6 +299,51 @@ export class BoardCanvas {
     ctx.putImageData(img, 0, 0);
     this._pictures.set(grid, c);
     return c;
+  }
+
+  /** The current of a loop: the more there is, the less can be seen of what is behind it. */
+  _loopPicture(grid) {
+    let c = this._pictures.get(grid);
+    if (c) return c;
+    c = document.createElement('canvas');
+    c.width = grid.columns;
+    c.height = grid.rows;
+    const ctx = c.getContext('2d');
+    const img = ctx.createImageData(grid.columns, grid.rows);
+    const colors = this._colors();
+    grid.values.forEach((v, i) => {
+      const share = Math.min(1, v / this.loop.max);
+      if (share < 0.02) return;
+      const [r, g, b] = colors[Math.round((0.25 + 0.75 * share) * (STEPS - 1))];
+      img.data.set([r, g, b, Math.round(255 * Math.min(1, 0.25 + 1.5 * share))], i * 4);
+    });
+    ctx.putImageData(img, 0, 0);
+    this._pictures.set(grid, c);
+    return c;
+  }
+
+  _drawLoop(ctx, t) {
+    const { loop, layer, cam } = this;
+    const grid = loop.grids.get(layer);
+    if (grid) {
+      ctx.save();
+      ctx.clip(this._edge, 'evenodd');
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(this._loopPicture(grid), grid.origin[0], grid.origin[1], grid.columns * grid.pitch, grid.rows * grid.pitch);
+      ctx.restore();
+    }
+    if (loop.layer !== layer || !loop.outline?.length) return;
+    const path = new Path2D();
+    for (const o of loop.outline) outline(path, o);
+    ctx.fillStyle = t.select;
+    ctx.strokeStyle = t.select;
+    ctx.globalAlpha = 0.16;
+    ctx.fill(path);
+    ctx.globalAlpha = 1;
+    ctx.lineWidth = 2 / cam.scale;
+    ctx.setLineDash([5 / cam.scale, 4 / cam.scale]);
+    ctx.stroke(path);
+    ctx.setLineDash([]);
   }
 
   _colors() {
@@ -349,6 +409,7 @@ export class BoardCanvas {
     ctx.fill(this._pads[this.layer]);
     ctx.fill(this._vias);
     ctx.globalAlpha = 1;
+    if (this.loop) this._drawLoop(ctx, t);
     if (this.selected.net != null) this._drawNet(ctx, t, this.selected.net);
     ctx.fillStyle = t.bg;
     ctx.fill(this._holes);

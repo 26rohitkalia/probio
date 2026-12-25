@@ -48,6 +48,7 @@ export function createBoardView(invoke, hooks) {
   let on = false;
   let edits = [];
   let token = 0;
+  let loops = null;       // { title, options: [{ label, map, outline, layer, at }], chosen }
   let track = null;       // { index, advice } of the selected track
 
   const netNamed = (name) => (name ? board?.schematic_nets.indexOf(name) ?? -1 : -1);
@@ -121,6 +122,7 @@ export function createBoardView(invoke, hooks) {
     const next = await invoke('get_board').catch(() => null);
     if (mine !== token) return;
     const changed = board && next && board.hash !== next.hash;
+    if (!next || changed) closeLoops();
     board = next;
     flow = null;
     stale = true;
@@ -162,6 +164,7 @@ export function createBoardView(invoke, hooks) {
 
   function forget() {
     token += 1;
+    closeLoops();
     edits = [];
     board = null;
     flow = null;
@@ -193,6 +196,7 @@ export function createBoardView(invoke, hooks) {
   }
 
   function setMode(mode) {
+    if (mode !== 'copper') closeLoops();
     canvas.setMode(mode);
     for (const b of document.querySelectorAll('[data-board-mode]')) b.classList.toggle('on', b.dataset.boardMode === mode);
     paintScale();
@@ -208,6 +212,8 @@ export function createBoardView(invoke, hooks) {
 
   function paintScale() {
     const el = $('board-scale');
+    el.classList.toggle('loop-card', on && !!loops);
+    if (on && loops) { paintLoops(el); return; }
     const mode = MODES[canvas?.mode ?? 'copper'];
     el.classList.toggle('hidden', !on || !mode.title);
     if (!on || !mode.title) return;
@@ -217,6 +223,43 @@ export function createBoardView(invoke, hooks) {
     }
     const top = canvas.mode === 'heat' ? `+${warmth(canvas.max)}` : formatEngUnit(canvas.max, mode.unit);
     el.innerHTML = `<strong>${mode.title}</strong><div class="board-ramp"></div><div class="row-apart mono"><span>0</span><span>${escapeHtml(top)}</span></div>${mode.note ? `<span>${mode.note}</span>` : ''}`;
+  }
+
+  /** Show the current of a switching loop, with a choice between the board as it is and changes to it. */
+  function showLoops(next, chosen = 0) {
+    show(true);
+    if (!on) return;
+    loops = { ...next, chosen };
+    hooks.clear();
+    if (canvas.mode !== 'copper') setMode('copper');
+    chooseLoop(chosen);
+    canvas.showPlace(loops.options[chosen].at, loops.span);
+  }
+
+  function chooseLoop(i) {
+    const o = loops.options[i];
+    loops.chosen = i;
+    canvas.setLoop(o);
+    if (!canvas.loop.grids.has(canvas.layer) || (o.outline && o.layer !== canvas.layer)) setLayer(o.layer);
+    paintScale();
+  }
+
+  function closeLoops() {
+    if (!loops) return false;
+    loops = null;
+    canvas?.setLoop(null);
+    paintScale();
+    return true;
+  }
+
+  function paintLoops(el) {
+    el.classList.remove('hidden');
+    el.innerHTML = `<div class="row-apart"><strong>${escapeHtml(loops.title)}</strong><button type="button" class="icon-btn" data-close title="Close (Esc)" aria-label="Close">×</button></div>
+      ${loops.options.map((o, i) => `<button type="button" class="loop-option${i === loops.chosen ? ' on' : ''}" aria-pressed="${i === loops.chosen}" data-loop="${i}"><span>${escapeHtml(o.label)}</span><span class="mono">${escapeHtml(o.value)}</span></button>`).join('')}
+      <div class="board-ramp"></div><div class="row-apart"><span>Little current</span><span>Most</span></div>
+      <span>${loops.chosen ? 'Dashed: what changes. Nothing is written to KiCad.' : 'Where the fast current goes.'}</span>`;
+    el.querySelector('[data-close]').addEventListener('click', closeLoops);
+    el.querySelectorAll('[data-loop]').forEach((b) => b.addEventListener('click', () => { chooseLoop(Number(b.dataset.loop)); $('board-scale').querySelector('.loop-option.on').focus(); }));
   }
 
   /** Go to a place that a finding is about. */
@@ -313,7 +356,7 @@ export function createBoardView(invoke, hooks) {
   });
 
   return {
-    load, onRun, forget, show, select, showPlace, setMode, trackHtml, wireTrack,
+    load, onRun, forget, show, select, showPlace, showLoops, closeLoops, setMode, trackHtml, wireTrack,
     get on() { return on; },
     get canvas() { return canvas; },
     get available() { return !!board; },

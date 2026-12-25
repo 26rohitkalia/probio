@@ -11,6 +11,7 @@ export const INSTRUMENT_GROUPS = [
   ] },
   { name: 'Power Integrity', items: [
     { kind: 'pdn', name: 'Supply Impedance', tag: 'PDN', desc: 'How stiff a supply rail is at each frequency', icon: '<path d="M3 14L7 11L10.5 5L14 10L17 7"/><path d="M3 8H17" stroke-dasharray="2 2" opacity="0.5"/>' },
+    { kind: 'switching', name: 'Switching Loop', tag: 'nH', desc: 'How far a regulator or half bridge may ring, and the copper that causes it', icon: '<path d="M4 6H16V14H4Z"/><path d="M7.5 3.5L10 6L7.5 8.5M12.5 11.5L10 14L12.5 16.5"/>' },
     { kind: 'rise', name: 'Power-Up', tag: 'V(t)', desc: 'When each supply comes up, in which order, and the current it takes', icon: '<path d="M3 16V4M3 16H17"/><path d="M4 14.5L7.5 6H16"/><path d="M8 14.5C10 14.5 10 9.5 12 9.5H16"/>' },
     { kind: 'battery', name: 'Battery Life', tag: 'mAh', desc: 'How long a battery lasts through sleep, work and radio bursts', icon: '<rect x="2.5" y="6" width="13" height="8" rx="1.5"/><path d="M17.5 9V11M5.5 9V11M8.5 9V11"/>' },
   ] },

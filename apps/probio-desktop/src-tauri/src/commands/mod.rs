@@ -9,3 +9,4 @@ pub mod share;
 pub mod sim;
 pub mod supplies;
 pub mod sweeps;
+pub mod switching;

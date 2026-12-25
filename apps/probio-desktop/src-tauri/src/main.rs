@@ -23,7 +23,9 @@ use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuild
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_window_state::StateFlags;
 
-use crate::commands::{analyses, blocks, board, kicad, mcu, share, sim, supplies, sweeps};
+use crate::commands::{
+    analyses, blocks, board, kicad, mcu, share, sim, supplies, sweeps, switching,
+};
 use crate::state::AppRuntimeState;
 
 const INSTRUMENTS: &[(&str, &[(&str, &str)])] = &[
@@ -43,6 +45,7 @@ const INSTRUMENTS: &[(&str, &[(&str, &str)])] = &[
         "Power Integrity",
         &[
             ("pdn", "Supply Impedance"),
+            ("switching", "Switching Loop"),
             ("rise", "Power-Up"),
             ("battery", "Battery Life"),
         ],
@@ -343,6 +346,8 @@ fn main() {
             supplies::load_battery,
             supplies::run_battery_life,
             supplies::run_power_up,
+            switching::switching_stages,
+            switching::run_switching_loop,
             supplies::run_abuse,
             sweeps::compute_bh_loop,
             kicad::read_lab_notebook,

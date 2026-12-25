@@ -1115,6 +1115,19 @@ button:disabled {
   background: linear-gradient(90deg, var(--ramp-0), var(--ramp-1) 33.3%, var(--ramp-2) 66.7%, var(--ramp-3));
 }
 
+/* A switching loop on the board: as it is, and with each change */
+.board-scale.loop-card { width: 256px; pointer-events: auto; z-index: 14; }
+.loop-option {
+  display: flex; justify-content: space-between; gap: 10px;
+  padding: 5px 8px;
+  border: 1px solid transparent; border-radius: var(--r-sm); background: none;
+  color: var(--ink-2); font: inherit; text-align: left; cursor: pointer;
+}
+.loop-option .mono { flex: none; }
+#sw-parts { display: flex; flex-direction: column; gap: 14px; }
+.loop-option:hover { background: var(--raised); }
+.loop-option.on { border-color: var(--select); color: var(--ink-1); }
+
 /* Sheet path, top-left of the schematic */
 .sheet-crumbs {
   position: absolute;
