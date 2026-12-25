@@ -222,6 +222,25 @@ await wait(500);
 check('a crash of the firmware is shown, and what it uses that is not simulated', $('#mcu-fault').innerText.includes('odd address') && $('#mcu-missing').innerText.includes('DMA; Watchdog') && $('#inspector, .inspector, body').innerText.includes('CRASHED'), $('#mcu-fault')?.innerText);
 $('#mcu-fault').scrollIntoView({ block: 'center' });
 await screenshot('mcu-crash');
+// A chip without a program does nothing, says so, and offers one.
+window.__mcu = null;
+window.__modelNotes = [{ component: chip.id, reference: 'M1', part: 'x', left_out: true, reason: 'no program loaded, so its pins do nothing' }];
+$('#btn-run').click();
+await wait(400);
+check('a blank chip says so and offers a program', $('#mcu-blank')?.innerText.includes('No program loaded') && $('#insp-load-hex') && $('#insp-run-example') && !$('#mcu-watch'), $('#mcu-blank')?.innerText);
+$('#mcu-blank').scrollIntoView({ block: 'center' });
+await screenshot('mcu-blank');
+$('#insp-run-example').click();
+await wait(400);
+check('the example runs, and KiCad can be told about it', state.mcuFirmwareNames.get(chip.id) === 'Example program' && state.propertyPatches.get(chip.id)?.get('Sim.Firmware') === 'probio:example', [...state.propertyPatches]);
+window.__modelNotes = [{ ...window.__modelNotes[0], reason: 'Probio can\'t run programs for this chip, so its pins do nothing' }];
+$('#btn-run').click();
+await wait(400);
+check('a chip that can’t run programs doesn’t ask for one', $('#mcu-blank') && !$('#insp-load-hex'));
+state.propertyPatches.clear();
+state.mcuFirmwareNames.clear();
+state.mcuFirmwarePaths.clear();
+window.__modelNotes = null;
 chip.properties = chipFields;
 window.__mcu = null;
 

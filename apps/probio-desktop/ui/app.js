@@ -71,6 +71,7 @@ const state = {
   propertyPatches: new Map(), // cid -> Map<propName, value> (e.g. Sim.Name, Sim.Pins from Pin Mapper)
   faults: new Map(),
   mcuFirmwareNames: new Map(),
+  mcuFirmwarePaths: new Map(), // where each came from, for the next time the project is opened
   potWipers: new Map(),
   switchStates: new Map(),
   diffProbes: [],
@@ -1407,6 +1408,9 @@ async function loadLocalProject(path) {
     state.virtualStimuli = await invoke('set_virtual_stimulus', { entry }).catch(() => state.virtualStimuli);
   }
   schCanvas.virtualStimuli = state.virtualStimuli;
+  for (const { id, path: file } of saved ? restoreView(saved, payload.schematic).firmware : []) {
+    await flashChip(compById(id), file).catch((err) => showToast(`${compById(id).reference} has no program: ${err}`, { tone: 'err', durationMs: 7000 }));
+  }
   if (!state.liveMode) await runSimulation();
   else setStatus(`Loaded ${payload.title} · press F5 to start Live`);
   // On first sight of a project, say what it lacks before its flat lines puzzle anyone.
@@ -1431,6 +1435,7 @@ function rememberProjectView() {
     sheet: schCanvas.sheetPath,
     widths: boardView.saved,
     added: state.virtualStimuli,
+    firmware: [...state.mcuFirmwarePaths].map(([id, path]) => ({ uuid: compById(id)?.uuid, reference: compById(id)?.reference, path })),
     edits,
   });
 }
@@ -1457,6 +1462,7 @@ function applyLoadedProject(payload, saved = null) {
   state.faults.clear();
   marks.clear();
   state.mcuFirmwareNames.clear();
+  state.mcuFirmwarePaths.clear();
   mcuWatches.clear();
   state.potWipers.clear();
   state.switchStates.clear();
@@ -4253,9 +4259,10 @@ function isPotComponent(comp) {
 
 function isSwitchComponent(comp) {
   if (!comp) return false;
-  const ref = (comp.reference || '').toUpperCase();
-  const lib = (comp.lib_id || '').toUpperCase();
-  return lib.includes('SWITCH') || ref.startsWith('SW');
+  // Not a switching regulator or an analog switch, which nobody can press.
+  const [library, symbol = ''] = String(comp.lib_id || '').split(':');
+  return /^(Switch|Jumper)$/i.test(library) || /^(SW|JP)\d/i.test(comp.reference || '')
+    || (/^SW_/i.test(symbol) || (/switch/i.test(comp.lib_id || '') && !/analog|regulator|power/i.test(library)));
 }
 
 function getPotWiper(comp) {
@@ -4271,7 +4278,8 @@ function getPotWiper(comp) {
 function getSwitchClosed(comp) {
   if (state.switchStates.has(comp.id)) return state.switchStates.get(comp.id);
   const raw = String((comp.properties || {})['Sim.Params'] || comp.value || '').toLowerCase();
-  return raw.includes('closed') || raw.includes('state=1') || raw.includes('on');
+  return /Bridged|Jumper_NC/.test(comp.lib_id || '') || raw.includes('closed') || raw.includes('state=1')
+    || raw.split(/[^\p{L}\p{N}]+/u).includes('on');
 }
 
 async function toggleInteractiveSwitch(comp, explicitClosed = null) {
@@ -4288,17 +4296,33 @@ async function toggleInteractiveSwitch(comp, explicitClosed = null) {
   }
 }
 
+const EXAMPLE_FIRMWARE = 'probio:example'; // what the backend calls it
+
+/** Give a chip a program, and remember it: for the next time here, and for KiCad with the other changes. */
+async function flashChip(comp, path) {
+  const res = await invoke('load_mcu_firmware', { componentId: comp.id, path });
+  state.mcuFirmwareNames.set(comp.id, res.filename);
+  if (res.stored !== comp.properties?.['Sim.Firmware']) {
+    if (!state.propertyPatches.has(comp.id)) state.propertyPatches.set(comp.id, new Map());
+    state.propertyPatches.get(comp.id).set('Sim.Firmware', res.stored);
+  }
+  state.mcuFirmwarePaths.set(comp.id, path);
+  updateUnsyncedBadge();
+  return res;
+}
+
 async function loadHexFirmwarePath(comp, path) {
   if (!comp || !path) return;
   try {
-    const res = await invoke('load_mcu_firmware', { componentId: comp.id, path });
-    state.mcuFirmwareNames.set(comp.id, res.filename);
+    const res = await flashChip(comp, path);
     const symTxt = res.symbol_count > 0 ? ` · ${res.symbol_count} ELF symbols` : '';
-    setStatus(`Flashed ${res.filename} (${res.byte_count} B${symTxt}) → ${comp.reference}`);
+    setStatus(res.byte_count ? `Flashed ${res.filename} (${res.byte_count} B${symTxt}) → ${comp.reference}` : `${comp.reference} runs the example program`);
     renderInspector(comp);
+    rememberProjectView();
     await runSimulation();
   } catch (err) {
     setStatus(`Firmware load failed: ${err}`);
+    showToast(`Can’t load it: ${err}`, { tone: 'err', durationMs: 7000 });
   }
 }
 
@@ -4418,7 +4442,7 @@ function renderInspector(comp) {
   const mcuTel = isMcu && state.simSummary && Array.isArray(state.simSummary.mcu_telemetry)
     ? state.simSummary.mcu_telemetry.find((m) => m.reference === comp.reference) || null
     : null;
-  const fwLabel = state.mcuFirmwareNames.get(comp.id) || props['Sim.Firmware'] || 'Built-in ADC→PWM (.hex)';
+  const fwLabel = state.mcuFirmwareNames.get(comp.id) || (props['Sim.Firmware'] === EXAMPLE_FIRMWARE ? 'Example program' : props['Sim.Firmware']) || 'none';
   const mcuOpen = state.inspOpen.mcu != null ? state.inspOpen.mcu : true;
 
   const interactiveBenchHtml = isPot ? (() => {
@@ -4447,6 +4471,20 @@ function renderInspector(comp) {
   })() : '';
 
   const mcuSectionHtml = isMcu ? (() => {
+    const blank = !mcuTel && (state.simSummary?.model_notes || []).find((n) => n.left_out && n.reference === comp.reference);
+    if (blank) {
+      const reason = blank.reason[0].toUpperCase() + blank.reason.slice(1);
+      return `
+    <section class="insp-sec ${mcuOpen ? 'open' : ''}" data-sec="mcu">
+      <button class="insp-sec-head" type="button">${CHEV_SVG}<span>Microcontroller</span><span class="insp-aside mono">blank</span></button>
+      <div class="insp-sec-body" id="mcu-blank">
+        <div class="insp-note">${escapeHtml(reason)}.</div>
+        ${/can't run programs/.test(blank.reason) ? '' : `
+        <button id="insp-load-hex" class="wide mt-2 btn-flat accent">Load a program (.hex or .elf)…</button>
+        <button id="insp-run-example" class="wide btn-flat">Run an example program</button>`}
+      </div>
+    </section>`;
+    }
     const clkMhz = mcuTel ? (mcuTel.f_cpu_hz / 1e6).toFixed(1) : '16.0';
     const adcBits = (mcuTel && mcuTel.adc_bits) ? mcuTel.adc_bits : 10;
     const adcMax = (1 << adcBits) - 1;
@@ -4555,9 +4593,9 @@ function renderInspector(comp) {
       </div>
     </div>
 
-    ${modelNote ? `<div class="insp-note">
+    ${modelNote && !(isMcu && modelNote.left_out) ? `<div class="insp-note">
       <div><b>${modelNote.left_out ? 'Not simulated' : 'Approximated'}</b> ${escapeHtml(modelNote.reason)}.</div>
-      <button class="link-btn" id="insp-import-model">Import a model…</button>
+      ${isMcu ? '' : '<button class="link-btn" id="insp-import-model">Import a model…</button>'}
     </div>` : ''}
     <div class="insp-stats">
       <div class="insp-stat">
@@ -4663,6 +4701,7 @@ function renderInspector(comp) {
       if (path) await loadHexFirmwarePath(comp, path);
     });
   }
+  document.getElementById('insp-run-example')?.addEventListener('click', () => loadHexFirmwarePath(comp, EXAMPLE_FIRMWARE));
   wireMcuWatch(comp, mcuTel);
   const rxSendBtn = document.getElementById('insp-uart-rx-send');
   const rxInp = document.getElementById('insp-uart-rx-inp');

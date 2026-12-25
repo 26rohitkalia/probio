@@ -189,34 +189,32 @@ pub enum McuVariant {
 }
 
 impl McuVariant {
+    /// The chip a part name or symbol stands for. None for one whose programs would not run here:
+    /// a chip of the same family with other registers does something else with them.
     #[must_use]
     pub fn from_name(raw: &str) -> Option<Self> {
         let up = raw.trim().to_ascii_uppercase();
-        if up.contains("328") || up.contains("168") || up.contains("ARDUINO") || up.contains("UNO")
-        {
+        let has = |words: &[&str]| words.iter().any(|w| up.contains(w));
+        if has(&["RP2040", "PICO"]) && !has(&["RP2350", "PICO2", "PICO_2", "PICO 2"]) {
+            return Some(Self::Rp2040);
+        }
+        if has(&["ARDUINO", "GENUINO"]) {
+            // The others have an ATmega32U4, a 2560, a 4809, or no AVR at all.
+            let other = [
+                "MEGA", "LEONARDO", "MICRO", "EVERY", "ESP32", "DUE", "ZERO", "MKR", "IOT", "BLE",
+                "33", "R4", "YUN", "ESPLORA",
+            ];
+            return (!has(&other)).then_some(Self::ATmega328P);
+        }
+        if has(&["MEGA328", "MEGA168", "MEGA88", "MEGA48", "M328P"]) {
             Some(Self::ATmega328P)
-        } else if up.contains("TINY85") || up.contains("TINY45") || up.contains("TINY25") {
+        } else if has(&["TINY85", "TINY45", "TINY25"]) {
             Some(Self::ATtiny85)
-        } else if up.contains("RP2040") || up.contains("PICO") {
-            Some(Self::Rp2040)
-        } else if up.contains("STM32G0") || up.contains("CORTEX-M0+") || up.contains("CORTEX_M0+") {
+        } else if has(&["STM32G0", "STM32C0", "CORTEX-M0+", "CORTEX_M0+"]) {
             Some(Self::Stm32G0)
-        } else if up.contains("STM32F0")
-            || up.contains("STM32")
-            || up.contains("CORTEX-M0")
-            || up.contains("CORTEX_M0")
-            || up.contains("ARM_M0")
-            || up.contains("ARMM0")
-        {
+        } else if has(&["STM32F0", "CORTEX-M0", "CORTEX_M0", "ARM_M0", "ARMM0"]) {
             Some(Self::Stm32F0)
-        } else if up.contains("RV32")
-            || up.contains("RISCV")
-            || up.contains("RISC-V")
-            || up.contains("CH32V")
-            || up.contains("GD32VF")
-            || up.contains("ESP32C3")
-            || up.contains("FE310")
-        {
+        } else if has(&["RV32"]) {
             Some(Self::Rv32Imac)
         } else {
             None
@@ -228,19 +226,60 @@ impl McuVariant {
     pub fn difference_from(self, name: &str) -> Option<&'static str> {
         let up = name.to_ascii_uppercase();
         match self {
-            Self::Stm32F0 if up.contains("STM32") && !up.contains("STM32F0") => {
-                Some("simulated as an STM32F0, whose registers and pin functions may differ")
+            Self::Stm32G0 if up.contains("STM32C0") => {
+                Some("simulated as an STM32G0, whose registers and pin functions may differ")
             }
             Self::Rp2040 => Some(
                 "simulated as a Cortex-M0+ with the RP2040's pins but the registers of an STM32: \
                  programs built for an RP2040 don't reach the pins",
             ),
-            Self::Rv32Imac if !up.contains("RV32") => Some(
-                "simulated as a RISC-V chip with Probio's own peripherals: \
-                 programs that use those of this chip don't reach the pins",
-            ),
             _ => None,
         }
+    }
+
+    /// The pin a symbol means by `name`, as the other functions here call it. An Arduino numbers
+    /// its pins itself, and an RP2040's `GPIO7` is not one of a RISC-V chip.
+    #[must_use]
+    pub fn pin_named(self, symbol: &str, name: &str) -> String {
+        let up = name.to_ascii_uppercase();
+        let arduino = self == Self::ATmega328P && {
+            let symbol = symbol.to_ascii_uppercase();
+            symbol.contains("ARDUINO") || symbol.contains("GENUINO")
+        };
+        if arduino {
+            for word in up.split(['/', ' ', '(', ')', ',']) {
+                let number = |start: char| word.strip_prefix(start)?.parse::<u8>().ok();
+                match (number('D'), number('A')) {
+                    (Some(n @ 0..=7), _) => return format!("PD{n}"),
+                    (Some(n @ 8..=13), _) => return format!("PB{}", n - 8),
+                    (_, Some(n @ 0..=5)) => return format!("PC{n}"),
+                    _ => {}
+                }
+            }
+            return match up.trim_start_matches('+') {
+                "5V" => "VCC".to_string(),
+                // Made on the board for others. The chip itself runs at 5 V.
+                "3V3" | "3.3V" | "IOREF" => up,
+                _ => canonical_mcu_pin(name),
+            };
+        }
+        if self == Self::Rp2040 {
+            let number = up.strip_prefix("GPIO").map(|rest| {
+                rest.chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect::<String>()
+            });
+            if let Some(n) = number
+                .and_then(|n| n.parse::<u8>().ok())
+                .filter(|n| *n < 30)
+            {
+                return format!("GP{n}");
+            }
+            if up == "3V3_EN" {
+                return up;
+            }
+        }
+        canonical_mcu_pin(name)
     }
 
     #[must_use]
@@ -1991,62 +2030,56 @@ pub fn canonical_avr_pin(raw: &str) -> String {
 #[must_use]
 pub fn canonical_mcu_pin(raw: &str) -> String {
     let up = raw.trim().to_ascii_uppercase();
-    for tok in up.split(['/', ' ', '(', ')', ',']) {
-        let clean = tok.trim_matches(|c| matches!(c, '~' | '{' | '}' | '+' | '-'));
-        if clean.is_empty() {
-            continue;
+    // `VREF-` is a ground, not the reference.
+    if up == "VREF-" {
+        return "GND".to_string();
+    }
+    let words = || {
+        up.split(['/', ' ', '(', ')', ',', '-'])
+            .map(|word| word.trim_matches(|c| matches!(c, '~' | '{' | '}' | '+')))
+            .filter(|word| !word.is_empty())
+    };
+    // A pin with several names is first of all the reset, and then a pin of its port:
+    // `~{RESET}/PC6`, `AREF/PB0`, `XTAL1/PB6`, `PC14-OSC32_IN`.
+    for word in words() {
+        match word {
+            "RESET" => return word.to_string(),
+            "NRST" | "NRESET" | "RUN" => return "NRST".to_string(),
+            _ => {}
         }
-        if matches!(clean, "VCC" | "AVCC" | "VDD" | "VDDA" | "3V3" | "IOVDD") {
-            return "VCC".to_string();
-        }
-        if matches!(clean, "GND" | "AGND" | "VSS" | "VSSA") {
-            return "GND".to_string();
-        }
-        if matches!(clean, "AREF" | "VREF" | "VREF+") {
-            return "AREF".to_string();
-        }
-        if matches!(clean, "NRST" | "RESET" | "NRESET" | "RUN") {
-            return if clean == "RESET" {
-                "RESET".to_string()
-            } else {
-                "NRST".to_string()
-            };
-        }
-        let b = clean.as_bytes();
-        // PA0..PA15 up to PF0..PF15
-        if (b.len() == 3 || b.len() == 4)
-            && b[0] == b'P'
-            && matches!(b[1], b'A'..=b'F')
-            && b[2..].iter().all(u8::is_ascii_digit)
-        {
-            if let Ok(bit) = clean[2..].parse::<u8>() {
-                if bit < 16 {
-                    return format!("P{}{bit}", clean.as_bytes()[1] as char);
-                }
-            }
-        }
-        // GP0..GP29 (RP2040)
-        if let Some(rest) = clean.strip_prefix("GP") {
-            if !rest.is_empty() && rest.bytes().all(|c| c.is_ascii_digit()) {
-                if let Ok(bit) = rest.parse::<u8>() {
-                    if bit < 30 {
-                        return format!("GP{bit}");
-                    }
-                }
-            }
-        }
-        // GPIO0..GPIO31 (RISC-V / generic)
-        if let Some(rest) = clean.strip_prefix("GPIO") {
-            if !rest.is_empty() && rest.bytes().all(|c| c.is_ascii_digit()) {
-                if let Ok(bit) = rest.parse::<u8>() {
-                    if bit < 32 {
-                        return format!("GPIO{bit}");
-                    }
-                }
-            }
+    }
+    if let Some(pin) = words().find_map(port_pin_name) {
+        return pin;
+    }
+    for word in words() {
+        match word {
+            "VCC" | "AVCC" | "VDD" | "VDDA" | "3V3" | "IOVDD" => return "VCC".to_string(),
+            "GND" | "AGND" | "VSS" | "VSSA" => return "GND".to_string(),
+            "AREF" | "VREF" => return "AREF".to_string(),
+            _ => {}
         }
     }
     canonical_avr_pin(raw)
+}
+
+/// `PA0` to `PF15`, `GP0` to `GP29` and `GPIO0` to `GPIO31`, without leading zeros.
+fn port_pin_name(word: &str) -> Option<String> {
+    let number = |digits: &str, end: u8| -> Option<u8> {
+        let plain = !digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit());
+        plain
+            .then(|| digits.parse::<u8>().ok())
+            .flatten()
+            .filter(|n| *n < end)
+    };
+    if let Some(rest) = word.strip_prefix("GPIO") {
+        return number(rest, 32).map(|n| format!("GPIO{n}"));
+    }
+    if let Some(rest) = word.strip_prefix("GP") {
+        return number(rest, 30).map(|n| format!("GP{n}"));
+    }
+    let rest = word.strip_prefix('P')?;
+    let port = rest.chars().next().filter(|c| ('A'..='F').contains(c))?;
+    number(&rest[1..], 16).map(|n| format!("P{port}{n}"))
 }
 
 /// Returns `true` when `pin` is a canonical GPIO pin across AVR, ARM Cortex-M, or RISC-V.

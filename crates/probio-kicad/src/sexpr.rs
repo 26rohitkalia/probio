@@ -51,6 +51,7 @@ pub const ALLOWED_WRITEBACK_PROPERTIES: &[&str] = &[
     "Sim.Device",
     "Sim.Pins",
     "Sim.Params",
+    "Sim.Firmware",
 ];
 
 /// Span-preserving S-expression node.

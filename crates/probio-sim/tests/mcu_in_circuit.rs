@@ -258,3 +258,49 @@ fn a_crash_is_in_the_verdict() {
         .unwrap();
     assert_eq!(cover.skipped, ["U1: not simulated: DMA"]);
 }
+
+#[test]
+fn a_chip_without_a_program_is_blank_and_an_unknown_one_is_left_out() {
+    let run = AnalysisConfig::Transient {
+        step_s: 1e-6,
+        stop_s: 1e-4,
+        start_s: 0.0,
+        max_step_s: None,
+        uic: false,
+    };
+    let of = |value: &str, options: &DeckOptions| {
+        let text = schematic(&CHIPS[0]).replace("ATmega328P", value);
+        let doc = parse_kicad_sch_str(&text, Path::new("t.kicad_sch")).unwrap();
+        let chip = doc.components.iter().find(|c| c.reference == "U1").unwrap();
+        (build_spice_deck(&doc, &run, options).unwrap(), chip.id)
+    };
+    let (blank, id) = of("ATmega328P", &DeckOptions::default());
+    assert!(blank.mcu_specs.is_empty());
+    let note = blank
+        .model_notes
+        .iter()
+        .find(|n| n.reference == "U1")
+        .unwrap();
+    assert!(
+        note.left_out && note.reason.contains("do nothing"),
+        "{note:?}"
+    );
+
+    // It never runs as some other chip, not even with a program.
+    let mut options = DeckOptions::default();
+    options
+        .mcu_firmware_overrides
+        .insert(id, probio_mcu::builtin_avr_adc_pwm_hex());
+    assert_eq!(of("ATmega328P", &options).0.mcu_specs.len(), 1);
+    let (other, _) = of("ESP32-WROOM-32", &options);
+    assert!(other.mcu_specs.is_empty());
+    let note = other
+        .model_notes
+        .iter()
+        .find(|n| n.reference == "U1")
+        .unwrap();
+    assert!(
+        note.left_out && note.reason.contains("can't run programs"),
+        "{note:?}"
+    );
+}

@@ -17,8 +17,8 @@ use probio_kicad::{
     SchematicComponent, SchematicDocument, SourceSettings,
 };
 use probio_mcu::{
-    builtin_firmware_hex_for_variant, canonical_mcu_pin, is_mcu_gpio_pin, read_firmware, ElfSymbol,
-    McuRunSpec, McuVariant, McuWatch,
+    builtin_firmware_hex_for_variant, is_mcu_gpio_pin, read_firmware, ElfSymbol, McuRunSpec,
+    McuVariant, McuWatch, EXAMPLE_FIRMWARE,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -1392,7 +1392,11 @@ pub fn build_spice_deck(
                 }
             }
             ComponentClass::Mcu => {
-                let (variant, known) = mcu_variant(comp);
+                let Some(variant) = mcu_variant(comp) else {
+                    let reason = "Probio can't run programs for this chip, so its pins do nothing";
+                    add_note(&mut model_notes, comp, true, reason.to_string());
+                    continue;
+                };
                 let default_clk = variant.default_clock_hz();
                 let f_cpu_hz = comp
                     .prop("Sim.Clock")
@@ -1428,9 +1432,9 @@ pub fn build_spice_deck(
                 let mut symbols = opts.mcu_symbols.get(&comp.id).cloned().unwrap_or_default();
                 let loaded = match (opts.mcu_firmware_overrides.get(&comp.id), sim_firmware) {
                     (Some(hex), _) => Ok(hex.clone()),
-                    (None, None) => Err("no firmware loaded".to_string()),
+                    (None, None) => Err("no program loaded".to_string()),
+                    (None, Some(EXAMPLE_FIRMWARE)) => Ok(builtin_firmware_hex_for_variant(variant)),
                     (None, Some(path)) => load_sandboxed_firmware(path, &opts.sanitize_policy)
-                        .ok_or_else(|| format!("firmware `{path}` can't be read"))
                         .and_then(|file| {
                             read_firmware(&file, variant)
                                 .map_err(|e| format!("firmware `{path}` can't be used: {e}"))
@@ -1440,22 +1444,20 @@ pub fn build_spice_deck(
                             firmware.hex
                         }),
                 };
-                if !known {
-                    let reason = format!(
-                        "this chip isn't one Probio simulates; it runs as an {}",
-                        variant.label()
-                    );
-                    add_note(&mut model_notes, comp, false, reason);
-                } else if let (true, Some(difference)) =
-                    (loaded.is_ok(), variant.difference_from(&comp.value))
-                {
-                    add_note(&mut model_notes, comp, false, difference.to_string());
-                }
-                let firmware_hex = loaded.unwrap_or_else(|why| {
-                    let reason = format!("{why}; running the built-in example program");
-                    add_note(&mut model_notes, comp, false, reason);
-                    builtin_firmware_hex_for_variant(variant)
-                });
+                // A chip without a program is blank, as it comes from the factory.
+                let firmware_hex = match loaded {
+                    Ok(hex) => {
+                        if let Some(difference) = variant.difference_from(&comp.value) {
+                            add_note(&mut model_notes, comp, false, difference.to_string());
+                        }
+                        Some(hex)
+                    }
+                    Err(why) => {
+                        let reason = format!("{why}, so its pins do nothing");
+                        add_note(&mut model_notes, comp, true, reason);
+                        None
+                    }
+                };
 
                 let mut pin_nodes: HashMap<String, String> = HashMap::new();
                 let mut vcc_node = "0".to_string();
@@ -1474,7 +1476,7 @@ pub fn build_spice_deck(
                         .get(&net.name)
                         .cloned()
                         .unwrap_or_else(|| sanitize_node_name(&net.name));
-                    let canon = canonical_mcu_pin(&pin.name);
+                    let canon = variant.pin_named(&comp.lib_id, &pin.name);
                     if matches!(canon.as_str(), "VCC" | "AVCC" | "VDD") {
                         vcc_node.clone_from(&sp_node);
                         pin_nodes.insert("VCC".to_string(), sp_node);
@@ -1483,7 +1485,7 @@ pub fn build_spice_deck(
                         pin_nodes.insert("GND".to_string(), sp_node);
                     } else if matches!(canon.as_str(), "AREF" | "RESET" | "NRST") {
                         pin_nodes.insert(canon, sp_node);
-                    } else if is_mcu_gpio_pin(&canon) {
+                    } else if firmware_hex.is_some() && is_mcu_gpio_pin(&canon) {
                         let pin_l = canon.to_ascii_lowercase();
                         let ref_l = safe_ref.to_ascii_lowercase();
                         let v_node = format!("mcu_v_{ref_l}_{pin_l}");
@@ -1506,6 +1508,9 @@ pub fn build_spice_deck(
                 if vcc_node != gnd_node {
                     let _ = writeln!(body_lines, "R_MCU_VDD_{safe_ref} {vcc_node} {gnd_node} 625");
                 }
+                let Some(firmware_hex) = firmware_hex else {
+                    continue;
+                };
                 mcu_specs.push(McuRunSpec {
                     reference: comp.reference.clone(),
                     variant,
@@ -1997,13 +2002,20 @@ pub fn build_spice_deck(
 
 /// The simulated chip that comes closest to a part, and whether it is of the same family.
 #[must_use]
-pub fn mcu_variant(comp: &SchematicComponent) -> (McuVariant, bool) {
+pub fn mcu_variant(comp: &SchematicComponent) -> Option<McuVariant> {
     McuVariant::from_name(&comp.value)
         .or_else(|| McuVariant::from_name(&comp.lib_id))
-        .map_or((McuVariant::ATmega328P, false), |v| (v, true))
+        .or_else(
+            || match comp.prop("Sim.Device")?.to_ascii_uppercase().as_str() {
+                "AVR" => Some(McuVariant::ATmega328P),
+                "ARM" => Some(McuVariant::Stm32F0),
+                "RISCV" | "RV32" => Some(McuVariant::Rv32Imac),
+                _ => None,
+            },
+        )
 }
 
-fn load_sandboxed_firmware(raw_path: &str, policy: &SanitizePolicy) -> Option<Vec<u8>> {
+fn load_sandboxed_firmware(raw_path: &str, policy: &SanitizePolicy) -> Result<Vec<u8>, String> {
     let expanded = if let Some(ref proj) = policy.project_dir {
         raw_path.replace("${KIPRJMOD}", &proj.to_string_lossy())
     } else {
@@ -2019,15 +2031,18 @@ fn load_sandboxed_firmware(raw_path: &str, policy: &SanitizePolicy) -> Option<Ve
             p
         }
     };
-    let canon = std::fs::canonicalize(&candidate).ok()?;
+    let unread = |e: std::io::Error| format!("firmware `{raw_path}` can't be read ({e})");
+    let canon = std::fs::canonicalize(&candidate).map_err(unread)?;
     let allowed = policy
         .allowed_roots
         .iter()
         .any(|r| std::fs::canonicalize(r).is_ok_and(|cr| canon.starts_with(cr)));
     if !policy.allowed_roots.is_empty() && !allowed {
-        return None;
+        return Err(format!(
+            "firmware `{raw_path}` is outside the project's folder, where it isn't read without asking"
+        ));
     }
-    std::fs::read(canon).ok()
+    std::fs::read(canon).map_err(unread)
 }
 
 fn choose_ac_excitation_source(

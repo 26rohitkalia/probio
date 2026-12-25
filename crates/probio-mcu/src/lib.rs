@@ -277,6 +277,9 @@ pub fn read_firmware(file: &[u8], variant: McuVariant) -> Result<Firmware, Strin
     })
 }
 
+/// In place of a firmware file: the example program for that kind of chip.
+pub const EXAMPLE_FIRMWARE: &str = "probio:example";
+
 /// Return the appropriate built-in closed-loop ADC→PWM + UART + LED firmware HEX for any MCU variant.
 #[must_use]
 pub fn builtin_firmware_hex_for_variant(variant: McuVariant) -> String {

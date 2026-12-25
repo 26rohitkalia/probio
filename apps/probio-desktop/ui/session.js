@@ -67,6 +67,10 @@ export function restoreView(view, schematic) {
     added: (Array.isArray(view?.added) ? view.added : []).filter((s) => isText(s?.id) && nets.has(s.net_name) && s.element?.kind),
     edits,
     droppedEdits,
+    firmware: (Array.isArray(view?.firmware) ? view.firmware : []).flatMap((f) => {
+      const chip = schematic.components.find((c) => c.uuid === f?.uuid && c.reference === f.reference);
+      return chip && isText(f.path) ? [{ id: chip.id, path: f.path }] : [];
+    }),
     widths: isText(view?.widths?.hash) && Array.isArray(view.widths.edits) ? view.widths : undefined,
   };
 }

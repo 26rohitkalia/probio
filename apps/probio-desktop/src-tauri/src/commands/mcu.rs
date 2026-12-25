@@ -2,52 +2,45 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-#[cfg(target_os = "macos")]
-use std::process::Command as StdCommand;
 
-use probio_mcu::{read_firmware, Firmware, McuVariant, McuWatch};
+use probio_mcu::{
+    builtin_firmware_hex_for_variant, read_firmware, Firmware, McuWatch, EXAMPLE_FIRMWARE,
+};
 use probio_sim::mcu_variant;
 use serde::Serialize;
-use tauri::State;
+use tauri::{AppHandle, State};
 
+use super::kicad::pick_file;
 use crate::state::{AppRuntimeState, DesktopRuntime};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct FirmwareLoadSummary {
     pub filename: String,
+    /// What `Sim.Firmware` has to say for it to be found again.
+    pub stored: String,
     pub byte_count: usize,
-    pub word_count: usize,
     pub symbol_count: usize,
 }
 
 #[tauri::command]
-pub async fn pick_hex_firmware_file() -> Result<Option<String>, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        #[cfg(target_os = "macos")]
-        {
-            let script =
-                r#"POSIX path of (choose file with prompt "Load MCU Firmware (.hex or .elf)")"#;
-            let out = StdCommand::new("osascript")
-                .args(["-e", script])
-                .output()
-                .map_err(|e| format!("failed to launch native file dialog: {e}"))?;
-            if !out.status.success() {
-                return Ok(None);
-            }
-            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if p.is_empty() {
-                Ok(None)
-            } else {
-                Ok(Some(p))
-            }
+pub async fn pick_hex_firmware_file(app: AppHandle) -> Result<Option<String>, String> {
+    let endings = &["hex", "elf", "ihex", "uf2"];
+    pick_file(app, "Load a program for this chip", "Firmware", endings).await
+}
+
+/// Within the project's folder a path is written as KiCad does, so that it still holds for someone
+/// else who has the project.
+fn as_kicad_path(file: &Path, project: Option<&Path>) -> String {
+    let real = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let folder = project.and_then(|p| if p.is_dir() { Some(p) } else { p.parent() });
+    let file = real(file);
+    match folder.and_then(|f| file.strip_prefix(real(f)).ok()) {
+        Some(inside) => {
+            let steps: Vec<_> = inside.iter().map(|s| s.to_string_lossy()).collect();
+            format!("${{KIPRJMOD}}/{}", steps.join("/"))
         }
-        #[cfg(not(target_os = "macos"))]
-        {
-            Ok(None)
-        }
-    })
-    .await
-    .map_err(|e| e.to_string())?
+        None => file.display().to_string(),
+    }
 }
 
 fn load_firmware_file_into_runtime(
@@ -55,20 +48,33 @@ fn load_firmware_file_into_runtime(
     component_id: u32,
     p: &Path,
 ) -> Result<FirmwareLoadSummary, String> {
-    let raw_bytes =
-        fs::read(p).map_err(|e| format!("failed to read firmware `{}`: {e}", p.display()))?;
-    let variant = rt
+    let comp = rt
         .doc
         .as_ref()
         .and_then(|d| d.components.iter().find(|c| c.id.0 == component_id))
-        .map_or(McuVariant::ATmega328P, |c| mcu_variant(c).0);
+        .ok_or("that part is not on this schematic")?;
+    let variant =
+        mcu_variant(comp).ok_or_else(|| format!("Probio can't run programs for {}", comp.value))?;
+    if p.as_os_str() == EXAMPLE_FIRMWARE {
+        rt.mcu_firmware_overrides
+            .insert(component_id, builtin_firmware_hex_for_variant(variant));
+        rt.mcu_symbols.remove(&component_id);
+        rt.mcu_firmware_watch.remove(&component_id);
+        return Ok(FirmwareLoadSummary {
+            filename: "Example program".to_string(),
+            stored: EXAMPLE_FIRMWARE.to_string(),
+            byte_count: 0,
+            symbol_count: 0,
+        });
+    }
+    let raw_bytes =
+        fs::read(p).map_err(|e| format!("failed to read firmware `{}`: {e}", p.display()))?;
     let Firmware {
         hex: hex_text,
         byte_count,
         symbols,
     } = read_firmware(&raw_bytes, variant)
         .map_err(|e| format!("can't use `{}`: {e}", p.display()))?;
-    let word_count = byte_count.div_ceil(2);
     let symbol_count = symbols.len();
     let filename = p
         .file_name()
@@ -86,8 +92,8 @@ fn load_firmware_file_into_runtime(
         .insert(component_id, (p.to_path_buf(), mtime));
     Ok(FirmwareLoadSummary {
         filename,
+        stored: as_kicad_path(p, rt.current_path.as_deref()),
         byte_count,
-        word_count,
         symbol_count,
     })
 }

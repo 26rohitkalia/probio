@@ -111,6 +111,11 @@ window.__TAURI__ = {
             default_probes: ['vgate', 'vout', 'vin'],
           };
         }
+        case 'load_mcu_firmware':
+          if (a.path.includes('gone')) throw 'No such file';
+          return a.path === 'probio:example'
+            ? { filename: 'Example program', stored: a.path, byte_count: 0, symbol_count: 0 }
+            : { filename: a.path.split('/').pop(), stored: '${KIPRJMOD}/' + a.path.split('/').pop(), byte_count: 924, symbol_count: 3 };
         case 'load_project': {
           const k = a.path.split('/').pop();
           if (k === 'gone.kicad_sch') throw 'failed to read: No such file';
