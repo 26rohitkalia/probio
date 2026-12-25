@@ -1,8 +1,8 @@
-/** Frequency response, spectrum and supply impedance. */
+/** Frequency response and spectrum. */
 
 import {
-  baselineButtons, card, defaultRail, defaultTargetNet, drawPlot, needsSignal, facts, field, figure, netSelectOptions, number, option, range, readNumber,
-  readRange, select, verdict, wire, wireBaseline,
+  baselineButtons, card, defaultTargetNet, drawPlot, needsSignal, facts, field, figure, netSelectOptions, number, option, range, readNumber,
+  readRange, select, wire, wireBaseline,
 } from './instrument_kit.js';
 import { formatEngUnit } from './scope_canvas.js';
 
@@ -84,31 +84,6 @@ export async function renderSpectrum(root, state, api, { title, net }) {
     const label = `V(${r.trace_name})`;
     wireBaseline(root, 'fft', state, label, { fft: curve }, (baseline) => {
       drawPlot('fft-plot', { series: [{ name: label, color: 0, ...curve }, ...baseline('fft')], xLog: true, xUnit: 'Hz', yUnit: 'dB', marks: [{ x: f.fundamental_hz, label: 'fundamental' }] });
-    });
-  });
-}
-
-export async function renderSupplyImpedance(root, state, api, { title, net }) {
-  root.innerHTML = card(title,
-    field('Rail', select('pdn-rail-sel', netSelectOptions(state, defaultRail(state, net))))
-      + field('Stay below', number('pdn-ztarget', '10 Ω', 'Target impedance'))
-      + range('pdn', '100', '100Meg'),
-    `<div class="inst-verdict" id="pdn-verdict"></div>
-     ${figure('pdn-plot', 'Impedance seen by the load')}
-     ${baselineButtons}`);
-
-  await wire(root, () => api.runPdnSpice({
-    railNet: root.querySelector('#pdn-rail-sel').value,
-    zTargetOhm: readNumber(root, 'pdn-ztarget', 'The target', { above: 0 }),
-    ...readRange(root, 'pdn'),
-  }), (r) => {
-    const target = formatEngUnit(r.z_target_ohm, 'Ω');
-    root.querySelector('#pdn-verdict').innerHTML = r.peak_z_ohm < 1e-6 ? verdict('', 'Ideal supply',
-      `${r.rail_net} is held at its voltage no matter what, so it has no impedance to show. Draw what feeds it, or choose a rail behind a regulator, a ferrite or a trace.`) : verdict(r.pass ? 'ok' : 'err', r.pass ? 'Below target' : 'Above target',
-      `${r.rail_net} peaks at ${formatEngUnit(r.peak_z_ohm, 'Ω')}, at ${formatEngUnit(r.peak_freq_hz, 'Hz')}. The target is ${target}.`);
-    const curve = { xs: r.freqs_hz, ys: r.z_mag_ohm };
-    wireBaseline(root, 'pdn', state, r.rail_net, { z: curve }, (baseline) => {
-      drawPlot('pdn-plot', { series: [{ name: r.rail_net, color: 0, ...curve }, ...baseline('z')], xLog: true, yLog: true, xUnit: 'Hz', yUnit: 'Ω', levels: [{ y: r.z_target_ohm, label: `target ${target}` }] });
     });
   });
 }

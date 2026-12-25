@@ -1,11 +1,12 @@
 /** Opens an instrument in the analysis dock. Every view builds on the form, facts and plots in `instrument_kit.js`. */
 
 import { renderCurveTracer, renderMagneticCore, renderStress } from './device_views.js';
-import { renderFrequencyResponse, renderSpectrum, renderSupplyImpedance } from './frequency_views.js';
+import { renderFrequencyResponse, renderSpectrum } from './frequency_views.js';
 import { renderFindValues } from './find_values.js';
 import { instrumentName } from './instrument_catalog.js';
 import { emptyCard, escapeHtml } from './instrument_kit.js';
 import { renderDcSweep, renderLoopGain, renderNoise } from './small_signal_views.js';
+import { renderSupplyImpedance } from './supply_view.js';
 import { renderSwitchingLoop } from './switching_view.js';
 import { renderSubstitute } from './substitute.js';
 import { renderAbuse, renderBatteryLife, renderPowerUp } from './supply_views.js';

@@ -5298,10 +5298,12 @@ const instApi = {
   runBatteryLife: (p) => invoke('run_battery_life', p),
   runPowerUp: (p) => invoke('run_power_up', p),
   runAbuse: () => invoke('run_abuse'),
+  supplyLoads: () => invoke('supply_loads'),
+  runSupplyImpedance: (p) => invoke('run_supply_impedance', p),
   switchingStages: () => invoke('switching_stages'),
   runSwitchingLoop: (p) => invoke('run_switching_loop', p),
   hasBoard: () => boardView.available,
-  /** Show a switching loop on the board, as it is or with a change to the layout. */
+  /** Show fast current on the board, as it is or with a change to the layout. */
   showLoop: (loops, chosen) => {
     setViewMode('bench');
     boardView.showLoops(loops, chosen);

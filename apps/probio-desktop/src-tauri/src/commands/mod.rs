@@ -8,5 +8,6 @@ pub mod mcu;
 pub mod share;
 pub mod sim;
 pub mod supplies;
+pub mod supply;
 pub mod sweeps;
 pub mod switching;
