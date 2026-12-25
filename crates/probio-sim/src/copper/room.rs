@@ -2,6 +2,8 @@
 
 use std::path::Path;
 
+use std::cell::Cell;
+
 use probio_kicad::layout::{distance, BoardLayout, Point, Track};
 
 /// What KiCad starts a new project with.
@@ -67,16 +69,32 @@ fn between(a: Point, b: Point, c: Point, d: Point) -> f64 {
         .min(off_line(d, a, b))
 }
 
+/// No more than the distance between two lines, at a fraction of the work.
+fn at_least(a: Point, b: Point, c: Point, d: Point) -> f64 {
+    let along = |k: usize| {
+        let below = c[k].min(d[k]) - a[k].max(b[k]);
+        let above = a[k].min(b[k]) - c[k].max(d[k]);
+        below.max(above)
+    };
+    along(0).max(along(1))
+}
+
 /// How wide some tracks of one net can get, keeping `clearance` to other nets and to the board's
 /// edge. Zones don't count: KiCad makes way for a track when it fills them again. None if nothing
 /// is near.
 #[must_use]
 pub fn room_for(board: &BoardLayout, tracks: &[usize], clearance: f64) -> Option<Room> {
     let mut tightest: Option<(f64, String)> = None;
+    let least = Cell::new(f64::INFINITY);
     let mut offer = |gap: f64, what: &dyn Fn() -> String| {
-        if tightest.as_ref().map_or(true, |(least, _)| gap < *least) {
+        if gap < least.get() {
+            least.set(gap);
             tightest = Some((gap, what()));
         }
+    };
+    // Most of a board is further away than what was found already.
+    let is_far = |from: Point, to: Point, c: Point, d: Point, reach: f64| {
+        at_least(from, to, c, d) - reach > least.get() + 1e-9
     };
     let net_name = |n: usize| board.nets.get(n).map_or("another net", String::as_str);
     for t in tracks.iter().filter_map(|&i| board.tracks.get(i)) {
@@ -92,6 +110,9 @@ pub fn room_for(board: &BoardLayout, tracks: &[usize], clearance: f64) -> Option
             .iter()
             .filter(|o| o.net != net && o.layer == layer)
         {
+            if is_far(from, to, o.from, o.to, o.width / 2.0) {
+                continue;
+            }
             offer(between(from, to, o.from, o.to) - o.width / 2.0, &|| {
                 format!("a track of {}", net_name(o.net))
             });
@@ -101,6 +122,9 @@ pub fn room_for(board: &BoardLayout, tracks: &[usize], clearance: f64) -> Option
             .iter()
             .filter(|v| v.net != net && (v.layers.0..=v.layers.1).contains(&layer))
         {
+            if is_far(from, to, v.at, v.at, v.size / 2.0) {
+                continue;
+            }
             offer(off_line(v.at, from, to) - v.size / 2.0, &|| {
                 format!("a via of {}", net_name(v.net))
             });
@@ -109,7 +133,9 @@ pub fn room_for(board: &BoardLayout, tracks: &[usize], clearance: f64) -> Option
             if p.net == Some(net) || !p.layers.contains(&layer) {
                 continue;
             }
-            if off_line(p.at, from, to) - p.reach() > 10.0 {
+            if is_far(from, to, p.at, p.at, p.reach())
+                || off_line(p.at, from, to) - p.reach() > 10.0
+            {
                 continue;
             }
             for shape in p.shape() {
@@ -120,6 +146,9 @@ pub fn room_for(board: &BoardLayout, tracks: &[usize], clearance: f64) -> Option
             }
         }
         for pair in board.edges.iter().flat_map(|e| e.windows(2)) {
+            if is_far(from, to, pair[0], pair[1], 0.0) {
+                continue;
+            }
             offer(between(from, to, pair[0], pair[1]), &|| {
                 "the edge of the board".to_string()
             });

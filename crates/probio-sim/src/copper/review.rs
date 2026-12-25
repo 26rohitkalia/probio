@@ -1,6 +1,8 @@
 //! Design Review: every judgement of the layout that can be made without a question, worst first.
 //! Each is the answer of the tool it names, without what the tool would try as a fix.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use probio_core::signal::PlotData;
 use probio_kicad::{Assumptions, SchematicDocument};
 use serde::{Deserialize, Serialize};
@@ -117,6 +119,38 @@ pub fn review(area: Area, of: Reviewed, go_on: &mut dyn FnMut() -> bool) -> Opti
     }
     out.judged.sort_by_key(|j| rank(j.verdict));
     Some(out)
+}
+
+/// Judge all areas, two at a time: each uses more than one core for only part of its work.
+///
+/// # Panics
+/// If judging one of them did.
+#[must_use]
+pub fn review_all(of: Reviewed) -> Vec<AreaReview> {
+    // The long ones are at the end of the list, and best begun first.
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut found = Vec::new();
+        while let Some(&area) = Area::ALL
+            .iter()
+            .rev()
+            .nth(next.fetch_add(1, Ordering::Relaxed))
+        {
+            found.extend(review(area, of, &mut || true));
+        }
+        found
+    };
+    let mut all = std::thread::scope(|s| {
+        let other = s.spawn(work);
+        let mut all = work();
+        match other.join() {
+            Ok(found) => all.extend(found),
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+        all
+    });
+    all.sort_by_key(|a| Area::ALL.iter().position(|&k| k == a.area));
+    all
 }
 
 fn switching(of: Reviewed, out: &mut AreaReview, go_on: &mut dyn FnMut() -> bool) -> Option<()> {

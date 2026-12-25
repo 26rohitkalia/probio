@@ -15,7 +15,7 @@ use probio_sim::copper::impedance::{
     choices, judge, ImpedanceQuestion, ImpedanceReport, NetChoice,
 };
 use probio_sim::copper::pairs::{PairKind, PairQuestion, PairReport};
-use probio_sim::copper::review::{rank, review, Area, AreaReview, Reviewed};
+use probio_sim::copper::review::{rank, review_all, Area, AreaReview, Reviewed};
 use probio_sim::copper::supply::{loads, Need, SupplyCopper};
 use probio_sim::copper::switching::{improve, inspect, rail_volts, stages, Given, LoopVerdict};
 use probio_sim::copper::wiring::{Effort, NetReport, Wiring, WiringReport};
@@ -319,8 +319,7 @@ pub fn review_layout(
         plot: run.map(|r| &r.plot),
         given: &crate::assumptions(sch)?,
     };
-    let all = Area::ALL.into_iter();
-    Ok(all.filter_map(|a| review(a, of, &mut || true)).collect())
+    Ok(review_all(of))
 }
 
 pub fn print_layout(areas: &[AreaReview]) {

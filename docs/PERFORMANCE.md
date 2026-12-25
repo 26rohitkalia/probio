@@ -74,3 +74,26 @@ The suite runs a 2 ms transient on every project with the same settings as press
 | `05_kicad_stickhub` | KiCad 10 (`20250901`) | 140 | 47 | 7.40 ms | 0.69 ms | 1.11 ms | PASS |
 | `06_olimex_esp32_poe` (Commercial PoE) | KiCad 9 | 225 | 119 | 11.17 ms | 0.75 ms | 21.66 ms | PASS |
 | **Total Pass Rate** | **KiCad 8/9/10** | **677** | **308** | — | — | — | **6/6 (100%)** |
+
+---
+
+## Board tools on slow cores
+
+Whole commands of the release build, from start to finish, on two boards of 162 parts each: one with two
+copper layers, one with six. The slow columns are the same machine with `taskpolicy -b`, which keeps the
+program on throttled efficiency cores. That stands in for an old laptop. No 2015 MacBook Air was measured.
+
+| Command | Two layers | on slow cores | Six layers | on slow cores |
+|---|---:|---:|---:|---:|
+| `probio impedance` | 0.2 s | 1.5 s | 0.1 s | 0.4 s |
+| `probio emissions` | 0.1 s | 0.2 s | 0.1 s | 0.3 s |
+| `probio pairs` | 0.5 s | 3.9 s | no pairs | |
+| `probio crosstalk` | 0.6 s | 4.3 s | 0.2 s | 1.6 s |
+| `probio heat` | 0.9 s | 6.5 s | 0.2 s | 0.9 s |
+| `probio switching` | 2.4 s | 14.9 s | 1.2 s | 7.0 s |
+| `probio supply` | 4.9 s | 30.5 s | 8.8 s | 54.8 s |
+| `probio review --layout` | 3.0 s | 18.6 s | 9.0 s | 56.8 s |
+
+`supply` and `switching` also try fixes and solve the board again for each, which the review leaves out.
+On more layers, nearly all time goes into the planes around the six supplies that the review solves. In the
+app this work is done in the background, and the review shows each area as soon as it is judged.

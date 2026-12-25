@@ -185,6 +185,67 @@ impl Near {
     }
 }
 
+/// Potential of a charged square and its images, at the squares of another sheet.
+///
+/// Most images are so far above or below that only the distance sideways counts, and that smoothly.
+/// They are added up once for places along a line, and read off between those.
+struct Potential {
+    pitch: f64,
+    near: Vec<(f64, f64)>,
+    /// Of the rest, at 0, 1, 2… steps sideways.
+    far: Vec<f64>,
+}
+
+impl Potential {
+    const STEPS_PER_CELL: f64 = 2.0;
+    /// In cells. From here on, `mean_inverse` is the same in all directions too.
+    const FAR: f64 = 8.0;
+
+    /// `images` with their distance from the other sheet, and up to how far sideways it is asked for.
+    fn new(images: &[(f64, f64)], pitch: f64, reach: f64) -> Self {
+        let (far, near): (Vec<_>, Vec<_>) = images
+            .iter()
+            .partition(|(z, _)| z.abs() > Self::FAR * pitch);
+        let step = pitch / Self::STEPS_PER_CELL;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let count = (reach / step).ceil() as usize + 4;
+        let far = (0..count)
+            .map(|n| Self::sum(&far, n as f64 * step, 0.0, pitch))
+            .collect();
+        Self { pitch, near, far }
+    }
+
+    fn sum(images: &[(f64, f64)], x: f64, y: f64, pitch: f64) -> f64 {
+        images
+            .iter()
+            .map(|&(z, weight)| weight * mean_inverse(x, y, z, pitch, pitch))
+            .sum()
+    }
+
+    fn at(&self, x: f64, y: f64) -> f64 {
+        // Through the six places around it. The other side of 0 is the same again.
+        let s = (x * x + y * y).sqrt() / self.pitch * Self::STEPS_PER_CELL;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let first = s as usize;
+        let t = s - first as f64;
+        let [a, b, c, d, e, f] = [t + 2.0, t + 1.0, t, t - 1.0, t - 2.0, t - 3.0];
+        let share = [
+            -b * c * d * e * f / 120.0,
+            a * c * d * e * f / 24.0,
+            -a * b * d * e * f / 12.0,
+            a * b * c * e * f / 12.0,
+            -a * b * c * d * f / 24.0,
+            a * b * c * d * e / 120.0,
+        ];
+        let far: f64 = share
+            .iter()
+            .enumerate()
+            .map(|(k, share)| share * self.far[(first + k).abs_diff(2)])
+            .sum();
+        far + Self::sum(&self.near, x, y, self.pitch)
+    }
+}
+
 /// Capacitances of some nets to every other one.
 #[must_use]
 #[allow(clippy::too_many_lines)]
@@ -221,8 +282,16 @@ pub fn solve(metal: &Conductors, laminate: Laminate, nets: &[u32], accuracy: f64
         let one = |&(z, weight): &(f64, f64)| weight * mean_inverse(x, y, z - depths[b], h, h);
         scale * images[a].iter().map(one).sum::<f64>()
     };
+    let reach = (g.nx as f64).hypot(g.ny as f64) * h;
+    let potentials: Vec<Potential> = pairs
+        .iter()
+        .map(|&(a, b)| {
+            let away: Vec<(f64, f64)> = images[a].iter().map(|i| (i.0 - depths[b], i.1)).collect();
+            Potential::new(&away, h, reach)
+        })
+        .collect();
     let coupling = Convolution::new((g.nx, g.ny), sheets, which, pairs.len(), &|k, i, j| {
-        potential(pairs[k].0, pairs[k].1, i as f64 * h, j as f64 * h)
+        scale * potentials[k].at(i as f64 * h, j as f64 * h)
     });
 
     let mut charges = Vec::new();
@@ -386,4 +455,41 @@ fn inverse(mut m: Vec<f64>, n: usize) -> Vec<f64> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn far_images_can_be_read_off_a_line() {
+        let laminate = Laminate {
+            top: 0.0,
+            bottom: 1.6,
+            permittivity: 4.4,
+        };
+        for pitch in [0.02, 0.1, 0.35, 1.0] {
+            for (z, other) in [(0.0, 0.0), (0.0, 1.6), (0.2, 1.1), (0.8, 0.835)] {
+                let images: Vec<(f64, f64)> = laminate
+                    .images(z)
+                    .iter()
+                    .map(|i| (i.0 - other, i.1))
+                    .collect();
+                let (nx, ny) = (90, 40);
+                let reach = pitch * f64::from(nx).hypot(f64::from(ny));
+                let quick = Potential::new(&images, pitch, reach);
+                for i in 0..nx {
+                    for j in 0..ny {
+                        let (x, y) = (f64::from(i) * pitch, f64::from(j) * pitch);
+                        let want = Potential::sum(&images, x, y, pitch);
+                        let got = quick.at(x, y);
+                        assert!(
+                            (got - want).abs() < 1e-6 * want,
+                            "{pitch} {z} {other} {i} {j}: {got} {want}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

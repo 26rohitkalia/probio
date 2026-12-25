@@ -88,6 +88,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The verdict names two chips at one I²C address, and a program that calls an address where nobody is.
 
 ### Changed
+- Reviewing a layout from the command line or through MCP takes about 45 % less time on a two-layer board. Tools that solve planes, read cross-sections or try fixes are a little faster, with the same answers
 - The **MCP server** speaks the current protocol (2026-07-28) and all before it. It finds the only project in its workspace by itself, lists the pins on every net, gives waveforms, and answers in a fraction of the length. Arguments it can’t use, unknown parts and missing figures are refused with what is known instead of being ignored.
 - Instruments are grouped by discipline: Circuit Analysis, Power Integrity, Thermal, Reliability, Yield and Components.
 - `probio-desktop`: undo also covers probes, plotted expressions, and signals and supplies you added. A value that can't be used is refused where it was typed. Clicking away from a changed span runs it.

@@ -661,33 +661,64 @@ impl Lines {
     }
 }
 
+/// Pivots taken at a time. The rest of the matrix is gone through once for all of them.
+const AT_ONCE: usize = 4;
+
 /// Gaussian elimination with row exchange. Answers take the place of the right sides.
 fn solve(m: &mut [f64], n: usize, right: &mut [Vec<f64>]) -> Option<()> {
-    for k in 0..n {
-        let best = (k..n).max_by(|&a, &b| m[a * n + k].abs().total_cmp(&m[b * n + k].abs()))?;
-        if m[best * n + k].abs().total_cmp(&1e-14).is_lt() {
-            return None;
-        }
-        if best != k {
-            for j in k..n {
-                m.swap(k * n + j, best * n + j);
+    for first in (0..n).step_by(AT_ONCE) {
+        let end = (first + AT_ONCE).min(n);
+        // These few columns alone, keeping the factors where the zeros would come.
+        for k in first..end {
+            let best = (k..n).max_by(|&a, &b| m[a * n + k].abs().total_cmp(&m[b * n + k].abs()))?;
+            if m[best * n + k].abs().total_cmp(&1e-14).is_lt() {
+                return None;
             }
-            for r in right.iter_mut() {
-                r.swap(k, best);
+            if best != k {
+                for j in first..n {
+                    m.swap(k * n + j, best * n + j);
+                }
+                for r in right.iter_mut() {
+                    r.swap(k, best);
+                }
+            }
+            let (above, below) = m.split_at_mut((k + 1) * n);
+            let pivot = &above[k * n + k..k * n + end];
+            for row in below.chunks_exact_mut(n) {
+                let by = row[k] / pivot[0];
+                row[k] = by;
+                for (x, p) in row[k + 1..end].iter_mut().zip(&pivot[1..]) {
+                    *x -= by * p;
+                }
             }
         }
-        let (above, below) = m.split_at_mut((k + 1) * n);
-        let pivot = &above[k * n + k..];
+        // What is right of them: first in their own rows, then in all rows below.
+        for k in first + 1..end {
+            let (above, own) = m.split_at_mut(k * n);
+            for j in first..k {
+                let by = own[j];
+                for (x, p) in own[end..n].iter_mut().zip(&above[j * n + end..(j + 1) * n]) {
+                    *x -= by * p;
+                }
+                for r in right.iter_mut() {
+                    r[k] -= by * r[j];
+                }
+            }
+        }
+        let (above, below) = m.split_at_mut(end * n);
         for (i, row) in below.chunks_exact_mut(n).enumerate() {
-            let by = row[k] / pivot[0];
-            if by == 0.0 {
-                continue;
-            }
-            for (x, p) in row[k..].iter_mut().zip(pivot) {
-                *x -= by * p;
-            }
+            let (left, rest) = row.split_at_mut(end);
+            let by = &left[first..];
             for r in right.iter_mut() {
-                r[k + 1 + i] -= by * r[k];
+                let known: f64 = by.iter().zip(&r[first..end]).map(|(a, b)| a * b).sum();
+                r[end + i] -= known;
+            }
+            // Fewer than `AT_ONCE` are only left at the very end, with no rows below.
+            let [a, b, c, d] = *by else { continue };
+            let of = |k: usize| &above[(first + k) * n + end..(first + k + 1) * n];
+            let pivots = of(0).iter().zip(of(1)).zip(of(2)).zip(of(3));
+            for (x, (((p, q), r), s)) in rest.iter_mut().zip(pivots) {
+                *x -= (a * p + b * q) + (c * r + d * s);
             }
         }
     }
@@ -702,4 +733,41 @@ fn solve(m: &mut [f64], n: usize, right: &mut [Vec<f64>]) -> Option<()> {
         }
     }
     Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Sizes around whole groups of pivots, with the largest numbers off the diagonal.
+    #[test]
+    fn equations_of_any_size_are_solved() {
+        for n in 1..=23_usize {
+            let of = |i: usize, j: usize| {
+                let swirl = ((i * 37 + j * 101 + i * j * 13) % 89) as f64 / 89.0 - 0.5;
+                swirl + if (i + 1) % n == j { 4.0 } else { 0.0 }
+            };
+            let m: Vec<f64> = (0..n * n).map(|k| of(k / n, k % n)).collect();
+            let known: Vec<Vec<f64>> = [1.0, -2.5]
+                .iter()
+                .map(|by| (0..n).map(|k| by * (k as f64 + 1.0)).collect())
+                .collect();
+            let mut right: Vec<Vec<f64>> = known
+                .iter()
+                .map(|x| {
+                    (0..n)
+                        .map(|i| (0..n).map(|j| of(i, j) * x[j]).sum())
+                        .collect()
+                })
+                .collect();
+            solve(&mut m.clone(), n, &mut right).unwrap();
+            for (got, want) in right.iter().flatten().zip(known.iter().flatten()) {
+                assert!(
+                    (got - want).abs() < 1e-9 * want.abs().max(1.0),
+                    "{n}: {got} {want}"
+                );
+            }
+        }
+        assert!(solve(&mut [1.0, 2.0, 2.0, 4.0], 2, &mut [vec![1.0, 1.0]]).is_none());
+    }
 }
