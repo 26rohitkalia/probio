@@ -24,8 +24,8 @@ use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_window_state::StateFlags;
 
 use crate::commands::{
-    analyses, assumptions, blocks, board, crosstalk, emission, heat, impedance, kicad, magnetics,
-    mcu, pairs, share, sim, supplies, supply, sweeps, switching,
+    analyses, assumptions, blocks, board, crosstalk, emission, heat, impedance, kicad, live,
+    magnetics, mcu, pairs, share, sim, supplies, supply, sweeps, switching,
 };
 use crate::state::AppRuntimeState;
 
@@ -153,6 +153,7 @@ fn build_native_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri:
         .item(&scale_menu)
         .separator()
         .item(&MenuItemBuilder::with_id("toggle-board", "Schematic or Board").build(app)?)
+        .item(&MenuItemBuilder::with_id("show-in-kicad", "Show Selection in KiCad").build(app)?)
         .item(&MenuItemBuilder::with_id("toggle-bias", "Net Voltages").build(app)?)
         .item(&MenuItemBuilder::with_id("toggle-flow", "Current Flow").build(app)?)
         .item(&MenuItemBuilder::with_id("toggle-legend", "Voltage Colors").build(app)?)
@@ -214,6 +215,7 @@ fn build_native_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri:
 
     let help_menu = SubmenuBuilder::new(app, "Help")
         .item(&MenuItemBuilder::with_id("shortcuts", "Keyboard Shortcuts…").build(app)?)
+        .item(&MenuItemBuilder::with_id("add-button", "Add Button to KiCad").build(app)?)
         .item(
             &MenuItemBuilder::with_id("settings", "Preferences && Toolchain Doctor…")
                 .accelerator("CmdOrCtrl+,")
@@ -254,7 +256,7 @@ fn build_native_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri:
 
 fn is_kicad_file(path: &Path) -> bool {
     path.extension()
-        .is_some_and(|e| e == "kicad_sch" || e == "kicad_pro")
+        .is_some_and(|e| e == "kicad_sch" || e == "kicad_pro" || e == "kicad_pcb")
 }
 
 /// The window may not be up yet, so it also looks for this file when it starts.
@@ -295,6 +297,9 @@ fn main() {
             let _ = app.emit("native-menu-action", id);
         })
         .invoke_handler(tauri::generate_handler![
+            live::look_at_kicad,
+            live::show_in_kicad,
+            live::add_kicad_button,
             kicad::get_environment,
             kicad::list_demos,
             kicad::get_current_project,

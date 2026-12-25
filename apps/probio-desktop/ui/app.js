@@ -25,6 +25,7 @@ import { createLimitsPanel, scopeLimitLines, tally } from './limits.js';
 import { workOut } from './value_math.js';
 import { createBoardView } from './board_view.js';
 import { createBoardWires } from './board_wires.js';
+import { createKicadLink } from './kicad_link.js';
 import { createCircuitAnswers, effects } from './circuit_answers.js';
 import { createMarks } from './circuit_marks.js';
 import { powerTreeHtml } from './power_tree.js';
@@ -2528,6 +2529,42 @@ const boardView = createBoardView(invoke, {
   },
 });
 
+const kicadLink = createKicadLink(invoke, {
+  changed: async (unsaved) => {
+    await boardView.load();
+    boardView.markUnsaved(unsaved);
+    setStatus(unsaved ? 'Using the board as it is open in KiCad, not saved there yet' : 'The board changed in KiCad');
+    if (!state.liveMode && !state.simRunning) await runSimulation({ silentHistory: true });
+  },
+  unsaved: (unsaved) => boardView.markUnsaved(unsaved),
+  pickPart: (reference) => {
+    const comp = state.schematic?.components.find((c) => c.part === reference);
+    if (!comp || comp.part === state.selectedComp?.part) return;
+    // The plots stay in view if that is what is being looked at.
+    if (state.viewMode === 'analysis') selectComponent(comp); else spotlightComponent(comp);
+    setStatus(`${reference} is selected in KiCad`);
+  },
+  pickNet: (net) => {
+    if (net === state.selectedNet) return;
+    if (state.viewMode === 'analysis') { state.selectedComp = null; schCanvas.selectedNetName = net; showNetInInspector(net); } else revealNet(net);
+    setStatus(`${net} is selected in KiCad`);
+  },
+  say: setStatus,
+  warn: (text) => showToast(text, { tone: 'warn', durationMs: 6000 }),
+});
+
+/** A button in KiCad's board editor that opens the board here. */
+async function addKicadButton() {
+  try { showToast(await invoke('add_kicad_button')); } catch (err) { showToast(String(err), { tone: 'warn', durationMs: 7000 }); }
+}
+
+/** Select in KiCad what is selected here. */
+function showSelectionInKicad() {
+  if (state.selectedComp) kicadLink.show({ part: state.selectedComp.part });
+  else if (state.selectedNet) kicadLink.show({ net: state.selectedNet });
+  else setStatus('Select a part or a net first');
+}
+
 const boardWires = createBoardWires(invoke, {
   changed: () => { rememberProjectView(); if (!state.liveMode) runSimulation(); },
   synced: () => syncSegmentedThumbs(),
@@ -2536,6 +2573,8 @@ const boardWires = createBoardWires(invoke, {
 /** Get the board of the project ready, with the widths that were being tried when it was last open. */
 async function openBoard(saved) {
   const ready = boardView.load();
+  boardView.markUnsaved(false);
+  ready.then(() => kicadLink.look());
   if (!saved) return;
   await ready;
   if (await boardView.restore(saved)) showToast('Restored the track widths you were trying');
@@ -3188,12 +3227,14 @@ function openSchematicContextMenu(comp, netName, x, y) {
       <button class="ctx-item" data-cx="pin"><span>${isPinned ? 'Unpin Readings' : 'Pin Readings Here'}</span></button>
       <button class="ctx-item" data-cx="bypass"><span>Bypass: ${FAULT_NAMES[fault]}</span><span class="kbd">⌘⇧D</span></button>
       <button class="ctx-item" data-cx="zoom"><span>Zoom to Selection</span><span class="kbd">Z</span></button>
+      ${boardView.available ? '<button class="ctx-item" data-cx="kicad"><span>Show in KiCad</span><span class="kbd">K</span></button>' : ''}
       <hr class="ctx-hr" />
       <button class="ctx-item" data-cx="copy"><span>Copy Value (${escapeHtml(val)})</span></button>`, (menu) => {
       menu.querySelector('[data-cx="inline"]').addEventListener('click', () => { hideContextMenu(); selectComponent(comp); openInlineValueEditor(comp, x, y); });
       menu.querySelector('[data-cx="pin"]').addEventListener('click', () => { hideContextMenu(); togglePinCallout(comp); });
       menu.querySelector('[data-cx="bypass"]').addEventListener('click', () => { hideContextMenu(); cycleComponentBypass(comp); });
       menu.querySelector('[data-cx="zoom"]').addEventListener('click', () => { hideContextMenu(); selectComponent(comp); schCanvas.zoomToSelected(); });
+      menu.querySelector('[data-cx="kicad"]')?.addEventListener('click', () => { hideContextMenu(); kicadLink.show({ part: comp.part }); });
       menu.querySelector('[data-cx="copy"]').addEventListener('click', () => { hideContextMenu(); copyText(val, partInWindow(comp)); });
     });
     return;
@@ -3204,6 +3245,7 @@ function openSchematicContextMenu(comp, netName, x, y) {
       <div class="ctx-head">Net: ${escapeHtml(netName)}</div>
       <button class="ctx-item" data-cx="probe"><span>${isProbed ? 'Remove Voltage Probe' : 'Probe Voltage V(' + escapeHtml(netName) + ')'}</span></button>
       <button class="ctx-item" data-cx="why"><span>Why This Voltage?</span></button>
+      ${boardView.available ? '<button class="ctx-item" data-cx="kicad"><span>Show in KiCad</span><span class="kbd">K</span></button>' : ''}
       <button class="ctx-item" data-cx="math"><span>Add V(${escapeHtml(netName)}) to Scope Math…</span></button>
       <hr class="ctx-hr" />
       <button class="ctx-item" data-cx="vfg"><span>Add Function Generator…</span></button>
@@ -3213,6 +3255,7 @@ function openSchematicContextMenu(comp, netName, x, y) {
       <button class="ctx-item" data-cx="fit"><span>Fit Schematic</span><span class="kbd">F</span></button>`, (menu) => {
       menu.querySelector('[data-cx="probe"]').addEventListener('click', () => { hideContextMenu(); toggleProbe(netName); });
       menu.querySelector('[data-cx="why"]').addEventListener('click', () => { hideContextMenu(); revealNet(netName, schCanvas.sheetPath); });
+      menu.querySelector('[data-cx="kicad"]')?.addEventListener('click', () => { hideContextMenu(); kicadLink.show({ net: netName }); });
       menu.querySelector('[data-cx="math"]').addEventListener('click', () => {
         hideContextMenu();
         document.getElementById('scope-math-bar').classList.remove('hidden');
@@ -5054,16 +5097,22 @@ async function openDiffGate() {
     .filter(([, text]) => text)
     .map(([ref, text]) => `<div class="t-warn">${escapeHtml(ref)}: ${escapeHtml(text)}</div>`).join('');
   const open = preview.open_in_kicad
-    ? `<div class="t-bad" id="diff-open">KiCad has this schematic open and won’t notice the change. Close it there first, or choose File › Revert in KiCad afterwards. Saving there without that undoes this.</div>`
+    ? `<div class="t-bad" id="diff-open">KiCad has this ${preview.open_in_kicad} open and won’t notice the change. Close it there first, or choose File › Revert in KiCad afterwards. Saving there without that undoes this.${
+      preview.open_in_kicad === 'board' ? ' With Preferences › Plugins › Enable KiCad API turned on there, Probio changes the open board itself.' : ''}</div>`
     : '';
+  const intoOpen = preview.into_open_board
+    ? '<div class="t-sm" id="diff-live">The tracks change in the board that is open in KiCad, as one step that you can undo there. Save it there to keep them.</div>'
+    : '';
+  const toFiles = !preview.into_open_board || preview.files.length > 1;
 
   openModal('diff', 'Changes for KiCad', `
     ${open}
+    ${intoOpen}
     ${filesHtml}
     ${shared}
     ${named}
     ${boardView.edits.length ? '<div class="t-sm t-soft">Afterwards, fill the zones again in KiCad (B) and run its rule check. Probio only looked at the distance to other tracks, vias and pads.</div>' : ''}
-    <div class="t-sm t-dim">A backup of each file is kept in <span class="mono">.probio/backups</span>.</div>
+    ${toFiles ? '<div class="t-sm t-dim">A backup of each file is kept in <span class="mono">.probio/backups</span>.</div>' : ''}
     <div class="row-end gap-8">
       <button id="diff-cancel" class="btn-flat">Cancel</button>
       <button id="diff-apply" class="btn-flat accent">${preview.open_in_kicad ? 'Write anyway' : 'Write to KiCad'}</button>
@@ -5083,6 +5132,7 @@ async function openDiffGate() {
     state.valueOverrides.clear();
     state.propertyPatches.clear();
     boardView.written();
+    if (boardView.available) { await boardView.load(); boardView.markUnsaved(preview.into_open_board); }
     adoptSchematic(result);
     updateUnsyncedBadge();
     closeModal();
@@ -5132,7 +5182,9 @@ function openCommandPalette({ partsOnly = false } = {}) {
     ...(boardView.available ? [
       { label: 'Simulate With the Board’s Copper', hint: 'Wires', run: () => boardWires.use(true) },
       { label: 'Simulate With Ideal Wires', hint: 'Wires', run: () => boardWires.use(false) },
+      { label: 'Add “Open in Probio” to KiCad', run: () => addKicadButton() },
       { label: 'Show the Board', hint: 'G', run: () => boardView.show(true) },
+      { label: 'Show the Selection in KiCad', hint: 'K', run: () => showSelectionInKicad() },
       { label: 'Show the Schematic', hint: 'G', run: () => boardView.show(false) },
       ...[['volts', 'Voltage Lost'], ['amps', 'Current'], ['heat', 'Heat']].map(([mode, name]) => ({ label: `Board: ${name}`, hint: 'Board', run: () => { boardView.show(true); boardView.setMode(mode); } })),
     ] : []),
@@ -5270,6 +5322,7 @@ function openShortcutsModal() {
         <tr><td>⌘1 / ⌘\\ / ⌘3</td><td>Bench, Split, Analysis layout</td></tr>
         <tr><td>⌘B / ⌘I / ⌘O</td><td>Left panel / inspector / open KiCad project</td></tr>
         <tr><td>G</td><td>Schematic or board</td></tr>
+        <tr><td>K</td><td>Show the selected part or net on the board in KiCad</td></tr>
         <tr><td>B / L / ⌥E</td><td>Net voltages / current flow / power</td></tr>
         <tr><td>Scope scroll</td><td>Zoom time. Shift zooms volts, ⌘ zooms both</td></tr>
         <tr><td>Scope drag</td><td>Pan. Shift+drag box-zooms, dragging an axis scales it, double-click fits</td></tr>
@@ -5614,6 +5667,8 @@ const MENU_ACTIONS = {
   'export-csv': () => exportScopeCsv(),
   'export-png': () => exportScopePng(),
   'toggle-board': () => KEY_ACTIONS['toggle-board'](),
+  'show-in-kicad': () => KEY_ACTIONS['show-in-kicad'](),
+  'add-button': () => addKicadButton(),
   'toggle-bias': () => KEY_ACTIONS['toggle-bias'](),
   'toggle-flow': () => KEY_ACTIONS['toggle-flow'](),
   'toggle-legend': () => { schCanvas.setVoltageLegendVisible(!schCanvas.showVoltageLegend); syncMenuCheckmarks(); },
@@ -5675,6 +5730,8 @@ document.getElementById('decode-clear-btn').addEventListener('click', () => {
   const sumEl = document.getElementById('decode-summary');
   if (sumEl) sumEl.textContent = '';
 });
+
+window.addEventListener('focus', () => { if (state.projectPath) kicadLink.look(); });
 
 // Zero-CPU On-Demand Firmware Auto-Reload when returning from VS Code / avr-gcc / Arduino IDE!
 window.addEventListener('focus', async () => {
@@ -6218,6 +6275,7 @@ const KEY_ACTIONS = {
   energy: () => toggleEnergyLedger(),
   'sheet-up': () => openSheet(sheetTrail(schCanvas.sheetPath).slice(-2, -1)[0]?.path ?? '/'),
   'toggle-board': () => { if (boardView.available) boardView.show(!boardView.on); else setStatus('This project has no board file yet'); },
+  'show-in-kicad': () => { if (boardView.available) showSelectionInKicad(); else setStatus('This project has no board file yet'); },
   'toggle-bias': () => (boardView.on ? boardView.setMode('volts') : toggleBias()),
   'toggle-flow': () => (boardView.on ? boardView.setMode('amps') : toggleFlow()),
   'probe-mode': () => document.getElementById('tool-probe').click(),
@@ -6387,6 +6445,9 @@ window.addEventListener('resize', () => {
   // A board opened from Finder, KiCad or a terminal comes before the last one.
   const openAsked = async () => {
     const path = await invoke('take_asked_file').catch(() => null);
+    // Asked for from KiCad while it is open here: go on with it, edits and all.
+    const base = (p) => p?.replace(/\.kicad_\w+$/, '');
+    if (path && base(path) === base(state.projectPath)) { kicadLink.look(); return true; }
     return !!path && loadLocalProject(path);
   };
   if (!isPopout) listenEvent('open-file', openAsked);

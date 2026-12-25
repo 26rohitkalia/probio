@@ -87,7 +87,12 @@ impl BoardCopper {
     /// Read a `.kicad_pcb`.
     pub fn open(path: &Path) -> Result<Self, String> {
         let source = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-        let mut board = read_layout(&source)
+        Self::from_text(path, &source)
+    }
+
+    /// Read a board from its text, which may have changes that are not in its file yet.
+    pub fn from_text(path: &Path, source: &str) -> Result<Self, String> {
+        let mut board = read_layout(source)
             .map(Self::new)
             .map_err(|e| e.to_string())?;
         board.file = Some((

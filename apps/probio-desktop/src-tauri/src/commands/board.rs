@@ -3,7 +3,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use probio_kicad::layout::{distance, set_track_widths as widths_in, BoardLayout, Point};
+use probio_kicad::layout::{
+    distance, read_layout, set_track_widths as widths_in, BoardLayout, Point,
+};
 use probio_kicad::{compute_contextual_diff, content_hash_fnv64, SchematicDocument};
 use probio_sim::copper::heat::{Warmth, AIR_C};
 use probio_sim::copper::room::{room_for, stretch, width_for};
@@ -94,7 +96,7 @@ fn short_all(points: &[Point]) -> Vec<Point> {
 }
 
 /// A board and a schematic name the same net differently, so go by the pins on it.
-fn names_on_schematic(doc: &SchematicDocument, board: &BoardLayout) -> Vec<Option<String>> {
+pub fn names_on_schematic(doc: &SchematicDocument, board: &BoardLayout) -> Vec<Option<String>> {
     let mut net_of: HashMap<(&str, &str), &str> = HashMap::new();
     for pin in &doc.pins {
         let part = doc.components.get(pin.component.0 as usize);
@@ -446,29 +448,55 @@ pub fn set_track_widths(
 pub struct BoardChange {
     pub to: TriedWidths,
     pub diff: FileDiff,
+    /// What KiCad knows each of the tracks by, and their widths.
+    pub by_id: Vec<(String, f64)>,
 }
 
-/// None if no widths were tried. Fails if the board has been saved since.
-pub fn planned_change(rt: &DesktopRuntime) -> Result<Option<BoardChange>, String> {
+/// None if no widths were tried. Fails if the board has been changed since. `live` is the board as
+/// KiCad has it open.
+pub fn planned_change(
+    rt: &DesktopRuntime,
+    live: Option<&str>,
+) -> Result<Option<BoardChange>, String> {
     let Some(to) = rt.board_file.as_ref().and_then(BoardFile::tried) else {
         return Ok(None);
     };
-    let old = std::fs::read_to_string(&to.path).map_err(|e| e.to_string())?;
-    if content_hash_fnv64(old.as_bytes()) != to.hash {
-        return Err("The board was saved in KiCad since. Set the widths again".to_string());
-    }
-    let new = widths_in(&old, &to.widths).map_err(|e| e.to_string())?;
+    let copper = rt.board_file.as_ref().and_then(BoardFile::as_saved);
+    let ids = copper.as_ref().map(|c| c.layout.track_ids.as_slice());
+    let by_id: Vec<(String, f64)> = to
+        .widths
+        .iter()
+        .filter_map(|&(i, w)| Some((ids?.get(i).filter(|id| !id.is_empty())?.clone(), w)))
+        .collect();
+    let (old, widths) = if let Some(text) = live {
+        // KiCad writes its tracks in an order of its own.
+        let now = read_layout(text).map_err(|e| e.to_string())?;
+        let place = |id: &String| now.track_ids.iter().position(|other| other == id);
+        let widths = by_id
+            .iter()
+            .map(|(id, w)| Some((place(id)?, *w)))
+            .collect::<Option<Vec<_>>>()
+            .filter(|w| w.len() == to.widths.len())
+            .ok_or("Some of these tracks are no longer on the board in KiCad")?;
+        (text.to_string(), widths)
+    } else {
+        let old = std::fs::read_to_string(&to.path).map_err(|e| e.to_string())?;
+        if content_hash_fnv64(old.as_bytes()) != to.hash {
+            return Err("The board was changed in KiCad since. Set the widths again".to_string());
+        }
+        (old, to.widths.clone())
+    };
+    let new = widths_in(&old, &widths).map_err(|e| e.to_string())?;
     let diff = FileDiff {
         target_file: to.path.display().to_string(),
         diff: compute_contextual_diff(&old, &new, 1),
     };
-    Ok(Some(BoardChange { to, diff }))
+    Ok(Some(BoardChange { to, diff, by_id }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use probio_kicad::layout::read_layout;
     use probio_kicad::parse_kicad_sch_str;
     use std::fmt::Write;
     use std::path::Path;

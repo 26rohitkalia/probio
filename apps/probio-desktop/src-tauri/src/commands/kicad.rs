@@ -22,10 +22,11 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder
 use tauri_plugin_dialog::DialogExt;
 
 use super::board::planned_change;
+use super::live::{opened, Opened};
 use crate::demos::{demo_schematic_source, DemoMetadata, DEMOS};
 use crate::state::{
-    compute_readiness_summary, infer_default_stop_s, AppRuntimeState, DesktopEnvironmentPayload,
-    LoadedProjectPayload, SimulationReadinessSummary, Wires,
+    adopt_live_board, compute_readiness_summary, infer_default_stop_s, AppRuntimeState, BoardFile,
+    DesktopEnvironmentPayload, LoadedProjectPayload, SimulationReadinessSummary, Wires,
 };
 use crate::worker_pool::ensure_primary_worker;
 
@@ -56,8 +57,10 @@ pub struct DiffPreviewPayload {
     pub files: Vec<FileDiff>,
     /// Edited parts whose sheet is used more than once, so every copy changes.
     pub shared_parts: Vec<String>,
-    /// KiCad seems to have this schematic open, and would not notice the change.
-    pub open_in_kicad: bool,
+    /// Which kind of file that KiCad has open would be written behind its back.
+    pub open_in_kicad: Option<String>,
+    /// The tracks change in the board that is open in KiCad, and not in its file.
+    pub into_open_board: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -381,11 +384,11 @@ pub fn load_project(
     state: State<'_, AppRuntimeState>,
 ) -> Result<LoadedProjectPayload, String> {
     let p = PathBuf::from(&path);
-    let sch_path = if p
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("kicad_pro"))
-    {
+    let sch_path = if p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        ["kicad_pro", "kicad_pcb"]
+            .iter()
+            .any(|k| e.eq_ignore_ascii_case(k))
+    }) {
         p.with_extension("kicad_sch")
     } else {
         p
@@ -692,11 +695,34 @@ fn to_symbol_patches(patches: Vec<PatchRequest>) -> Vec<SymbolPatch> {
         .collect()
 }
 
+/// The board as KiCad has it open, if tracks of it are about to change.
+fn board_beside(state: &State<'_, AppRuntimeState>) -> Result<Option<Opened>, String> {
+    let tried = {
+        let rt = state.rt.lock().map_err(|_| "state lock poisoned")?;
+        rt.board_file.as_ref().and_then(BoardFile::tried).is_some()
+    };
+    if !tried {
+        return Ok(None);
+    }
+    match opened(&state.rt)? {
+        Some((_, true)) => {
+            Err("The board was changed in KiCad since. Set the widths again".to_string())
+        }
+        Some((open, false)) => Ok(Some(open)),
+        // Without KiCad, what was not saved there is gone.
+        None if adopt_live_board(&state.rt, None)? => {
+            Err("The board was closed in KiCad without saving. Set the widths again".to_string())
+        }
+        None => Ok(None),
+    }
+}
+
 #[tauri::command(async)]
 pub fn preview_kicad_diff(
     patches: Vec<PatchRequest>,
     state: State<'_, AppRuntimeState>,
 ) -> Result<DiffPreviewPayload, String> {
+    let live = board_beside(&state)?.map(|open| open.text);
     let rt = state
         .rt
         .lock()
@@ -710,14 +736,21 @@ pub fn preview_kicad_diff(
         .map(|c| c.reference.clone())
         .collect();
     let sym_patches = patches_for_whole_parts(doc, &to_symbol_patches(patches));
-    let board = planned_change(&rt)?;
-    let sheets = doc.sheets.iter().map(|s| s.file_path.as_path());
-    let written = sheets.chain(board.as_ref().map(|b| b.to.path.as_path()));
-    let open_in_kicad = rt.current_path.is_some() && open_in_kicad(written).is_some();
+    let board = planned_change(&rt, live.as_deref())?;
+    let sheets = if rt.current_path.is_some() {
+        plan_project_patches(doc, &sym_patches).map_err(|e| e.to_string())?
+    } else {
+        Vec::new()
+    };
+    let written = sheets.iter().map(|f| f.path.as_path());
+    let board_file = board.as_ref().map(|b| b.to.path.as_path());
+    // Into a board that KiCad gives access to, nothing is written behind its back.
+    let open_in_kicad = open_in_kicad(written.chain(board_file.filter(|_| live.is_none())))
+        .map(|p| p.extension().is_some_and(|e| e == "kicad_pcb"))
+        .map(|board| if board { "board" } else { "schematic" }.to_string());
 
     let mut files: Vec<FileDiff> = if rt.current_path.is_some() {
-        plan_project_patches(doc, &sym_patches)
-            .map_err(|e| e.to_string())?
+        sheets
             .into_iter()
             .map(|f| FileDiff {
                 target_file: f.path.display().to_string(),
@@ -732,11 +765,13 @@ pub fn preview_kicad_diff(
             diff: compute_contextual_diff(&rt.current_source, &patched, 3),
         }]
     };
+    let board_changes = board.is_some();
     files.extend(board.map(|b| b.diff));
     Ok(DiffPreviewPayload {
         files,
         shared_parts,
         open_in_kicad,
+        into_open_board: board_changes && live.is_some(),
     })
 }
 
@@ -744,6 +779,20 @@ pub fn preview_kicad_diff(
 pub fn apply_kicad_diff(
     patches: Vec<PatchRequest>,
     state: State<'_, AppRuntimeState>,
+) -> Result<SyncPayload, String> {
+    let open = board_beside(&state)?;
+    let done = write_to_kicad(patches, open.as_ref(), &state)?;
+    if open.is_some() {
+        // Go on with the board as it is there now.
+        let _ = opened(&state.rt);
+    }
+    Ok(done)
+}
+
+fn write_to_kicad(
+    patches: Vec<PatchRequest>,
+    open: Option<&Opened>,
+    state: &State<'_, AppRuntimeState>,
 ) -> Result<SyncPayload, String> {
     let mut rt = state
         .rt
@@ -755,8 +804,13 @@ pub fn apply_kicad_diff(
         let project_root = parent_dir(&sch_path);
         let plan = plan_project_patches(doc, &sym_patches).map_err(|e| e.to_string())?;
         // Everything that can go wrong with either file is known before the first is written.
-        let board = planned_change(&rt)?;
-        if let Some(b) = &board {
+        let board = planned_change(&rt, open.map(|o| o.text.as_str()))?;
+        if let (Some(b), Some(open)) = (&board, open) {
+            let note = "Track widths from Probio";
+            open.kicad
+                .set_widths(&open.board, &b.by_id, note)
+                .map_err(|e| e.to_string())?;
+        } else if let Some(b) = &board {
             write_track_widths(&b.to.path, project_root, b.to.hash, &b.to.widths)
                 .map_err(|e| e.to_string())?;
         }
@@ -768,7 +822,8 @@ pub fn apply_kicad_diff(
             1 => "1 KiCad sheet".to_string(),
             n => format!("{n} KiCad sheets"),
         };
-        let what = match (count, board.is_some()) {
+        let in_file = board.is_some() && open.is_none();
+        let what = match (count, in_file) {
             (0, true) => "the board".to_string(),
             (_, true) => format!("{sheets} and the board"),
             _ => sheets,
@@ -777,11 +832,17 @@ pub fn apply_kicad_diff(
         if board.is_some() {
             rt.board_file = None;
         }
+        let wrote = format!(
+            "Wrote {what} · backup in {}",
+            project_root.join(".probio").join("backups").display()
+        );
+        let changed = "Changed the board that is open in KiCad. Undo works there, and saving it there keeps it";
         (
-            format!(
-                "Wrote {what} · backup in {}",
-                project_root.join(".probio").join("backups").display()
-            ),
+            match (board.is_some() && open.is_some(), count) {
+                (false, _) => wrote,
+                (true, 0) => changed.to_string(),
+                (true, _) => format!("{wrote} · {changed}"),
+            },
             load_hierarchical_schematic(&sch_path).map_err(|e| e.to_string())?,
         )
     } else {

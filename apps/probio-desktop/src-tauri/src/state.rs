@@ -507,6 +507,10 @@ pub struct BoardFile {
     /// Other widths that are being tried, by place in the file, and the board with them.
     widths: BTreeMap<usize, f64>,
     widened: Option<Arc<BoardCopper>>,
+    /// Hash of the board as KiCad had it open when it was last looked at, and whether that is what
+    /// `copper` is, with changes that are not saved yet.
+    live: Option<u64>,
+    unsaved: bool,
 }
 
 /// Widths to write into a board, by place in the file, if it still has this hash.
@@ -535,7 +539,12 @@ impl BoardFile {
         true
     }
 
-    /// The board as it is in the file.
+    /// The board that KiCad has open, if it differs from the file.
+    pub fn is_unsaved(&self) -> bool {
+        self.unsaved
+    }
+
+    /// The board as it is in the file, or in KiCad if it has changes that are not saved yet.
     pub fn as_saved(&self) -> Option<Arc<BoardCopper>> {
         self.copper.clone()
     }
@@ -694,10 +703,60 @@ pub fn board_facts(rt: &Mutex<DesktopRuntime>) -> BoardFacts {
             copper: copper.clone(),
             widths: BTreeMap::new(),
             widened: None,
+            live: None,
+            unsaved: false,
         });
         copper
     });
     BoardFacts { loads, copper }
+}
+
+/// Take over a board as KiCad has it open, or go back to its file with None. Says whether that is
+/// another board than the one that was used until now.
+pub fn adopt_live_board(rt: &Mutex<DesktopRuntime>, text: Option<&str>) -> Result<bool, String> {
+    let _ = board_facts(rt); // reads the file if it is new
+    let lock = || rt.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(known) = lock().board_file.clone() else {
+        return Ok(false);
+    };
+    let Some(text) = text else {
+        if known.unsaved {
+            lock().board_file = None;
+            let _ = board_facts(rt);
+        }
+        return Ok(known.unsaved);
+    };
+    let hash = probio_kicad::content_hash_fnv64(text.as_bytes());
+    if known.live == Some(hash) {
+        return Ok(false);
+    }
+    let print = |c: &BoardCopper| c.layout.fingerprint();
+    let live = BoardCopper::from_text(&known.path, text)?;
+    let same = known
+        .copper
+        .as_deref()
+        .is_some_and(|c| print(c) == print(&live));
+    // What is unsaved may also be what the file had all along, after an undo.
+    let saved =
+        known.unsaved && BoardCopper::open(&known.path).is_ok_and(|c| print(&c) == print(&live));
+    let mut rt = lock();
+    let file = rt.board_file.as_mut().ok_or("the board is gone")?;
+    if file.path != known.path || file.saved != known.saved {
+        return Ok(false); // saved in the meantime: the next look finds it
+    }
+    if same {
+        file.live = Some(hash);
+        return Ok(false);
+    }
+    *file = BoardFile {
+        copper: Some(Arc::new(live)),
+        widths: BTreeMap::new(),
+        widened: None,
+        live: Some(hash),
+        unsaved: !saved,
+        ..known
+    };
+    Ok(true)
 }
 
 /// What was simulated, for judging the result.
@@ -1207,6 +1266,58 @@ mod tests {
         ));
         assert_eq!(opts.switch_states.get(&ComponentId(7)), Some(&true));
         assert_eq!(opts.extra_models, rt.extra_models);
+    }
+
+    /// What is on the screen in KiCad counts, saved or not, and its own order of lines doesn't.
+    #[test]
+    fn an_open_board_is_taken_over_until_it_is_closed() {
+        let dir = std::env::temp_dir().join(format!("pb-open-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let line = |y: i32, w: f64| {
+            format!("(segment (start 0 {y}) (end 9 {y}) (width {w}) (layer \"F.Cu\") (net 1) (uuid \"t{y}\"))")
+        };
+        let text = |body: &str| {
+            format!("(kicad_pcb (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal)) (net 0 \"\") (net 1 \"A\") {body})")
+        };
+        let saved = text(&(line(1, 0.2) + &line(2, 0.2)));
+        let sorted = text(&(line(2, 0.2) + "\n" + &line(1, 0.2)));
+        let wider = text(&(line(1, 0.2) + &line(2, 0.6)));
+        std::fs::write(dir.join("b.kicad_pcb"), &saved).unwrap();
+        let rt = Mutex::new(DesktopRuntime {
+            current_path: Some(dir.join("b.kicad_sch")),
+            ..DesktopRuntime::default()
+        });
+        let widest = || {
+            let copper = board_facts(&rt).copper.unwrap();
+            let unsaved = rt.lock().unwrap().board_file.as_ref().unwrap().is_unsaved();
+            let widths = copper.layout.tracks.iter().map(|t| t.width);
+            (widths.fold(0.0, f64::max), unsaved)
+        };
+        let look = |text: Option<&str>| adopt_live_board(&rt, text).unwrap();
+        assert_eq!((look(Some(&saved)), widest()), (false, (0.2, false)));
+        assert_eq!((look(Some(&sorted)), widest()), (false, (0.2, false)));
+        assert_eq!((look(Some(&wider)), widest()), (true, (0.6, true)));
+        assert!(!look(Some(&wider)), "nothing new");
+        // Undone there, and done again.
+        assert_eq!((look(Some(&sorted)), widest()), (true, (0.2, false)));
+        assert_eq!((look(Some(&wider)), widest()), (true, (0.6, true)));
+        // Closed without saving.
+        assert_eq!((look(None), widest()), (true, (0.2, false)));
+        assert!(!look(None));
+        // Saved: the file has it now, and KiCad says the same.
+        look(Some(&wider));
+        std::fs::write(dir.join("b.kicad_pcb"), &wider).unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+        let file = std::fs::File::options()
+            .write(true)
+            .open(dir.join("b.kicad_pcb"))
+            .unwrap();
+        file.set_modified(later).unwrap();
+        assert_eq!((look(Some(&wider)), widest()), (false, (0.6, false)));
+        // A board that can't be read changes nothing.
+        assert!(adopt_live_board(&rt, Some("(kicad_pcb")).is_err());
+        assert_eq!(widest(), (0.6, false));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
 #[cfg(test)]

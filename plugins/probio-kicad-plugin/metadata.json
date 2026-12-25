@@ -1,8 +1,8 @@
 {
   "$schema": "https://go.kicad.org/pcm/schemas/v1",
   "name": "Probio Companion",
-  "description": "1-click Simulate in Probio launcher and Pcbnew SOA/Thermal stress footprint highlighting.",
-  "description_full": "Ultra-thin KiCad Plugin and Content Manager (PCM) companion extension for Probio. Launches or focuses Probio on the active KiCad project and bridges per-component SOA/thermal stress highlights onto Pcbnew footprints over an authenticated local IPC socket.",
+  "description": "Opens the board in Probio, to simulate it with its copper.",
+  "description_full": "Adds an Open in Probio button to the board editor. It opens the project of the board in Probio, which has to be installed. Turn on Preferences > Plugins > Enable KiCad API to let Probio follow the open board and its selection (KiCad 9 or later).",
   "identifier": "io.github.26rohitkalia.probio",
   "type": "plugin",
   "author": {

@@ -85,7 +85,7 @@ $('[data-dock="scope"]').click();
 check('marks go with the tab', canvas.marks === null);
 
 // Writing back
-window.__kicadOpen = true;
+window.__kicadOpen = 'schematic';
 key('Enter', { altKey: true });
 await wait(300);
 if (!$('#diff-apply')) { $('#btn-diff').click(); await wait(300); }

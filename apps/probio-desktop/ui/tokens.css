@@ -1084,6 +1084,8 @@ button:disabled {
 #tool-select.on, #tool-probe.on { background: var(--hover); color: var(--ink-1); } /* current tool, not a toggle */
 
 .cp-tools { display: inline-flex; align-items: center; gap: 2px; }
+/* Changes that are not saved in KiCad yet. */
+#view-board.unsaved span::after { content: ""; display: inline-block; width: 6px; height: 6px; margin-left: 6px; border-radius: 50%; background: var(--amber); vertical-align: middle; }
 #board-canvas-wrap, .for-board, .shows-board .for-schematic, .shows-board .sheet-crumbs { display: none; }
 .shows-board .for-board { display: inline-flex; }
 .shows-board #board-canvas-wrap { display: block; cursor: default; }

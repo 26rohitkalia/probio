@@ -77,6 +77,8 @@ pub struct Fill {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Footprint {
     pub reference: String,
+    /// What KiCad knows it by.
+    pub id: String,
     pub back: bool,
     /// Corners of its courtyard, or of what it consists of if it has none.
     pub corners: [Point; 4],
@@ -96,8 +98,80 @@ pub struct BoardLayout {
     /// Nets with a copper zone that has no fill saved in the file.
     pub unfilled: Vec<usize>,
     pub footprints: Vec<Footprint>,
+    /// What KiCad knows each `segment` and `arc` of the file by, counted as in [`Track::source`].
+    pub track_ids: Vec<String>,
     /// The edge of the board and of cut-outs, as separate lines.
     pub edges: Vec<Vec<Point>>,
+}
+
+impl BoardLayout {
+    /// A number that is the same for the same board, whatever order its items are written in: KiCad
+    /// sorts them when it saves. To the nearest ten nanometres.
+    #[must_use]
+    pub fn fingerprint(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        #[allow(clippy::cast_possible_truncation)]
+        fn put(h: &mut DefaultHasher, all: &[f64]) {
+            for v in all {
+                ((v * 1e5).round() as i64).hash(h);
+            }
+        }
+        let mut sum = 0_u64;
+        let mut add = |kind: u8, item: &dyn Fn(&mut DefaultHasher)| {
+            let mut h = DefaultHasher::new();
+            kind.hash(&mut h);
+            item(&mut h);
+            sum = sum.wrapping_add(h.finish());
+        };
+        let net = |n: usize| self.nets.get(n);
+        for (i, l) in self.layers.iter().enumerate() {
+            add(0, &|h| {
+                (i, &l.name).hash(h);
+                put(h, &[l.thickness_mm, l.depth_mm]);
+                let below = l.below.map(|d| [d.permittivity, d.loss_tangent]);
+                put(h, below.as_ref().map_or(&[], |b| &b[..]));
+            });
+        }
+        for t in &self.tracks {
+            add(1, &|h| {
+                (net(t.net), t.layer).hash(h);
+                put(h, &[t.from[0], t.from[1], t.to[0], t.to[1], t.width]);
+            });
+        }
+        for v in &self.vias {
+            add(2, &|h| {
+                (net(v.net), v.layers).hash(h);
+                put(h, &[v.at[0], v.at[1], v.size, v.drill]);
+            });
+        }
+        for p in &self.pads {
+            add(3, &|h| {
+                (&p.reference, &p.number, p.net.and_then(net), &p.layers).hash(h);
+                put(
+                    h,
+                    &[p.at[0], p.at[1], p.angle, p.half[0], p.half[1], p.hole],
+                );
+                p.round.hash(h);
+                p.outlines.iter().for_each(|o| put(h, o.as_flattened()));
+            });
+        }
+        for f in &self.fills {
+            add(4, &|h| {
+                (net(f.net), f.layer).hash(h);
+                put(h, f.outline.as_flattened());
+            });
+        }
+        for f in &self.footprints {
+            add(5, &|h| {
+                (&f.reference, f.back).hash(h);
+                put(h, f.corners.as_flattened());
+            });
+        }
+        for e in &self.edges {
+            add(6, &|h| put(h, e.as_flattened()));
+        }
+        sum
+    }
 }
 
 /// Turn a point the way KiCad does: anticlockwise on screen.
@@ -639,6 +713,12 @@ fn place_at(p: Point, home: (Point, f64)) -> Point {
     [home.0[0] + p[0], home.0[1] + p[1]]
 }
 
+/// `uuid`, which was called `tstamp` before KiCad 8.
+fn id_of(node: &SexP) -> String {
+    let id = child_text(node, "uuid").or_else(|| child_text(node, "tstamp"));
+    id.unwrap_or_default().to_string()
+}
+
 fn is_edge(node: &SexP) -> bool {
     child_text(node, "layer") == Some("Edge.Cuts")
 }
@@ -713,6 +793,7 @@ pub fn read_layout(source: &str) -> Result<BoardLayout, CstError> {
             Some(kind @ ("segment" | "arc")) => {
                 let source = drawn;
                 drawn += 1;
+                out.track_ids.push(id_of(node));
                 let (Some(net), Some(layer), Some(from), Some(to), Some(width)) = (
                     nets.of(node),
                     child_text(node, "layer").and_then(layer_id),
@@ -771,6 +852,7 @@ pub fn read_layout(source: &str) -> Result<BoardLayout, CstError> {
                 out.footprints
                     .extend(space_of(node, home).map(|corners| Footprint {
                         reference: reference.to_string(),
+                        id: id_of(node),
                         back: child_text(node, "layer") == Some("B.Cu"),
                         corners,
                     }));

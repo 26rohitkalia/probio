@@ -129,7 +129,7 @@ export function createBoardView(invoke, hooks) {
     track = null;
     if (changed && edits.length) {
       edits = [];
-      hooks.warn('The board was saved in KiCad, so the widths you tried are gone');
+      hooks.warn('The board changed in KiCad, so the widths you tried are gone');
       hooks.edited();
     }
     $('view-board').classList.toggle('hidden', !board);
@@ -370,6 +370,11 @@ export function createBoardView(invoke, hooks) {
     get on() { return on; },
     get canvas() { return canvas; },
     get available() { return !!board; },
+    /** The board has changes that are not saved in KiCad yet. */
+    markUnsaved(unsaved) {
+      $('view-board').classList.toggle('unsaved', unsaved);
+      $('view-board').title = unsaved ? 'The board as it is open in KiCad, where it is not saved yet (G)' : 'Show the board (G)';
+    },
     get edits() { return edits; },
     get track() { return track; },
     /** For remembering between launches. */

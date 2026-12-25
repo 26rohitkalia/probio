@@ -7,6 +7,7 @@ pub mod design_block;
 pub mod drawing;
 pub mod layout;
 pub mod library;
+pub mod live;
 pub mod model_match;
 pub mod part_data;
 pub mod pcb_and_config;

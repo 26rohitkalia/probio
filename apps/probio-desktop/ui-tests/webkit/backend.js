@@ -255,8 +255,16 @@ window.__TAURI__ = {
               { target_file: '/p/sub.kicad_sch', diff: [{ kind: 'Added', text: 'x' }] },
             ],
             shared_parts: ['R5_1', 'R5_2'],
-            open_in_kicad: !!window.__kicadOpen,
+            open_in_kicad: window.__kicadOpen ?? null,
+            into_open_board: !!window.__intoOpen,
           };
+        // `window.__beside` is what KiCad says, `__shown` what was asked of it.
+        case 'look_at_kicad':
+          return { linked: false, api_off: false, changed: false, unsaved: false, parts: [], nets: [], ...window.__beside };
+        case 'show_in_kicad':
+          (window.__shown ??= []).push(a);
+          if (window.__kicadSays) throw window.__kicadSays;
+          return a.parts.length + a.nets.length;
         case 'apply_kicad_diff': {
           const s = JSON.parse(JSON.stringify(window.__t.state.schematic));
           for (const p of a.patches) for (const c of s.components) if (c.uuid === p.symbol_uuid) c.value = p.new_value;
