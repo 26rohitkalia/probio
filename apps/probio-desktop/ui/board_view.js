@@ -304,6 +304,16 @@ export function createBoardView(invoke, hooks) {
     await apply(after);
   }
 
+  /** Make tracks another width because a tool says so. */
+  async function tryWidth(sources, width, net) {
+    if (!board) return;
+    const now = widthsOf(edits);
+    const was = [...new Set(board.tracks.filter((t) => sources.includes(t.source)).map((t) => now.get(t.source) ?? t.width))];
+    const [before, after] = [edits, withEdit(edits, sources, width)];
+    hooks.record({ name: `the width of ${net}`, prev: was.length === 1 ? mm(was[0]) : 'as they were', next: mm(width), undo: () => apply(before), redo: () => apply(after) });
+    await apply(after);
+  }
+
   /** The selected track, for the top of its net in the inspector. */
   function trackHtml() {
     if (!on || !track) return '';
@@ -356,7 +366,7 @@ export function createBoardView(invoke, hooks) {
   });
 
   return {
-    load, onRun, forget, show, select, showPlace, showLoops, closeLoops, setMode, trackHtml, wireTrack,
+    load, onRun, forget, show, select, showPlace, showLoops, closeLoops, setMode, tryWidth, trackHtml, wireTrack,
     get on() { return on; },
     get canvas() { return canvas; },
     get available() { return !!board; },

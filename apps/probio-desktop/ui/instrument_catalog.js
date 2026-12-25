@@ -20,6 +20,9 @@ export const INSTRUMENT_GROUPS = [
     { kind: 'soa', name: 'Component Stress', tag: 'SOA', desc: 'How hard each part is driven, and how hot it gets', icon: '<path d="M10 3V12.5M10 12.5A2.5 2.5 0 1010 17.5A2.5 2.5 0 1010 12.5Z"/>' },
     { kind: 'bh', name: 'Magnetic Core', tag: 'mT', desc: 'Whether an inductor saturates, what it loses, and which core would do', icon: '<path d="M4 15C8 15 9 5 16 5C12 5 11 15 4 15Z"/>' },
   ] },
+  { name: 'Signal Integrity', items: [
+    { kind: 'line', name: 'Track Impedance', tag: 'Z₀', desc: 'What impedance a net or pair has along its tracks, whether it matters, and the width it needs', icon: '<path d="M2 14.5H18"/><path d="M7 7.5H13V10H7Z"/><path d="M4.5 12.5C4.5 9.5 5 8.5 6 7.5M15.5 12.5C15.5 9.5 15 8.5 14 7.5M10 10V14.5"/>' },
+  ] },
   { name: 'EMC', items: [
     { kind: 'emc', name: 'Radiated Emissions', tag: 'dBµV/m', desc: 'The most the board and its cables can radiate, and the track to blame', icon: '<path d="M10 9.5V17M7 17H13"/><circle cx="10" cy="7.5" r="1.6"/><path d="M6.5 11A5 5 0 016.5 4M13.5 4A5 5 0 0113.5 11M4 13A8.2 8.2 0 014 2M16 2A8.2 8.2 0 0116 13"/>' },
   ] },

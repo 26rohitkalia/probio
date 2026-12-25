@@ -74,6 +74,8 @@ Each is merged on its own, once it passes.
 28. *Differential-mode EMI algorithm*, CVEL-13-045, and *I/O coupling and voltage-driven EMI*, CVEL-13-052, 2013. https://cecas.clemson.edu/cvel/Reports/CVEL-13-045.pdf, https://cecas.clemson.edu/cvel/Reports/CVEL-13-052.pdf
 29. 47 CFR 15.109, radiated emission limits. https://www.law.cornell.edu/cfr/text/47/15.109
 30. EMCCalc, *EN 55032 radiated emission limits*. https://emccalc.com/limits/en55032-class-b-re/, https://emccalc.com/limits/en55032-class-a-re/
+31. Hammerstad, Jensen, *Accurate models for microstrip computer-aided design*, IEEE MTT-S, 1980. https://doi.org/10.1109/MWSYM.1980.1124303
+32. *Measuring the bulk dielectric constant (Dk) on a microstrip with a TDR*, Signal Integrity Journal. https://www.signalintegrityjournal.com/articles/2378-measuring-the-bulk-dielectric-constant-dk-on-a-microstrip-with-a-tdr
 
 ## Validation record
 
@@ -331,3 +333,31 @@ What it leaves out, and what is assumed:
 - Cables hang freely, unshielded and without a filter. A ferrite counts as 150 Ω.
 - Without a simulation or your word, 1 ns is assumed for logic, 2 ns for switching chips and 5 ns for transistors of their own, 5 pF for an input and 1 nF for a gate.
 - Between two planes, a tenth of the voltage is left.
+
+### Track impedance (`crates/probio-field/src/lines.rs`, `crates/probio-sim/src/copper/impedance.rs`)
+
+Tracks are cut across every so often. Each cut sees the nearest plane above and below, ground beside the track, the other
+half of a pair, the laminate and the solder mask. The charge on that cross-section is solved with boundary elements,
+once with the laminate and once without it, which gives capacitance, inductance, impedance and speed. Cuts that look
+the same are solved once.
+
+Whether it matters follows from length and rise time: up to a sixth of the way an edge takes, it doesn't. A net is
+only held to a number if you give one or if it is a pair (USB 90 Ω, CAN and RS-485 120 Ω, others 100 Ω).
+
+| Case | Known answer | Ours |
+|---|---|---|
+| Stripline, alone and coupled | exact | within 0.4 % |
+| Two strips side by side in air | exact | within 0.4 % |
+| Track over a plane, permittivity 1 to 10, 0.2 to 5 times as wide as high | Hammerstad and Jensen [31] | within 1 % |
+| A measured board [32] | 51.54 Ω | 51.0 Ω |
+| Its effective permittivity | 2.826 and 2.869 by two field solvers, 3.018 measured | 2.826 |
+| The same track on the top and the bottom | equal | equal |
+| The width it proposes, tried on the board | the target | within 1 Ω, 1.5 Ω for a pair |
+
+What it leaves out, and what is assumed:
+
+- Without a stackup in the board file, laminate of 4.4, copper of 35 µm and even heights are assumed. With more than two layers that is a guess, and it says so.
+- 20 µm of solder mask with a permittivity of 3.5. Track walls are upright. Etching and laminate move a real board by up to 10 %.
+- Vias, pads, bends and connectors are not solved. They are short, but matter for edges well below 100 ps.
+- Loss leaves out the roughness of the copper, which adds to it above a few gigahertz.
+- 1 ns is assumed for an edge that no run shows and nobody gives.

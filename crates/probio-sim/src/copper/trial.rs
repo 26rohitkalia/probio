@@ -1,5 +1,6 @@
 //! Trying changes on a copy of a board, and what the ways of current over a board have in common.
 
+use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
 use probio_field::peec::Fast;
@@ -7,6 +8,7 @@ use probio_field::raster::Conductors;
 use probio_kicad::layout::{distance, is_inside, BoardLayout, Fill, Pad, Point, Track, Via};
 use serde::Serialize;
 
+use super::planes::{extent, whole};
 use super::room::room_for;
 
 /// Distance kept from other copper by what is tried.
@@ -20,6 +22,39 @@ pub struct FlowMap {
     pub columns: usize,
     /// By layer: its number, and a value for each cell, row by row.
     pub layers: Vec<(usize, Vec<f64>)>,
+}
+
+impl FlowMap {
+    /// From places on the copper: layer, position, how far it reaches, and its value.
+    pub(super) fn of_places(layout: &BoardLayout, places: &[(usize, Point, f64, f64)]) -> Self {
+        let [low, high] = extent(layout).unwrap_or([[0.0; 2], [1.0; 2]]);
+        let (w, h) = (high[0] - low[0], high[1] - low[1]);
+        let pitch = (w * h / 6e4).sqrt().max(0.25);
+        let (columns, rows) = (whole(w / pitch) + 1, whole(h / pitch) + 1);
+        let mut layers: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
+        for &(layer, at, radius, value) in places {
+            let cells = layers
+                .entry(layer)
+                .or_insert_with(|| vec![0.0; columns * rows]);
+            let r = whole((radius / pitch).ceil());
+            let (x, y) = (
+                whole((at[0] - low[0]) / pitch),
+                whole((at[1] - low[1]) / pitch),
+            );
+            for j in y.saturating_sub(r)..=(y + r).min(rows - 1) {
+                for i in x.saturating_sub(r)..=(x + r).min(columns - 1) {
+                    let cell = &mut cells[j * columns + i];
+                    *cell = cell.max(value);
+                }
+            }
+        }
+        Self {
+            origin: low,
+            pitch,
+            columns,
+            layers: layers.into_iter().collect(),
+        }
+    }
 }
 
 /// Nodes of the grid under some pads.

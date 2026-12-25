@@ -5,6 +5,7 @@ pub mod blocks;
 pub mod board;
 pub mod emission;
 pub mod heat;
+pub mod impedance;
 pub mod kicad;
 pub mod magnetics;
 pub mod mcu;

@@ -3,6 +3,7 @@
 import { renderCurveTracer, renderStress } from './device_views.js';
 import { renderFrequencyResponse, renderSpectrum } from './frequency_views.js';
 import { renderEmissions } from './emission_view.js';
+import { renderImpedance } from './impedance_view.js';
 import { renderBoardHeat } from './heat_view.js';
 import { renderMagneticCore } from './magnetics_view.js';
 import { renderFindValues } from './find_values.js';
@@ -34,6 +35,7 @@ const VIEWS = {
   fmea: renderFaultSweep,
   abuse: renderAbuse,
   heat: renderBoardHeat,
+  line: renderImpedance,
   emc: renderEmissions,
   soa: renderStress,
   curve: renderCurveTracer,

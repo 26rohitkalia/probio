@@ -10,6 +10,7 @@
 pub mod capacitance;
 pub mod convolution;
 pub mod kernel;
+pub mod lines;
 pub mod network;
 pub mod peec;
 pub mod raster;

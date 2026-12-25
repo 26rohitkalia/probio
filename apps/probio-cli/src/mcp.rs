@@ -22,6 +22,7 @@ use probio_kicad::{
 };
 use probio_sim::copper::cooling::Surroundings;
 use probio_sim::copper::emission::EmissionQuestion;
+use probio_sim::copper::impedance::ImpedanceQuestion;
 use probio_sim::copper::supply::{UP_TO_HZ, USUAL_SHARE, USUAL_STEP_A};
 use probio_sim::copper::switching::Given;
 use probio_sim::magnetics::{Question, CORES, MATERIALS};
@@ -314,6 +315,20 @@ fn mcp_tool_definitions() -> Value {
                     "cables": { "type": "array", "items": { "type": "string" }, "description": "Connectors with a cable. All that look like it if not given" },
                     "tried": { "type": "array", "items": { "type": "object" }, "description": "Changes to try, as given under `change` of a fix" },
                     "stop": { "type": "string", "description": "Simulate for so long first, to find the signals" }
+                },
+                "required": ["project"]
+            }
+        },
+        {
+            "name": "analyze_impedance",
+            "description": "Solve the characteristic impedance of a net along its tracks from the real cross-section of the .kicad_pcb (or the differential impedance of a pair such as USB_DP and USB_DM), on any layer. Says whether it matters at that length and rise time, where it is off target or has no plane, its delay and loss, and the track width that would be right on each layer. Without `net` it takes the longest pair or net; `nets` lists all that can be asked about.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project": { "type": "string" },
+                    "net": { "type": "string", "description": "A net, or one half of a pair" },
+                    "target_ohm": { "type": "number", "exclusiveMinimum": 0, "description": "If not given, 90 for USB, 100 for other pairs, and none for single nets, which are judged by whether they may ring" },
+                    "rise_s": { "type": "number", "exclusiveMinimum": 0, "default": 1e-9, "description": "Rise time of the signal in seconds" }
                 },
                 "required": ["project"]
             }
@@ -775,6 +790,22 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
             let stop = args.get("stop").and_then(Value::as_str).unwrap_or("2m");
             let fixes = args.get("fixes").and_then(Value::as_bool).unwrap_or(true);
             crate::board::heat(&sch, &doc, around, stop, fixes)
+        }
+        "analyze_impedance" => {
+            let text = |key: &str| args.get(key).and_then(Value::as_str);
+            let proj = text("project").ok_or("missing required `project` argument")?;
+            let sch = resolve_sch_path(&resolve_scoped_path(workspace_root, proj)?)?;
+            let question = ImpedanceQuestion {
+                net: text("net").map(String::from),
+                target_ohm: args.get("target_ohm").and_then(Value::as_f64),
+                edge_s: args.get("rise_s").and_then(Value::as_f64),
+                measured_edge_s: None,
+            };
+            let (report, nets) = crate::board::impedance(&sch, &question)?;
+            let mut found = serde_json::to_value(report).map_err(|e| e.to_string())?;
+            found["map"].take();
+            found["nets"] = json!(nets);
+            Ok(found)
         }
         "analyze_emissions" => {
             let text = |key: &str| args.get(key).and_then(Value::as_str);

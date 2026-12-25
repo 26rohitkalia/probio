@@ -26,6 +26,7 @@ use probio_kicad::{
 };
 use probio_sim::copper::cooling::Surroundings;
 use probio_sim::copper::emission::EmissionQuestion;
+use probio_sim::copper::impedance::ImpedanceQuestion;
 use probio_sim::copper::switching::Given;
 use probio_sim::magnetics::Question;
 use probio_sim::yield_bench::YieldQuestion;
@@ -218,6 +219,23 @@ enum SubCmd {
         /// Transient stop time (e.g., `2m`, `500u`)
         #[arg(long, default_value = "2m")]
         stop: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Solve the impedance of a net or a pair along its tracks, say whether it matters at its length,
+    /// and which width would be right.
+    Impedance {
+        /// Path to `.kicad_pro`, `.kicad_sch`, or project directory
+        project: PathBuf,
+        /// Net, or one half of a pair. The longest pair or net if not given
+        #[arg(long)]
+        net: Option<String>,
+        /// Impedance it should have, in ohms. Pairs are held to what their kind asks for
+        #[arg(long)]
+        target: Option<f64>,
+        /// Rise time of the signal, such as `2n`. 1 ns if not given
+        #[arg(long)]
+        rise: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -1171,6 +1189,39 @@ fn main() -> ExitCode {
                     serde_json::to_string_pretty(&found).unwrap_or_else(|_| "{}".to_string())
                 ),
                 Ok(found) => board::print_yield(&found),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(2);
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        SubCmd::Impedance {
+            project,
+            net,
+            target,
+            rise,
+            json,
+        } => {
+            let answer = resolve_sch_path(&project).and_then(|sch| {
+                let edge_s = rise
+                    .map(|r| parse_engineering_value(&r).map(|v| v.value))
+                    .transpose()
+                    .map_err(|e| e.to_string())?;
+                let question = ImpedanceQuestion {
+                    net,
+                    target_ohm: target,
+                    edge_s,
+                    measured_edge_s: None,
+                };
+                board::impedance(&sch, &question)
+            });
+            match answer {
+                Ok((found, _)) if json => println!(
+                    "{}",
+                    serde_json::to_string_pretty(&found).unwrap_or_else(|_| "{}".to_string())
+                ),
+                Ok((found, nets)) => board::print_impedance(&found, &nets),
                 Err(e) => {
                     eprintln!("error: {e}");
                     return ExitCode::from(2);

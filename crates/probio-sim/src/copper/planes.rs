@@ -29,7 +29,7 @@ pub(super) struct Planes {
 }
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn whole(v: f64) -> usize {
+pub(super) fn whole(v: f64) -> usize {
     v.max(0.0) as usize
 }
 

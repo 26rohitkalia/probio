@@ -5302,6 +5302,9 @@ const instApi = {
   runSupplyImpedance: (p) => invoke('run_supply_impedance', p),
   runBoardHeat: (p) => invoke('run_board_heat', p),
   studyEmissions: (question) => invoke('study_emissions', { question }),
+  judgeImpedance: (question) => invoke('judge_impedance', { question }),
+  /** Make tracks another width without writing to KiCad. It can be undone, and written later. */
+  tryWidth: (sources, width, net) => boardView.tryWidth(sources, width, net),
   switchingStages: () => invoke('switching_stages'),
   runSwitchingLoop: (p) => invoke('run_switching_loop', p),
   hasBoard: () => boardView.available,
@@ -5309,6 +5312,10 @@ const instApi = {
   showLoop: (loops, chosen) => {
     setViewMode('bench');
     boardView.showLoops(loops, chosen);
+  },
+  showPlace: (at, layer) => {
+    setViewMode('bench');
+    boardView.showPlace(at, layer);
   },
   trySubstitute: (substitute) => invoke('try_substitute', { substitute }),
   limits: () => limitsPanel.withResults(),

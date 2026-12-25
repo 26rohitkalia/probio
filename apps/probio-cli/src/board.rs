@@ -9,6 +9,9 @@ use probio_sim::copper::cooling::{BoardHeat, Surroundings};
 use probio_sim::copper::emission::{
     EmissionQuestion, EmissionReport, EmissionStudy, GivenSignal, Standard,
 };
+use probio_sim::copper::impedance::{
+    choices, judge, ImpedanceQuestion, ImpedanceReport, NetChoice,
+};
 use probio_sim::copper::supply::{loads, Need, SupplyCopper};
 use probio_sim::copper::switching::{improve, inspect, rail_volts, stages, Given};
 use probio_sim::copper::wiring::{Effort, NetReport, Wiring, WiringReport};
@@ -456,6 +459,60 @@ pub fn yield_of(
         cancel: &AtomicBool::new(false),
     }
     .yield_of(question, |_| {})
+}
+
+/// The impedance of a net, and the nets that can be asked about.
+pub fn impedance(
+    sch: &Path,
+    question: &ImpedanceQuestion,
+) -> Result<(ImpedanceReport, Vec<NetChoice>), String> {
+    let doc = load_hierarchical_schematic(sch).map_err(|e| e.to_string())?;
+    let (_, copper) = crate::board_facts(sch)?;
+    let copper = copper.ok_or("there is no board next to this schematic")?;
+    let report = judge(&doc, &copper, question)?;
+    Ok((report, choices(&doc, &copper)))
+}
+
+pub fn print_impedance(r: &ImpedanceReport, nets: &[NetChoice]) {
+    println!("{}", r.headline);
+    for line in [&r.because, &r.todo] {
+        if !line.is_empty() {
+            println!("  {line}");
+        }
+    }
+    println!(
+        "  {:.1} mm, {:.0} ps{}",
+        r.length_mm,
+        r.picoseconds,
+        r.target_ohm
+            .map_or_else(String::new, |z| format!(", target {z:.0} Ω"))
+    );
+    let some = |v: Option<f64>, digits: usize| {
+        v.map_or_else(|| "-".to_string(), |v| format!("{v:.digits$}"))
+    };
+    for s in r.sections.iter().take(10) {
+        println!(
+            "  {:<8} {:>5.2} mm wide  {:>6.1} mm long  {:>6} Ω  plane {:>5} mm away  gap {:>5}",
+            s.layer_name,
+            s.width,
+            s.length_mm,
+            some(s.ohm, 1),
+            some(s.height_mm, 2),
+            some(s.gap_mm, 2)
+        );
+    }
+    for f in &r.fixes {
+        let blocked = f
+            .blocked_by
+            .as_ref()
+            .map_or_else(String::new, |b| format!(", but {b} is in the way"));
+        println!("  → {}{blocked}", f.text);
+    }
+    for n in &r.notes {
+        println!("  {n}");
+    }
+    let others: Vec<&str> = nets.iter().take(12).map(|n| n.net.as_str()).collect();
+    println!("  Nets to ask about: {}", others.join(", "));
 }
 
 /// `fcc-b` as a set of limits.

@@ -18,7 +18,7 @@ use probio_kicad::layout::{distance, BoardLayout, Point};
 use probio_kicad::{is_fitted, ComponentClass, SchematicComponent, SchematicDocument};
 use serde::{Deserialize, Serialize};
 
-use super::planes::{extent, Plane, Planes, LOST_MM};
+use super::planes::{extent, whole as count, Plane, Planes, LOST_MM};
 use super::switching::{rail_volts, stages, LoopVerdict};
 use super::trial::FlowMap;
 use super::wiring::places;
@@ -498,7 +498,7 @@ pub struct EmissionStudy {
 }
 
 /// `SPI_CLK`, `SCK2`, `XTAL_IN`. Words count, so `BLOCK` is no clock.
-fn sounds_like_a_clock(net: &str) -> bool {
+pub(super) fn sounds_like_a_clock(net: &str) -> bool {
     let name = net.rsplit('/').next().unwrap_or(net).to_ascii_uppercase();
     name.split(|c: char| !c.is_ascii_alphabetic()).any(|w| {
         [
@@ -533,7 +533,7 @@ fn takes_a_cable(c: &SchematicComponent) -> bool {
 }
 
 /// How often a waveform repeats, its swing, and its fastest edge if the run has enough points on it.
-fn read_wave(x: &[f64], y: &[f64]) -> Option<(f64, f64, Option<f64>)> {
+pub(super) fn read_wave(x: &[f64], y: &[f64]) -> Option<(f64, f64, Option<f64>)> {
     let m = probio_core::dsp::measure_waveform(x, y).ok()?;
     let hertz = m.freq_hz.filter(|f| *f > 0.0)?;
     if m.vpp < 0.05 {
@@ -694,7 +694,7 @@ fn megahertz(value: &str) -> Option<f64> {
 }
 
 /// Ground and the supplies.
-fn supplies(doc: &SchematicDocument) -> BTreeSet<u32> {
+pub(super) fn supplies(doc: &SchematicDocument) -> BTreeSet<u32> {
     let grounds = doc.nets.iter().filter(|n| n.is_ground).map(|n| n.id.0);
     let named = crate::supply_names::named_supplies(doc);
     grounds.chain(named.into_iter().map(|s| s.0 .0)).collect()
@@ -985,45 +985,23 @@ impl EmissionStudy {
 
     /// Where on the board the field of the nets comes from, each at its worst frequency.
     fn map(&self, nets: &[(NetEmission, Signal, Course)], set: &Settings) -> FlowMap {
-        let [low, high] = extent(&self.layout).unwrap_or([[0.0; 2], [1.0; 2]]);
-        let (w, h) = (high[0] - low[0], high[1] - low[1]);
-        let pitch = (w * h / 6e4).sqrt().max(0.25);
-        let (columns, rows) = (count(w / pitch) + 1, count(h / pitch) + 1);
-        let mut layers: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
-        let mut paint = |layer: usize, at: Point, radius: f64, value: f64| {
-            let cells = layers
-                .entry(layer)
-                .or_insert_with(|| vec![0.0; columns * rows]);
-            let r = count((radius / pitch).ceil());
-            let (x, y) = (
-                count((at[0] - low[0]) / pitch),
-                count((at[1] - low[1]) / pitch),
-            );
-            for j in y.saturating_sub(r)..=(y + r).min(rows - 1) {
-                for i in x.saturating_sub(r)..=(x + r).min(columns - 1) {
-                    let cell = &mut cells[j * columns + i];
-                    *cell = cell.max(value);
-                }
-            }
-        };
+        let mut places = Vec::new();
         for (one, signal, course) in nets.iter().take(12) {
             let p = course.parts(signal, one.at_hertz, set);
             // Against the limit there, so that nets can be compared.
             let scale = 1e6 / 10_f64.powf(one.limit_db / 20.0);
-            for s in &course.samples {
+            places.extend(course.samples.iter().map(|s| {
                 let e = Course::of_sample(s, &p) / s.mm.max(1e-9) * scale;
-                paint(s.layer, s.at, (s.width / 2.0).max(0.4), e);
-            }
-            for o in &course.obstacles {
-                paint(o.layer, o.at, 1.2, o.henry * p.magnetic / 2.0 * scale);
-            }
+                (s.layer, s.at, (s.width / 2.0).max(0.4), e)
+            }));
+            places.extend(
+                course
+                    .obstacles
+                    .iter()
+                    .map(|o| (o.layer, o.at, 1.2, o.henry * p.magnetic / 2.0 * scale)),
+            );
         }
-        FlowMap {
-            origin: low,
-            pitch,
-            columns,
-            layers: layers.into_iter().collect(),
-        }
+        FlowMap::of_places(&self.layout, &places)
     }
 
     fn describe(&self, c: &Change) -> String {
@@ -1276,13 +1254,7 @@ impl EmissionStudy {
     }
 }
 
-fn count(v: f64) -> usize {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let n = v.max(0.0) as usize;
-    n
-}
-
-fn list(all: &[String]) -> String {
+pub(super) fn list(all: &[String]) -> String {
     match all {
         [one] => one.clone(),
         [a, b] => format!("{a} and {b}"),
@@ -1317,7 +1289,7 @@ fn verdict_of(over_db: f64, layout_db: f64) -> LoopVerdict {
 }
 
 /// Which net on the board each net of the schematic is.
-fn nets_on_board(doc: &SchematicDocument, layout: &BoardLayout) -> BTreeMap<u32, usize> {
+pub(super) fn nets_on_board(doc: &SchematicDocument, layout: &BoardLayout) -> BTreeMap<u32, usize> {
     let mut out: BTreeMap<u32, usize> = BTreeMap::new();
     for (id, terminals) in places(doc, layout) {
         let mut votes: BTreeMap<usize, usize> = BTreeMap::new();
@@ -1330,6 +1302,14 @@ fn nets_on_board(doc: &SchematicDocument, layout: &BoardLayout) -> BTreeMap<u32,
         }
         if let Some((net, _)) = votes.into_iter().max_by_key(|v| v.1) {
             out.insert(id, net);
+        }
+    }
+    // A plane may have no pad of a part that both know.
+    for net in &doc.nets {
+        let is_same =
+            |name: &String| name.trim_start_matches('/') == net.name.trim_start_matches('/');
+        if let Some(found) = layout.nets.iter().position(is_same) {
+            out.entry(net.id.0).or_insert(found);
         }
     }
     out
