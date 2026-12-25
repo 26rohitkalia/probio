@@ -4,8 +4,6 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-#[cfg(target_os = "macos")]
-use std::process::Command as StdCommand;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -20,6 +18,8 @@ use probio_kicad::{
 use probio_sim::{discover_environment, sanitize_spice_deck, SanitizePolicy};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
+
+use tauri_plugin_dialog::DialogExt;
 
 use super::board::planned_change;
 use crate::demos::{demo_schematic_source, DemoMetadata, DEMOS};
@@ -155,35 +155,33 @@ pub fn get_current_project(
     }))
 }
 
-#[tauri::command]
-pub async fn pick_kicad_file() -> Result<Option<String>, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        #[cfg(target_os = "macos")]
-        {
-            let out = StdCommand::new("osascript")
-                .args([
-                    "-e",
-                    "POSIX path of (choose file with prompt \"Open KiCad Schematic or Project (.kicad_sch / .kicad_pro)\" of type {\"kicad_sch\", \"kicad_pro\", \"public.item\"})",
-                ])
-                .output()
-                .map_err(|e| format!("failed to open file picker: {e}"))?;
-            if !out.status.success() {
-                return Ok(None);
-            }
-            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if p.is_empty() {
-                Ok(None)
-            } else {
-                Ok(Some(p))
-            }
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            Ok(None)
-        }
+/// Ask for a file to open, in the system's own dialog.
+pub(crate) async fn pick_file(
+    app: AppHandle,
+    title: &'static str,
+    kind: &'static str,
+    endings: &'static [&'static str],
+) -> Result<Option<String>, String> {
+    // It waits for the user, which must not hold up the thread that draws the window.
+    tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_title(title)
+            .add_filter(kind, endings)
+            .add_filter("All files", &["*"])
+            .blocking_pick_file()
+            .map(|p| p.into_path().map(|p| p.display().to_string()))
+            .transpose()
+            .map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn pick_kicad_file(app: AppHandle) -> Result<Option<String>, String> {
+    let endings = &["kicad_sch", "kicad_pro"];
+    pick_file(app, "Open a KiCad project or schematic", "KiCad", endings).await
 }
 
 #[tauri::command(async)]
@@ -508,32 +506,9 @@ pub fn search_models(
 }
 
 #[tauri::command]
-pub async fn pick_spice_lib_file() -> Result<Option<String>, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        #[cfg(target_os = "macos")]
-        {
-            let script = r#"POSIX path of (choose file with prompt "Import Vendor SPICE Library (.lib / .mod / .cir / .sub)")"#;
-            let out = StdCommand::new("osascript")
-                .args(["-e", script])
-                .output()
-                .map_err(|e| format!("failed to launch native file dialog: {e}"))?;
-            if !out.status.success() {
-                return Ok(None);
-            }
-            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if p.is_empty() {
-                Ok(None)
-            } else {
-                Ok(Some(p))
-            }
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            Ok(None)
-        }
-    })
-    .await
-    .map_err(|e| e.to_string())?
+pub async fn pick_spice_lib_file(app: AppHandle) -> Result<Option<String>, String> {
+    let endings = &["lib", "mod", "cir", "sub", "subckt", "spice", "sp"];
+    pick_file(app, "Import a SPICE model library", "SPICE models", endings).await
 }
 
 #[tauri::command(async)]
@@ -823,6 +798,7 @@ pub fn apply_kicad_diff(
 
 #[tauri::command]
 pub async fn save_export_file(
+    app: AppHandle,
     default_name: String,
     content: String,
     is_base64: Option<bool>,
@@ -837,29 +813,14 @@ pub async fn save_export_file(
         safe_name
     };
     let chosen: Option<PathBuf> = tauri::async_runtime::spawn_blocking(move || {
-        #[cfg(target_os = "macos")]
-        {
-            let script = format!(
-                "POSIX path of (choose file name with prompt \"Export from Probio\" default name \"{target_name}\")"
-            );
-            let out = std::process::Command::new("osascript")
-                .args(["-e", &script])
-                .output()
-                .map_err(|e| e.to_string())?;
-            if !out.status.success() {
-                return Ok::<Option<PathBuf>, String>(None);
-            }
-            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if p.is_empty() {
-                Ok(None)
-            } else {
-                Ok(Some(PathBuf::from(p)))
-            }
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            Ok::<Option<PathBuf>, String>(Some(std::env::temp_dir().join(target_name)))
-        }
+        app.dialog()
+            .file()
+            .set_title("Export from Probio")
+            .set_file_name(target_name)
+            .blocking_save_file()
+            .map(tauri_plugin_dialog::FilePath::into_path)
+            .transpose()
+            .map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())??;

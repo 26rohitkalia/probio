@@ -7,7 +7,7 @@ use probio_kicad::SpecAssertion;
 use probio_sim::{SpecResult, ValueChange};
 use serde::Deserialize;
 use serde_json::Value;
-use tauri::State;
+use tauri::{AppHandle, State};
 
 use super::kicad::save_export_file;
 use crate::state::AppRuntimeState;
@@ -27,6 +27,7 @@ pub struct ShareArgs {
 /// Ask where to save it. None if the user changed their mind.
 #[tauri::command]
 pub async fn share_result(
+    app: AppHandle,
     args: ShareArgs,
     state: State<'_, AppRuntimeState>,
 ) -> Result<Option<String>, String> {
@@ -52,5 +53,5 @@ pub async fn share_result(
         };
         page(&shared, &doc, rt.last_plot.as_ref())
     };
-    save_export_file(name, html, Some(false)).await
+    save_export_file(app, name, html, Some(false)).await
 }
