@@ -140,31 +140,6 @@ check('another input can be the battery', calls('run_battery_life').at(-1).batte
 await open('battery');
 check('the modes are kept', root.querySelector('[data-mode="1"][data-cell="0"]').value.startsWith('120'));
 
-await open('capture');
-check('a capture is asked for', root.innerText.includes('Open the CSV'));
-const drop = async (name, csv) => {
-  const files = new DataTransfer();
-  files.items.add(new File([csv], name));
-  const input = root.querySelector('#cap-file');
-  Object.defineProperty(input, 'files', { value: files.files, configurable: true });
-  input.dispatchEvent(new Event('change'));
-  await wait(400);
-};
-await drop('notes.csv', 'just,text');
-check('a wrong file says why', message().innerText.includes('notes.csv: This does not look like'), message().innerText);
-const plotNow = scope.fullPlot;
-const gateSeen = plotNow.traces.get('vgate');
-const every = Math.max(1, Math.floor(plotNow.x.length / 1500));
-const seen = Array.from(plotNow.x).filter((_, i) => i % every === 0).map((t, i) => `${t - 5e-4},${gateSeen[i * every] / 10 + 0.01 * Math.sin(i * 7)}`);
-await drop('SDS0001.csv', `Time (s),CH1 (V)\n${seen.join('\n')}`);
-root.querySelector('#cap-sig').value = 'vgate';
-await run();
-check('a ×10 probe read as ×1 is recognised', text('#cap-verdict').includes('Try multiplying by 10'), text('#cap-verdict'));
-await run({ 'cap-gain': '10' });
-check('a capture is laid over the simulation', text('#cap-verdict').includes('Agrees') && /by (499|500)/.test(text('#cap-notes')) && drawn('cap-plot'), text('#cap-verdict') + text('#cap-notes'));
-check('and measured beside it', text('#cap-table').includes('Peak to peak') && text('#cap-table').includes('Frequency'), text('#cap-table'));
-await screenshot('capture');
-
 await open('rise');
 check('supplies are listed as they come up', drawn('up-plot') && text('#up-verdict').includes('All up') && text('#up-notes').includes('U3 gets vdd, then +3V3'), text('#up-verdict') + text('#up-notes'));
 await screenshot('power-up');
@@ -272,26 +247,6 @@ chip.properties = chipFields;
 
 window.__power = [{ net: 'vdd', named: true, volts: 12, amps: 0.12, parent: null, from: 'source', part: null, heat: null, limit: null, takes: [], unknown: [] }, { net: 'vout', named: true, volts: 5, amps: 0.1, parent: 0, from: 'passed', part: 'R2', heat: 0.7, limit: null, takes: [], unknown: [] }];
 await window.__t.state.simSummary && (window.__t.state.simSummary.power = window.__power);
-localStorage.removeItem('probio.bringup');
-await open('bringup');
-const reading = (name, value) => {
-  const input = [...root.querySelectorAll('.bu-row input')].find((i) => i.getAttribute('aria-label').startsWith(name));
-  if (input.type === 'checkbox') input.checked = value; else input.value = value;
-  input.dispatchEvent(new Event('change', { bubbles: true }));
-};
-check('bring-up says where to start and what to expect', text('[data-standing]').includes('0 of') && root.innerText.includes('11.4 V to 12.6 V') && root.querySelectorAll('.bu-row [data-ref]').length > 2, root.innerText);
-reading('Voltage of vout', '2.1 V');
-check('a wrong reading points up the tree', text('[data-standing]').includes('Stop here') && text('[data-standing]').includes('Measure vdd first'), text('[data-standing]'));
-reading('Voltage of vdd', '12.02');
-check('then at the part that makes it', text('[data-standing]').includes('look at R2 itself'), text('[data-standing]'));
-await screenshot('bring-up');
-await open('abuse');
-await open('bringup');
-check('readings are kept', root.querySelectorAll('.bu-mark .step-badge').length === 2);
-root.querySelector('[data-restart]').click();
-check('and can be cleared', !root.querySelector('.bu-mark .step-badge'));
-window.__power = [];
-
 await open('soa');
 check('the hottest part comes first', root.querySelector('#tj-comp-sel').value === 'M1' && text('#tj-facts').includes('54.5 °C') && drawn('tj-plot') && root.innerText.includes('Over its limit'), text('#tj-facts'));
 

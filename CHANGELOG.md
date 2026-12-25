@@ -60,9 +60,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Generic fixed regulators no longer all draw 5 mA for themselves. Known low-power ones draw what their datasheet says, and Battery Life names those it doesn't know.
 - **Look at it when** in the inspector of a microcontroller is a breakpoint on the circuit: each time a net passes a level, it shows the function that was running, the registers that changed and the pins, and moves the scope there.
 - **Substitute Part** runs the board with another part in the place of one: whether it takes the voltage, current and power it would get, and which limits, checks and voltages change.
-- **Scope Capture** opens the CSV a real oscilloscope saved and lays it over the simulated signal: how far apart they are, where most, and every measurement side by side. It lines the two up itself and notices a probe set to the wrong factor.
 - **Save as KiCad Block** puts a sheet in a KiCad design block library with the limits that are about it. Place the block in another project and Probio offers those limits there, with the names of the nets it now has.
-- **Bring-Up** lists what to do with a new board: shorts to look for, how far to open the current limit, and what every supply should read and where to put the probe. It judges your readings, says what to look at when one is wrong, and is part of a shared result.
 - `probio changes` says what changed since a git commit, or between two: parts, wiring, voltages, supply currents, findings and limits. It fails when something got worse, so it can check every commit, and it leaves the repository alone.
 - Share Result: one HTML file with the schematic, the waveforms, what the checks found, the limits and the notes, using the same views as the app. It opens in any browser with nothing to install and says nothing about your folders. `probio export-html` now writes the same file.
 - Everyday parts of real boards are simulated: USB connectors give power, and a value that can't be read stops only its own part instead of the whole board.
@@ -77,6 +75,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The verdict names two chips at one I²C address, and a program that calls an address where nobody is.
 
 ### Changed
+- Instruments are grouped by discipline: Circuit Analysis, Power Integrity, Thermal, Reliability, Yield and Components.
 - `probio-desktop`: undo also covers probes, plotted expressions, and signals and supplies you added. A value that can't be used is refused where it was typed. Clicking away from a changed span runs it.
 - `probio-desktop`: stress findings are only in the Checks tab. The left panel that repeated them is now Circuit.
 - `probio-desktop`: two-finger scroll pans the schematic; pinch or `⌘`+scroll zooms at the cursor. The previous behaviour is a setting.
@@ -93,6 +92,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `probio-desktop`: opening projects and reading results no longer blocks the window, and boards with hundreds of nets no longer load every sample of every net into memory.
 - Results of long runs are worked out several times faster, and Live sends much less with each update. Its channel readings, stress checks, lint, netlist and log refresh about once a second.
 - Sweeps run one simulation per physical core and leave room for the app. Release builds are optimised across crates.
+
+### Removed
+- Scope Capture and Bring-Up. Probio is for the design, before there is a board to measure.
 
 ### Fixed
 - Stress & Heat added the air temperature to every part twice. It now also says where a part settles once it has warmed up, and against which limit.

@@ -17,7 +17,6 @@ macro_rules! ui_files {
 const MODULES: &[(&str, &str)] = ui_files![
     "share_view.js",
     "board_canvas.js",
-    "bring_up.js",
     "canvas_type.js",
     "checks.js",
     "design_map.js",

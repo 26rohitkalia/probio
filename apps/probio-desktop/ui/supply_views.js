@@ -1,10 +1,7 @@
-/** Instruments about the supplies: Battery Life, Power-Up, Abuse Tests and Bring-Up. */
+/** Instruments about the supplies and what they go through: Battery Life, Power-Up and Abuse Tests. */
 
-import { bringUpSteps, marksOf, showBringUp } from './bring_up.js';
 import { parseAmps } from './chip_loads.js';
-import {
-  badge, card, chips, drawPlot, emptyCard, escapeHtml, facts, field, figure, linkParts, number, option, parseEngNumber, partLink, readNumber, select, table, verdict, wire, withProgress,
-} from './instrument_kit.js';
+import { badge, card, chips, drawPlot, escapeHtml, field, figure, linkParts, number, option, parseEngNumber, partLink, readNumber, select, table, verdict, wire, withProgress } from './instrument_kit.js';
 import { formatEngUnit } from './scope_canvas.js';
 
 const amps = (a) => formatEngUnit(a, 'A', 3);
@@ -178,19 +175,4 @@ export async function renderAbuse(root, state, api, { title }) {
     linkParts(host, api);
     root.querySelector('#ab-notes').innerHTML = `<p>These are estimates. Parts are judged by the ratings on the schematic, chips only by the voltage at their supply pins, and surge protectors are not simulated. “Nothing found” is no promise, but “Hurts” is worth a look.</p>`;
   }, { hint: 'What a board goes through on a bad day: the supply reversed or plugged in live, a short, and static from a finger. Press Run to start.' });
-}
-
-// ---------------------------------------------------------------------------------------------
-// Bring-Up
-// ---------------------------------------------------------------------------------------------
-
-export function renderBringUp(root, state, api, { title }) {
-  const run = state.simSummary;
-  const steps = run?.power ? bringUpSteps({ power: run.power, schematic: state.schematic, limits: api.limits(), model_notes: run.model_notes }) : [];
-  if (!steps.some((s) => s.expect)) {
-    root.innerHTML = emptyCard(title, run?.power ? 'The board has no supply that is known, so there is nothing to expect. Add one in the Circuit panel.' : 'Run the simulation over time to know what to expect on the real board.');
-    return;
-  }
-  root.innerHTML = `<div class="inst-card"><h3><span>${title}</span></h3><p class="inst-note">What to do with a new board, and what to expect from the last run. Readings stay on this computer.</p><div class="inst-result"></div></div>`;
-  showBringUp(root.querySelector('.inst-result'), steps, marksOf(localStorage, state.projectPath || state.projectTitle), api.showPart);
 }

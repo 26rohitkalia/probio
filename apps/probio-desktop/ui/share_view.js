@@ -1,6 +1,5 @@
 /** The page inside a shared result (`share.html`): the app's own views, showing one finished run. */
 
-import { bringUpSteps, marksOf, showBringUp } from './bring_up.js';
 import { boardVerdict, describeChanges, renderChecks } from './checks.js';
 import { badge, chips, escapeHtml, UNIT_SYMBOL } from './instrument_kit.js';
 import { describe, show, statusOf, tally } from './limits.js';
@@ -141,7 +140,6 @@ function paintSide() {
   const results = data.limits.map(([, r]) => r);
   const section = (title, html, id = '') => (html ? `<section ${id ? `id="${id}"` : ''}>${title ? `<h2>${title}</h2>` : ''}${html}</section>` : '');
   const bullets = (items) => (items?.length ? `<ul>${items.map((t) => `<li>${escapeHtml(t)}</li>`).join('')}</ul>` : '');
-  const steps = checks.power && !plot?.is_complex ? bringUpSteps({ power: checks.power, schematic, limits: data.limits, model_notes: data.stand_ins.filter((t) => /left out/.test(t)).map(() => ({ left_out: true })) }) : [];
   $('side').innerHTML = [
     section('', ' ', 'checks'),
     section('Limits', data.limits.map(([l, r]) => {
@@ -151,7 +149,6 @@ function paintSide() {
     section('Tried here, not in KiCad', data.changes.length ? `<p>${escapeHtml(describeChanges(data.changes))}</p>` : ''),
     section('Supplies', checks.power?.length ? powerTreeHtml(checks.power, { canEdit: false }) : ''),
     section('Not simulated as themselves', bullets(data.stand_ins)),
-    section('', steps.some((s) => s.expect) ? '<details id="bring-up"><summary><h2>First power on the real board</h2></summary><div class="inst-result"></div></details>' : ''),
     section('Notes', data.notes.trim() ? `<pre>${escapeHtml(data.notes)}</pre>` : ''),
   ].join('');
   // There is no simulator here to try a value with.
@@ -161,8 +158,6 @@ function paintSide() {
     point: (id) => sheet.setExternalHighlight(id == null ? null : { compId: id }),
     go: (id) => goTo(schematic.components.find((c) => c.id === id)),
   });
-  const list = $('bring-up')?.querySelector('.inst-result');
-  if (list) showBringUp(list, steps, marksOf(localStorage, `shared:${data.title}:${data.made}`), (part) => goTo(partOf(part)));
   $('side').querySelectorAll('[data-supply-net]').forEach((b) => b.addEventListener('click', () => {
     if (b.dataset.supplyPart) goTo(partOf(b.dataset.supplyPart));
     else sheet.showNet(b.dataset.supplyNet);

@@ -15,7 +15,7 @@ import { isUnnamedNet, loadPrefs, savePrefs, shortcutFor } from './interaction.j
 import { forgetProject, loadSession, markOpened, restoreView, saveView } from './session.js';
 import { isOtherUnit, marksInside, netPlaces, partAfter, partToward } from './design_map.js';
 import { compareRuns, keepRun, stretches, thumbnail } from './run_compare.js';
-import { INSTRUMENT_CATALOG, instrumentName } from './instrument_catalog.js';
+import { INSTRUMENT_GROUPS, instrumentName } from './instrument_catalog.js';
 import { renderInstrumentView, withReadings } from './instruments.js';
 import { escapeHtml, getSchematicNets, parseEngNumber, repaintPlots, table } from './instrument_kit.js';
 import { boardVerdict, countToAct, describeChanges, renderChecks } from './checks.js';
@@ -1047,13 +1047,14 @@ function selectRailPanel(panel, { toggleIfOpen = false } = {}) {
 function renderInstrumentLauncher() {
   const host = document.getElementById('inst-launcher-grid');
   if (!host) return;
-  host.innerHTML = INSTRUMENT_CATALOG.map((it) => `
+  const tile = (it) => `
     <button class="inst-tile ${state.activeInstrument === it.kind && state.dockTab === 'instrument' ? 'active' : ''}" data-inst="${it.kind}" title="${escapeHtml(it.desc)}">
       <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${it.icon}</svg>
       <span class="inst-tile-name">${escapeHtml(it.name)}</span>
       <span class="inst-tile-tag">${escapeHtml(it.tag)}</span>
-    </button>
-  `).join('');
+    </button>`;
+  host.innerHTML = INSTRUMENT_GROUPS.map((g, i) => `
+    <section aria-labelledby="inst-group-${i}"><h3 class="inst-group" id="inst-group-${i}">${escapeHtml(g.name)}</h3>${g.items.map(tile).join('')}</section>`).join('');
   host.querySelectorAll('[data-inst]').forEach((b) => {
     b.addEventListener('click', () => {
       openInstrument(b.dataset.inst);
@@ -5111,7 +5112,7 @@ function openCommandPalette({ partsOnly = false } = {}) {
     { label: 'Calculators', hint: 'Calc', run: () => selectRailPanel('calc') },
     { label: 'Open Project…', hint: '⌘O', run: () => pickAndOpenKicad() },
     { label: 'Write Changes to KiCad…', hint: '⌥↵', run: () => openDiffGate() },
-    ...INSTRUMENT_CATALOG.map((it) => ({ label: `Instrument: ${it.name}`, hint: it.tag, words: it.desc, run: () => openInstrument(it.kind) })),
+    ...INSTRUMENT_GROUPS.flatMap((g) => g.items.map((it) => ({ ...it, group: g.name }))).map((it) => ({ label: `Instrument: ${it.name}`, hint: it.tag, words: `${it.desc} ${it.group}`, run: () => openInstrument(it.kind) })),
     ...(boardView.available ? [
       { label: 'Show the Board', hint: 'G', run: () => boardView.show(true) },
       { label: 'Show the Schematic', hint: 'G', run: () => boardView.show(false) },

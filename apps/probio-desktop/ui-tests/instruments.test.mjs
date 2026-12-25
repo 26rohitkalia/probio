@@ -1,14 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { INSTRUMENT_CATALOG } from '../ui/instrument_catalog.js';
+import { INSTRUMENT_GROUPS } from '../ui/instrument_catalog.js';
 import { describeMetric } from '../ui/instrument_kit.js';
 import { histogram } from '../ui/variation_views.js';
 
-test('the menu bar calls every instrument by its name in the launcher', () => {
+test('the menu bar has the groups and names of the launcher, in the same order', () => {
   const rust = readFileSync(new URL('../src-tauri/src/main.rs', import.meta.url), 'utf8');
-  const menu = Object.fromEntries([...rust.matchAll(/"inst:(\w+)", "([^"]+)"/g)].map(([, kind, name]) => [kind, name.replaceAll('&&', '&')]));
-  assert.deepEqual(menu, Object.fromEntries(INSTRUMENT_CATALOG.map((it) => [it.kind, it.name])));
+  const table = rust.slice(rust.indexOf('const INSTRUMENTS'), rust.indexOf('];', rust.indexOf('const INSTRUMENTS')));
+  const names = [...table.matchAll(/"([^"]+)"/g)].map(([, text]) => text.replaceAll('&&', '&'));
+  assert.deepEqual(names, INSTRUMENT_GROUPS.flatMap((g) => [g.name, ...g.items.flatMap((it) => [it.kind, it.name])]));
 });
 
 test('a histogram counts every sample once, whatever they are', () => {

@@ -26,6 +26,50 @@ use tauri_plugin_window_state::StateFlags;
 use crate::commands::{analyses, blocks, board, kicad, mcu, share, sim, supplies, sweeps};
 use crate::state::AppRuntimeState;
 
+const INSTRUMENTS: &[(&str, &[(&str, &str)])] = &[
+    (
+        "Circuit Analysis",
+        &[
+            ("bode", "Frequency Response"),
+            ("loop", "Loop Gain"),
+            ("dcsweep", "DC Sweep"),
+            ("noise", "Noise"),
+            ("fft", "Spectrum"),
+            ("xy", "X-Y Plot"),
+            ("eye", "Eye Diagram"),
+        ],
+    ),
+    (
+        "Power Integrity",
+        &[
+            ("pdn", "Supply Impedance"),
+            ("rise", "Power-Up"),
+            ("battery", "Battery Life"),
+        ],
+    ),
+    (
+        "Thermal",
+        &[("soa", "Stress && Heat"), ("bh", "Magnetic Core")],
+    ),
+    (
+        "Reliability",
+        &[("abuse", "Abuse Tests"), ("fmea", "Fault Sweep")],
+    ),
+    ("Yield", &[("mc", "Monte Carlo"), ("pvt", "Corners")]),
+    (
+        "Components",
+        &[
+            ("opt", "Find Values"),
+            ("swap", "Substitute Part"),
+            ("curve", "Curve Tracer"),
+        ],
+    ),
+    (
+        "Documentation",
+        &[("deck", "Netlist"), ("notes", "Notebook")],
+    ),
+];
+
 fn build_native_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     let mut demos_sub = SubmenuBuilder::new(app, "Built-in Circuits");
     for d in demos::DEMOS {
@@ -136,33 +180,16 @@ fn build_native_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri:
         .item(&MenuItemBuilder::with_id("pin-base", "Keep Waveforms as Baseline").build(app)?)
         .build()?;
 
-    let inst_menu = SubmenuBuilder::new(app, "Instruments")
-        .item(&MenuItemBuilder::with_id("inst:bode", "Frequency Response").build(app)?)
-        .item(&MenuItemBuilder::with_id("inst:loop", "Loop Gain").build(app)?)
-        .item(&MenuItemBuilder::with_id("inst:noise", "Noise").build(app)?)
-        .item(&MenuItemBuilder::with_id("inst:dcsweep", "DC Sweep").build(app)?)
-        .item(&MenuItemBuilder::with_id("inst:fft", "Spectrum").build(app)?)
-        .item(&MenuItemBuilder::with_id("inst:xy", "X-Y Plot").build(app)?)
-        .item(&MenuItemBuilder::with_id("inst:eye", "Eye Diagram").build(app)?)
-        .item(&MenuItemBuilder::with_id("inst:capture", "Scope Capture").build(app)?)
-        .item(&MenuItemBuilder::with_id("inst:pdn", "Supply Impedance").build(app)?)
-        .item(&MenuItemBuilder::with_id("inst:rise", "Power-Up").build(app)?)
-        .item(&MenuItemBuilder::with_id("inst:battery", "Battery Life").build(app)?)
-        .separator()
-        .item(&MenuItemBuilder::with_id("inst:mc", "Monte Carlo").build(app)?)
-        .item(&MenuItemBuilder::with_id("inst:pvt", "Corners").build(app)?)
-        .item(&MenuItemBuilder::with_id("inst:fmea", "Fault Sweep").build(app)?)
-        .item(&MenuItemBuilder::with_id("inst:abuse", "Abuse Tests").build(app)?)
-        .item(&MenuItemBuilder::with_id("inst:bringup", "Bring-Up").build(app)?)
-        .item(&MenuItemBuilder::with_id("inst:soa", "Stress && Heat").build(app)?)
-        .separator()
-        .item(&MenuItemBuilder::with_id("inst:curve", "Curve Tracer").build(app)?)
-        .item(&MenuItemBuilder::with_id("inst:opt", "Find Values").build(app)?)
-        .item(&MenuItemBuilder::with_id("inst:swap", "Substitute Part").build(app)?)
-        .item(&MenuItemBuilder::with_id("inst:bh", "Magnetic Core").build(app)?)
-        .item(&MenuItemBuilder::with_id("inst:deck", "Netlist").build(app)?)
-        .item(&MenuItemBuilder::with_id("inst:notes", "Notebook").build(app)?)
-        .build()?;
+    // The groups and names of `instrument_catalog.js`.
+    let mut inst_menu = SubmenuBuilder::new(app, "Instruments");
+    for (group, items) in INSTRUMENTS {
+        let mut sub = SubmenuBuilder::new(app, *group);
+        for (kind, name) in *items {
+            sub = sub.item(&MenuItemBuilder::with_id(format!("inst:{kind}"), *name).build(app)?);
+        }
+        inst_menu = inst_menu.item(&sub.build()?);
+    }
+    let inst_menu = inst_menu.build()?;
 
     let help_menu = SubmenuBuilder::new(app, "Help")
         .item(&MenuItemBuilder::with_id("shortcuts", "Keyboard Shortcuts…").build(app)?)
