@@ -1,4 +1,4 @@
-/** Single parts: stress and heat, device curves, and magnetic cores. */
+/** Single parts: stress and heat, and device curves. */
 
 import {
   badge, card, chips, drawPlot, emptyCard, escapeHtml, facts, field, figure, linkParts, number, option, partLink,
@@ -76,44 +76,5 @@ export async function renderCurveTracer(root, state, api, { title, part }) {
     root.querySelector('#ct-chips').innerHTML = chips(r.curves.map((c) => c.step_label));
     root.querySelector('#ct-plot-fig figcaption').textContent = `${quantity(r.y_label)} against ${quantity(r.x_label)}`;
     drawPlot('ct-plot', { series: r.curves.map((c, i) => ({ name: c.step_label, color: i, xs: c.x_v, ys: c.y_ma.map((v) => v * 1e-3) })), xUnit: 'V', yUnit: 'A' });
-  });
-}
-
-export async function renderMagneticCore(root, state, api, { title, part }) {
-  const inductors = (state.schematic?.components || []).filter((c) => /^L[0-9_]/i.test(c.reference) && !c.exclude_from_sim);
-  root.innerHTML = card(title,
-    field('Driven by', select('bh-ind-sel', inductors.map((c) => option(c.reference, `${c.reference}, ${c.value}`, c.reference === part)).join('') + option('', 'A field I set')))
-      + `<span class="inst-field-set" id="bh-drive">${field('Peak field, A/m', number('bh-hpeak', '260', 'Peak magnetic field'))}${field('Frequency', number('bh-freq', '100k', 'Frequency'))}</span>`
-      + field('Saturates at, T', number('bh-bs', '0.42', 'Saturation flux density'))
-      + field('Air gap, mm', number('bh-gap', '0.2', 'Length of the gap in the core')),
-    `<div class="inst-facts" id="bh-facts"></div>${figure('bh-plot', 'Flux density against field, over one cycle')}<p class="inst-note" id="bh-note"></p>`);
-  const source = root.querySelector('#bh-ind-sel');
-  const syncDrive = () => root.querySelector('#bh-drive').classList.toggle('hidden', !!source.value);
-  source.addEventListener('change', () => { syncDrive(); root.querySelector('.inst-form').requestSubmit(); });
-  syncDrive();
-
-  await wire(root, () => {
-    // An inductor brings its own field and frequency from the last run.
-    const drive = source.value ? {} : {
-      hPeak: readNumber(root, 'bh-hpeak', 'The peak field', { above: 0 }),
-      freqHz: readNumber(root, 'bh-freq', 'The frequency', { above: 0 }),
-    };
-    return api.computeBhLoop({
-      ...drive,
-      airGapMm: readNumber(root, 'bh-gap', 'The air gap', { min: 0 }),
-      bsTesla: readNumber(root, 'bh-bs', 'Saturation', { above: 0 }),
-      inductorRef: source.value || null,
-    });
-  }, (r) => {
-    root.querySelector('#bh-facts').innerHTML = facts([
-      ['Core loss', formatEngUnit(r.loop_data.core_loss_w, 'W')],
-      ['Peak field', formatEngUnit(r.h_peak_used, 'A/m')],
-      ['Frequency', formatEngUnit(r.freq_hz_used, 'Hz')],
-    ]);
-    const undriven = source.value && !r.derived_from_inductor;
-    root.querySelector('#bh-note').classList.toggle('hidden', !undriven);
-    root.querySelector('#bh-note').textContent = undriven ? `This is a standard field. Run the simulation first to use the current in ${source.value}.` : '';
-    const { h_a_per_m: h, b_tesla: b } = r.loop_data;
-    drawPlot('bh-plot', { series: [{ name: 'B', color: 0, xs: [...h, h[0]], ys: [...b, b[0]] }], xUnit: 'A/m', yUnit: 'T', loop: true });
   });
 }

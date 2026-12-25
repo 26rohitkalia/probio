@@ -20,12 +20,11 @@ use probio_kicad::{
 };
 use probio_sim::{
     build_spice_deck, extract_real_component_vi, harvest_toleranced_parts, name_traces,
-    run_bh_core_spice_with_config, run_device_curve_tracer_with_card, run_electro_thermal_spice,
-    run_pdn_impedance_spice_range, sanitize_node_name, suggest_tran_step, AcSweepKind,
-    AnalysisConfig, Bench, BhCoreConfig, BhLoopResult, DeckOptions, DeterministicRng, FaultMode,
-    FindValues, FoundValues, MonteCarloReport, MultiDeviceCurveResult, PartsThatMatter,
-    PdnSpiceResult, PvtCornerResult, ThermalPackageModel, ThermalTrajectory, TornadoBar,
-    VirtualBenchElement, WorkerError,
+    run_device_curve_tracer_with_card, run_electro_thermal_spice, run_pdn_impedance_spice_range,
+    sanitize_node_name, suggest_tran_step, AcSweepKind, AnalysisConfig, Bench, DeckOptions,
+    DeterministicRng, FaultMode, FindValues, FoundValues, MonteCarloReport, MultiDeviceCurveResult,
+    PartsThatMatter, PdnSpiceResult, PvtCornerResult, ThermalPackageModel, ThermalTrajectory,
+    TornadoBar, VirtualBenchElement, WorkerError,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
@@ -87,15 +86,6 @@ pub struct ElectroThermalSpicePayload {
     pub limit_c: f64,
     pub time_s: Vec<f64>,
     pub trajectory: ThermalTrajectory,
-    pub elapsed_ms: f64,
-}
-
-#[derive(Debug, Serialize)]
-pub struct BhSpicePayload {
-    pub loop_data: BhLoopResult,
-    pub derived_from_inductor: Option<String>,
-    pub h_peak_used: f64,
-    pub freq_hz_used: f64,
     pub elapsed_ms: f64,
 }
 
@@ -1161,99 +1151,6 @@ pub async fn run_electro_thermal_cmd(
             limit_c: pkg.tj_max_c,
             time_s: t_out,
             trajectory,
-            elapsed_ms,
-        })
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-#[allow(clippy::too_many_arguments)]
-pub async fn compute_bh_loop(
-    app: AppHandle,
-    h_peak: Option<f64>,
-    air_gap_mm: f64,
-    freq_hz: Option<f64>,
-    bs_tesla: Option<f64>,
-    br_tesla: Option<f64>,
-    hc_a_per_m: Option<f64>,
-    inductor_ref: Option<String>,
-    state: State<'_, AppRuntimeState>,
-) -> Result<BhSpicePayload, String> {
-    state.cancel_flag.store(false, Ordering::SeqCst);
-    let (derived_h, derived_freq, derived_ref) = {
-        let rt = state
-            .rt
-            .lock()
-            .map_err(|_| "state lock poisoned".to_string())?;
-        if let (Some(l_ref), Some(doc), Some(plot)) = (
-            inductor_ref
-                .as_deref()
-                .filter(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("manual")),
-            rt.doc.as_ref(),
-            rt.last_plot.as_ref(),
-        ) {
-            if let Some(comp) = doc
-                .components
-                .iter()
-                .find(|c| c.reference.eq_ignore_ascii_case(l_ref))
-            {
-                let (_, i_vec) = extract_real_component_vi(doc, comp, plot, &rt.ammeter_branches);
-                let i_peak = i_vec
-                    .iter()
-                    .copied()
-                    .fold(0.0_f64, |acc, v| acc.max(v.abs()));
-                let f_est = measure_waveform(&plot.x, &i_vec)
-                    .ok()
-                    .and_then(|m| m.freq_hz);
-                let h_calc = (24.0 * i_peak / 0.04).max(20.0);
-                (Some(h_calc), f_est, Some(comp.reference.clone()))
-            } else {
-                (None, None, None)
-            }
-        } else {
-            (None, None, None)
-        }
-    };
-
-    let cfg = BhCoreConfig {
-        h_peak_a_per_m: derived_h.or(h_peak).unwrap_or(260.0),
-        air_gap_mm,
-        freq_hz: freq_hz.or(derived_freq).unwrap_or(100e3),
-        bs_tesla: bs_tesla.unwrap_or(0.42),
-        br_tesla: br_tesla.unwrap_or(0.16),
-        hc_a_per_m: hc_a_per_m.unwrap_or(22.0),
-        ..BhCoreConfig::default()
-    };
-
-    tauri::async_runtime::spawn_blocking(move || {
-        emit_progress(
-            &app,
-            "Magnetic Core",
-            0,
-            2,
-            "Solving nonlinear hysteretic core .tran in libngspice…",
-            false,
-        );
-        let mut worker = spawn_fresh_worker_for(None)?;
-        let (loop_data, elapsed_ms) = run_bh_core_spice_with_config(&mut worker, cfg)?;
-        emit_progress(
-            &app,
-            "Magnetic Core",
-            2,
-            2,
-            &format!(
-                "P_core = {:.3} W ({elapsed_ms:.0} ms in libngspice)",
-                loop_data.core_loss_w
-            ),
-            true,
-        );
-        Ok(BhSpicePayload {
-            loop_data,
-            derived_from_inductor: derived_ref,
-            h_peak_used: cfg.h_peak_a_per_m,
-            freq_hz_used: cfg.freq_hz,
             elapsed_ms,
         })
     })

@@ -11,9 +11,9 @@ use probio_core::signal::TraceValues;
 use probio_core::ComponentId;
 use probio_kicad::{load_hierarchical_schematic, parse_kicad_sch_str};
 use probio_sim::{
-    audit_soa_stress, build_spice_deck, compute_bh_hysteresis_loop, discover_environment,
-    harvest_toleranced_parts, parse_ibis_file, pinpoint_convergence_root_cause, run_monte_carlo,
-    run_pvt_corner_matrix, run_tornado_sensitivity, sanitize_spice_deck, sanitize_spice_token,
+    audit_soa_stress, build_spice_deck, discover_environment, harvest_toleranced_parts,
+    parse_ibis_file, pinpoint_convergence_root_cause, run_monte_carlo, run_pvt_corner_matrix,
+    run_tornado_sensitivity, sanitize_spice_deck, sanitize_spice_token,
     simulate_electro_thermal_tj, suggest_tran_step, AnalysisConfig, DeckOptions, FaultMode,
     SanitizeError, SanitizePolicy, ThermalPackageModel, VirtualBenchElement, WarmWorkerClient,
     WorkerCommand, WorkerError, WorkerResponse,
@@ -218,7 +218,7 @@ fn live_libngspice_worker_analytical_corpus_warm_alterparam_and_crash_recovery()
 }
 
 #[test]
-fn statistical_reliability_thermal_bh_ibis_optimizer_and_linter_suites() {
+fn statistical_reliability_thermal_ibis_optimizer_and_linter_suites() {
     // 1. Deck builder with ESR parasitic expansion, Virtual Bench scope load & OPEN fault
     let sch = r##"(kicad_sch (version 20231120)
       (lib_symbols
@@ -318,11 +318,7 @@ fn statistical_reliability_thermal_bh_ibis_optimizer_and_linter_suites() {
     let tj = simulate_electro_thermal_tj(&t_therm, &p_step, 25.0, ThermalPackageModel::sot23());
     assert!(tj.peak_tj_c > 150.0 && tj.thermal_runaway);
 
-    // 5. Chan Magnetic B-H Loop + IBIS `.ibs` parser + Convergence Pinpointer + Linter
-    let bh = compute_bh_hysteresis_loop(250.0, 0.42, 0.15, 22.0, 100e3, 2e-6, 128);
-    assert_eq!(bh.h_a_per_m.len(), 128);
-    assert!(bh.core_loss_w > 0.0);
-
+    // 5. IBIS `.ibs` parser + Convergence Pinpointer + Linter
     let ibis_src = "[Component] STM32F4\n[Model] IO_3V3\n[Pulldown]\n0.0V 0.0A\n3.3V 25mA\n[Ramp]\ndV/dt_r 1.2/0.8n\ndV/dt_f 1.1/0.7n\n";
     let ibis = parse_ibis_file(ibis_src);
     assert_eq!(ibis.component, "STM32F4");

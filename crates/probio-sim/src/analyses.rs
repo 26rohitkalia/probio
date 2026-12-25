@@ -754,60 +754,6 @@ pub fn simulate_electro_thermal_tj(
     }
 }
 
-/// Chan nonlinear magnetic core `B–H` hysteresis loop (`FR-SIM-12`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BhLoopResult {
-    pub h_a_per_m: Vec<f64>,
-    pub b_tesla: Vec<f64>,
-    pub core_loss_w: f64,
-}
-
-/// Compute a full steady-state Chan magnetic core `B–H` loop + loop-area core loss `P_core`.
-#[must_use]
-pub fn compute_bh_hysteresis_loop(
-    h_peak: f64,
-    bs_tesla: f64,
-    br_tesla: f64,
-    hc_a_per_m: f64,
-    freq_hz: f64,
-    core_volume_m3: f64,
-    points: usize,
-) -> BhLoopResult {
-    let n = points.max(32);
-    let a = hc_a_per_m * (bs_tesla / br_tesla.max(1e-6) - 1.0).max(0.1);
-    let mut h_vec = Vec::with_capacity(n);
-    let mut b_vec = Vec::with_capacity(n);
-
-    for i in 0..n {
-        let theta = std::f64::consts::TAU * (u32::try_from(i).map_or(0.0, f64::from))
-            / (u32::try_from(n).map_or(1.0, f64::from));
-        let h = h_peak * theta.sin();
-        let rising = theta.cos() >= 0.0;
-        let h_eff = if rising {
-            h - hc_a_per_m
-        } else {
-            h + hc_a_per_m
-        };
-        let b = bs_tesla * h_eff / (h_eff.abs() + a);
-        h_vec.push(h);
-        b_vec.push(b);
-    }
-
-    // Shoelace integral `∮ B dH` = energy density per cycle [J/m^3]
-    let mut area = 0.0_f64;
-    for i in 0..n {
-        let j = (i + 1) % n;
-        area += 0.5 * (b_vec[i] + b_vec[j]) * (h_vec[j] - h_vec[i]);
-    }
-    let core_loss_w = area.abs() * freq_hz * core_volume_m3;
-
-    BhLoopResult {
-        h_a_per_m: h_vec,
-        b_tesla: b_vec,
-        core_loss_w,
-    }
-}
-
 /// `(pulldown_points, pullup_points)` I-V table pair for one IBIS `[Model]` section.
 pub type IbisViTablePair = (Vec<(f64, f64)>, Vec<(f64, f64)>);
 

@@ -26,6 +26,7 @@ use probio_kicad::{
 };
 use probio_sim::copper::cooling::Surroundings;
 use probio_sim::copper::switching::Given;
+use probio_sim::magnetics::Question;
 use probio_sim::{
     build_spice_deck, check_board, check_spec, discover_environment, explain_net, name_traces,
     required_analysis, stress_reports, suggest_tran_step, AcSweepKind, AnalysisConfig, Basis,
@@ -146,6 +147,40 @@ enum SubCmd {
         /// Heat of a part in watts, such as `U3=1.2`, in place of what the simulation gives
         #[arg(long = "watts", value_parser = part_watts)]
         watts: Vec<(String, f64)>,
+        /// Transient stop time (e.g., `2m`, `500u`)
+        #[arg(long, default_value = "2m")]
+        stop: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Say whether an inductor saturates, what it loses in core and winding, and which cores would do.
+    Inductor {
+        /// Path to `.kicad_pro`, `.kicad_sch`, or project directory
+        project: PathBuf,
+        /// Reference of the inductor. Without it, the hardest worked one
+        #[arg(long)]
+        part: Option<String>,
+        /// Saturation current from its datasheet, in amperes
+        #[arg(long)]
+        saturates: Option<f64>,
+        /// Core it is wound on, such as `RM8`. Without it, it is a finished inductor
+        #[arg(long)]
+        core: Option<String>,
+        /// Core material: N87, N97, 3C90 or 3C94
+        #[arg(long)]
+        material: Option<String>,
+        /// Number of turns. Without it, the best is found
+        #[arg(long)]
+        turns: Option<u32>,
+        /// Resistance of the winding in ohms. Without it, copper fills the window
+        #[arg(long)]
+        ohms: Option<f64>,
+        /// Temperature of the air, in °C
+        #[arg(long, default_value_t = 25.0, allow_negative_numbers = true)]
+        air: f64,
+        /// How warm the core may get, in °C
+        #[arg(long, default_value_t = 100.0)]
+        limit: f64,
         /// Transient stop time (e.g., `2m`, `500u`)
         #[arg(long, default_value = "2m")]
         stop: String,
@@ -999,6 +1034,46 @@ fn main() -> ExitCode {
                     serde_json::to_string_pretty(&found).unwrap_or_else(|_| "{}".to_string())
                 ),
                 Ok(found) => board::print_supply(&found),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(2);
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        SubCmd::Inductor {
+            project,
+            part,
+            saturates,
+            core,
+            material,
+            turns,
+            ohms,
+            air,
+            limit,
+            stop,
+            json,
+        } => {
+            let question = Question {
+                part,
+                core,
+                material,
+                turns,
+                saturates_a: saturates,
+                ohm: ohms,
+                air_c: Some(air),
+                limit_c: Some(limit),
+            };
+            let answer = resolve_sch_path(&project).and_then(|sch| {
+                let doc = load_hierarchical_schematic(&sch).map_err(|e| e.to_string())?;
+                board::inductor(&sch, &doc, &question, &stop)
+            });
+            match answer {
+                Ok(found) if json => println!(
+                    "{}",
+                    serde_json::to_string_pretty(&found).unwrap_or_else(|_| "{}".to_string())
+                ),
+                Ok(found) => board::print_inductor(&found),
                 Err(e) => {
                     eprintln!("error: {e}");
                     return ExitCode::from(2);

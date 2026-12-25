@@ -8,6 +8,7 @@ use probio_sim::copper::cooling::{BoardHeat, Surroundings};
 use probio_sim::copper::supply::{loads, Need, SupplyCopper};
 use probio_sim::copper::switching::{improve, inspect, rail_volts, stages, Given};
 use probio_sim::copper::wiring::{Effort, NetReport, Wiring, WiringReport};
+use probio_sim::magnetics::{loaded_inductors, CoreReport, Question, Winding};
 use probio_sim::BoardCopper;
 use serde_json::{json, Value};
 
@@ -307,16 +308,7 @@ pub fn heat(
     {
         return Err(format!("{p} is not on the board"));
     }
-    let config = crate::build_analysis(&crate::AnalysisFlags {
-        kind: crate::CliAnalysis::Tran,
-        stop,
-        start: "0",
-        max_step: None,
-        uic: false,
-        f_start: "10",
-        f_stop: "1Meg",
-        points: 35,
-    })?;
+    let config = over_time(stop)?;
     let (flows, not_run) = match crate::run_sim_for_doc(sch, doc, &config, None, false) {
         Ok(run) => (run.checks.flows, None),
         Err(e) if !around.watts.is_empty() => (BoardFlows::default(), Some(e)),
@@ -342,6 +334,61 @@ pub fn heat(
             "off_by": "about 15 % of the warming, from comparisons with published measurements",
         },
     }))
+}
+
+fn over_time(stop: &str) -> Result<probio_sim::AnalysisConfig, String> {
+    crate::build_analysis(&crate::AnalysisFlags {
+        kind: crate::CliAnalysis::Tran,
+        stop,
+        start: "0",
+        max_step: None,
+        uic: false,
+        f_start: "10",
+        f_stop: "1Meg",
+        points: 35,
+    })
+}
+
+/// Judge an inductor by its current in a simulation.
+pub fn inductor(
+    sch: &Path,
+    doc: &SchematicDocument,
+    question: &Question,
+    stop: &str,
+) -> Result<CoreReport, String> {
+    let config = over_time(stop)?;
+    let run = crate::run_sim_for_doc(sch, doc, &config, None, false)?;
+    question.answer(&loaded_inductors(doc, &run.plot, &run.ammeters))
+}
+
+pub fn print_inductor(r: &CoreReport) {
+    println!("{}", r.headline);
+    for line in [&r.because, &r.todo].into_iter().chain(&r.notes) {
+        if !line.is_empty() {
+            println!("  {line}");
+        }
+    }
+    let line = |w: &Winding| {
+        format!(
+            "{:<12} {:<5} {:>4} turns  gap {:.2} mm  {:>4.0} mT  {:>7.3} W  {:>4.0} °C",
+            w.core,
+            w.material,
+            w.turns,
+            w.gap_mm,
+            w.peak_t * 1e3,
+            w.core_w + w.winding_w,
+            w.temp_c
+        )
+    };
+    if let Some(w) = &r.winding {
+        println!("  {}", line(w));
+    }
+    if !r.choices.is_empty() {
+        println!("  The smallest cores that do:");
+    }
+    for w in &r.choices {
+        println!("  → {}", line(w));
+    }
 }
 
 pub fn print_heat(r: &Value) {

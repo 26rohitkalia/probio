@@ -24,7 +24,8 @@ use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_window_state::StateFlags;
 
 use crate::commands::{
-    analyses, blocks, board, heat, kicad, mcu, share, sim, supplies, supply, sweeps, switching,
+    analyses, blocks, board, heat, kicad, magnetics, mcu, share, sim, supplies, supply, sweeps,
+    switching,
 };
 use crate::state::AppRuntimeState;
 
@@ -356,7 +357,7 @@ fn main() {
             switching::switching_stages,
             switching::run_switching_loop,
             supplies::run_abuse,
-            sweeps::compute_bh_loop,
+            magnetics::judge_inductor,
             kicad::read_lab_notebook,
             kicad::write_lab_notebook,
             kicad::preview_kicad_diff,

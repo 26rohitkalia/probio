@@ -23,6 +23,7 @@ use probio_kicad::{
 use probio_sim::copper::cooling::Surroundings;
 use probio_sim::copper::supply::{UP_TO_HZ, USUAL_SHARE, USUAL_STEP_A};
 use probio_sim::copper::switching::Given;
+use probio_sim::magnetics::{Question, CORES, MATERIALS};
 use probio_sim::{
     build_spice_deck, check_board, check_spec, discover_environment, explain_net, name_traces,
     required_analysis, stress_reports, suggest_tran_step, AcSweepKind, AnalysisConfig, CheckInput,
@@ -291,6 +292,26 @@ fn mcp_tool_definitions() -> Value {
                     "watts": { "type": "object", "additionalProperties": { "type": "number", "minimum": 0 }, "description": "Heat by part, such as {\"U3\": 1.2}, in place of what the simulation gives" },
                     "stop": { "type": "string", "default": "2m", "description": "How long to simulate" },
                     "fixes": { "type": "boolean", "default": true, "description": "Also try what would cool the hottest place" }
+                },
+                "required": ["project"]
+            }
+        },
+        {
+            "name": "analyze_inductor",
+            "description": "Judge an inductor by its current in a simulation. For a finished one: the saturation current it needs. For one wound on a ferrite core: flux against saturation, core loss for the real waveform (iGSE on the makers' measured losses), winding loss, temperature, turns and air gap. Always lists the smallest cores that do. DC bias, which raises core loss, and high-frequency effects in the winding are not counted.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project": { "type": "string" },
+                    "part": { "type": "string", "description": "Reference of the inductor. Without it, the hardest worked one" },
+                    "saturates_a": { "type": "number", "exclusiveMinimum": 0, "description": "Saturation current from the datasheet of a finished inductor" },
+                    "core": { "type": "string", "enum": CORES.map(|c| c.name), "description": "Core it is wound on. Without it, it is a finished inductor" },
+                    "material": { "type": "string", "enum": MATERIALS.each_ref().map(|m| m.name), "default": "N97" },
+                    "turns": { "type": "integer", "minimum": 1, "maximum": 300, "description": "Without it, the best number is found" },
+                    "ohm": { "type": "number", "minimum": 0, "description": "Resistance of the winding. Without it, copper fills the window" },
+                    "air_c": { "type": "number", "minimum": -60, "maximum": 150, "default": 25 },
+                    "limit_c": { "type": "number", "maximum": 200, "default": 100, "description": "How warm the core may get" },
+                    "stop": { "type": "string", "default": "2m", "description": "How long to simulate" }
                 },
                 "required": ["project"]
             }
@@ -713,6 +734,43 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
             let stop = args.get("stop").and_then(Value::as_str).unwrap_or("2m");
             let fixes = args.get("fixes").and_then(Value::as_bool).unwrap_or(true);
             crate::board::heat(&sch, &doc, around, stop, fixes)
+        }
+        "analyze_inductor" => {
+            let proj = args
+                .get("project")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "missing required `project` argument".to_string())?;
+            let sch = resolve_sch_path(&resolve_scoped_path(workspace_root, proj)?)?;
+            let doc = load_hierarchical_schematic(&sch).map_err(|e| e.to_string())?;
+            let number = |key: &str| args.get(key).and_then(Value::as_f64);
+            let word = |key: &str| args.get(key).and_then(Value::as_str).map(str::to_string);
+            let turns = match args.get("turns") {
+                None | Some(Value::Null) => None,
+                Some(n) => Some(
+                    n.as_u64()
+                        .and_then(|n| u32::try_from(n).ok())
+                        .ok_or("the turns must be a whole number")?,
+                ),
+            };
+            let question = Question {
+                part: word("part"),
+                core: word("core"),
+                material: word("material"),
+                turns,
+                saturates_a: number("saturates_a"),
+                ohm: number("ohm"),
+                air_c: number("air_c"),
+                limit_c: number("limit_c"),
+            };
+            let stop = args.get("stop").and_then(Value::as_str).unwrap_or("2m");
+            let mut found =
+                serde_json::to_value(crate::board::inductor(&sch, &doc, &question, stop)?)
+                    .map_err(|e| e.to_string())?;
+            // A curve of thousands of points helps nobody who reads it as text.
+            if let Some(all) = found.as_object_mut() {
+                all.remove("flux");
+            }
+            Ok(found)
         }
         "verify_specs" => {
             let proj = args

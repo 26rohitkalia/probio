@@ -18,7 +18,7 @@ export const INSTRUMENT_GROUPS = [
   { name: 'Thermal', items: [
     { kind: 'heat', name: 'Board Temperature', tag: '°C', desc: 'How warm the board and its parts get, and what would cool the hottest', icon: '<path d="M3 12.5L10 16L17 12.5L10 9L3 12.5Z"/><path d="M7 7.5C6 6 8 5 7 3.5M10 6.5C9 5 11 4 10 2.5M13 7.5C12 6 14 5 13 3.5"/>' },
     { kind: 'soa', name: 'Component Stress', tag: 'SOA', desc: 'How hard each part is driven, and how hot it gets', icon: '<path d="M10 3V12.5M10 12.5A2.5 2.5 0 1010 17.5A2.5 2.5 0 1010 12.5Z"/>' },
-    { kind: 'bh', name: 'Magnetic Core', tag: 'B–H', desc: 'Hysteresis and loss of an inductor core', icon: '<path d="M4 15C8 15 9 5 16 5C12 5 11 15 4 15Z"/>' },
+    { kind: 'bh', name: 'Magnetic Core', tag: 'mT', desc: 'Whether an inductor saturates, what it loses, and which core would do', icon: '<path d="M4 15C8 15 9 5 16 5C12 5 11 15 4 15Z"/>' },
   ] },
   { name: 'Reliability', items: [
     { kind: 'abuse', name: 'Abuse Tests', tag: 'ESD', desc: 'Reversed supply, plugged in live, shorts and static', icon: '<path d="M11 2.5L4.5 11H9.5L8.5 17.5L15.5 8.5H10.5L11 2.5Z"/>' },

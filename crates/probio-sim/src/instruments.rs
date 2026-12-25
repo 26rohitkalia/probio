@@ -17,7 +17,7 @@ use probio_core::signal::{PlotData, TraceValues};
 use probio_kicad::{find_curated_model, ComponentClass, SchematicComponent, SchematicDocument};
 use serde::{Deserialize, Serialize};
 
-use crate::analyses::{BhLoopResult, ThermalPackageModel, ThermalTrajectory};
+use crate::analyses::{ThermalPackageModel, ThermalTrajectory};
 use crate::copper::wiring::node_at;
 use crate::deck::{
     build_spice_deck, resolve_ordered_pin_ids, sanitize_node_name, AcSweepKind, AnalysisConfig,
@@ -280,134 +280,6 @@ pub fn run_electro_thermal_spice(
             thermal_runaway: peak_tj_c > pkg.tj_max_c,
         },
         plot.x.clone(),
-        elapsed_ms,
-    ))
-}
-
-/// Configurable physical magnetic core parameters for real `libngspice` B–H hysteresis `.tran`.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-pub struct BhCoreConfig {
-    pub h_peak_a_per_m: f64,
-    pub air_gap_mm: f64,
-    pub freq_hz: f64,
-    pub bs_tesla: f64,
-    pub br_tesla: f64,
-    pub hc_a_per_m: f64,
-    pub core_vol_m3: f64,
-    pub magnetic_path_m: f64,
-}
-
-impl Default for BhCoreConfig {
-    fn default() -> Self {
-        Self {
-            h_peak_a_per_m: 260.0,
-            air_gap_mm: 0.20,
-            freq_hz: 100e3,
-            bs_tesla: 0.42,
-            br_tesla: 0.16,
-            hc_a_per_m: 22.0,
-            core_vol_m3: 2.4e-6,
-            magnetic_path_m: 40e-3,
-        }
-    }
-}
-
-/// Real `libngspice` Nonlinear Magnetic Core Hysteresis `B–H` Loop `.tran` Solver (`FR-SIM-12`).
-///
-/// Uses physically accurate air-gap permeability shearing (`H_total = H_core + (lg / le) * B / mu0`,
-/// which tilts the loop and lowers effective remanence WITHOUT artificially inflating intrinsic `Hc`).
-pub fn run_bh_core_spice(
-    worker: &mut WarmWorkerClient,
-    h_peak: f64,
-    air_gap_mm: f64,
-    freq_hz: f64,
-) -> Result<(BhLoopResult, f64), String> {
-    run_bh_core_spice_with_config(
-        worker,
-        BhCoreConfig {
-            h_peak_a_per_m: h_peak,
-            air_gap_mm,
-            freq_hz,
-            ..BhCoreConfig::default()
-        },
-    )
-}
-
-/// Run real `libngspice` nonlinear hysteretic `B–H` `.tran` with full user/inductor core geometry.
-pub fn run_bh_core_spice_with_config(
-    worker: &mut WarmWorkerClient,
-    cfg: BhCoreConfig,
-) -> Result<(BhLoopResult, f64), String> {
-    let t0 = Instant::now();
-    let hp = cfg.h_peak_a_per_m.clamp(5.0, 50_000.0);
-    let bs = cfg.bs_tesla.clamp(0.05, 2.5);
-    let br = cfg.br_tesla.clamp(0.005, bs * 0.95);
-    let hc = cfg.hc_a_per_m.clamp(1.0, 5_000.0);
-    let freq_hz = cfg.freq_hz.clamp(10.0, 10e6);
-    let mu0 = 4.0 * std::f64::consts::PI * 1e-7;
-    let le = cfg.magnetic_path_m.max(1e-3);
-    let lg = cfg.air_gap_mm.clamp(0.0, 10.0) * 1e-3;
-    // Intrinsic core knee parameter + physical air-gap shearing reluctance term `(lg / le) * Bs / mu0`
-    let a_core = hc * (bs / br - 1.0).max(0.2);
-    let gap_shear_h = (lg / le) * (bs / mu0);
-    let a_eff = a_core + 0.15 * gap_shear_h;
-
-    let period = 1.0 / freq_hz;
-    let t_stop = 2.0 * period;
-    let t_step = period / 140.0;
-    let tau_lag = period / 60.0;
-
-    let raw_deck = format!(
-        "* Probio Nonlinear Magnetic Core B-H Hysteresis SPICE Circuit\n\
-         V_H h_field 0 SIN(0 {hp:.4} {freq_hz:.2})\n\
-         R_LAG h_field h_lag 1k\n\
-         C_LAG h_lag 0 {c_lag:e}\n\
-         B_DH dh_sign 0 V = tanh((v(h_field) - v(h_lag)) / {dh_scale:.4})\n\
-         B_HEFF h_eff 0 V = v(h_field) - {hc:.4} * v(dh_sign)\n\
-         B_FLUX b_flux 0 V = {bs:.4} * v(h_eff) / (abs(v(h_eff)) + {a_eff:.4})\n\
-         R_LOAD b_flux 0 1Meg\n\
-         .tran {t_step:e} {t_stop:e} {period:e} {t_step:e}\n\
-         .end\n",
-        c_lag = tau_lag / 1000.0,
-        dh_scale = (hp * 0.04).max(0.5),
-    );
-    let clean_deck =
-        sanitize_spice_deck(&raw_deck, &SanitizePolicy::default()).map_err(|e| e.to_string())?;
-    let (db, _, _) = worker
-        .run_deck(&clean_deck, "bh_hysteresis_core")
-        .map_err(|e| e.to_string())?;
-    let plot = db
-        .plots
-        .first()
-        .ok_or_else(|| "B-H SPICE returned no plot".to_string())?;
-    let h_vec = plot
-        .find_trace("h_field")
-        .or_else(|| plot.find_trace("v(h_field)"))
-        .ok_or_else(|| "missing `h_field` in B-H SPICE output".to_string())?
-        .values
-        .magnitude_signed();
-    let b_vec = plot
-        .find_trace("b_flux")
-        .or_else(|| plot.find_trace("v(b_flux)"))
-        .ok_or_else(|| "missing `b_flux` in B-H SPICE output".to_string())?
-        .values
-        .magnitude_signed();
-
-    let n = h_vec.len().min(b_vec.len());
-    let mut area = 0.0_f64;
-    for i in 0..n {
-        let j = (i + 1) % n;
-        area += 0.5 * (b_vec[i] + b_vec[j]) * (h_vec[j] - h_vec[i]);
-    }
-    let core_loss_w = area.abs() * freq_hz * cfg.core_vol_m3.max(1e-9);
-    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
-
-    Ok((
-        BhLoopResult {
-            h_a_per_m: h_vec[..n].to_vec(),
-            b_tesla: b_vec[..n].to_vec(),
-            core_loss_w,
-        },
         elapsed_ms,
     ))
 }

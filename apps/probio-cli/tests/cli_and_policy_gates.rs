@@ -454,7 +454,6 @@ fn layer4_architecture_crate_isolation_double_precision_and_trademark_gates() {
     let desktop_main = fs::read_to_string(root.join("apps/probio-desktop/src-tauri/src/main.rs"))
         .expect("read desktop main.rs");
     for forbidden_proxy in [
-        "compute_bh_hysteresis_loop(",
         "simulate_electro_thermal_tj(",
         "run_pvt_corner_matrix(",
         "run_monte_carlo(",
@@ -545,7 +544,7 @@ fn cli_mcp_server_end_to_end_stdio_and_path_traversal_guard() {
     // 2. tools/list has them all
     let tools = lines[1]["result"]["tools"].as_array().unwrap();
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
-    assert_eq!(tools.len(), 10, "{names:?}");
+    assert_eq!(tools.len(), 11, "{names:?}");
     for name in [
         "analyze_copper",
         "analyze_switching",

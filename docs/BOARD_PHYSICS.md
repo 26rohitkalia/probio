@@ -60,6 +60,12 @@ Each is merged on its own, once it passes.
 14. Texas Instruments, TPS54331 datasheet. https://www.ti.com/lit/ds/symlink/tps54331.pdf
 15. Y. Shen, H. Wang, F. Blaabjerg et al., “Thermal Modeling and Design Optimization of PCB Vias and Pads”, IEEE Trans. Power Electron., 2019. https://vbn.aau.dk/ws/files/335464153/Thermal_Modeling_and_Design_Optimization_of_PCB_Vias_and_Pads.pdf
 16. Vishay Beyschlag, “Thermal Management in Surface-Mounted Resistor Applications”. https://www.vishay.com/docs/28844/tmismra.pdf
+17. TDK, SIFERRIT material N87. https://www.tdk-electronics.tdk.com/download/528882/990c299b916e9f3eb7e44ad563b7f0b9/pdf-n87.pdf
+18. TDK, SIFERRIT material N97. https://www.tdk-electronics.tdk.com/download/528886/2dd2b07c3fc3c3b3c9d31ee4a5ea9c0b/pdf-n97.pdf
+19. Ferroxcube, “Design of Planar Power Transformers”, table 1. https://web.eecs.utk.edu/~dcostine/ECE482/materials/magnetics/Ferrox%20Cube%20Design.pdf
+20. TDK, “Ferrites and accessories, application notes”, thermal resistance of core shapes. https://www.tdk-electronics.tdk.com/download/531536/133c4190b4d8aac6ea08cc21352bf2d8/pdf-applicationnotes.pdf
+21. NETL, “MnZn Ferrite Material (EPCOS N87)”, 2018. https://netl.doe.gov/projects/files/MnZnFerriteMaterialEPCOSN87_093018.pdf
+22. Ferroxcube, ETD29/16/10 datasheet. https://web.eecs.utk.edu/~dcostine/ECE482/components/magnetics/etd29.pdf
 
 ## Validation record
 
@@ -232,3 +238,32 @@ What it leaves out, and what is assumed:
 
 Vias, copper and wider tracks that it suggests are put on a copy of the board, away from other nets, and solved again.
 Only what helps by 5 % of the warming is shown. Nothing is written to KiCad.
+
+### Magnetic cores (`crates/probio-sim/src/magnetics.rs`)
+
+The current of the simulation gives the flux, B = L·I / (N·A). Its last whole cycle is taken apart into one large loop
+and the small ones on it, and each loses what iGSE [4] makes of the maker's measurements with sine waves. N87 and
+N97 are read from the curves of their datasheets, which cover frequency, flux and temperature, so the powers of
+frequency and flux are those of the working point. 3C90 and 3C94 use the fit of Ferroxcube. What core and winding lose
+warms them, and that changes what they lose, so both are solved together.
+
+| Case | Known answer | Ours |
+|---|---|---|
+| N87 at 25 kHz 200 mT, 100 kHz 200 mT, 300 kHz 100 mT, 500 kHz 50 mT, 100 °C | 57, 375, 390, 215 kW/m³ [17] | 60, 376, 375, 223 |
+| N97 at the same points | 45, 300, 340, 205 kW/m³ [18] | 43, 294, 336, 201 |
+| 3C90 and 3C94 in an ETD29 | at most 0.66, 0.69, 0.5 and 3.0 W [22] | within 15 % above |
+| A sine through iGSE | the datasheet | within 1 % |
+| N87, triangle against sine, 50 to 200 kHz | 0.82 to 0.97, measured [21] | 0.94 to 0.99 |
+| N87 with rests of 20 % between | 1.35 to 1.39, measured [21] | 1.09 to 1.15 |
+| N87, sine, against another laboratory | [21] | −25 to +19 % |
+| Fast ripple on a slow wave | the sum of both | within 20 % |
+
+What it leaves out, and what is assumed:
+
+- A core goes on losing while its flux rests, which iGSE does not know. With rests it is up to a quarter too low.
+- Direct current through the winding raises the core loss. It is not counted.
+- Eddy currents in the wire at high frequency are not counted.
+- A core counts as full at 80 % of its saturation flux at the highest temperature it may reach.
+- Copper takes 30 % of the window. Warming follows the thermal resistance that TDK gives for the shape [20], in still air.
+- The gap includes the field that spreads around it, to first order. An inductor needs its inductance measured anyway.
+- Of a finished inductor only its current is judged, against the saturation current that is typed in or written in its value.

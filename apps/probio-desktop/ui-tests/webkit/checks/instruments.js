@@ -254,9 +254,7 @@ await open('curve');
 check('device curves are drawn and named', drawn('ct-plot') && root.querySelectorAll('.inst-chip').length === 3 && text('#ct-plot-fig figcaption') === '|Id| against Vds', text('#ct-plot-fig figcaption'));
 
 await open('bh');
-check('a core without an inductor uses the field given', calls('compute_bh_loop').at(-1).hPeak === 260 && drawn('bh-plot'));
-await run({ 'bh-gap': '-1' });
-check('a negative gap is refused', message().textContent.includes('at least zero'), message().textContent);
+check('a sheet without an inductor says so', message().textContent.includes('no inductor'), message().textContent);
 
 await open('notes');
 check('notes show readings and leave unknown ones alone', text('#notes-preview').includes('5 V') && text('#notes-preview').includes('{{nothing.max}}'), text('#notes-preview'));

@@ -5,6 +5,7 @@ pub mod blocks;
 pub mod board;
 pub mod heat;
 pub mod kicad;
+pub mod magnetics;
 pub mod mcu;
 pub mod share;
 pub mod sim;

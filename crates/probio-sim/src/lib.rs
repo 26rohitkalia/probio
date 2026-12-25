@@ -12,6 +12,7 @@ pub mod copper;
 pub mod deck;
 pub mod find_values;
 pub mod instruments;
+pub mod magnetics;
 mod parts;
 pub mod power_up;
 pub mod regulators;
@@ -27,13 +28,13 @@ use probio_core::ComponentId;
 use serde::{Deserialize, Serialize};
 
 pub use analyses::{
-    audit_mcu_pin_stress, audit_soa_stress, compute_bh_hysteresis_loop, discover_environment,
+    audit_mcu_pin_stress, audit_soa_stress, discover_environment,
     discover_environment_with_bundle_dir, harvest_toleranced_parts, parse_ibis_file,
     pinpoint_convergence_root_cause, run_monte_carlo, run_pvt_corner_matrix,
-    run_tornado_sensitivity, simulate_electro_thermal_tj, BhLoopResult, CircuitLintFinding,
-    ConvergenceDiagnosis, DeterministicRng, EnvironmentReport, IbisModel, MonteCarloReport,
-    PvtCornerResult, SoaComponentReport, ThermalPackageModel, ThermalTrajectory, TolerancedPart,
-    TornadoBar, ValueChange,
+    run_tornado_sensitivity, simulate_electro_thermal_tj, CircuitLintFinding, ConvergenceDiagnosis,
+    DeterministicRng, EnvironmentReport, IbisModel, MonteCarloReport, PvtCornerResult,
+    SoaComponentReport, ThermalPackageModel, ThermalTrajectory, TolerancedPart, TornadoBar,
+    ValueChange,
 };
 pub use battery::{BatteryLife, ModeUse};
 pub use bench::{Bench, PartEffect, PartsThatMatter, Solved};
@@ -55,10 +56,10 @@ pub use deck::{
 };
 pub use find_values::{FindValues, FoundValues, ValueChoice, MOST_PARTS};
 pub use instruments::{
-    extract_real_component_vi, pin_voltage_at_idx, run_bh_core_spice,
-    run_bh_core_spice_with_config, run_device_curve_tracer_with_card, run_electro_thermal_spice,
-    run_multi_device_curve_tracer_spice, run_pdn_impedance_spice, run_pdn_impedance_spice_range,
-    trace_for_pin, BhCoreConfig, DeviceCurve, MultiDeviceCurveResult, PdnSpiceResult,
+    extract_real_component_vi, pin_voltage_at_idx, run_device_curve_tracer_with_card,
+    run_electro_thermal_spice, run_multi_device_curve_tracer_spice, run_pdn_impedance_spice,
+    run_pdn_impedance_spice_range, trace_for_pin, DeviceCurve, MultiDeviceCurveResult,
+    PdnSpiceResult,
 };
 pub use power_up::{ChipOrder, PowerUp, RisingSupply};
 pub use probio_mcu::{ChipStates, Chips};

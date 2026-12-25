@@ -13,10 +13,9 @@ use probio_core::dsp::analyze_bode_stability;
 use probio_kicad::load_hierarchical_schematic;
 use probio_mcu::McuWatch;
 use probio_sim::{
-    build_spice_deck, discover_environment, extract_real_component_vi, run_bh_core_spice,
-    run_electro_thermal_spice, run_multi_device_curve_tracer_spice, run_pdn_impedance_spice,
-    suggest_tran_step, AcSweepKind, AnalysisConfig, DeckOptions, ThermalPackageModel,
-    WarmWorkerClient,
+    build_spice_deck, discover_environment, extract_real_component_vi, run_electro_thermal_spice,
+    run_multi_device_curve_tracer_spice, run_pdn_impedance_spice, suggest_tran_step, AcSweepKind,
+    AnalysisConfig, DeckOptions, ThermalPackageModel, WarmWorkerClient,
 };
 
 fn locate_worker() -> Option<PathBuf> {
@@ -111,7 +110,7 @@ fn kirchhoff_ammeters_match_ohms_law_and_kcl_in_live_libngspice() {
 }
 
 #[test]
-fn electro_thermal_foster_rc_and_bh_hysteresis_solve_in_live_libngspice() {
+fn electro_thermal_foster_rc_solves_in_live_libngspice() {
     let Some(mut worker) = spawn_live_worker() else {
         return;
     };
@@ -160,34 +159,6 @@ fn electro_thermal_foster_rc_and_bh_hysteresis_solve_in_live_libngspice() {
         tj_to220.peak_tj_c > 45.0 && tj_to220.peak_tj_c < 80.0 && !tj_to220.thermal_runaway,
         "expected TO-220 1W cool (< 80 C), got {:.1} C",
         tj_to220.peak_tj_c
-    );
-
-    // 2. Nonlinear Magnetic Core B–H Hysteresis .tran in real libngspice
-    let (bh_tight, _) = run_bh_core_spice(&mut worker, 260.0, 0.1, 100e3).expect("B-H SPICE run 1");
-    let (bh_gapped, _) =
-        run_bh_core_spice(&mut worker, 260.0, 1.5, 100e3).expect("B-H SPICE run 2");
-    assert!(bh_tight.h_a_per_m.len() >= 50);
-    let max_b = bh_tight
-        .b_tesla
-        .iter()
-        .copied()
-        .fold(f64::NEG_INFINITY, f64::max);
-    let min_b = bh_tight
-        .b_tesla
-        .iter()
-        .copied()
-        .fold(f64::INFINITY, f64::min);
-    assert!(
-        max_b > 0.2 && min_b < -0.2,
-        "B-H loop must swing symmetrically: [{min_b:.3}, {max_b:.3}]"
-    );
-    assert!(
-        bh_tight.core_loss_w > 0.01,
-        "hysteretic loop must enclose nonzero area"
-    );
-    assert!(
-        (bh_tight.core_loss_w - bh_gapped.core_loss_w).abs() > 0.01,
-        "air gap must measurably alter SPICE B-H core loss"
     );
 }
 

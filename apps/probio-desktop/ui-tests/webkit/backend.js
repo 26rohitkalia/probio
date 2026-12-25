@@ -417,11 +417,9 @@ window.__TAURI__ = {
           const x_v = Array.from({ length: 61 }, (_, i) => a.vMax * i / 60);
           return { model_name: a.modelName, device_kind: 'N-MOSFET', x_label: 'Vds (V)', y_label: '|Id| (mA)', elapsed_ms: 4, curves: [2.2, 2.8, 3.5].map((g) => ({ step_label: `Vgs = ${g} V`, x_v, y_ma: x_v.map((v) => 40 * g * Math.tanh(v)) })) };
         }
-        case 'compute_bh_loop': {
-          const h = a.hPeak ?? 900;
-          const turn = Array.from({ length: 200 }, (_, i) => i * Math.PI / 100);
-          return { loop_data: { h_a_per_m: turn.map((p) => h * Math.cos(p)), b_tesla: turn.map((p) => a.bsTesla * Math.tanh(2 * Math.cos(p - 0.3))), core_loss_w: 0.012 }, derived_from_inductor: a.inductorRef, h_peak_used: h, freq_hz_used: a.freqHz ?? 1e5, elapsed_ms: 6 };
-        }
+        case 'judge_inductor':
+          if (window.__inductorFails) throw window.__inductorFails;
+          return window.__inductor(a.question);
         case 'design_block_libraries':
           return window.__libraries || { known: [], new: '/home/u/Documents/KiCad/Probio.kicad_blocks' };
         case 'save_design_block':
