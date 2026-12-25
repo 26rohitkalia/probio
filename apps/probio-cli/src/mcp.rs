@@ -7,6 +7,7 @@ use std::fs;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 
+use probio_app_core::share::is_internal_trace_name;
 use probio_core::calculators::{
     calc_buck_converter, calc_opamp_gain, calc_pcb_trace, calc_rc_filter, calc_voltage_divider,
 };
@@ -471,7 +472,7 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
 
             let mut trace_rows = Vec::new();
             for tr in &plot.traces {
-                if tr.name.starts_with("am_") || tr.name.starts_with("int_") {
+                if is_internal_trace_name(&tr.name) {
                     continue;
                 }
                 let ys = match &tr.values {

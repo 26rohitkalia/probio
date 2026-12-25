@@ -13,7 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand, ValueEnum};
 use probio_app_core::changes::{Changes, Run, Version};
-use probio_app_core::share::{checks_of, page, Shared};
+use probio_app_core::share::{checks_of, is_internal_trace_name, page, Shared};
 use probio_core::dsp::{analyze_bode_stability, measure_waveform};
 use probio_core::signal::{PlotData, TraceValues};
 use probio_core::value::{format_engineering, parse_engineering_value};
@@ -939,7 +939,7 @@ fn main() -> ExitCode {
             } else if csv {
                 print!("{}", plot.x_name);
                 for tr in &plot.traces {
-                    if tr.name.starts_with("am_") || tr.name.starts_with("int_") {
+                    if is_internal_trace_name(&tr.name) {
                         continue;
                     }
                     if matches!(tr.values, TraceValues::Complex(_)) {
@@ -952,7 +952,7 @@ fn main() -> ExitCode {
                 let cols: Vec<(bool, Vec<f64>, Option<Vec<f64>>)> = plot
                     .traces
                     .iter()
-                    .filter(|t| !t.name.starts_with("am_") && !t.name.starts_with("int_"))
+                    .filter(|t| !is_internal_trace_name(&t.name))
                     .map(|t| {
                         if matches!(t.values, TraceValues::Complex(_)) {
                             (
@@ -988,7 +988,7 @@ fn main() -> ExitCode {
                     plot.traces.len()
                 );
                 for tr in &plot.traces {
-                    if tr.name.starts_with("am_") || tr.name.starts_with("int_") {
+                    if is_internal_trace_name(&tr.name) {
                         continue;
                     }
                     if plot.is_complex {
