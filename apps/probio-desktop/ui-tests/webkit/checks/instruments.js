@@ -107,12 +107,14 @@ await wait(400);
 
 window.__battery = { battery: { amp_hours: 2, always_amps: 0, net: null }, modes: [] };
 state.simSummary.supplies = [{ part: 'U3', net: '+3V3', amps: 0.001 }];
+const lives = calls('run_battery_life').length;
+check('battery life opens with an answer when no chip needs its current typed in', lives === 1, lives);
 await open('battery');
-check('battery life lists what each chip draws', root.querySelectorAll('.mode-table tr').length === 3 && root.querySelector('[data-mode="0"][data-cell="0"]').placeholder.startsWith('1 mA') && !calls('run_battery_life').length);
+check('battery life lists what each chip draws', root.querySelectorAll('.mode-table tr').length === 3 && root.querySelector('[data-mode="0"][data-cell="0"]').placeholder.startsWith('1 mA') && calls('run_battery_life').length === lives);
 const mode = (i, cell, value) => { root.querySelector(`[data-mode="${i}"][data-cell="${cell}"]`).value = value; };
 mode(1, 0, 'lots');
 await run();
-check('a current must be a number', message().textContent.includes('U3 in Awake') && !calls('run_battery_life').length, message().textContent);
+check('a current must be a number', message().textContent.includes('U3 in Awake') && calls('run_battery_life').length === lives, message().textContent);
 mode(0, 0, '10 µA');
 mode(1, 0, '120 mA');
 $('#bl-more').click();

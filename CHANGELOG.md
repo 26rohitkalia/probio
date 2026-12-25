@@ -111,6 +111,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Scope Capture and Bring-Up. Probio is for the design, before there is a board to measure.
 
 ### Fixed
+- Board Temperature no longer says that nothing gets too hot when a part of unknown package could be too hot inside
 - Crosstalk no longer calls a net quiet because the chip that drives it was left out of the simulation
 - Two supplies joined by a ferrite bead, a fuse or a few ohms, such as `V33` and `AV33`, are no longer both held at their voltage. The larger one now feeds the other, so the bead carries what the parts take instead of amperes that are not there.
 - An odd number of copper loops solved together could end far from the right inductance. A via now stands where it is instead of in the middle of the nearest cell.

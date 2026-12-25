@@ -17,6 +17,9 @@ use super::trial::{is_clear, nearby, FlowMap};
 use super::BoardCopper;
 use crate::checks::BoardFlows;
 
+/// From the inside of a small package, such as SOT-23, to the board under it, in kelvin per watt.
+const SMALL_PACKAGE_K_W: f64 = 150.0;
+
 /// What most chips are rated for, inside.
 pub const USUAL_LIMIT_C: f64 = 125.0;
 /// What ordinary FR-4 takes for years.
@@ -340,7 +343,9 @@ impl<'a> BoardHeat<'a> {
         let place = hottest.map(|h| h.0);
         self.report.verdict = match self.verdict_of(place.as_ref(), &parts) {
             // Whatever gives off heat that nobody knows may be the hottest.
-            LoopVerdict::Good if !self.report.unknown.is_empty() => LoopVerdict::Open,
+            LoopVerdict::Good if !self.report.unknown.is_empty() || self.is_inside_in_doubt() => {
+                LoopVerdict::Open
+            }
             verdict => verdict,
         };
         self.explain(place.as_ref());
@@ -400,6 +405,14 @@ impl<'a> BoardHeat<'a> {
         }
     }
 
+    /// A part of a package that nobody knows could be too hot inside, were it a small one.
+    fn is_inside_in_doubt(&self) -> bool {
+        self.report.parts.iter().any(|p| {
+            let under = p.board_c.filter(|_| p.inside_c.is_none());
+            under.is_some_and(|c| c + SMALL_PACKAGE_K_W * p.watts > p.limit_c)
+        })
+    }
+
     fn is_fine(&self) -> bool {
         matches!(self.report.verdict, LoopVerdict::Good | LoopVerdict::Open)
     }
@@ -407,7 +420,7 @@ impl<'a> BoardHeat<'a> {
     fn explain(&mut self, place: Option<&Place>) {
         let air = self.around.air_c;
         let is_good = self.is_fine();
-        let most = if self.report.unknown.is_empty() {
+        let most = if self.report.verdict == LoopVerdict::Good {
             "Nothing gets too hot"
         } else {
             "Nothing gets too hot as far as is known"
