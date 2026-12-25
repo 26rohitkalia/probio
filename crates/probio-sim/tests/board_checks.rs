@@ -138,8 +138,8 @@ fn review_board(
         model_notes: &gen.model_notes,
         rails: &gen.rails,
         stress: &stress,
-        mcu_specs: &gen.mcu_specs,
-        mcus: &[],
+        mcu_specs: &gen.chips.mcus,
+        chips: &probio_mcu::ChipStates::default(),
         loads,
         copper,
     }))
@@ -774,8 +774,8 @@ fn why(doc: &SchematicDocument, net: &str) -> Option<Why> {
         model_notes: &gen.model_notes,
         rails: &gen.rails,
         stress: &[],
-        mcu_specs: &gen.mcu_specs,
-        mcus: &[],
+        mcu_specs: &gen.chips.mcus,
+        chips: &probio_mcu::ChipStates::default(),
         loads: &[],
         copper: None,
     };

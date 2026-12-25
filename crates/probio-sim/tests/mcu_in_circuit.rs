@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use probio_core::dsp::{decode_pwm_analog, decode_uart_analog};
 use probio_core::signal::PlotData;
 use probio_kicad::parse_kicad_sch_str;
-use probio_mcu::{McuTelemetry, McuWatch};
+use probio_mcu::{ChipStates, McuTelemetry, McuWatch};
 use probio_sim::{
     build_spice_deck, check_board, discover_environment, AnalysisConfig, CheckInput, DeckOptions,
     GeneratedDeck, SanitizePolicy, WarmWorkerClient,
@@ -163,9 +163,9 @@ fn compiled_firmware_drives_a_real_circuit() {
         let deck = deck(chip, Some(watch));
         let started = std::time::Instant::now();
         let (db, _, _, told) = worker
-            .run_deck_with_mcus(&deck.spice_deck, &deck.mcu_specs, chip.value)
+            .run_deck_with_chips(&deck.spice_deck, &deck.chips, chip.value)
             .unwrap();
-        let told: &McuTelemetry = &told[0];
+        let told: &McuTelemetry = &told.mcus[0];
         let plot = &db.plots[0];
         println!(
             "{}: {} points in {:?}",
@@ -241,7 +241,10 @@ fn a_crash_is_in_the_verdict() {
         rails: &[],
         stress: &[],
         mcu_specs: &[],
-        mcus: &[told],
+        chips: &ChipStates {
+            mcus: vec![told],
+            devices: Vec::new(),
+        },
         loads: &[],
         copper: None,
     });
@@ -275,7 +278,7 @@ fn a_chip_without_a_program_is_blank_and_an_unknown_one_is_left_out() {
         (build_spice_deck(&doc, &run, options).unwrap(), chip.id)
     };
     let (blank, id) = of("ATmega328P", &DeckOptions::default());
-    assert!(blank.mcu_specs.is_empty());
+    assert!(blank.chips.mcus.is_empty());
     let note = blank
         .model_notes
         .iter()
@@ -291,9 +294,9 @@ fn a_chip_without_a_program_is_blank_and_an_unknown_one_is_left_out() {
     options
         .mcu_firmware_overrides
         .insert(id, probio_mcu::builtin_avr_adc_pwm_hex());
-    assert_eq!(of("ATmega328P", &options).0.mcu_specs.len(), 1);
+    assert_eq!(of("ATmega328P", &options).0.chips.mcus.len(), 1);
     let (other, _) = of("ESP32-WROOM-32", &options);
-    assert!(other.mcu_specs.is_empty());
+    assert!(other.chips.mcus.is_empty());
     let note = other
         .model_notes
         .iter()

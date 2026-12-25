@@ -17,8 +17,8 @@ use probio_kicad::{
     SchematicComponent, SchematicDocument, SourceSettings,
 };
 use probio_mcu::{
-    builtin_firmware_hex_for_variant, is_mcu_gpio_pin, read_firmware, ElfSymbol, McuRunSpec,
-    McuVariant, McuWatch, EXAMPLE_FIRMWARE,
+    builtin_firmware_hex_for_variant, is_mcu_gpio_pin, read_firmware, Chips, DeviceSpec, ElfSymbol,
+    McuRunSpec, McuVariant, McuWatch, EXAMPLE_FIRMWARE,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -423,6 +423,8 @@ pub struct DeckOptions {
     pub mcu_symbols: HashMap<ComponentId, Vec<ElfSymbol>>,
     /// What to note the state of a chip at, with the name of a net.
     pub mcu_watch: HashMap<ComponentId, McuWatch>,
+    /// What sensors measure, by the names in `DeviceState::senses`. Others are in `Sim.Params`.
+    pub senses: HashMap<ComponentId, BTreeMap<String, f64>>,
     /// Optional interactive 3-pin potentiometer wiper positions (`0.01..=0.99`, `1.0` = toward pin 1).
     pub pot_wipers: HashMap<ComponentId, f64>,
     /// Optional interactive tactile pushbutton / switch states (`true` = CLOSED `10 mΩ`, `false` = OPEN `1 GΩ`).
@@ -443,8 +445,8 @@ pub struct GeneratedDeck {
     pub ammeter_branches: HashMap<String, String>,
     /// Map of KiCad net name -> normalized SPICE node name.
     pub net_map: HashMap<String, String>,
-    /// Real pure-Rust AVR microcontroller specs coupled to `V_MCU_* external` sources in `spice_deck`.
-    pub mcu_specs: Vec<McuRunSpec>,
+    /// The chips that run along with the circuit, through its `V_MCU_* external` sources.
+    pub chips: Chips,
     /// Source reference -> SPICE element name, for analyses that name their input.
     pub source_elements: HashMap<String, String>,
     /// Resistor reference -> SPICE element name.
@@ -716,6 +718,7 @@ pub fn build_spice_deck(
     let mut param_bindings: HashMap<String, String> = HashMap::new();
     let mut ammeter_branches: HashMap<String, String> = HashMap::new();
     let mut mcu_specs: Vec<McuRunSpec> = Vec::new();
+    let mut devices: Vec<DeviceSpec> = Vec::new();
     let mut model_notes: Vec<ModelNote> = Vec::new();
     let mut source_elements: HashMap<String, String> = HashMap::new();
     let mut resistor_elements: HashMap<String, String> = HashMap::new();
@@ -887,6 +890,15 @@ pub fn build_spice_deck(
             FaultMode::Normal => {}
         }
 
+        let set = opts.senses.get(&comp.id);
+        if let Some(placed) = parts::device(doc, comp, &net_map, &safe_ref, set) {
+            body_lines.push_str(&placed.text);
+            if !placed.note.is_empty() {
+                add_note(&mut model_notes, comp, false, placed.note.to_string());
+            }
+            devices.extend(placed.spec);
+            continue;
+        }
         if let Some(placed) = parts::place(doc, comp, &net_map, &safe_ref) {
             body_lines.push_str(&placed.text);
             models_needed.extend(placed.models);
@@ -1931,7 +1943,7 @@ pub fn build_spice_deck(
 
     // When real AVR MCUs are present in a transient run, cap max timestep cleanly via `.tran`
     // so hardware PWM & GPIO edges stay crisp without fighting ngspice's internal step control.
-    let analysis_card = if mcu_specs.is_empty() {
+    let analysis_card = if mcu_specs.is_empty() && devices.is_empty() {
         analysis.to_spice_card()
     } else {
         match analysis {
@@ -1942,7 +1954,13 @@ pub fn build_spice_deck(
                 max_step_s,
                 uic,
             } => {
-                let mcu_cap = (stop_s / 250.0).clamp(1e-7, 2.0e-6);
+                // Without a program, nothing changes by itself between two clocks from the circuit.
+                let most = if mcu_specs.is_empty() {
+                    f64::MAX
+                } else {
+                    2.0e-6
+                };
+                let mcu_cap = (stop_s / 250.0).max(1e-7).min(most);
                 let capped_max = Some(max_step_s.map_or(mcu_cap, |m| m.min(mcu_cap)));
                 let capped_step = step_s.min(mcu_cap);
                 AnalysisConfig::Transient {
@@ -1991,7 +2009,11 @@ pub fn build_spice_deck(
         param_bindings,
         ammeter_branches,
         net_map,
-        mcu_specs,
+        chips: Chips {
+            mcus: mcu_specs,
+            devices,
+            resume: false,
+        },
         source_elements,
         resistor_elements,
         model_notes,

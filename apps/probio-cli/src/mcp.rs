@@ -460,8 +460,8 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
             let mut client = WarmWorkerClient::spawn(worker_bin, env.libngspice_path)
                 .map_err(|e| e.to_string())?;
             client.set_include_policy(project_dir, allowed_roots);
-            let (db, _log, elapsed_ms, mcus) = client
-                .run_deck_with_mcus(&gen.spice_deck, &gen.mcu_specs, "mcp_run")
+            let (db, _log, elapsed_ms, ran) = client
+                .run_deck_with_chips(&gen.spice_deck, &gen.chips, "mcp_run")
                 .map_err(|e| e.to_string())?;
             let mut plot = db
                 .plots
@@ -509,13 +509,14 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
                 model_notes: &gen.model_notes,
                 rails: &gen.rails,
                 stress: &soa_rows,
-                mcu_specs: &gen.mcu_specs,
-                mcus: &mcus,
+                mcu_specs: &gen.chips.mcus,
+                chips: &ran,
                 loads: &loads,
                 copper: copper.as_ref(),
             };
             let checks = check_board(&input);
-            let chips: Vec<Value> = mcus
+            let chips: Vec<Value> = ran
+                .mcus
                 .iter()
                 .map(|m| {
                     json!({
@@ -557,6 +558,7 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
                 "power": checks.power,
                 "why": why,
                 "chips": chips,
+                "devices": ran.devices,
                 "parts_not_simulated_as_themselves": gen.model_notes,
             }))
         }
@@ -633,7 +635,7 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
                     let gen = build_spice_deck(&doc, &config_for(name), &opts)
                         .map_err(|e| e.to_string())?;
                     let (db, _log, ms, _) = client
-                        .run_deck_with_mcus(&gen.spice_deck, &gen.mcu_specs, "mcp_verify")
+                        .run_deck_with_chips(&gen.spice_deck, &gen.chips, "mcp_verify")
                         .map_err(|e| e.to_string())?;
                     elapsed_ms += ms;
                     let mut plot = db

@@ -244,6 +244,32 @@ window.__modelNotes = null;
 chip.properties = chipFields;
 window.__mcu = null;
 
+// A chip the program talks to: what it measures can be set, and what it did is shown.
+const lit = Array.from({ length: 1024 }, (_, i) => ((i >> 4) % 16 < 8 && i % 16 < 8 ? 'F0' : '00')).join('');
+const sensor = { reference: 'M1', part: 'BME280', powered: true, address: 0x76, calls: 12, other_addresses: [], color: null, screen: { width: 128, height: 64, dots: lit },
+  facts: [['Time', '2026-01-01 00:00:00']], senses: [{ key: 'temp', name: 'Temperature', unit: '°C', value: 25, min: -40, max: 125 }] };
+chip.properties = {};
+window.__devices = [sensor];
+$('#btn-run').click();
+await wait(500);
+const panel = () => $('#insp-device');
+check('a sensor shows what it measures and who called it', panel()?.innerText.includes('25 °C') && panel().innerText.includes('Called 12 times at 0x76') && panel().innerText.includes('2026-01-01'), panel()?.innerText);
+const pixel = (x, y) => panel().querySelector('canvas').getContext('2d').getImageData(x, y, 1, 1).data[0];
+check('its display is drawn', pixel(0, 0) > 200 && pixel(127, 0) < 20 && pixel(0, 8) < 20, [pixel(0, 0), pixel(127, 0), pixel(0, 8)]);
+panel().scrollIntoView({ block: 'center' });
+await screenshot('device-panel');
+const slider = panel().querySelector('[data-sense="temp"]');
+slider.value = '30';
+slider.dispatchEvent(new Event('input', { bubbles: true }));
+check('the number follows the slider at once', panel().innerText.includes('30 °C'));
+window.__devices = [{ ...sensor, calls: 13, senses: [{ ...sensor.senses[0], value: 30 }] }];
+await wait(700);
+check('and it is simulated and kept for KiCad', calls('set_sense').at(-1)?.value === 30 && panel().innerText.includes('Called 13 times') && panel().contains(slider) && state.propertyPatches.get(chip.id)?.get('Sim.Params') === 'temp=30', panel().innerText);
+state.propertyPatches.clear();
+state.senses.clear();
+window.__devices = [];
+chip.properties = chipFields;
+
 window.__power = [{ net: 'vdd', named: true, volts: 12, amps: 0.12, parent: null, from: 'source', part: null, heat: null, limit: null, takes: [], unknown: [] }, { net: 'vout', named: true, volts: 5, amps: 0.1, parent: 0, from: 'passed', part: 'R2', heat: 0.7, limit: null, takes: [], unknown: [] }];
 await window.__t.state.simSummary && (window.__t.state.simSummary.power = window.__power);
 localStorage.removeItem('probio.bringup');

@@ -259,9 +259,9 @@ pub async fn run_bode_spice(
         let gen = build_spice_deck(&doc, &analysis, &opts).map_err(|e| e.to_string())?;
         let mut worker = spawn_fresh_worker_for(current_path.as_deref())?;
         let (db, _, _, _) = worker
-            .run_deck_with_mcus_cancellable(
+            .run_deck_with_chips_cancellable(
                 &gen.spice_deck,
-                &[],
+                &probio_mcu::Chips::default(),
                 "bode_ac",
                 Some(cancel_arc.as_ref()),
             )
@@ -402,9 +402,9 @@ pub async fn run_fft_spice(
         let gen = build_spice_deck(&doc, &analysis, &opts).map_err(|e| e.to_string())?;
         let mut worker = spawn_fresh_worker_for(current_path.as_deref())?;
         let (db, _, _, _) = worker
-            .run_deck_with_mcus_cancellable(
+            .run_deck_with_chips_cancellable(
                 &gen.spice_deck,
-                &[],
+                &probio_mcu::Chips::default(),
                 "fft_tran",
                 Some(cancel_arc.as_ref()),
             )
@@ -574,7 +574,7 @@ pub async fn run_monte_carlo_suite(
             .execute_batch(
                 &[base_gen.spice_deck],
                 cancel_arc.as_ref(),
-                |w, _, deck, c| w.run_deck_with_mcus_cancellable(deck, &[], "mc_base", Some(c)),
+                |w, _, deck, c| w.run_deck_with_chips_cancellable(deck, &probio_mcu::Chips::default(), "mc_base", Some(c)),
                 |_, _, _| {},
             )
             .map_err(|e| e.to_string())?;
@@ -608,7 +608,7 @@ pub async fn run_monte_carlo_suite(
                 cancel_arc.as_ref(),
                 |w, idx, deck, c| {
                     let (db, _, _, _) =
-                        w.run_deck_with_mcus_cancellable(deck, &[], &format!("mc_{idx}"), Some(c))?;
+                        w.run_deck_with_chips_cancellable(deck, &probio_mcu::Chips::default(), &format!("mc_{idx}"), Some(c))?;
                     let plot = &db.plots[0];
                     let Some(tr) = plot.find_trace(&target_trace) else {
                         return Ok((None, None));
@@ -868,7 +868,7 @@ pub async fn run_pvt_suite(
             .execute_batch(
                 &[base_gen.spice_deck],
                 cancel_arc.as_ref(),
-                |w, _, deck, c| w.run_deck_with_mcus_cancellable(deck, &[], "pvt_nom", Some(c)),
+                |w, _, deck, c| w.run_deck_with_chips_cancellable(deck, &probio_mcu::Chips::default(), "pvt_nom", Some(c)),
                 |_, _, _| {},
             )
             .map_err(|e| e.to_string())?;
@@ -917,9 +917,9 @@ pub async fn run_pvt_suite(
                 &jobs,
                 cancel_arc.as_ref(),
                 |w, _, job, c| {
-                    let (db, _, _, _) = w.run_deck_with_mcus_cancellable(
+                    let (db, _, _, _) = w.run_deck_with_chips_cancellable(
                         &job.deck,
-                        &[],
+                        &probio_mcu::Chips::default(),
                         &format!("pvt_{}_{}", job.proc_name, job.temp_c),
                         Some(c),
                     )?;
@@ -1343,7 +1343,14 @@ pub async fn run_fmea_spice(
             .execute_batch(
                 &[base_gen.spice_deck],
                 cancel_arc.as_ref(),
-                |w, _, deck, c| w.run_deck_with_mcus_cancellable(deck, &[], "fmea_nom", Some(c)),
+                |w, _, deck, c| {
+                    w.run_deck_with_chips_cancellable(
+                        deck,
+                        &probio_mcu::Chips::default(),
+                        "fmea_nom",
+                        Some(c),
+                    )
+                },
                 |_, _, _| {},
             )
             .map_err(|e| e.to_string())?;
@@ -1395,9 +1402,9 @@ pub async fn run_fmea_spice(
                 &jobs,
                 cancel_arc.as_ref(),
                 |w, _, job, c| {
-                    let (faulted, converged) = match w.run_deck_with_mcus_cancellable(
+                    let (faulted, converged) = match w.run_deck_with_chips_cancellable(
                         &job.deck,
-                        &[],
+                        &probio_mcu::Chips::default(),
                         &format!("{}_{}", job.reference, job.label),
                         Some(c),
                     ) {

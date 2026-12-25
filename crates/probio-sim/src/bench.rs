@@ -6,7 +6,7 @@ use probio_core::dsp::{measure_waveform, WaveformMeasurements};
 use probio_core::signal::PlotData;
 use probio_core::ComponentId;
 use probio_kicad::{ChipLoad, SchematicDocument};
-use probio_mcu::McuTelemetry;
+use probio_mcu::ChipStates;
 use serde::Serialize;
 
 use crate::analyses::{harvest_toleranced_parts, SoaComponentReport, TolerancedPart, TornadoBar};
@@ -51,7 +51,7 @@ pub struct PartEffect {
 pub struct Solved {
     pub plot: PlotData,
     pub deck: GeneratedDeck,
-    pub mcus: Vec<McuTelemetry>,
+    pub chips: ChipStates,
 }
 
 impl Solved {
@@ -78,8 +78,8 @@ impl Solved {
             model_notes: &self.deck.model_notes,
             rails: &self.deck.rails,
             stress,
-            mcu_specs: &self.deck.mcu_specs,
-            mcus: &self.mcus,
+            mcu_specs: &self.deck.chips.mcus,
+            chips: &self.chips,
             loads,
             copper: None,
         }
@@ -129,20 +129,20 @@ impl Bench<'_> {
             .collect::<Result<Vec<_>, _>>()?;
         let runs = self.batch(
             &decks,
-            |plot, _, mcus| Ok((plot.clone(), mcus.to_vec())),
+            |plot, _, chips| Ok((plot.clone(), chips.clone())),
             |_| {},
         )?;
         Ok(runs
             .into_iter()
             .zip(decks)
-            .map(|(run, deck)| run.map(|(plot, mcus)| Solved { plot, deck, mcus }))
+            .map(|(run, deck)| run.map(|(plot, chips)| Solved { plot, deck, chips }))
             .collect())
     }
 
     fn batch<T: Send>(
         &self,
         decks: &[GeneratedDeck],
-        measure: impl Fn(&PlotData, &GeneratedDeck, &[McuTelemetry]) -> Result<T, String> + Sync,
+        measure: impl Fn(&PlotData, &GeneratedDeck, &ChipStates) -> Result<T, String> + Sync,
         progress: impl Fn(usize) + Sync,
     ) -> Result<Vec<Result<T, String>>, String> {
         self.pool
@@ -150,17 +150,17 @@ impl Bench<'_> {
                 decks,
                 self.cancel,
                 |worker, _, gen, cancel| {
-                    let ran = worker.run_deck_with_mcus_cancellable(
+                    let ran = worker.run_deck_with_chips_cancellable(
                         &gen.spice_deck,
-                        &gen.mcu_specs,
+                        &gen.chips,
                         "bench",
                         Some(cancel),
                     );
                     Ok(match ran {
                         Err(WorkerError::Cancelled) => return Err(WorkerError::Cancelled),
                         Err(e) => Err(e.to_string()),
-                        Ok((db, _, _, mcus)) => match db.plots.first() {
-                            Some(plot) => measure(plot, gen, &mcus),
+                        Ok((db, _, _, chips)) => match db.plots.first() {
+                            Some(plot) => measure(plot, gen, &chips),
                             None => Err("no result".to_string()),
                         },
                     })

@@ -714,8 +714,8 @@ mod tests {
             let gen = build_spice_deck(&doc, &analysis, &DeckOptions::default())
                 .expect("demo spice deck");
             if demo.id == "avr-adc-pwm" {
-                assert_eq!(gen.mcu_specs.len(), 1);
-                let pins = &gen.mcu_specs[0].pin_nodes;
+                assert_eq!(gen.chips.mcus.len(), 1);
+                let pins = &gen.chips.mcus[0].pin_nodes;
                 assert_eq!(pins.get("VCC").map(String::as_str), Some("vcc"));
                 assert_eq!(pins.get("GND").map(String::as_str), Some("0"));
                 assert_eq!(pins.get("PC0").map(String::as_str), Some("vadc"));
@@ -723,16 +723,16 @@ mod tests {
                 assert_eq!(pins.get("PD1").map(String::as_str), Some("vtx"));
                 assert_eq!(pins.get("PB5").map(String::as_str), Some("vled"));
             } else if demo.id == "stm32f0-arm-pwm" {
-                assert_eq!(gen.mcu_specs.len(), 1);
-                let pins = &gen.mcu_specs[0].pin_nodes;
+                assert_eq!(gen.chips.mcus.len(), 1);
+                let pins = &gen.chips.mcus[0].pin_nodes;
                 assert_eq!(pins.get("VCC").map(String::as_str), Some("vdd"));
                 assert_eq!(pins.get("PA1").map(String::as_str), Some("vadc"));
                 assert_eq!(pins.get("PA6").map(String::as_str), Some("vpwm"));
                 assert_eq!(pins.get("PA9").map(String::as_str), Some("vtx"));
                 assert_eq!(pins.get("PA5").map(String::as_str), Some("vled"));
             } else if demo.id == "rv32-riscv-pwm" {
-                assert_eq!(gen.mcu_specs.len(), 1);
-                let pins = &gen.mcu_specs[0].pin_nodes;
+                assert_eq!(gen.chips.mcus.len(), 1);
+                let pins = &gen.chips.mcus[0].pin_nodes;
                 assert_eq!(pins.get("VCC").map(String::as_str), Some("vdd"));
                 assert_eq!(pins.get("GPIO1").map(String::as_str), Some("vadc"));
                 assert_eq!(pins.get("GPIO6").map(String::as_str), Some("vpwm"));

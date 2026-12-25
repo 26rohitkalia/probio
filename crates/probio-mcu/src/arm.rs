@@ -71,6 +71,8 @@ pub struct ArmM0Mcu {
     clock_hz: f64,
     clock_since: (f64, u64),
     held_cycles: u64,
+    /// Cycles of the last instruction that have not passed yet.
+    owed: u32,
     sim_time_s: f64,
     io: Peripherals,
     wires: Wires,
@@ -126,6 +128,7 @@ impl ArmM0Mcu {
             clock_hz: f_cpu_hz,
             clock_since: (0.0, 0),
             held_cycles: 0,
+            owed: 0,
             sim_time_s: 0.0,
             io: Peripherals::new(g0, f_cpu_hz),
             wires: Wires {
@@ -228,6 +231,7 @@ impl ArmM0Mcu {
         self.clock_since = (0.0, 0);
         self.reset();
         self.held_cycles = 0;
+        self.owed = 0;
         self.sim_time_s = 0.0;
         self.in_brownout_reset = false;
         self.in_pin_reset = false;
@@ -326,12 +330,17 @@ impl ArmM0Mcu {
             return;
         }
         while self.cycles < target {
-            let cycles = if self.fault.is_some() {
-                // The program is over, but a timer still drives its pin.
-                4
-            } else {
-                self.step()
-            };
+            if self.owed == 0 {
+                self.owed = if self.fault.is_some() {
+                    // The program is over, but a timer still drives its pin.
+                    4
+                } else {
+                    self.step()
+                };
+            }
+            // The clock of a fast SPI bus switches more than once in an instruction.
+            let cycles = if self.io.spi_is_busy() { 1 } else { self.owed };
+            self.owed -= cycles;
             self.cycles += u64::from(cycles);
             self.tick(cycles);
             if self.clock_hz.to_bits() != clock.to_bits() {

@@ -32,6 +32,7 @@ fi
 for f in arm riscv avr; do
   "$f" arithmetic Os "$here/arithmetic-$f.elf"
   "$f" interrupts Os "$here/interrupts-$f.elf"
+  "$f" buses Os "$here/buses-$f.elf"
 done
 tiny tiny Os "$here/tiny.elf"
 for n in "" -DNARROW; do

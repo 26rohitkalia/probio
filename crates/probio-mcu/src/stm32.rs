@@ -529,6 +529,10 @@ impl Peripherals {
 
     // ---- Time ----
 
+    pub const fn spi_is_busy(&self) -> bool {
+        self.spi.is_busy()
+    }
+
     pub fn tick(&mut self, cycles: u32, wires: &Wires) {
         if !self.busy {
             return;
@@ -1121,7 +1125,18 @@ impl Bus {
                 self.engine.write(address, self.period());
                 return;
             }
+            // Nobody answered: it says so and lets go of the bus by itself.
+            BusStep::Address if !self.engine.acknowledged => {
+                self.status |= 1 << 4;
+                self.stop();
+                return;
+            }
             BusStep::Data => {
+                if self.transfer & 1 << 10 == 0 && !self.engine.acknowledged {
+                    self.status |= 1 << 4;
+                    self.stop();
+                    return;
+                }
                 self.left = self.left.saturating_sub(1);
                 if self.transfer & 1 << 10 != 0 {
                     self.received = byte;
@@ -1194,6 +1209,8 @@ mod tests {
         let mut p = Peripherals::new(false, 8e6);
         p.write(I2C1 + 0x10, 0x1042_C3C7, 4);
         p.write(I2C1, 1, 4);
+        // PB7 is the data, and something holds it low.
+        p.write(GPIO + 0x400, 2 << 14, 4);
         assert_eq!(p.read(I2C1 + 0x18, 4) & 1 << 15, 0);
         p.write(I2C1 + 0x04, 0x90 | 1 << 16 | 1 << 13, 4);
         assert_ne!(p.read(I2C1 + 0x18, 4) & 1 << 15, 0, "busy");
@@ -1207,7 +1224,7 @@ mod tests {
         for _ in 0..2 {
             run(&mut p, 20_000);
             assert_ne!(p.read(I2C1 + 0x18, 4) & 1 << 2, 0, "a byte arrived");
-            assert_eq!(p.read(I2C1 + 0x24, 4), 0xFF);
+            assert_eq!(p.read(I2C1 + 0x24, 4), 0);
         }
         run(&mut p, 20_000);
         let status = p.read(I2C1 + 0x18, 4);
@@ -1215,6 +1232,13 @@ mod tests {
         assert_eq!(status & 1 << 15, 0, "free again");
         p.write(I2C1 + 0x1C, 1 << 5, 4);
         assert_eq!(p.read(I2C1 + 0x18, 4) & 1 << 5, 0);
+
+        // With nobody there it says so, and stops by itself.
+        p.write(GPIO + 0x400, 0, 4);
+        p.write(I2C1 + 0x04, 0x90 | 1 << 16 | 1 << 13, 4);
+        run(&mut p, 40_000);
+        let status = p.read(I2C1 + 0x18, 4);
+        assert_eq!(status & 0x8032, 0x30);
     }
 
     #[test]

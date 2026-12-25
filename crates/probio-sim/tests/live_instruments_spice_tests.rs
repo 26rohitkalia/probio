@@ -700,15 +700,15 @@ fn tier3_real_avr_atmega328p_adc_pwm_uart_cosim_verified_in_live_libngspice() {
     )
     .expect("build AVR SPICE deck");
 
-    assert_eq!(gen.mcu_specs.len(), 1, "must emit 1 ATmega328P McuRunSpec");
-    let watch = gen.mcu_specs[0].watch.as_ref().expect("the watched net");
+    assert_eq!(gen.chips.mcus.len(), 1, "must emit 1 ATmega328P McuRunSpec");
+    let watch = gen.chips.mcus[0].watch.as_ref().expect("the watched net");
     assert_eq!(Some(&watch.net), gen.net_map.get("vled"));
     let (db, log, _, telemetry) = worker
-        .run_deck_with_mcus(&gen.spice_deck, &gen.mcu_specs, "tier3_avr")
+        .run_deck_with_chips(&gen.spice_deck, &gen.chips, "tier3_avr")
         .expect("AVR + libngspice sync co-sim must solve");
 
-    assert_eq!(telemetry.len(), 1, "must return telemetry for U1");
-    let t = &telemetry[0];
+    assert_eq!(telemetry.mcus.len(), 1, "must return telemetry for U1");
+    let t = &telemetry.mcus[0];
     assert_eq!(
         t.uart_tx, "OK\n",
         "real AVR USART0 TX must capture OK\\n; telemetry={t:?}\nlog:\n{log}"
@@ -879,10 +879,10 @@ fn real_avr_physical_uart_analog_decode_pot_crystal_and_pin_stress_lint() {
     )
     .expect("build deck with pot + crystal + AVR");
 
-    assert_eq!(gen.mcu_specs.len(), 1);
-    assert!((gen.mcu_specs[0].f_cpu_hz - 16_000_000.0).abs() < 1.0);
+    assert_eq!(gen.chips.mcus.len(), 1);
+    assert!((gen.chips.mcus[0].f_cpu_hz - 16_000_000.0).abs() < 1.0);
     let (db, _log, _, telemetry) = worker
-        .run_deck_with_mcus(&gen.spice_deck, &gen.mcu_specs, "avr_uart_decode")
+        .run_deck_with_chips(&gen.spice_deck, &gen.chips, "avr_uart_decode")
         .expect("co-sim must converge");
 
     let plot = &db.plots[0];
@@ -914,13 +914,13 @@ fn real_avr_physical_uart_analog_decode_pot_crystal_and_pin_stress_lint() {
         "Analog PWM decoder must detect Timer0 OC0A pulses on vpwm"
     );
     assert!(
-        (i32::from(telemetry[0].adc_last) - 767).abs() <= 15,
+        (i32::from(telemetry.mcus[0].adc_last) - 767).abs() <= 15,
         "Potentiometer RV1 75% wiper must produce ~767/1023 ADC code, got {}",
-        telemetry[0].adc_last
+        telemetry.mcus[0].adc_last
     );
 
     // 3. MCU Pin Electrical Stress Linter must catch PB5 driving 10 Ω (~125 mA > 40 mA abs max)!
-    let pin_lint = probio_sim::audit_mcu_pin_stress(plot, &gen.mcu_specs);
+    let pin_lint = probio_sim::audit_mcu_pin_stress(plot, &gen.chips.mcus);
     assert!(
         pin_lint.iter().any(|f| f.severity == "ERROR"
             && f.headline.contains("PB5")
@@ -1156,21 +1156,21 @@ fn phase4_arm_cortex_m0_and_riscv_rv32imac_live_libngspice_cosim_and_pin_stress(
         let sch = make_sch(lib_id, val, p_adc, p_pwm, p_tx, p_led, "180");
         let doc = parse_kicad_sch_str(&sch, Path::new(label)).expect("parse MCU sch");
         let gen = build_spice_deck(&doc, &analysis, &DeckOptions::default()).expect("build deck");
-        assert_eq!(gen.mcu_specs.len(), 1, "{label} must emit 1 McuRunSpec");
+        assert_eq!(gen.chips.mcus.len(), 1, "{label} must emit 1 McuRunSpec");
 
         let (db, log, _ms, tel) = worker
-            .run_deck_with_mcus(&gen.spice_deck, &gen.mcu_specs, label)
+            .run_deck_with_chips(&gen.spice_deck, &gen.chips, label)
             .expect("live libngspice MCU co-sim must succeed");
-        assert_eq!(tel.len(), 1, "{label} telemetry missing; log:\n{log}");
+        assert_eq!(tel.mcus.len(), 1, "{label} telemetry missing; log:\n{log}");
         assert_eq!(
-            tel[0].uart_tx, expected_uart,
+            tel.mcus[0].uart_tx, expected_uart,
             "{label} UART TX must match; got {:?}",
-            tel[0].uart_tx
+            tel.mcus[0].uart_tx
         );
         assert!(
-            (i32::from(tel[0].adc_last) - 3071).abs() <= 40,
+            (i32::from(tel.mcus[0].adc_last) - 3071).abs() <= 40,
             "{label} 12-bit ADC must sample ~75% of 3.3V (~3071), got {}",
-            tel[0].adc_last
+            tel.mcus[0].adc_last
         );
 
         let pl = &db.plots[0];
@@ -1216,9 +1216,9 @@ fn phase4_arm_cortex_m0_and_riscv_rv32imac_live_libngspice_cosim_and_pin_stress(
         let short_gen =
             build_spice_deck(&short_doc, &analysis, &DeckOptions::default()).expect("deck");
         let (short_db, _, _, _) = worker
-            .run_deck_with_mcus(&short_gen.spice_deck, &short_gen.mcu_specs, "short")
+            .run_deck_with_chips(&short_gen.spice_deck, &short_gen.chips, "short")
             .expect("short deck solves");
-        let lint = audit_mcu_pin_stress(&short_db.plots[0], &short_gen.mcu_specs);
+        let lint = audit_mcu_pin_stress(&short_db.plots[0], &short_gen.chips.mcus);
         assert!(
             lint.iter()
                 .any(|f| f.severity == "ERROR" && f.headline.contains("over-current")),

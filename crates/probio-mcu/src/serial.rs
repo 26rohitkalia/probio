@@ -200,7 +200,9 @@ impl Spi {
     pub fn send(&mut self, byte: u8, half: u32, late: bool) {
         self.halves = 16;
         self.half = half.max(1);
-        self.left = self.half;
+        // The cycle in which it is started doesn't count, or the first bit and the clock would
+        // change together.
+        self.left = self.half + 1;
         self.out = byte;
         self.input = 0;
         self.late = late;
@@ -254,8 +256,7 @@ enum I2cPhase {
     Stop,
 }
 
-/// The controlling side of I²C. The devices on a board are not simulated: they are taken to be
-/// there and to answer, and what is read from them is what the wire has, usually all ones.
+/// The controlling side of I²C.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct I2c {
     phase: I2cPhase,
@@ -266,6 +267,8 @@ pub(crate) struct I2c {
     shift: u8,
     reading: bool,
     more: bool,
+    /// Something on the bus pulled the data low in the ninth bit of the last byte.
+    pub acknowledged: bool,
     pub data_low: bool,
     pub clock_low: bool,
 }
@@ -331,22 +334,21 @@ impl I2c {
         match (self.phase, self.quarter) {
             (I2cPhase::Start, 1) | (I2cPhase::Stop, 2) => self.clock_low = false,
             (I2cPhase::Start, 2) => self.data_low = true,
-            (I2cPhase::Start, 4) => {
-                self.clock_low = true;
-                return true;
-            }
+            // The data only moves on some time after the clock fell, or it would be a stop.
+            (I2cPhase::Start, 3) => self.clock_low = true,
             (I2cPhase::Stop, 3) => self.data_low = false,
-            (I2cPhase::Stop, 4) => return true,
+            (I2cPhase::Start | I2cPhase::Stop, 4) => return true,
             (I2cPhase::Byte, q) => match q % 4 {
                 1 => self.clock_low = false,
                 2 if self.reading && q < 32 => self.shift = self.shift << 1 | u8::from(wire),
+                2 if q == 34 => self.acknowledged = !wire,
                 3 => self.clock_low = true,
                 0 if q == 36 => {
                     self.data_low = false;
                     return true;
                 }
-                // The ninth bit: whoever listens says that it got the byte.
-                0 if q == 32 => self.data_low = !self.reading || self.more,
+                // The ninth bit: whoever listens pulls low to say that it got the byte.
+                0 if q == 32 => self.data_low = self.reading && self.more,
                 0 if !self.reading => self.data_low = self.shift << (q / 4) & 0x80 == 0,
                 _ => {}
             },
@@ -431,8 +433,9 @@ mod tests {
             }
         }
         assert_eq!(seen, "SP");
-        // The byte, its acknowledgement, and the clock going up for the stop.
-        assert_eq!(bits, [1, 0, 1, 0, 0, 1, 1, 0, 0, 0]);
+        // The byte, the bit for an answer, and the clock going up for the stop.
+        assert_eq!(bits, [1, 0, 1, 0, 0, 1, 1, 0, 1, 0]);
+        assert!(!bus.acknowledged);
         assert!(!bus.clock_low && !bus.data_low);
     }
 }

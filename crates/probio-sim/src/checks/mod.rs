@@ -24,7 +24,7 @@ use probio_kicad::layout::BoardLayout;
 use probio_kicad::{
     is_fitted, ChipLoad, ComponentClass, PinKind, PlacedPin, SchematicComponent, SchematicDocument,
 };
-use probio_mcu::{McuRunSpec, McuTelemetry};
+use probio_mcu::{ChipStates, McuRunSpec};
 use serde::{Deserialize, Serialize};
 
 use crate::analyses::{
@@ -67,8 +67,8 @@ pub struct CheckInput<'a> {
     pub rails: &'a [Rail],
     pub stress: &'a [SoaComponentReport],
     pub mcu_specs: &'a [McuRunSpec],
-    /// How the chips with firmware fared.
-    pub mcus: &'a [McuTelemetry],
+    /// How the chips with firmware fared, and those they talk to.
+    pub chips: &'a ChipStates,
     /// What the user says chips draw.
     pub loads: &'a [ChipLoad],
     /// The board that goes with the schematic, if there is one.

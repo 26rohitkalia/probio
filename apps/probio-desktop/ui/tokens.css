@@ -2857,3 +2857,8 @@ body.reduced-motion .refused { animation-name: probioValFlash; }
 .bu-mark { grid-column: 4; }
 .fv-parts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .fv-part { display: inline-flex; align-items: center; gap: 6px; height: var(--ctl-h); padding: 0 4px 0 10px; border: 1px solid var(--rule-strong); border-radius: var(--r-sm); background: var(--raised); }
+
+/* A chip that answers a program: sliders for what it measures, its display, its light */
+.sense-row { display: flex; flex-direction: column; gap: 6px; }
+.device-screen { width: 100%; image-rendering: pixelated; border: 1px solid var(--rule-strong); border-radius: var(--r-xs); background: #06080c; }
+.device-light { height: 26px; border: 1px solid var(--rule-strong); border-radius: var(--r-xs); background: var(--light); }

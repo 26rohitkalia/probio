@@ -65,6 +65,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Bring-Up** lists what to do with a new board: shorts to look for, how far to open the current limit, and what every supply should read and where to put the probe. It judges your readings, says what to look at when one is wrong, and is part of a shared result.
 - `probio changes` says what changed since a git commit, or between two: parts, wiring, voltages, supply currents, findings and limits. It fails when something got worse, so it can check every commit, and it leaves the repository alone.
 - Share Result: one HTML file with the schematic, the waveforms, what the checks found, the limits and the notes, using the same views as the app. It opens in any browser with nothing to install and says nothing about your folders. `probio export-html` now writes the same file.
+- Everyday parts of real boards are simulated: USB connectors give power, and a value that can't be read stops only its own part instead of the whole board.
+- Chips that firmware talks to: sensors, memories, displays, converters, port expanders and shift registers on I²C, SPI, 1-Wire and plain pins, such as BME280, MPU-6050, 24LC256, W25Q, SSD1306, MCP3008, DS18B20, DHT22, WS2812 and 74HC595. Compiled drivers talk to them over the simulated wires, so a missing pull-up or a slow edge breaks the conversation as it would on the board.
+- `probio-desktop`: the inspector of such a chip has sliders for what it measures, draws its display, and says how often it was called. What was set is offered to KiCad as `Sim.Params`.
+- The verdict names two chips at one I²C address, and a program that calls an address where nobody is.
 
 ### Changed
 - `probio-desktop`: undo also covers probes, plotted expressions, and signals and supplies you added. A value that can't be used is refused where it was typed. Clicking away from a changed span runs it.

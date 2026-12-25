@@ -23,7 +23,12 @@ fn solve(
     cancel: Option<&AtomicBool>,
 ) -> Result<Vec<PlotData>, String> {
     worker
-        .run_deck_with_mcus_cancellable(&deck.spice_deck, &[], label, cancel)
+        .run_deck_with_chips_cancellable(
+            &deck.spice_deck,
+            &probio_mcu::Chips::default(),
+            label,
+            cancel,
+        )
         .map(|(db, ..)| db.plots)
         .map_err(|e| e.to_string())
 }

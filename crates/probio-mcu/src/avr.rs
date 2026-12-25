@@ -475,6 +475,8 @@ pub struct AvrMcu {
     in_pin_reset: bool,
     /// Cycles that passed in reset.
     held_cycles: u64,
+    /// Cycles of the last instruction that have not passed yet.
+    owed: u32,
     /// Committed simulation timestamp (`s`) matching `self.cycles`.
     sim_time_s: f64,
 }
@@ -527,6 +529,7 @@ impl AvrMcu {
             in_brownout_reset: false,
             in_pin_reset: false,
             held_cycles: 0,
+            owed: 0,
             sim_time_s: 0.0,
         };
         mcu.reset();
@@ -571,6 +574,7 @@ impl AvrMcu {
         self.eeprom.fill(0xFF);
         self.cycles = 0;
         self.held_cycles = 0;
+        self.owed = 0;
         self.sim_time_s = 0.0;
         self.adc_last = 0;
         self.log.clear();
@@ -734,7 +738,13 @@ impl AvrMcu {
             return;
         }
         while self.cycles < target {
-            self.step_instruction();
+            if self.owed == 0 {
+                self.step_instruction();
+            }
+            // The clock of a fast SPI bus switches more than once in an instruction.
+            let cycles = if self.spi.is_busy() { 1 } else { self.owed };
+            self.owed -= cycles;
+            self.tick_peripherals(cycles);
         }
     }
 
@@ -1226,7 +1236,8 @@ impl AvrMcu {
             return;
         }
         if self.sleeping {
-            return self.tick_peripherals(4);
+            self.owed = 4;
+            return;
         }
 
         let op = self.flash.get(self.pc).copied().unwrap_or(0);
@@ -1503,7 +1514,7 @@ impl AvrMcu {
             _ => {}
         }
 
-        self.tick_peripherals(cyc);
+        self.owed = cyc;
     }
 
     fn exec_0x9000(&mut self, op: u16, d5: usize) -> u32 {
@@ -1858,6 +1869,10 @@ impl AvrMcu {
         if self.i2c.is_busy() {
             let wire = self.wired[1] & 1 << 4 == 0 || self.high[1] & 1 << 4 != 0;
             if let Some(byte) = self.i2c.tick(cycles, wire) {
+                if matches!(self.i2c_status, 0x18 | 0x28 | 0x40) && !self.i2c.acknowledged {
+                    // Nobody answered: 0x20, 0x30 and 0x48.
+                    self.i2c_status += 8;
+                }
                 self.data[TWSR] = self.data[TWSR] & 3 | self.i2c_status;
                 match self.i2c_status {
                     // A stop raises no flag: it takes back the request for it.
@@ -1991,7 +2006,7 @@ impl AvrMcu {
             self.set_sreg_bit(SREG_I, false);
             self.push_pc(self.pc);
             self.pc = vector % self.flash.len();
-            self.tick_peripherals(4);
+            self.owed = 4;
             return true;
         }
         false

@@ -9,11 +9,12 @@ mod drivers;
 mod everyday;
 mod logic;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 
 use probio_core::NetId;
-use probio_kicad::{PinKind, PlacedPin, SchematicComponent, SchematicDocument};
+use probio_kicad::{sim_params, PinKind, PlacedPin, SchematicComponent, SchematicDocument};
+use probio_mcu::{device_drives, device_note, DeviceSpec};
 
 use crate::deck::sanitize_node_name;
 
@@ -175,17 +176,122 @@ pub(crate) fn place(
     net_map: &HashMap<String, String>,
     safe_ref: &str,
 ) -> Option<Placed> {
-    // The user's own model comes first.
-    if ["Sim.Device", "Sim.Library", "Sim.Name", "Spice_Primitive"]
-        .iter()
-        .any(|k| comp.prop(k).is_some_and(|v| !v.trim().is_empty()))
-    {
+    if has_own_model(comp) {
         return None;
     }
     let own = pins(doc, comp, net_map);
     everyday::place(comp, &own, safe_ref)
         .or_else(|| drivers::place(comp, &own, safe_ref))
         .or_else(|| logic::place(comp, &own, &pins_of_chip(doc, comp, net_map), safe_ref))
+}
+
+/// A chip that runs along with the circuit: a sensor, a memory, a shift register.
+pub(crate) struct PlacedDevice {
+    pub text: String,
+    /// None for the unit of a chip that has only its supply pins.
+    pub spec: Option<DeviceSpec>,
+    pub note: &'static str,
+}
+
+/// The name a device is known by: that of its symbol, or its value on a symbol of one's own.
+pub(crate) fn device_part<'a>(comp: &'a SchematicComponent, names: &[&str]) -> Option<&'a str> {
+    let symbol = comp.lib_id.rsplit(':').next().unwrap_or("");
+    [comp.value.as_str(), symbol]
+        .into_iter()
+        .find(|part| device_note(part, names).is_some())
+}
+
+/// The names of its pins as the devices know them.
+pub(crate) fn device_pins(doc: &SchematicDocument, comp: &SchematicComponent) -> Vec<String> {
+    let units = doc.units_of(comp.id);
+    units
+        .into_iter()
+        .filter_map(|id| doc.components.get(id.0 as usize))
+        .flat_map(|c| &c.pins)
+        .filter_map(|p| doc.pins.get(p.0 as usize))
+        .map(|p| clean_name(&p.name))
+        .collect()
+}
+
+pub(crate) fn device(
+    doc: &SchematicDocument,
+    comp: &SchematicComponent,
+    net_map: &HashMap<String, String>,
+    safe_ref: &str,
+    set: Option<&BTreeMap<String, f64>>,
+) -> Option<PlacedDevice> {
+    if has_own_model(comp) {
+        return None;
+    }
+    let names = device_pins(doc, comp);
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let part = device_part(comp, &names)?;
+    let note = device_note(part, &names)?;
+    let own = pins(doc, comp, net_map);
+    let power = |p: &Pin| matches!(p.kind, PinKind::PowerIn | PinKind::PowerOut);
+    if own.iter().all(power) {
+        return Some(PlacedDevice {
+            text: String::new(),
+            spec: None,
+            note: "",
+        });
+    }
+    let mut chip = own.clone();
+    chip.extend(
+        pins_of_chip(doc, comp, net_map)
+            .into_iter()
+            .filter(|p| power(p) && own.iter().all(|o| o.number != p.number)),
+    );
+    let mut settings: BTreeMap<String, f64> = sim_params(comp.prop("Sim.Params").unwrap_or(""))
+        .into_iter()
+        .filter_map(|(key, value)| {
+            let value = probio_core::value::parse_engineering_value(&value).ok()?;
+            Some((key, value.value))
+        })
+        .collect();
+    settings.extend(set.into_iter().flatten().map(|(k, v)| (k.clone(), *v)));
+    let mut out = Lines::new(safe_ref);
+    let mut spec = Vec::new();
+    for pin in chip.iter().filter(|p| p.net.is_some()) {
+        let name = format!("{}{}", if pin.low { "~" } else { "" }, pin.name);
+        let node = &pin.node;
+        if device_drives(&name) {
+            let of = |kind: &str| format!("mcu_{kind}_{}_p{}", safe_ref.to_lowercase(), spec.len());
+            let (v, g) = (of("v"), of("g"));
+            for (kind, inner) in [("V", &v), ("G", &g)] {
+                let _ = writeln!(
+                    out.text,
+                    "V_MCU_{kind}_{safe_ref}_P{} {inner} 0 dc 0 external",
+                    spec.len()
+                );
+            }
+            let _ = writeln!(
+                out.text,
+                "B_MCU_{safe_ref}_P{} {node} 0 I=(v({node}) - v({v})) * max(1e-9, v({g}))",
+                spec.len()
+            );
+        } else {
+            out.resistor(node, "0", 1e9);
+        }
+        spec.push((name, node.clone()));
+    }
+    Some(PlacedDevice {
+        text: out.text,
+        spec: Some(DeviceSpec {
+            reference: comp.reference.clone(),
+            part: part.to_string(),
+            pins: spec,
+            settings,
+        }),
+        note,
+    })
+}
+
+/// The user's own model comes first.
+fn has_own_model(comp: &SchematicComponent) -> bool {
+    ["Sim.Device", "Sim.Library", "Sim.Name", "Spice_Primitive"]
+        .iter()
+        .any(|k| comp.prop(k).is_some_and(|v| !v.trim().is_empty()))
 }
 
 /// Nets that a part on the board gets its power from outside for: the supply pin of a USB connector,

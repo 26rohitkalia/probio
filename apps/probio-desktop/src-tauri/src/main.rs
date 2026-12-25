@@ -260,6 +260,7 @@ fn main() {
             mcu::send_mcu_uart_rx,
             mcu::set_mcu_watch,
             mcu::set_pot_wiper,
+            mcu::set_sense,
             mcu::set_switch_state,
             sim::decode_scope_protocol,
             sim::run_design_calculator,

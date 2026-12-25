@@ -71,6 +71,11 @@ export function restoreView(view, schematic) {
       const chip = schematic.components.find((c) => c.uuid === f?.uuid && c.reference === f.reference);
       return chip && isText(f.path) ? [{ id: chip.id, path: f.path }] : [];
     }),
+    senses: (Array.isArray(view?.senses) ? view.senses : []).flatMap((s) => {
+      const chip = schematic.components.find((c) => c.uuid === s?.uuid && c.reference === s.reference);
+      const values = Object.entries(s?.values || {}).filter(([, v]) => Number.isFinite(v));
+      return chip && values.length ? [{ id: chip.id, values: Object.fromEntries(values) }] : [];
+    }),
     widths: isText(view?.widths?.hash) && Array.isArray(view.widths.edits) ? view.widths : undefined,
   };
 }

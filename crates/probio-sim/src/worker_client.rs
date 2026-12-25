@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use probio_core::signal::{PlotData, SignalDatabase, Trace, TraceValues};
 use probio_core::{TraceId, Unit};
-use probio_mcu::{McuRunSpec, McuTelemetry};
+use probio_mcu::{ChipStates, Chips};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -93,7 +93,7 @@ pub enum WorkerCommand {
         #[serde(default)]
         project_dir: Option<PathBuf>,
         #[serde(default)]
-        mcus: Vec<McuRunSpec>,
+        chips: Chips,
     },
     AlterParamAndRerun {
         param_name: String,
@@ -126,7 +126,7 @@ pub enum WorkerResponse {
         elapsed_ms: f64,
         runs_completed: u64,
         #[serde(default)]
-        mcu_telemetry: Vec<McuTelemetry>,
+        chip_states: ChipStates,
     },
     Err {
         message: String,
@@ -160,7 +160,7 @@ struct OkFrameMeta {
     elapsed_ms: f64,
     runs_completed: u64,
     #[serde(default)]
-    mcu_telemetry: Vec<McuTelemetry>,
+    chip_states: ChipStates,
     plots: Vec<PlotMeta>,
 }
 
@@ -228,7 +228,7 @@ pub fn write_worker_response_frame<W: Write>(
             console_log,
             elapsed_ms,
             runs_completed,
-            mcu_telemetry,
+            chip_states,
         } => {
             writer.write_all(&[FRAME_KIND_OK_BIN])?;
             let mut total_f64s: u64 = 0;
@@ -264,7 +264,7 @@ pub fn write_worker_response_frame<W: Write>(
                 console_log: console_log.clone(),
                 elapsed_ms: *elapsed_ms,
                 runs_completed: *runs_completed,
-                mcu_telemetry: mcu_telemetry.clone(),
+                chip_states: chip_states.clone(),
                 plots: plot_metas,
             };
             let meta_bytes = serde_json::to_vec(&meta)
@@ -456,7 +456,7 @@ pub fn read_worker_response_frame<R: Read>(
                 console_log: meta.console_log,
                 elapsed_ms: meta.elapsed_ms,
                 runs_completed: meta.runs_completed,
-                mcu_telemetry: meta.mcu_telemetry,
+                chip_states: meta.chip_states,
             }))
         }
         other => Err(std::io::Error::new(
@@ -721,35 +721,36 @@ impl WarmWorkerClient {
         deck: &str,
         suspect_hint: &str,
     ) -> Result<(SignalDatabase, String, f64), WorkerError> {
-        let (db, log, elapsed_ms, _) = self.run_deck_with_mcus(deck, &[], suspect_hint)?;
+        let (db, log, elapsed_ms, _) =
+            self.run_deck_with_chips(deck, &Chips::default(), suspect_hint)?;
         Ok((db, log, elapsed_ms))
     }
 
-    /// Run a SPICE deck coupled synchronously to zero or more pure-Rust MCUs (`ngSpice_Init_Sync`).
-    pub fn run_deck_with_mcus(
+    /// Run a SPICE deck coupled synchronously to the chips in it (`ngSpice_Init_Sync`).
+    pub fn run_deck_with_chips(
         &mut self,
         deck: &str,
-        mcus: &[McuRunSpec],
+        chips: &Chips,
         suspect_hint: &str,
-    ) -> Result<(SignalDatabase, String, f64, Vec<McuTelemetry>), WorkerError> {
-        self.run_deck_with_mcus_cancellable(deck, mcus, suspect_hint, None)
+    ) -> Result<(SignalDatabase, String, f64, ChipStates), WorkerError> {
+        self.run_deck_with_chips_cancellable(deck, chips, suspect_hint, None)
     }
 
     /// Run a SPICE deck with optional lock-free cancellation flag.
-    pub fn run_deck_with_mcus_cancellable(
+    pub fn run_deck_with_chips_cancellable(
         &mut self,
         deck: &str,
-        mcus: &[McuRunSpec],
+        chips: &Chips,
         suspect_hint: &str,
         cancel: Option<&AtomicBool>,
-    ) -> Result<(SignalDatabase, String, f64, Vec<McuTelemetry>), WorkerError> {
+    ) -> Result<(SignalDatabase, String, f64, ChipStates), WorkerError> {
         match self.send_with_cancel(
             &WorkerCommand::RunDeck {
                 deck: deck.to_string(),
                 suspect_hint: suspect_hint.to_string(),
                 allowed_roots: self.allowed_roots.clone(),
                 project_dir: self.project_dir.clone(),
-                mcus: mcus.to_vec(),
+                chips: chips.clone(),
             },
             cancel,
         )? {
@@ -757,9 +758,9 @@ impl WarmWorkerClient {
                 database,
                 console_log,
                 elapsed_ms,
-                mcu_telemetry,
+                chip_states,
                 ..
-            } => Ok((database, console_log, elapsed_ms, mcu_telemetry)),
+            } => Ok((database, console_log, elapsed_ms, chip_states)),
             WorkerResponse::Err {
                 message,
                 console_log,

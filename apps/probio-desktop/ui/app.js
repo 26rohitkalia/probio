@@ -4,6 +4,7 @@
  * Interaction rules (camera, wheel, keys, saved layout) live in interaction.js; visual rules in tokens.css.
  */
 
+import { deviceHtml, deviceOf, updateDevice, wireDevice, withSetting } from './device_panel.js';
 import { createChannelDetails, detailsHtml } from './channel_details.js';
 import { createScopeFind } from './scope_find.js';
 import { whatMoved } from './waveform_analysis.js';
@@ -73,6 +74,7 @@ const state = {
   mcuFirmwareNames: new Map(),
   mcuFirmwarePaths: new Map(), // where each came from, for the next time the project is opened
   potWipers: new Map(),
+  senses: new Map(), // cid -> { temp: 30 }, what sensors measure
   switchStates: new Map(),
   diffProbes: [],
   virtualStimuli: [],
@@ -1411,6 +1413,9 @@ async function loadLocalProject(path) {
   for (const { id, path: file } of saved ? restoreView(saved, payload.schematic).firmware : []) {
     await flashChip(compById(id), file).catch((err) => showToast(`${compById(id).reference} has no program: ${err}`, { tone: 'err', durationMs: 7000 }));
   }
+  for (const { id, values } of saved ? restoreView(saved, payload.schematic).senses : []) {
+    for (const [key, value] of Object.entries(values)) await setSense(compById(id), key, value);
+  }
   if (!state.liveMode) await runSimulation();
   else setStatus(`Loaded ${payload.title} · press F5 to start Live`);
   // On first sight of a project, say what it lacks before its flat lines puzzle anyone.
@@ -1436,6 +1441,7 @@ function rememberProjectView() {
     widths: boardView.saved,
     added: state.virtualStimuli,
     firmware: [...state.mcuFirmwarePaths].map(([id, path]) => ({ uuid: compById(id)?.uuid, reference: compById(id)?.reference, path })),
+    senses: [...state.senses].map(([id, values]) => ({ uuid: compById(id)?.uuid, reference: compById(id)?.reference, values })),
     edits,
   });
 }
@@ -1465,6 +1471,7 @@ function applyLoadedProject(payload, saved = null) {
   state.mcuFirmwarePaths.clear();
   mcuWatches.clear();
   state.potWipers.clear();
+  state.senses.clear();
   state.switchStates.clear();
   state.diffProbes = [];
   state.virtualStimuli = [];
@@ -1592,7 +1599,7 @@ async function runSimulation(opts = {}) {
 
 /** What a run was made with: runs can only be compared if they cover the same stretch of time. */
 function runSetup() {
-  const changes = state.valueOverrides.size + state.propertyPatches.size + state.faults.size + state.potWipers.size
+  const changes = state.valueOverrides.size + state.propertyPatches.size + state.faults.size + state.potWipers.size + state.senses.size
     + state.switchStates.size + boardView.edits.length + (state.virtualStimuli?.length || 0);
   return { changes, covers: `${state.analysis}|${state.stopS}`, analysis: state.analysis };
 }
@@ -1813,6 +1820,9 @@ async function applySimulationSummary(summary, isWarm, setup = null) {
   await applyTimeFrame(state.playFrac, true);
   if (state.selectedComp && (isMcuComponent(state.selectedComp) || isSwitchComponent(state.selectedComp))) {
     renderInspector(state.selectedComp);
+  } else if (state.selectedComp && deviceOf(summary, state.selectedComp)) {
+    if (document.getElementById('insp-device')) updateDevice(elInspector, deviceOf(summary, state.selectedComp));
+    else renderInspector(state.selectedComp);
   } else if (!state.selectedComp && state.selectedNet) renderNetInspector();
 
   elReadSolveVal.textContent = `${summary.elapsed_ms.toFixed(1)} ms`;
@@ -4311,6 +4321,16 @@ async function flashChip(comp, path) {
   return res;
 }
 
+/** What a sensor measures from now on, here and with the changes for KiCad. */
+async function setSense(comp, key, value) {
+  await invoke('set_sense', { componentId: comp.id, key, value });
+  state.senses.set(comp.id, { ...state.senses.get(comp.id), [key]: value });
+  const patches = state.propertyPatches.get(comp.id) || new Map();
+  patches.set('Sim.Params', withSetting(patches.get('Sim.Params') ?? comp.properties?.['Sim.Params'], key, value));
+  state.propertyPatches.set(comp.id, patches);
+  updateUnsyncedBadge();
+}
+
 async function loadHexFirmwarePath(comp, path) {
   if (!comp || !path) return;
   try {
@@ -4438,11 +4458,12 @@ function renderInspector(comp) {
   const fg = isSource ? parseSourceFuncGen(curVal) : null;
   const modelQuery = defaultModelQueryFor(comp);
   const isActiveSemi = !isMcu && !isPot && !isSwitch && !tunable && !isSource;
-  const modelOpen = state.inspOpen.model != null ? state.inspOpen.model : isActiveSemi;
-  const mcuTel = isMcu && state.simSummary && Array.isArray(state.simSummary.mcu_telemetry)
-    ? state.simSummary.mcu_telemetry.find((m) => m.reference === comp.reference) || null
+  const modelOpen = state.inspOpen.model != null ? state.inspOpen.model : isActiveSemi && !deviceOf(state.simSummary, comp);
+  const mcuTel = isMcu && state.simSummary && Array.isArray(state.simSummary.chips?.mcus)
+    ? state.simSummary.chips?.mcus.find((m) => m.reference === comp.reference) || null
     : null;
   const fwLabel = state.mcuFirmwareNames.get(comp.id) || (props['Sim.Firmware'] === EXAMPLE_FIRMWARE ? 'Example program' : props['Sim.Firmware']) || 'none';
+  const device = isMcu ? null : deviceOf(state.simSummary, comp);
   const mcuOpen = state.inspOpen.mcu != null ? state.inspOpen.mcu : true;
 
   const interactiveBenchHtml = isPot ? (() => {
@@ -4615,6 +4636,7 @@ function renderInspector(comp) {
     ${loadsHtml(suppliesOf(state.simSummary, comp))}
     ${interactiveBenchHtml}
     ${mcuSectionHtml}
+    ${deviceHtml(device)}
 
     <section class="insp-sec ${state.inspOpen.params ? 'open' : ''}" data-sec="params">
       <button class="insp-sec-head" type="button">${CHEV_SVG}<span>${isSource ? 'Function Generator' : 'Parameters'}</span><span class="insp-aside">${isSource ? '↑/↓ 1-2-5' : '↑/↓ E24'}</span></button>
@@ -4703,6 +4725,15 @@ function renderInspector(comp) {
   }
   document.getElementById('insp-run-example')?.addEventListener('click', () => loadHexFirmwarePath(comp, EXAMPLE_FIRMWARE));
   wireMcuWatch(comp, mcuTel);
+  let senseTimer = null;
+  wireDevice(elInspector, device, (key, value) => {
+    clearTimeout(senseTimer);
+    senseTimer = setTimeout(async () => {
+      await setSense(comp, key, value);
+      rememberProjectView();
+      if (!state.liveMode || state.liveState !== 'running') await runSimulation();
+    }, 120);
+  });
   const rxSendBtn = document.getElementById('insp-uart-rx-send');
   const rxInp = document.getElementById('insp-uart-rx-inp');
   if (rxSendBtn && rxInp) {

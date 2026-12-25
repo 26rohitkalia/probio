@@ -57,6 +57,14 @@ test('probes, sheet and analysis are checked against the current schematic', () 
   assert.equal(s.restoreView(undefined, board).sheet, '/');
 });
 
+test('what a sensor measures comes back with the project', () => {
+  const got = s.restoreView({ senses: [
+    { uuid: 'u', reference: 'R1_2', values: { temp: 30, lux: 'x' } },
+    { uuid: 'gone', reference: 'U9', values: { temp: 1 } },
+  ] }, board);
+  assert.deepEqual(got.senses, [{ id: 1, values: { temp: 30 } }]);
+});
+
 test('the program of a chip comes back with the project, if the chip is still there', () => {
   const got = s.restoreView({ firmware: [
     { uuid: 'u', reference: 'R1_2', path: '/fw/blink.elf' },

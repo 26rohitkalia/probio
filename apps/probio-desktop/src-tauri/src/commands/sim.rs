@@ -29,10 +29,10 @@ use serde::{Deserialize, Serialize};
 use tauri::{ipc::Response, AppHandle, State};
 
 use crate::state::{
-    board_facts, build_time_frame, emit_progress, infer_default_stop_s, is_internal_trace_name,
-    summarize_plot, summarize_traces, AppRuntimeState, CursorReadoutPayload, DesktopRuntime,
-    PendingTune, RunSetup, SimRunArgs, SimulationSummaryPayload, TimeFramePayload,
-    VirtualStimulusEntry, STOPPED,
+    board_facts, build_time_frame, by_component, emit_progress, infer_default_stop_s,
+    is_internal_trace_name, summarize_plot, summarize_traces, AppRuntimeState,
+    CursorReadoutPayload, DesktopRuntime, PendingTune, RunSetup, SimRunArgs,
+    SimulationSummaryPayload, TimeFramePayload, VirtualStimulusEntry, STOPPED,
 };
 use crate::worker_pool::{ensure_primary_worker, project_policy_for_path};
 
@@ -191,6 +191,7 @@ pub async fn run_simulation(
         for (&id, &closed) in &rt.switch_states {
             opts.switch_states.insert(ComponentId(id), closed);
         }
+        opts.senses = by_component(&rt.senses);
         for (&id, mode_s) in &args.faults {
             let mode = match mode_s.as_str() {
                 "OPEN" => FaultMode::Open,
@@ -227,7 +228,7 @@ pub async fn run_simulation(
             "Simulation",
             1,
             2,
-            if gen.mcu_specs.is_empty() {
+            if gen.chips.is_empty() {
                 "Solving in isolated libngspice…"
             } else {
                 "Co-simulating MCU + libngspice…"
@@ -235,15 +236,15 @@ pub async fn run_simulation(
             false,
         );
 
-        let (db, log, elapsed_ms, mcu_telemetry) = {
+        let (db, log, elapsed_ms, chips) = {
             let mut w_slot = worker_arc
                 .lock()
                 .map_err(|_| "worker lock poisoned".to_string())?;
             let worker = ensure_primary_worker(&mut w_slot, current_path.as_deref())?;
             worker
-                .run_deck_with_mcus_cancellable(
+                .run_deck_with_chips_cancellable(
                     &gen.spice_deck,
-                    &gen.mcu_specs,
+                    &gen.chips,
                     "desktop_run",
                     Some(cancel_arc.as_ref()),
                 )
@@ -269,13 +270,13 @@ pub async fn run_simulation(
             elapsed_ms,
             gen.spice_deck.clone(),
             log.clone(),
-            mcu_telemetry.clone(),
+            chips,
             &RunSetup {
                 model_notes: &gen.model_notes,
                 rails: &gen.rails,
                 has_signal: gen.has_signal,
                 edits: &edited_values(&args.value_overrides),
-                mcu_specs: &gen.mcu_specs,
+                mcu_specs: &gen.chips.mcus,
                 facts: &board_facts(&rt_arc),
             },
         );
@@ -292,7 +293,7 @@ pub async fn run_simulation(
             rt.keep_flows(&mut summary);
             rt.last_plot = Some(plot);
             rt.last_log = log;
-            rt.last_mcu_telemetry = mcu_telemetry;
+            rt.ran_chips = !gen.chips.is_empty();
             rt.last_model_notes = gen.model_notes;
             rt.last_rails = gen.rails;
             rt.last_has_signal = gen.has_signal;
@@ -343,7 +344,7 @@ pub fn explain_voltage(net: String, state: State<'_, AppRuntimeState>) -> Result
             rails: &rt.last_rails,
             stress: &[],
             mcu_specs: &[],
-            mcus: &[],
+            chips: &probio_mcu::ChipStates::default(),
             loads: &rt.loads,
             copper: None,
         },
@@ -447,7 +448,7 @@ pub async fn warm_tune_component(
         let (
             doc,
             current_path,
-            has_mcu,
+            has_chips,
             param_binding,
             deck_copy,
             ammeters,
@@ -467,6 +468,7 @@ pub async fn warm_tune_component(
             mcu_syms,
             pot_wipers,
             switch_states,
+            senses,
             added_elements,
         ) = {
             let rt = rt_arc
@@ -476,7 +478,7 @@ pub async fn warm_tune_component(
                 .doc
                 .clone()
                 .ok_or_else(|| "no schematic loaded".to_string())?;
-            let has_mcu = !rt.last_mcu_telemetry.is_empty()
+            let has_chips = rt.ran_chips
                 || doc
                     .components
                     .iter()
@@ -495,7 +497,7 @@ pub async fn warm_tune_component(
             (
                 doc,
                 rt.current_path.clone(),
-                has_mcu,
+                has_chips,
                 p_name,
                 rt.last_deck.clone(),
                 rt.ammeter_branches.clone(),
@@ -523,6 +525,7 @@ pub async fn warm_tune_component(
                 rt.mcu_symbols.clone(),
                 rt.pot_wipers.clone(),
                 rt.switch_states.clone(),
+                by_component(&rt.senses),
                 rt.added_elements(),
             )
         };
@@ -542,7 +545,7 @@ pub async fn warm_tune_component(
         }
 
         // Fast `alterparam` warm path for pure SPICE circuits when `.param` binding exists.
-        if !has_mcu {
+        if !has_chips {
             if let Some(p_name) = param_binding {
                 let is_res = doc
                     .components
@@ -591,7 +594,7 @@ pub async fn warm_tune_component(
                     elapsed_ms,
                     deck_copy,
                     log.clone(),
-                    Vec::new(),
+                    probio_mcu::ChipStates::default(),
                     &RunSetup {
                         model_notes: &model_notes,
                         rails: &rails,
@@ -666,6 +669,7 @@ pub async fn warm_tune_component(
         for (&id, &closed) in &switch_states {
             opts.switch_states.insert(ComponentId(id), closed);
         }
+        opts.senses = senses;
         for (&id, mode_s) in &faults {
             let mode = match mode_s.as_str() {
                 "OPEN" => FaultMode::Open,
@@ -688,15 +692,15 @@ pub async fn warm_tune_component(
         opts.virtual_bench.extend(added_elements);
 
         let gen = build_spice_deck(&doc, &analysis, &opts).map_err(|e| e.to_string())?;
-        let (db, log, elapsed_ms, mcu_telemetry) = {
+        let (db, log, elapsed_ms, chips) = {
             let mut w_slot = worker_arc
                 .lock()
                 .map_err(|_| "worker lock poisoned".to_string())?;
             let worker = ensure_primary_worker(&mut w_slot, current_path.as_deref())?;
             worker
-                .run_deck_with_mcus_cancellable(
+                .run_deck_with_chips_cancellable(
                     &gen.spice_deck,
-                    &gen.mcu_specs,
+                    &gen.chips,
                     &pending.reference,
                     Some(cancel_arc.as_ref()),
                 )
@@ -715,13 +719,13 @@ pub async fn warm_tune_component(
             elapsed_ms,
             gen.spice_deck.clone(),
             log.clone(),
-            mcu_telemetry.clone(),
+            chips,
             &RunSetup {
                 model_notes: &gen.model_notes,
                 rails: &gen.rails,
                 has_signal: gen.has_signal,
                 edits: &edited_values(&value_overrides),
-                mcu_specs: &gen.mcu_specs,
+                mcu_specs: &gen.chips.mcus,
                 facts: &board_facts(&rt_arc),
             },
         );
@@ -736,7 +740,7 @@ pub async fn warm_tune_component(
             rt.keep_flows(&mut summary);
             rt.last_plot = Some(plot);
             rt.last_log = log;
-            rt.last_mcu_telemetry = mcu_telemetry;
+            rt.ran_chips = !gen.chips.is_empty();
             rt.last_model_notes = gen.model_notes;
             rt.last_rails = gen.rails;
             rt.last_has_signal = gen.has_signal;
@@ -849,8 +853,9 @@ pub async fn step_live_chunk(
             opts.mcu_firmware_overrides
                 .insert(ComponentId(id), hex.clone());
         }
-        for (&id, rx) in &rt.mcu_uart_rx {
-            opts.mcu_uart_rx.insert(ComponentId(id), rx.clone());
+        // The chips go on from one chunk to the next, so what was typed arrives once.
+        for (id, rx) in rt.mcu_uart_rx.drain() {
+            opts.mcu_uart_rx.insert(ComponentId(id), rx);
         }
         for (&id, watch) in &rt.mcu_watch {
             opts.mcu_watch.insert(ComponentId(id), watch.clone());
@@ -864,6 +869,7 @@ pub async fn step_live_chunk(
         for (&id, &closed) in &rt.switch_states {
             opts.switch_states.insert(ComponentId(id), closed);
         }
+        opts.senses = by_component(&rt.senses);
         for (&id, mode_s) in &args.faults {
             let mode = match mode_s.as_str() {
                 "OPEN" => FaultMode::Open,
@@ -885,7 +891,8 @@ pub async fn step_live_chunk(
         }
         opts.virtual_bench.extend(rt.added_elements());
 
-        let gen = build_spice_deck(&doc, &analysis, &opts).map_err(|e| e.to_string())?;
+        let mut gen = build_spice_deck(&doc, &analysis, &opts).map_err(|e| e.to_string())?;
+        gen.chips.resume = is_continuation;
         (
             doc,
             rt.current_path.clone(),
@@ -903,15 +910,15 @@ pub async fn step_live_chunk(
     let cancel_arc = Arc::clone(&state.cancel_flag);
 
     tauri::async_runtime::spawn_blocking(move || {
-        let (db, log, elapsed_ms, mcu_telemetry) = {
+        let (db, log, elapsed_ms, chips) = {
             let mut w_slot = worker_arc
                 .lock()
                 .map_err(|_| "worker lock poisoned".to_string())?;
             let worker = ensure_primary_worker(&mut w_slot, current_path.as_deref())?;
             worker
-                .run_deck_with_mcus_cancellable(
+                .run_deck_with_chips_cancellable(
                     &gen.spice_deck,
-                    &gen.mcu_specs,
+                    &gen.chips,
                     "live_chunk",
                     Some(cancel_arc.as_ref()),
                 )
@@ -999,7 +1006,7 @@ pub async fn step_live_chunk(
             rails: &gen.rails,
             has_signal: gen.has_signal,
             edits: &edits,
-            mcu_specs: &gen.mcu_specs,
+            mcu_specs: &gen.chips.mcus,
             facts: &board_facts(&rt_arc),
         };
         let mut summary = if args.report {
@@ -1010,11 +1017,11 @@ pub async fn step_live_chunk(
                 elapsed_ms,
                 gen.spice_deck.clone(),
                 log.clone(),
-                mcu_telemetry.clone(),
+                chips,
                 &setup,
             )
         } else {
-            summarize_traces(&merged_plot, elapsed_ms, mcu_telemetry.clone())
+            summarize_traces(&merged_plot, elapsed_ms, chips)
         };
         summary.describe_setup(&setup);
 
@@ -1028,7 +1035,7 @@ pub async fn step_live_chunk(
             rt.last_deck = gen.spice_deck;
             rt.last_plot = Some(merged_plot);
             rt.last_log = log;
-            rt.last_mcu_telemetry = mcu_telemetry;
+            rt.ran_chips = !gen.chips.is_empty();
             rt.last_model_notes = gen.model_notes;
             rt.last_rails = gen.rails;
             rt.last_has_signal = gen.has_signal;

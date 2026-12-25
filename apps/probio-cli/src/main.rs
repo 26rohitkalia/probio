@@ -531,8 +531,8 @@ fn run_sim_for_doc(
     let mut client = WarmWorkerClient::spawn(worker_bin, env.libngspice_path)
         .map_err(|e| format!("failed to spawn worker: {e}"))?;
     client.set_include_policy(project_dir, allowed_roots);
-    let (db, _log, elapsed_ms, mcus) = client
-        .run_deck_with_mcus(&gen.spice_deck, &gen.mcu_specs, "cli_run")
+    let (db, _log, elapsed_ms, chips) = client
+        .run_deck_with_chips(&gen.spice_deck, &gen.chips, "cli_run")
         .map_err(|e| format!("simulation failed: {e}"))?;
     let mut plot = db
         .plots
@@ -549,8 +549,8 @@ fn run_sim_for_doc(
         model_notes: &gen.model_notes,
         rails: &gen.rails,
         stress: &stress,
-        mcu_specs: &gen.mcu_specs,
-        mcus: &mcus,
+        mcu_specs: &gen.chips.mcus,
+        chips: &chips,
         loads: &loads,
         copper: copper.as_ref(),
     });
@@ -854,7 +854,7 @@ fn main() -> ExitCode {
                         rails: &run.rails,
                         stress: &[],
                         mcu_specs: &[],
-                        mcus: &[],
+                        chips: &probio_sim::ChipStates::default(),
                         loads: &run.loads,
                         copper: None,
                     },

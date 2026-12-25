@@ -14,7 +14,7 @@
 //!   - `SPI` `0x4000_4000`: `CTRL` (1 on, 2 idles high, 4 late, bits 8 to 15 half a clock period),
 //!     `STATUS` (1 idle), `DATA`, on GPIO5, GPIO7 and GPIO4 (input)
 //!   - `I2C` `0x4000_5000`: `CTRL` (1 on, 2 start, 4 stop, 8 read a byte, 16 and more follow),
-//!     `STATUS` (1 idle), `DATA`, on GPIO14 (data) and GPIO15 (clock)
+//!     `STATUS` (1 idle, 2 nobody answered), `DATA`, on GPIO14 (data) and GPIO15 (clock)
 
 #![allow(
     clippy::cast_possible_truncation,
@@ -119,6 +119,8 @@ pub struct Rv32Mcu {
     fault: Option<String>,
     cycles: u64,
     held_cycles: u64,
+    /// Cycles of the last instruction that have not passed yet.
+    owed: u32,
     sim_time_s: f64,
     gpio: Gpio,
     pwm: Pwm,
@@ -183,6 +185,7 @@ impl Rv32Mcu {
             fault: None,
             cycles: 0,
             held_cycles: 0,
+            owed: 0,
             sim_time_s: 0.0,
             gpio: Gpio::default(),
             pwm: Pwm::default(),
@@ -241,6 +244,7 @@ impl Rv32Mcu {
     pub fn reset_epoch(&mut self) {
         self.cycles = 0;
         self.held_cycles = 0;
+        self.owed = 0;
         self.typed.clear();
         self.log.clear();
         self.volts = [0.0; 32];
@@ -351,13 +355,18 @@ impl Rv32Mcu {
             return;
         }
         while self.cycles < target {
-            let cycles = if self.fault.is_some() {
-                // The program is over, but the PWM still drives its pin.
-                4
-            } else {
-                self.step()
-            };
-            self.x[0] = 0; // x0 is always 0
+            if self.owed == 0 {
+                self.owed = if self.fault.is_some() {
+                    // The program is over, but the PWM still drives its pin.
+                    4
+                } else {
+                    self.step()
+                };
+                self.x[0] = 0; // x0 is always 0
+            }
+            // The clock of a fast SPI bus switches more than once in an instruction.
+            let cycles = if self.spi.is_busy() { 1 } else { self.owed };
+            self.owed -= cycles;
             self.cycles += u64::from(cycles);
             self.tick_peripherals(cycles);
         }
@@ -712,7 +721,7 @@ impl Rv32Mcu {
             },
             I2C_BASE => match offset {
                 0x00 => self.i2c_ctrl,
-                0x04 => u32::from(!self.i2c.is_busy()),
+                0x04 => u32::from(!self.i2c.is_busy()) | u32::from(!self.i2c.acknowledged) << 1,
                 0x08 => u32::from(self.i2c_data),
                 _ => 0,
             },

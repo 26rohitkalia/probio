@@ -228,8 +228,9 @@ pub fn load_demo(
     rt.mcu_symbols.clear();
     rt.mcu_firmware_watch.clear();
     rt.pot_wipers.clear();
+    rt.senses.clear();
     rt.switch_states.clear();
-    rt.last_mcu_telemetry.clear();
+    rt.ran_chips = false;
     rt.last_value_overrides.clear();
     rt.last_faults.clear();
     rt.last_scope_probe_nets.clear();
@@ -434,8 +435,9 @@ pub fn load_project(
         rt.mcu_symbols.clear();
         rt.mcu_firmware_watch.clear();
         rt.pot_wipers.clear();
+        rt.senses.clear();
         rt.switch_states.clear();
-        rt.last_mcu_telemetry.clear();
+        rt.ran_chips = false;
         rt.last_value_overrides.clear();
         rt.last_faults.clear();
         rt.last_scope_probe_nets.clear();

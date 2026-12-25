@@ -111,6 +111,7 @@ window.__TAURI__ = {
             default_probes: ['vgate', 'vout', 'vin'],
           };
         }
+        case 'set_sense': return null;
         case 'load_mcu_firmware':
           if (a.path.includes('gone')) throw 'No such file';
           return a.path === 'probio:example'
@@ -171,7 +172,7 @@ window.__TAURI__ = {
             spice_deck: '* deck',
             console_log: 'ok',
             node_dc_voltages: { vin: 0, vgate: 0, vout: 12, vdd: 12 },
-            mcu_telemetry: window.__mcu ? [{ ...window.__mcu, ...(window.__watch ? { moments: window.__moments, moment_count: 73 } : {}) }] : [], model_notes: window.__modelNotes || [], rails: window.__rails || [], has_signal: window.__hasSignal !== false, limits: judge(),
+            chips: { mcus: window.__mcu ? [{ ...window.__mcu, ...(window.__watch ? { moments: window.__moments, moment_count: 73 } : {}) }] : [], devices: window.__devices || [] }, model_notes: window.__modelNotes || [], rails: window.__rails || [], has_signal: window.__hasSignal !== false, limits: judge(),
           };
         case 'step_live_chunk': {
           const { dt_s, t_start_s, report } = a.args;

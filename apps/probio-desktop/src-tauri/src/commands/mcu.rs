@@ -186,6 +186,25 @@ pub fn set_pot_wiper(
     Ok(w)
 }
 
+/// What a sensor measures, for the runs from now on.
+#[tauri::command]
+pub fn set_sense(
+    component_id: u32,
+    key: String,
+    value: f64,
+    state: State<'_, AppRuntimeState>,
+) -> Result<(), String> {
+    let mut rt = state
+        .rt
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?;
+    rt.senses
+        .entry(component_id)
+        .or_default()
+        .insert(key, value);
+    Ok(())
+}
+
 #[tauri::command]
 pub fn set_switch_state(
     component_id: u32,

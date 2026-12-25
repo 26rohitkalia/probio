@@ -381,7 +381,7 @@ fn binary_worker_ipc_roundtrip_and_precision() {
         console_log: "ok".to_string(),
         elapsed_ms: 4.25,
         runs_completed: 7,
-        mcu_telemetry: Vec::new(),
+        chip_states: probio_mcu::ChipStates::default(),
     };
 
     let mut bin_buf = Vec::new();
@@ -457,8 +457,12 @@ fn live_warm_worker_pool_parallel_sweep_and_cancellation() {
             &jobs,
             &cancel,
             |w, idx, (_, deck), c| {
-                let (db, _, _, _) =
-                    w.run_deck_with_mcus_cancellable(deck, &[], &format!("j{idx}"), Some(c))?;
+                let (db, _, _, _) = w.run_deck_with_chips_cancellable(
+                    deck,
+                    &probio_mcu::Chips::default(),
+                    &format!("j{idx}"),
+                    Some(c),
+                )?;
                 let v = db.plots[0].trace_real("out").expect("out node")[0];
                 Ok(v)
             },
@@ -482,7 +486,14 @@ fn live_warm_worker_pool_parallel_sweep_and_cancellation() {
     let cancelled = pool.execute_batch(
         &jobs,
         &cancel,
-        |w, _, (_, deck), c| w.run_deck_with_mcus_cancellable(deck, &[], "cancel", Some(c)),
+        |w, _, (_, deck), c| {
+            w.run_deck_with_chips_cancellable(
+                deck,
+                &probio_mcu::Chips::default(),
+                "cancel",
+                Some(c),
+            )
+        },
         |_, _, _| {},
     );
     assert!(matches!(cancelled, Err(WorkerError::Cancelled)));

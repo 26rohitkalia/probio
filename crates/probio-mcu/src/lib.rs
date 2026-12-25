@@ -9,6 +9,7 @@
 pub mod arm;
 pub mod avr;
 mod avr_timer;
+pub mod devices;
 pub mod elf;
 pub mod ihex;
 pub mod riscv;
@@ -22,6 +23,9 @@ pub use arm::{builtin_arm_m0_adc_pwm_hex, ArmM0Mcu};
 pub use avr::{
     canonical_avr_pin, canonical_mcu_pin, is_mcu_gpio_pin, AvrMcu, McuArch, McuPinDrive,
     McuTelemetry, McuVariant,
+};
+pub use devices::{
+    device_drives, device_note, device_senses, Device, DeviceSpec, DeviceState, Screen, Sense,
 };
 pub use elf::{
     parse_avr_elf, parse_mcu_elf, resolve_symbol_for_pc, ElfArch, ElfError, ElfSymbol,
@@ -56,6 +60,54 @@ pub struct McuRunSpec {
     /// Note what it is doing each time this happens in the circuit.
     #[serde(default)]
     pub watch: Option<McuWatch>,
+}
+
+/// The chips of a circuit that run along with it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Chips {
+    pub mcus: Vec<McuRunSpec>,
+    pub devices: Vec<DeviceSpec>,
+    /// Go on from where the last run ended, as Live does, if they are the same chips.
+    #[serde(default)]
+    pub resume: bool,
+}
+
+impl Chips {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.mcus.is_empty() && self.devices.is_empty()
+    }
+
+    /// The same chips with the same programs, wired the same way. What is typed or measured may
+    /// differ.
+    #[must_use]
+    pub fn are_those_of(&self, other: &Self) -> bool {
+        let mcu = |a: &McuRunSpec, b: &McuRunSpec| {
+            a.reference == b.reference
+                && a.variant == b.variant
+                && a.f_cpu_hz.to_bits() == b.f_cpu_hz.to_bits()
+                && a.firmware_hex == b.firmware_hex
+                && a.pin_nodes == b.pin_nodes
+        };
+        let device = |a: &DeviceSpec, b: &DeviceSpec| {
+            a.reference == b.reference && a.part == b.part && a.pins == b.pins
+        };
+        self.mcus.len() == other.mcus.len()
+            && self.devices.len() == other.devices.len()
+            && self.mcus.iter().zip(&other.mcus).all(|(a, b)| mcu(a, b))
+            && self
+                .devices
+                .iter()
+                .zip(&other.devices)
+                .all(|(a, b)| device(a, b))
+    }
+}
+
+/// What they did in a run.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ChipStates {
+    pub mcus: Vec<McuTelemetry>,
+    pub devices: Vec<DeviceState>,
 }
 
 /// A net passing a level: a breakpoint set on the circuit instead of on a line of code.

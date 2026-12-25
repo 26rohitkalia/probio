@@ -19,7 +19,7 @@ use probio_kicad::{
     find_curated_model, harvest_ratings, source_wave, wave_period, ChipLoad, ComponentClass,
     ImportedSpiceModel, ParameterIssue, SchematicDocument, SheetAnalysis, SpecAssertion,
 };
-use probio_mcu::{ElfSymbol, McuRunSpec, McuTelemetry, McuWatch};
+use probio_mcu::{ChipStates, ElfSymbol, McuRunSpec, McuWatch};
 use probio_sim::{
     applies_to, audit_soa_stress, check_board, check_spec, extract_real_component_vi,
     pin_voltage_at_idx, resolve_ordered_pin_ids, sanitize_node_name, BoardCopper, BoardFlows,
@@ -69,7 +69,10 @@ pub struct DesktopRuntime {
     pub mcu_firmware_watch: HashMap<u32, (PathBuf, Option<std::time::SystemTime>)>,
     pub pot_wipers: HashMap<u32, f64>,
     pub switch_states: HashMap<u32, bool>,
-    pub last_mcu_telemetry: Vec<McuTelemetry>,
+    /// What sensors measure, by the names a run gives.
+    pub senses: HashMap<u32, BTreeMap<String, f64>>,
+    /// The last run had chips with a memory of their own in it.
+    pub ran_chips: bool,
     pub last_model_notes: Vec<ModelNote>,
     pub last_rails: Vec<Rail>,
     pub last_has_signal: bool,
@@ -136,6 +139,7 @@ impl DesktopRuntime {
             virtual_bench: faults.chain(self.added_elements()).collect(),
             pot_wipers: by_component(&self.pot_wipers),
             switch_states: by_component(&self.switch_states),
+            senses: by_component(&self.senses),
             ..DeckOptions::default()
         };
         Ok((doc, opts))
@@ -160,8 +164,10 @@ impl DesktopRuntime {
     }
 }
 
-fn by_component<T: Copy>(map: &HashMap<u32, T>) -> HashMap<ComponentId, T> {
-    map.iter().map(|(&id, &v)| (ComponentId(id), v)).collect()
+pub fn by_component<T: Clone>(map: &HashMap<u32, T>) -> HashMap<ComponentId, T> {
+    map.iter()
+        .map(|(&id, v)| (ComponentId(id), v.clone()))
+        .collect()
 }
 
 /// Pending latest-wins live-tune request for debounced 60 Hz slider/pot drags.
@@ -288,7 +294,7 @@ pub struct SimulationSummaryPayload {
     /// Missing from most Live updates, where the window keeps the one it already has.
     #[serde(flatten)]
     pub report: Option<RunReport>,
-    pub mcu_telemetry: Vec<McuTelemetry>,
+    pub chips: ChipStates,
     /// Filled in by the caller, which knows the deck that was run.
     pub model_notes: Vec<ModelNote>,
     pub rails: Vec<Rail>,
@@ -601,10 +607,10 @@ pub fn summarize_plot(
     elapsed_ms: f64,
     deck: String,
     log: String,
-    mcu_telemetry: Vec<McuTelemetry>,
+    chips: ChipStates,
     setup: &RunSetup,
 ) -> SimulationSummaryPayload {
-    let mut summary = summarize_traces(plot, elapsed_ms, mcu_telemetry);
+    let mut summary = summarize_traces(plot, elapsed_ms, chips);
 
     let node_dc_voltages: HashMap<String, f64> = plot
         .traces
@@ -665,7 +671,7 @@ pub fn summarize_plot(
         rails: setup.rails,
         stress: &soa,
         mcu_specs: setup.mcu_specs,
-        mcus: &summary.mcu_telemetry,
+        chips: &summary.chips,
         loads: &setup.facts.loads,
         copper: setup.facts.copper.as_deref(),
     });
@@ -701,7 +707,7 @@ pub fn summarize_plot(
 pub fn summarize_traces(
     plot: &PlotData,
     elapsed_ms: f64,
-    mcu_telemetry: Vec<McuTelemetry>,
+    chips: ChipStates,
 ) -> SimulationSummaryPayload {
     let shown: Vec<_> = plot
         .traces
@@ -754,7 +760,7 @@ pub fn summarize_traces(
         elapsed_ms,
         traces,
         report: None,
-        mcu_telemetry,
+        chips,
         model_notes: Vec::new(),
         rails: Vec::new(),
         has_signal: true,
@@ -1149,7 +1155,7 @@ mod summary_tests {
             1.0,
             deck,
             String::new(),
-            Vec::new(),
+            probio_mcu::ChipStates::default(),
             &super::RunSetup {
                 model_notes: &[],
                 rails: &[],
@@ -1160,7 +1166,12 @@ mod summary_tests {
             },
         );
         let full = serde_json::to_value(full).expect("json");
-        let live = serde_json::to_value(summarize_traces(&plot, 1.0, Vec::new())).expect("json");
+        let live = serde_json::to_value(summarize_traces(
+            &plot,
+            1.0,
+            probio_mcu::ChipStates::default(),
+        ))
+        .expect("json");
         assert_eq!(live["traces"], full["traces"]);
         // The window reads the report's fields from the top level, and merges updates over them.
         assert_eq!(full["spice_deck"], "* deck");

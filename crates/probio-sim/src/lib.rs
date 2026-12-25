@@ -59,6 +59,7 @@ pub use instruments::{
     trace_for_pin, BhCoreConfig, DeviceCurve, MultiDeviceCurveResult, PdnSpiceResult,
 };
 pub use power_up::{ChipOrder, PowerUp, RisingSupply};
+pub use probio_mcu::{ChipStates, Chips};
 pub use sanitizer::{sanitize_spice_deck, sanitize_spice_token, SanitizeError, SanitizePolicy};
 pub use small_signal::{
     loop_break_points, run_dc_sweep, run_loop_gain, run_noise, source_references, DcSweepResult,

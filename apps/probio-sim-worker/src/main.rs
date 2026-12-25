@@ -32,8 +32,8 @@ mod ngspice_ffi {
     use probio_core::signal::{PlotData, SignalDatabase, Trace, TraceValues};
     use probio_core::{TraceId, Unit};
     use probio_mcu::{
-        is_mcu_gpio_pin, resolve_symbol_for_pc, ElfSymbol, McuCore, McuMoment, McuPin, McuRunSpec,
-        McuTelemetry, McuWatch,
+        is_mcu_gpio_pin, resolve_symbol_for_pc, ChipStates, Chips, Device, ElfSymbol, McuCore,
+        McuMoment, McuPin, McuWatch,
     };
 
     #[repr(C)]
@@ -116,8 +116,6 @@ mod ngspice_ffi {
         /// The pins that are in the circuit.
         pins: Vec<McuPin>,
         typed: String,
-        /// Lowercased SPICE node name -> list of canonical MCU pin names (`"VCC"`, `"PC0"`, `"PA6"`, `"GPIO6"`, ...)
-        node_to_pins: HashMap<String, Vec<String>>,
         watched_pins: Vec<String>,
         symbols: Vec<ElfSymbol>,
         watch: Option<McuWatch>,
@@ -140,12 +138,9 @@ mod ngspice_ffi {
 
     impl ActiveMcuInstance {
         /// Run the chip up to `t`, stopping on the way to look at it if the watched net passed its level.
-        fn advance_watching(&mut self, t: f64, nodes: &[(String, f64)]) {
-            let sample = self.watch.as_ref().and_then(|w| {
-                let (_, volts) = nodes.iter().find(|(n, _)| n.eq_ignore_ascii_case(&w.net))?;
-                Some((w, *volts))
-            });
-            if let Some((watch, now)) = sample {
+        /// `volts` is what the watched net is at.
+        fn advance_watching(&mut self, t: f64, volts: Option<f64>) {
+            if let Some((watch, now)) = self.watch.as_ref().zip(volts) {
                 let at = self
                     .watched
                     .filter(|(before, _)| *before < t)
@@ -180,8 +175,8 @@ mod ngspice_ffi {
         /// How long the next step from `t` may be, so that no pin switches within it but right at
         /// its start. Without this, an edge would be as wide as a step.
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        fn until_a_pin_switches(&mut self, t: f64, step: f64) -> f64 {
-            let slices = (step / EDGE_S).ceil().min(64.0);
+        fn until_a_pin_switches(&mut self, t: f64, step: f64, edge: f64) -> f64 {
+            let slices = (step / edge).ceil().min(64.0);
             if slices < 2.0 || self.short_steps >= MOST_SHORT_STEPS {
                 return step;
             }
@@ -222,6 +217,29 @@ mod ngspice_ffi {
         }
     }
 
+    /// A pin whose voltage a chip wants to know.
+    #[derive(Debug, Clone)]
+    enum Listener {
+        /// By its canonical name: `VCC`, `PC0`, `PA6`, `GPIO6`.
+        Mcu(usize, String),
+        Device(usize, usize),
+        Watch(usize),
+    }
+
+    /// Where the solver keeps what the chips listen to. The same for every step of a run.
+    #[derive(Default)]
+    struct Heard {
+        count: usize,
+        time: Option<usize>,
+        volts: Vec<(usize, Listener)>,
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum Speaker {
+        Mcu(usize, McuPin),
+        Device(usize, usize),
+    }
+
     struct CallbackState {
         log_lines: Vec<String>,
         fatal_exit: Option<c_int>,
@@ -230,8 +248,19 @@ mod ngspice_ffi {
         hb_seq: u32,
         hb_suspect: String,
         mcus: Vec<ActiveMcuInstance>,
-        /// Lowercased external source name (`v_mcu_v_u1_pd6`) -> `(mcu_idx, pin_name, is_conductance)`
-        vsrc_map: HashMap<String, (usize, McuPin, bool)>,
+        devices: Vec<Device>,
+        /// Lowercased external source name (`v_mcu_v_u1_pd6`), whose pin it is, and whether it is its
+        /// conductance.
+        vsrc_map: HashMap<String, (Speaker, bool)>,
+        /// By the lowercased name of the node.
+        listeners: HashMap<String, Vec<Listener>>,
+        heard: Heard,
+        /// How wide the edge of a pin is in the circuit.
+        edge_s: f64,
+        /// What the chips were made from.
+        chips: Chips,
+        /// The time of the chips when that of the circuit is 0.
+        base_s: f64,
     }
 
     extern "C" fn cb_send_char(msg: *mut c_char, _id: c_int, user: *mut c_void) -> c_int {
@@ -327,7 +356,7 @@ mod ngspice_ffi {
             let Ok(mut guard) = state.lock() else {
                 return;
             };
-            if guard.mcus.is_empty() {
+            if guard.mcus.is_empty() && guard.devices.is_empty() {
                 return;
             }
             let all = unsafe { &*vdata };
@@ -335,43 +364,65 @@ mod ngspice_ffi {
                 return;
             }
             let n = usize::try_from(all.veccount).unwrap_or(0);
-            let mut t_now: Option<f64> = None;
-            let mut sampled_nodes: Vec<(String, f64)> = Vec::new();
-            for i in 0..n {
-                let vp = unsafe { *all.vecsa.add(i) };
-                if vp.is_null() {
-                    continue;
-                }
-                let v = unsafe { &*vp };
-                if v.name.is_null() || !v.creal.is_finite() {
-                    continue;
-                }
-                let raw_name = unsafe { CStr::from_ptr(v.name) }
-                    .to_string_lossy()
-                    .to_ascii_lowercase();
-                let leaf = raw_name.rsplit('.').next().unwrap_or(&raw_name).trim();
-                if v.is_scale || leaf == "time" {
-                    t_now = Some(v.creal);
-                } else {
-                    let norm = leaf
+            let value = |i: usize| -> Option<f64> {
+                let v = unsafe { (*all.vecsa.add(i)).as_ref() }?;
+                v.creal.is_finite().then_some(v.creal)
+            };
+            let CallbackState {
+                mcus,
+                devices,
+                listeners,
+                heard,
+                base_s,
+                ..
+            } = &mut *guard;
+            if heard.count != n {
+                *heard = Heard {
+                    count: n,
+                    ..Heard::default()
+                };
+                for i in 0..n {
+                    let Some(v) = (unsafe { (*all.vecsa.add(i)).as_ref() }) else {
+                        continue;
+                    };
+                    if v.name.is_null() {
+                        continue;
+                    }
+                    let name = unsafe { CStr::from_ptr(v.name) }
+                        .to_string_lossy()
+                        .to_ascii_lowercase();
+                    let leaf = name.rsplit('.').next().unwrap_or(&name).trim();
+                    if v.is_scale || leaf == "time" {
+                        heard.time = Some(i);
+                        continue;
+                    }
+                    let node = leaf
                         .strip_prefix("v(")
                         .and_then(|s| s.strip_suffix(')'))
-                        .unwrap_or(leaf)
-                        .to_string();
-                    sampled_nodes.push((norm, v.creal));
+                        .unwrap_or(leaf);
+                    let all = listeners.get(node).into_iter().flatten();
+                    heard.volts.extend(all.map(|l| (i, l.clone())));
                 }
             }
-            for inst in &mut guard.mcus {
-                for (node, volts) in &sampled_nodes {
-                    if let Some(pins) = inst.node_to_pins.get(node) {
-                        for pin in pins {
-                            inst.mcu.set_analog_pin_voltage(pin, *volts);
-                            inst.ahead = None;
-                        }
+            let mut watched = vec![None; mcus.len()];
+            for (i, listener) in &heard.volts {
+                let Some(volts) = value(*i) else { continue };
+                match listener {
+                    Listener::Mcu(k, pin) => {
+                        mcus[*k].mcu.set_analog_pin_voltage(pin, volts);
+                        mcus[*k].ahead = None;
                     }
+                    Listener::Device(k, pin) => devices[*k].set_volts(*pin, volts),
+                    Listener::Watch(k) => watched[*k] = Some(volts),
                 }
-                if let Some(t) = t_now {
-                    inst.advance_watching(t, &sampled_nodes);
+            }
+            if let Some(t) = heard.time.and_then(value) {
+                let t = t + *base_s;
+                for (inst, volts) in mcus.iter_mut().zip(watched) {
+                    inst.advance_watching(t, volts);
+                }
+                for device in devices {
+                    device.advance_to(t);
                 }
             }
         });
@@ -399,14 +450,21 @@ mod ngspice_ffi {
             let Ok(mut guard) = state.lock() else {
                 return;
             };
-            let CallbackState { mcus, vsrc_map, .. } = &mut *guard;
-            let Some(&(mcu_idx, pin, is_conductance)) = vsrc_map.get(&name) else {
+            let CallbackState {
+                mcus,
+                devices,
+                vsrc_map,
+                base_s,
+                ..
+            } = &mut *guard;
+            let actual_time = actual_time + *base_s;
+            let Some(&(speaker, is_conductance)) = vsrc_map.get(&name) else {
                 return;
             };
-            let Some(inst) = mcus.get_mut(mcu_idx) else {
-                return;
+            let drive = match speaker {
+                Speaker::Mcu(k, pin) => mcus[k].at(actual_time).drive(pin),
+                Speaker::Device(k, pin) => devices[k].drive(pin, actual_time),
             };
-            let drive = inst.at(actual_time).drive(pin);
             unsafe {
                 *v_out = if is_conductance {
                     drive.conductance_s
@@ -434,6 +492,7 @@ mod ngspice_ffi {
             }
             let state = unsafe { &*(user.cast::<Mutex<CallbackState>>()) };
             if let Ok(mut guard) = state.lock() {
+                let actual_time = actual_time + guard.base_s;
                 for inst in &mut guard.mcus {
                     if actual_time > inst.mcu.sim_time_s() {
                         inst.mcu.advance_to_time(actual_time);
@@ -442,8 +501,10 @@ mod ngspice_ffi {
                 }
                 if !delta_time.is_null() {
                     let step = unsafe { *delta_time };
-                    let shorter = guard.mcus.iter_mut().fold(step, |step, inst| {
-                        inst.until_a_pin_switches(actual_time, step)
+                    let edge = guard.edge_s;
+                    let shorter = guard.devices.iter().fold(step, |s, d| d.step(s, edge));
+                    let shorter = guard.mcus.iter_mut().fold(shorter, |step, inst| {
+                        inst.until_a_pin_switches(actual_time, step, edge)
                     });
                     if shorter > 0.0 && shorter < step {
                         unsafe { *delta_time = shorter };
@@ -573,7 +634,13 @@ mod ngspice_ffi {
                     hb_seq: 2,
                     hb_suspect: "init".to_string(),
                     mcus: Vec::new(),
+                    devices: Vec::new(),
                     vsrc_map: HashMap::new(),
+                    listeners: HashMap::new(),
+                    heard: Heard::default(),
+                    edge_s: EDGE_S,
+                    chips: Chips::default(),
+                    base_s: 0.0,
                 })));
             let user_ptr = std::ptr::from_ref(cb_state).cast::<c_void>().cast_mut();
 
@@ -709,11 +776,10 @@ mod ngspice_ffi {
         pub fn run_deck(
             &mut self,
             deck: &str,
-            mcu_specs: &[McuRunSpec],
-        ) -> Result<(SignalDatabase, String, Vec<McuTelemetry>), (String, String)> {
+            chips: &Chips,
+        ) -> Result<(SignalDatabase, String, ChipStates), (String, String)> {
             self.clear_log();
-            self.install_mcus(mcu_specs)
-                .map_err(|e| (e, String::new()))?;
+            self.install_chips(chips).map_err(|e| (e, String::new()))?;
             let _ = self.command("destroy all");
             if self.has_loaded_circuit {
                 let _ = self.command("remcirc");
@@ -747,31 +813,46 @@ mod ngspice_ffi {
                 .extract_current_plot()
                 .and_then(|db| gave_up(&log, &db, self.stop_s).map_or(Ok(db), Err))
                 .map_err(|e| (solver_failure(&log).unwrap_or(e), log.clone()))?;
-            let telemetry = self.collect_mcu_telemetry();
-            Ok((db, log, telemetry))
+            let states = self.chip_states();
+            Ok((db, log, states))
         }
 
-        fn install_mcus(&self, specs: &[McuRunSpec]) -> Result<(), String> {
-            let mut mcus = Vec::with_capacity(specs.len());
+        fn install_chips(&self, chips: &Chips) -> Result<(), String> {
+            if chips.resume && self.resume_chips(chips) {
+                return Ok(());
+            }
+            let mut mcus = Vec::with_capacity(chips.mcus.len());
             let mut vsrc_map = HashMap::new();
-            for (idx, spec) in specs.iter().enumerate() {
+            let mut listeners: HashMap<String, Vec<Listener>> = HashMap::new();
+            let mut listen = |node: &str, listener| {
+                let node = node.to_ascii_lowercase();
+                listeners.entry(node).or_default().push(listener);
+            };
+            for (idx, spec) in chips.mcus.iter().enumerate() {
                 let mcu = McuCore::from_spec(spec)
                     .map_err(|e| format!("MCU `{}` Intel HEX load error: {e}", spec.reference))?;
-                let mut node_to_pins: HashMap<String, Vec<String>> = HashMap::new();
                 let mut watched_pins = Vec::new();
                 let mut pins = Vec::new();
                 let safe_ref = probio_sim::sanitize_node_name(&spec.reference).to_ascii_lowercase();
                 for (pin, node) in &spec.pin_nodes {
-                    let node_l = node.to_ascii_lowercase();
-                    node_to_pins.entry(node_l).or_default().push(pin.clone());
+                    listen(node, Listener::Mcu(idx, pin.clone()));
                     watched_pins.push(pin.clone());
                     if is_mcu_gpio_pin(pin) {
                         let pin_l = pin.to_ascii_lowercase();
                         let id = mcu.pin(pin);
                         pins.push(id);
-                        vsrc_map.insert(format!("v_mcu_v_{safe_ref}_{pin_l}"), (idx, id, false));
-                        vsrc_map.insert(format!("v_mcu_g_{safe_ref}_{pin_l}"), (idx, id, true));
+                        vsrc_map.insert(
+                            format!("v_mcu_v_{safe_ref}_{pin_l}"),
+                            (Speaker::Mcu(idx, id), false),
+                        );
+                        vsrc_map.insert(
+                            format!("v_mcu_g_{safe_ref}_{pin_l}"),
+                            (Speaker::Mcu(idx, id), true),
+                        );
                     }
+                }
+                if let Some(watch) = &spec.watch {
+                    listen(&watch.net, Listener::Watch(idx));
                 }
                 mcus.push(ActiveMcuInstance {
                     reference: spec.reference.clone(),
@@ -779,7 +860,6 @@ mod ngspice_ffi {
                     ahead: None,
                     pins,
                     typed: spec.uart_rx_input.clone(),
-                    node_to_pins,
                     watched_pins,
                     symbols: spec.symbols.clone(),
                     watch: spec.watch.clone(),
@@ -789,15 +869,86 @@ mod ngspice_ffi {
                     short_steps: 0,
                 });
             }
+            let mut devices = Vec::with_capacity(chips.devices.len());
+            for spec in &chips.devices {
+                let idx = devices.len();
+                let Some(device) = Device::new(spec) else {
+                    continue;
+                };
+                let safe_ref = probio_sim::sanitize_node_name(&spec.reference).to_ascii_lowercase();
+                for (pin, (_, node)) in spec.pins.iter().enumerate() {
+                    listen(node, Listener::Device(idx, pin));
+                    let speaker = Speaker::Device(idx, pin);
+                    vsrc_map.insert(format!("v_mcu_v_{safe_ref}_p{pin}"), (speaker, false));
+                    vsrc_map.insert(format!("v_mcu_g_{safe_ref}_p{pin}"), (speaker, true));
+                }
+                devices.push(device);
+            }
+            // What answers has to see each clock of the fastest bus the chips have.
+            let clock = chips.mcus.iter().map(|m| m.f_cpu_hz).fold(0.0, f64::max);
+            let edge_s = if devices.is_empty() || clock <= 0.0 {
+                EDGE_S
+            } else {
+                (0.25 / clock).clamp(8e-9, EDGE_S)
+            };
             if let Ok(mut g) = self.cb_state.lock() {
                 g.mcus = mcus;
+                g.devices = devices;
                 g.vsrc_map = vsrc_map;
+                g.listeners = listeners;
+                g.heard = Heard::default();
+                g.edge_s = edge_s;
+                g.chips = chips.clone();
+                g.base_s = 0.0;
             }
             Ok(())
         }
 
-        fn reset_mcus_for_rerun(&self) {
+        /// Whether the chips of the last run could go on in this one.
+        fn resume_chips(&self, chips: &Chips) -> bool {
+            let Ok(mut guard) = self.cb_state.lock() else {
+                return false;
+            };
+            let g = &mut *guard;
+            if !chips.are_those_of(&g.chips) || g.devices.len() != chips.devices.len() {
+                return false;
+            }
+            let times = g.mcus.iter().map(|m| m.mcu.sim_time_s());
+            g.base_s = times
+                .chain(g.devices.iter().map(Device::time_s))
+                .fold(0.0, f64::max);
+            for (inst, spec) in g.mcus.iter_mut().zip(&chips.mcus) {
+                inst.mcu.queue_uart_rx(spec.uart_rx_input.as_bytes());
+                inst.watch.clone_from(&spec.watch);
+                inst.ahead = None;
+                inst.watched = None;
+                inst.short_steps = 0;
+            }
+            for (device, spec) in g.devices.iter_mut().zip(&chips.devices) {
+                device.set_senses(&spec.settings);
+            }
+            // A net may be watched that was not before.
+            for all in g.listeners.values_mut() {
+                all.retain(|l| !matches!(l, Listener::Watch(_)));
+            }
+            for (idx, spec) in chips.mcus.iter().enumerate() {
+                if let Some(watch) = &spec.watch {
+                    let node = watch.net.to_ascii_lowercase();
+                    let heard = g.listeners.entry(node).or_default();
+                    heard.push(Listener::Watch(idx));
+                }
+            }
+            g.heard = Heard::default();
+            true
+        }
+
+        fn reset_chips_for_rerun(&self) {
             if let Ok(mut g) = self.cb_state.lock() {
+                g.heard = Heard::default();
+                g.base_s = 0.0;
+                for device in &mut g.devices {
+                    device.reset();
+                }
                 for inst in &mut g.mcus {
                     inst.mcu.reset_epoch();
                     inst.mcu.queue_uart_rx(inst.typed.as_bytes());
@@ -810,9 +961,14 @@ mod ngspice_ffi {
             }
         }
 
-        fn collect_mcu_telemetry(&self) -> Vec<McuTelemetry> {
-            if let Ok(g) = self.cb_state.lock() {
-                g.mcus
+        fn chip_states(&self) -> ChipStates {
+            let Ok(g) = self.cb_state.lock() else {
+                return ChipStates::default();
+            };
+            ChipStates {
+                devices: g.devices.iter().map(Device::state).collect(),
+                mcus: g
+                    .mcus
                     .iter()
                     .map(|i| {
                         let mut t = i.mcu.telemetry(&i.reference, &i.watched_pins);
@@ -829,9 +985,7 @@ mod ngspice_ffi {
                         }
                         t
                     })
-                    .collect()
-            } else {
-                Vec::new()
+                    .collect(),
             }
         }
 
@@ -840,7 +994,7 @@ mod ngspice_ffi {
             &mut self,
             param_name: &str,
             value: f64,
-        ) -> Result<(SignalDatabase, String, Vec<McuTelemetry>), (String, String)> {
+        ) -> Result<(SignalDatabase, String, ChipStates), (String, String)> {
             if !self.has_loaded_circuit {
                 return Err((
                     "no circuit loaded in warm worker".to_string(),
@@ -848,7 +1002,7 @@ mod ngspice_ffi {
                 ));
             }
             self.clear_log();
-            self.reset_mcus_for_rerun();
+            self.reset_chips_for_rerun();
             let _ = self.command("destroy all");
             let alter_cmd = format!("alterparam {param_name} = {value:e}");
             let rc1 = self
@@ -867,8 +1021,8 @@ mod ngspice_ffi {
                 .extract_current_plot()
                 .and_then(|db| gave_up(&log, &db, self.stop_s).map_or(Ok(db), Err))
                 .map_err(|e| (solver_failure(&log).unwrap_or(e), log.clone()))?;
-            let telemetry = self.collect_mcu_telemetry();
-            Ok((db, log, telemetry))
+            let states = self.chip_states();
+            Ok((db, log, states))
         }
 
         fn extract_current_plot(&self) -> Result<SignalDatabase, String> {
@@ -1177,7 +1331,7 @@ fn main() {
                 suspect_hint,
                 allowed_roots,
                 project_dir,
-                mcus,
+                chips,
             } => {
                 if let Some(ref mut f) = hb_file {
                     seq = seq.wrapping_add(2);
@@ -1198,8 +1352,8 @@ fn main() {
                         if let Some(ref mut eng) = engine {
                             eng.set_suspect_hint(&suspect_hint);
                             let t0 = Instant::now();
-                            match eng.run_deck(&clean_deck, &mcus) {
-                                Ok((db, console_log, mcu_telemetry)) => {
+                            match eng.run_deck(&clean_deck, &chips) {
+                                Ok((db, console_log, chip_states)) => {
                                     runs_completed += 1;
                                     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
                                     if let Some(ref mut f) = hb_file {
@@ -1216,7 +1370,7 @@ fn main() {
                                         console_log,
                                         elapsed_ms,
                                         runs_completed,
-                                        mcu_telemetry,
+                                        chip_states,
                                     }
                                 }
                                 Err((message, console_log)) => WorkerResponse::Err {
@@ -1253,7 +1407,7 @@ fn main() {
                 } else if let Some(ref mut eng) = engine {
                     let t0 = Instant::now();
                     match eng.alter_param_and_rerun(&param_name, value) {
-                        Ok((db, console_log, mcu_telemetry)) => {
+                        Ok((db, console_log, chip_states)) => {
                             runs_completed += 1;
                             let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
                             WorkerResponse::Ok {
@@ -1261,7 +1415,7 @@ fn main() {
                                 console_log,
                                 elapsed_ms,
                                 runs_completed,
-                                mcu_telemetry,
+                                chip_states,
                             }
                         }
                         Err((message, console_log)) => WorkerResponse::Err {
