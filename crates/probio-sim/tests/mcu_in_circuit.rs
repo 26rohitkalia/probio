@@ -185,6 +185,13 @@ fn compiled_firmware_drives_a_real_circuit() {
             .collect();
         assert_eq!(heard, told.uart_tx, "{}", chip.value);
 
+        // No pin goes beyond the supply: nothing in this circuit could take it there.
+        for net in ["vtx", "vpwm"] {
+            let volts = plot.trace_real(net).unwrap();
+            let far = |v: &&f64| **v < -0.01 || **v > chip.volts + 0.01;
+            assert_eq!(volts.iter().find(far), None, "{} {net}", chip.value);
+        }
+
         // Each PWM period is right, and not only their average.
         let vpwm = plot.trace_real("vpwm").unwrap();
         let periods = decode_pwm_analog(&plot.x, &vpwm, None);

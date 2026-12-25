@@ -1331,30 +1331,16 @@ pub fn build_spice_deck(
                     } else if is_mcu_gpio_pin(&canon) {
                         let pin_l = canon.to_ascii_lowercase();
                         let ref_l = safe_ref.to_ascii_lowercase();
-                        let v_raw = format!("mcu_vr_{ref_l}_{pin_l}");
                         let v_node = format!("mcu_v_{ref_l}_{pin_l}");
-                        let g_raw = format!("mcu_gr_{ref_l}_{pin_l}");
                         let g_node = format!("mcu_g_{ref_l}_{pin_l}");
-                        // Real `libngspice` external voltage & conductance sources driven synchronously by `probio-mcu`,
-                        // with physical 10 ns CMOS edge slew (`1k * 10p`) for C¹-smooth SPICE convergence.
-                        let _ = writeln!(
-                            body_lines,
-                            "V_MCU_V_{safe_ref}_{canon} {v_raw} 0 dc 0 external"
-                        );
-                        let _ = writeln!(
-                            body_lines,
-                            "R_MCU_VS_{safe_ref}_{canon} {v_raw} {v_node} 1k"
-                        );
-                        let _ = writeln!(body_lines, "C_MCU_VS_{safe_ref}_{canon} {v_node} 0 10p");
-                        let _ = writeln!(
-                            body_lines,
-                            "V_MCU_G_{safe_ref}_{canon} {g_raw} 0 dc 0 external"
-                        );
-                        let _ = writeln!(
-                            body_lines,
-                            "R_MCU_GS_{safe_ref}_{canon} {g_raw} {g_node} 1k"
-                        );
-                        let _ = writeln!(body_lines, "C_MCU_GS_{safe_ref}_{canon} {g_node} 0 10p");
+                        // The worker fills in these two sources, and ends a step where a pin
+                        // switches. A filter behind them would ring at such steps.
+                        for (kind, node) in [("V", &v_node), ("G", &g_node)] {
+                            let _ = writeln!(
+                                body_lines,
+                                "V_MCU_{kind}_{safe_ref}_{canon} {node} 0 dc 0 external"
+                            );
+                        }
                         let _ = writeln!(
                             body_lines,
                             "B_MCU_{safe_ref}_{canon} {sp_node} 0 I=(v({sp_node}) - v({v_node})) * max(1e-7, v({g_node}))"
