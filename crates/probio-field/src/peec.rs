@@ -514,10 +514,10 @@ impl<'a> Field<'a> {
                 .all(|n| island(n) == home)
     }
 
-    /// One ampere through a port, as what goes into every node.
-    fn push(&self, port: Option<&Port>) -> Vec<f64> {
+    /// One ampere through one or more ports, as what goes into every node.
+    fn push(&self, port: &[Port]) -> Vec<f64> {
         let mut push = vec![0.0; self.metal.nodes.len()];
-        if let Some(port) = port {
+        for port in port {
             for (side, sign) in [(&port.plus, 1.0), (&port.minus, -1.0)] {
                 for &n in side {
                     push[n as usize] += sign / side.len() as f64;
@@ -537,7 +537,21 @@ impl<'a> Field<'a> {
         accuracy: f64,
         done: &mut dyn FnMut(usize) -> bool,
     ) -> Option<Fast> {
-        if ports.is_empty() || !ports.iter().all(|p| self.joins(p)) {
+        let loops: Vec<Vec<Port>> = ports.iter().map(|p| vec![p.clone()]).collect();
+        self.fast_loops(&loops, accuracy, done)
+    }
+
+    /// The same for loops, each of ports the same current goes through: out on one net and back on
+    /// another, for example. As much work as so many single ports.
+    #[must_use]
+    pub fn fast_loops(
+        &self,
+        ports: &[Vec<Port>],
+        accuracy: f64,
+        done: &mut dyn FnMut(usize) -> bool,
+    ) -> Option<Fast> {
+        let good = |l: &Vec<Port>| !l.is_empty() && l.iter().all(|p| self.joins(p));
+        if ports.is_empty() || !ports.iter().all(good) {
             return None;
         }
         // The two halves of a complex number are two ports that know nothing of each other.
@@ -562,22 +576,38 @@ impl<'a> Field<'a> {
             unsettled: 0.0,
         };
         for pair in ports.chunks(2) {
-            let push = [self.push(pair.first()), self.push(pair.get(1))];
+            let of = |k: usize| self.push(pair.get(k).map_or(&[], Vec::as_slice));
+            let push = [of(0), of(1)];
             let mut amps = self.answer(&nil, Some([&push[0], &push[1]]));
             let mut volts = self.couple(&amps, nil.clone(), omega);
             let mut left: Vec<Complex64> = volts.iter().map(|v| -v).collect();
             let mut better = self.answer(&left, None);
             let mut way = better.clone();
             let mut size = dot(&left, &better);
-            let mut off = f64::INFINITY;
+            // A half that has settled stays as it is, and one without a port never moves. Steps
+            // made of rounding errors alone would lead away from the answer again.
+            let mut off = [f64::INFINITY, 0.0];
+            if pair.len() > 1 {
+                off[1] = f64::INFINITY;
+            }
+            let moves = |off: f64| off >= accuracy * 0.1;
             for _ in 0..MOST_STEPS {
                 let shares = ratio(size, dot(&amps, &volts));
-                off = shares[0].max(shares[1]);
-                if off < accuracy * 0.1 {
+                for (off, share) in off.iter_mut().zip(shares) {
+                    if moves(*off) {
+                        *off = share.abs();
+                    }
+                }
+                if !off.iter().any(|o| moves(*o)) {
                     break;
                 }
                 let push = self.couple(&way, nil.clone(), omega);
-                let k = ratio(size, dot(&way, &push));
+                let mut k = ratio(size, dot(&way, &push));
+                for (k, off) in k.iter_mut().zip(off) {
+                    if !moves(off) {
+                        *k = 0.0;
+                    }
+                }
                 for (((i, v), r), (w, p)) in amps
                     .iter_mut()
                     .zip(&mut volts)
@@ -597,7 +627,7 @@ impl<'a> Field<'a> {
                 }
                 out.steps += 1;
             }
-            out.unsettled = out.unsettled.max(off);
+            out.unsettled = out.unsettled.max(off[0]).max(off[1]);
             for k in 0..pair.len() {
                 let part = |c: &Complex64| if k == 0 { c.re } else { c.im };
                 out.amps.push(amps.iter().map(part).collect());
@@ -642,8 +672,8 @@ impl<'a> Field<'a> {
         let mut voltages = Vec::with_capacity(ports.len());
         let (mut steps, mut unsettled) = (0, 0.0_f64);
         for port in ports {
-            let push = self.push(Some(port));
-            let none = self.push(None);
+            let push = self.push(std::slice::from_ref(port));
+            let none = self.push(&[]);
             let mut amps = self.answer(&vec![ZERO; self.ohms.len()], Some([&push, &none]));
             let mut volts = self.voltages(&amps);
             let mut left: Vec<Complex64> = volts.iter().map(|v| -v).collect();

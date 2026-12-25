@@ -110,3 +110,60 @@ fn the_size_of_the_grid_hardly_matters() {
     println!("{l:?}");
     assert!(l.iter().all(|v| (v / l[2] - 1.0).abs() < 0.01));
 }
+
+/// Current that spreads between two planes from one place to another. The planes as a cavity (Xu, Wang
+/// and Hubing, IEEE Trans. Advanced Packaging 26 (1), 2003), far below its first resonance.
+#[test]
+fn planes_spread_current_like_a_cavity() {
+    let (a, b, h, side) = (40.0, 30.0, 0.2, 2.0);
+    let (from, to) = ([8.0, 9.0], [29.0, 20.0]);
+    let (pitch, pi) = (0.5, std::f64::consts::PI);
+    let sinc = |x: f64| if x.abs() < 1e-12 { 1.0 } else { x.sin() / x };
+    let mut known = 0.0;
+    for m in 0..200 {
+        for n in 0..200 {
+            if m + n == 0 {
+                continue;
+            }
+            let (kx, ky) = (f64::from(m) * pi / a, f64::from(n) * pi / b);
+            let shape = |p: [f64; 2]| {
+                (kx * p[0]).cos()
+                    * (ky * p[1]).cos()
+                    * sinc(kx * side / 2.0)
+                    * sinc(ky * side / 2.0)
+            };
+            let twice = |k: i32| if k == 0 { 1.0 } else { 2.0 };
+            known += twice(m) * twice(n) * (shape(from) - shape(to)).powi(2) / (kx * kx + ky * ky);
+        }
+    }
+    known *= 0.4 * pi * h / (a * b);
+
+    let grid = Grid::over([0.0, 0.0], [a, b], pitch, 1 << 20);
+    let planes = [bar(1, 0, [0.0, 0.0], [a, b]), bar(2, 1, [0.0, 0.0], [a, b])];
+    let metal = Conductors::new(grid, layers(&[0.0, h], 0.001), &planes, &[]);
+    let field = Field::for_edges(&metal, 1e9);
+    let near = |net, layer, p: [f64; 2]| {
+        metal.nodes_near(net, layer, p, side, |q| {
+            (0..2).all(|k| (q[k] - p[k]).abs() < side / 2.0)
+        })
+    };
+    let there = || Port {
+        plus: near(1, 0, from),
+        minus: near(1, 0, to),
+    };
+    let back = || Port {
+        plus: near(2, 1, to),
+        minus: near(2, 1, from),
+    };
+    let loop_of = || vec![there(), back()];
+    let fast = field.fast_loops(&[loop_of()], 0.01, &mut |_| true).unwrap();
+    let ours = fast.nanohenries[0][0];
+    println!("planes: {ours:.4} nH, cavity {known:.4} nH");
+    // One port alone, or one of two: the same answer, after few steps.
+    let two = field
+        .fast_loops(&[loop_of(), loop_of()], 0.01, &mut |_| true)
+        .unwrap();
+    assert!((two.nanohenries[0][0] / ours - 1.0).abs() < 1e-6);
+    assert!(fast.steps < 40 && fast.steps == two.steps, "{}", fast.steps);
+    assert!((ours / known - 1.0).abs() < 0.04, "{ours} {known}");
+}

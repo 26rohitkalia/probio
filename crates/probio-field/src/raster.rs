@@ -374,15 +374,16 @@ impl Conductors {
         for b in barrels {
             // A hole wider than a cell stands on all cells it covers.
             let mut spots = self.cells_near(b.at, b.radius);
-            if spots.len() < 2 {
-                spots = self.cells_near(b.at, 0.0);
+            let is_wide = spots.len() > 1 && b.radius > h;
+            if !is_wide {
+                spots = self.cells_around(b);
             }
             let wall = b.wall.min(b.radius);
             let area = std::f64::consts::PI * (2.0 * b.radius - wall) * wall;
-            let radius = if spots.len() < 2 {
-                b.radius.min(h)
-            } else {
+            let radius = if is_wide {
                 0.447 * h
+            } else {
+                radius_of_each(&spots, b.radius.min(h) / h) * h
             };
             for &(x, y) in &spots {
                 for l in b.layers.0..b.layers.1.min(self.layers.len().saturating_sub(1)) {
@@ -403,6 +404,24 @@ impl Conductors {
                 columns += 1;
             }
         }
+    }
+
+    /// Where a hole narrower than a cell stands: the cell it is in, with those beside it that it is
+    /// about as close to, so that the middle of them all is hardly off its own. Only where the
+    /// copper it joins is there as well.
+    fn cells_around(&self, b: &Barrel) -> Vec<(usize, usize)> {
+        let Some(&home) = self.cells_near(b.at, 0.0).first() else {
+            return Vec::new();
+        };
+        let last = b.layers.1.min(self.layers.len().saturating_sub(1));
+        let on = |(x, y): (usize, usize)| {
+            let layers = b.layers.0..=last;
+            layers.map(move |l| self.node(l, x, y, b.net).is_some())
+        };
+        let mut spots = self.cells_near(b.at, 0.75 * self.grid.pitch);
+        spots.retain(|&s| s != home && on(home).zip(on(s)).all(|(home, there)| there || !home));
+        spots.push(home);
+        spots
     }
 
     /// Cells whose middle is within `reach` of a point, or the one it is in if `reach` is 0.
@@ -479,6 +498,22 @@ impl Conductors {
         }
         found
     }
+}
+
+/// Radius of each of several rods, a cell apart, that act like a single one of `whole` together. In
+/// cells.
+fn radius_of_each(spots: &[(usize, usize)], whole: f64) -> f64 {
+    let n = spots.len() as f64;
+    let mut apart = 0.0;
+    for (k, a) in spots.iter().enumerate() {
+        for b in &spots[..k] {
+            apart += 2.0
+                * (a.0.abs_diff(b.0) as f64)
+                    .hypot(a.1.abs_diff(b.1) as f64)
+                    .ln();
+        }
+    }
+    (n * whole.ln() - apart / n.max(1.0)).exp().max(0.005)
 }
 
 #[cfg(test)]
@@ -562,7 +597,15 @@ mod tests {
             layers: (1, 3),
         };
         let small = Conductors::new(grid, layers.clone(), &[], &[hole(0.1)]);
-        assert_eq!(small.risers.len(), 2);
+        // In a corner between four cells it stands on all of them, in the middle of one on that.
+        assert_eq!(small.risers.len(), 8);
+        let middle = Barrel {
+            at: [2.125, 2.125],
+            ..hole(0.1)
+        };
+        let one = Conductors::new(grid, layers.clone(), &[], &[middle]);
+        assert_eq!(one.risers.len(), 2);
+        assert!((one.risers[0].radius - 0.1).abs() < 1e-9);
         let wide = Conductors::new(grid, layers, &[], &[hole(0.6)]);
         assert!(wide.risers.len() > 20);
         // The metal is the same, however many cells it is shared between.
