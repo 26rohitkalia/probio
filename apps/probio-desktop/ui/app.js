@@ -6338,3 +6338,10 @@ window.addEventListener('resize', () => {
   const firstDemo = state.demos.find((d) => d.id === last?.demo)?.id || state.demos[0]?.id || 'rc-mosfet';
   await loadDemoById(firstDemo);
 })();
+  // A board opened from Finder, KiCad or a terminal comes before the last one.
+  const openAsked = async () => {
+    const path = await invoke('take_asked_file').catch(() => null);
+    return !!path && loadLocalProject(path);
+  };
+  if (!isPopout) listenEvent('open-file', openAsked);
+  if (await openAsked()) return;

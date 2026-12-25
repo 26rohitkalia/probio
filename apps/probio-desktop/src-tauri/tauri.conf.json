@@ -28,6 +28,15 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "fileAssociations": [
+      {
+        "ext": ["kicad_sch"],
+        "name": "KiCad Schematic",
+        "description": "KiCad schematic",
+        "role": "Viewer",
+        "rank": "Alternate"
+      }
+    ],
     "resources": {
       "resources/spice/": "spice/"
     },

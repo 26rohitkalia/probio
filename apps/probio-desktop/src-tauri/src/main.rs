@@ -17,8 +17,10 @@ mod jobs;
 mod state;
 mod worker_pool;
 
+use std::path::{Path, PathBuf};
+
 use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
-use tauri::Emitter;
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_window_state::StateFlags;
 
 use crate::commands::{analyses, blocks, board, kicad, mcu, share, sim, supplies, sweeps};
@@ -202,6 +204,19 @@ fn build_native_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri:
         .build()
 }
 
+fn is_kicad_file(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e == "kicad_sch" || e == "kicad_pro")
+}
+
+/// The window may not be up yet, so it also looks for this file when it starts.
+fn ask_to_open(app: &AppHandle, path: &Path) {
+    if let Ok(mut asked) = app.state::<AppRuntimeState>().asked_to_open.lock() {
+        *asked = Some(path.to_path_buf());
+    }
+    let _ = app.emit("open-file", ());
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(AppRuntimeState::default())
@@ -221,6 +236,10 @@ fn main() {
         .setup(|app| {
             let menu = build_native_menu(app)?;
             app.set_menu(menu)?;
+            let named = std::env::args_os().skip(1).map(PathBuf::from);
+            if let Some(path) = named.into_iter().find(|p| is_kicad_file(p)) {
+                ask_to_open(app.handle(), &std::path::absolute(&path).unwrap_or(path));
+            }
             Ok(())
         })
         .on_menu_event(|app, event| {
@@ -234,6 +253,7 @@ fn main() {
             kicad::pick_kicad_file,
             kicad::load_demo,
             kicad::load_project,
+            kicad::take_asked_file,
             sim::run_simulation,
             sim::stop_simulation,
             sim::warm_tune_component,
@@ -302,6 +322,17 @@ fn main() {
             kicad::apply_kicad_diff,
             kicad::open_popout_window,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Probio desktop application");
+        .build(tauri::generate_context!())
+        .expect("error while running Probio desktop application")
+        .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Opened { urls } = &event {
+                let mut files = urls.iter().filter_map(|u| u.to_file_path().ok());
+                if let Some(path) = files.find(|p| is_kicad_file(p)) {
+                    ask_to_open(app, &path);
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (app, event);
+        });
 }

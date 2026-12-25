@@ -181,6 +181,8 @@ pub struct PendingTune {
 /// Top-level Tauri managed state with decoupled runtime state, primary warm worker, lock-free
 /// cancellation token, latest-wins live-tune queue, and live `.kicad_sch` file watcher.
 pub struct AppRuntimeState {
+    /// Schematic to open, asked for from outside: `Open With`, or on the command line.
+    pub asked_to_open: Mutex<Option<PathBuf>>,
     pub rt: Arc<Mutex<DesktopRuntime>>,
     pub primary_worker: Arc<Mutex<Option<WarmWorkerClient>>>,
     pub cancel_flag: Arc<AtomicBool>,
@@ -193,6 +195,7 @@ pub struct AppRuntimeState {
 impl Default for AppRuntimeState {
     fn default() -> Self {
         Self {
+            asked_to_open: Mutex::new(None),
             rt: Arc::new(Mutex::new(DesktopRuntime::default())),
             primary_worker: Arc::new(Mutex::new(None)),
             cancel_flag: Arc::new(AtomicBool::new(false)),

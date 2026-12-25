@@ -364,6 +364,14 @@ fn asked_analysis(doc: &SchematicDocument) -> &'static str {
     }
 }
 
+/// The file the app was asked to open from outside, once.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)]
+pub fn take_asked_file(state: State<'_, AppRuntimeState>) -> Option<String> {
+    let path = state.asked_to_open.lock().ok()?.take()?;
+    Some(path.to_string_lossy().into_owned())
+}
+
 #[tauri::command(async)]
 pub fn load_project(
     app: AppHandle,
