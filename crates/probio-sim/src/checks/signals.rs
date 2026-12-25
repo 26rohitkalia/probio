@@ -165,6 +165,20 @@ fn is_control_pin(name: &str) -> bool {
     )
 }
 
+/// The reset pin of a microcontroller whose maker put a pull-up behind it.
+fn holds_its_reset(symbol: &str, pin: &str) -> bool {
+    let makers = [
+        "MCU_ST_STM32",
+        "MCU_Microchip_AT",
+        "MCU_RaspberryPi",
+        "MCU_Module:",
+    ];
+    makers.iter().any(|m| symbol.starts_with(m))
+        && ["NRST", "RESET", "RUN"]
+            .iter()
+            .any(|name| pin.split('/').any(|p| p == *name))
+}
+
 /// Input pins with nothing on them, unless the sheet says that is on purpose.
 fn open_inputs(board: &mut Board) {
     let doc = board.doc;
@@ -184,7 +198,10 @@ fn open_inputs(board: &mut Board) {
             // A Pico or an Arduino connects its supplies inside, and what a debugger is plugged
             // into has a resistor in the chip.
             let inside = supply && chip.units[0].lib_id.starts_with("MCU_Module:");
-            if inside || matches!(name.as_str(), "SWCLK" | "SWDIO") {
+            if inside
+                || matches!(name.as_str(), "SWCLK" | "SWDIO")
+                || holds_its_reset(&chip.units[0].lib_id, &name)
+            {
                 continue;
             }
             if !(decides || supply || pin.kind == PinKind::Input) {

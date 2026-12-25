@@ -400,6 +400,11 @@ fn open_pins_and_missing_capacitors() {
         V1 Simulation_SPICE:VDC 5 1=VBUS 2=GND
         U1 MCU_Module:RaspberryPi_Pico Pico VBUS:power_out=VBUS GND:power_out=GND VSYS:power_in= ADC_VREF:power_in=";
     expect!("open-input", pico, []);
+    // An STM32 has a resistor behind its reset pin.
+    let stm32 = "
+        V1 Simulation_SPICE:VDC 3.3 1=VDD 2=GND
+        U1 MCU_ST_STM32F1:STM32F103C8Tx STM32F103C8Tx VDD:power_in=VDD VSS:power_in=GND NRST:input=";
+    expect!("open-input", stm32, []);
     // A no-connect cross says it is on purpose.
     expect!("open-input", &chip("x", "+5V"), []);
     let bare = "

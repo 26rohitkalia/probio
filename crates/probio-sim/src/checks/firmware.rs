@@ -17,15 +17,27 @@ pub(super) fn check(board: &mut Board) {
             skipped.push(format!("{}: not simulated: {part}", mcu.reference));
         }
         for mistake in &mcu.mistakes {
+            // Either the program or the board can be the one that is wrong about the crystal.
+            let (headline, fix) = if mistake.contains("crystal") {
+                (
+                    "Its program is for another clock than the board has",
+                    "Put the crystal on the board that the program is for, or build the program \
+                     for the clock the board has.",
+                )
+            } else {
+                (
+                    "Its firmware sets the chip up wrongly",
+                    "The real chip behaves the same way. Correct it where the program starts.",
+                )
+            };
             board.findings.push(CircuitLintFinding {
                 reference: mcu.reference.clone(),
                 severity: RISK.to_string(),
-                headline: "Its firmware sets the chip up wrongly".to_string(),
+                headline: headline.to_string(),
                 explanation: format!("In this program {mistake}."),
                 rule: "firmware-setup".to_string(),
                 basis: Basis::Simulated,
-                fix: "The real chip behaves the same way. Correct it where the program starts."
-                    .to_string(),
+                fix: fix.to_string(),
                 place: None,
                 remedy: Vec::new(),
             });

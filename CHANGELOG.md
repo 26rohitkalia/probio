@@ -95,6 +95,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sweeps run one simulation per physical core and leave room for the app. Release builds are optimised across crates.
 
 ### Fixed
+- An unconnected reset pin of an STM32, ATmega or Raspberry Pi chip is no longer a risk: it has a resistor inside.
 - A board that brings a pin out twice, such as the I²C pins of an Arduino Uno R3, can be simulated with a program. A Molex PicoBlade connector is no Raspberry Pi Pico, and an ATmega4809 no ATmega48.
 - Chips with many unconnected pins simulate up to twice as fast.
 - `probio` finds the firmware and models beside a schematic that is named without its folder, and KiCad's own ngspice and `kicad-cli` where its Mac installer puts them. Output cut short by `head` is no crash.
