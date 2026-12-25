@@ -505,7 +505,8 @@ fn read_layers(root: &SexP) -> (Vec<CopperLayer>, bool) {
         if let Some(last) = layers.last_mut() {
             last.below = None; // solder mask
         }
-        return (layers, true);
+        let is_own = !is_kicads_default(&layers);
+        return (layers, is_own);
     }
     // No stackup in the file: layers at equal distances, F.Cu first and B.Cu last.
     let total = root
@@ -534,6 +535,20 @@ fn read_layers(root: &SexP) -> (Vec<CopperLayer>, bool) {
         })
         .collect();
     (layers, false)
+}
+
+/// What KiCad writes if nobody entered a stackup: all laminate alike and equally thick. With more
+/// than two layers, no board is built that way.
+fn is_kicads_default(layers: &[CopperLayer]) -> bool {
+    let sheets: Vec<f64> = layers
+        .windows(2)
+        .map(|l| l[1].depth_mm - l[0].depth_mm - (l[0].thickness_mm + l[1].thickness_mm) / 2.0)
+        .collect();
+    sheets.len() > 1
+        && sheets.iter().all(|t| (t - sheets[0]).abs() < 1e-4)
+        && layers[..sheets.len()]
+            .iter()
+            .all(|l| l.below.is_some_and(|d| (d.permittivity - 4.5).abs() < 1e-9))
 }
 
 fn read_pad(
@@ -905,6 +920,31 @@ pub fn read_layout(source: &str) -> Result<BoardLayout, CstError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_stackup_kicad_starts_with_is_nobodys() {
+        let board = |sheets: [f64; 3], er: f64| {
+            let mut stack: Vec<String> = Vec::new();
+            for (k, name) in ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"].iter().enumerate() {
+                stack.push(format!(
+                    r#"(layer "{name}" (type "copper") (thickness 0.035))"#
+                ));
+                if let Some(t) = sheets.get(k) {
+                    stack.push(format!(
+                        r#"(layer "dielectric {k}" (type "core") (thickness {t}) (material "FR4") (epsilon_r {er}) (loss_tangent 0.02))"#
+                    ));
+                }
+            }
+            let stack = stack.concat();
+            let text = format!(
+                r#"(kicad_pcb (layers (0 "F.Cu" signal) (4 "In1.Cu" signal) (6 "In2.Cu" signal) (2 "B.Cu" signal)) (setup (stackup {stack})) (net 0 ""))"#
+            );
+            read_layout(&text).unwrap().has_stackup
+        };
+        assert!(!board([0.48, 0.48, 0.48], 4.5));
+        assert!(board([0.2, 1.1, 0.2], 4.5));
+        assert!(board([0.48, 0.48, 0.48], 4.3));
+    }
 
     #[test]
     fn reads_what_the_board_is_made_of() {

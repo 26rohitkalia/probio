@@ -208,7 +208,7 @@ fn list() -> Value {
                 "properties": {
                     "project": project.clone(),
                     "net": { "type": "string", "description": "A net, or one half of a pair" },
-                    "target_ohm": { "type": "number", "exclusiveMinimum": 0, "description": "If not given, 90 for USB, 100 for other pairs, and none for single nets, which are judged by whether they may ring" },
+                    "target_ohm": { "type": "number", "exclusiveMinimum": 0, "description": "If not given, what the net class of the project states in its name, else 90 for USB, 100 for other pairs, and none for single nets, which are judged by whether they may ring" },
                     "rise_s": { "type": "number", "exclusiveMinimum": 0, "default": 1e-9, "description": "Rise time of the signal in seconds" }
                 }
             }

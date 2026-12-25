@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use probio_kicad::layout::read_layout;
 
+pub mod classes;
 pub mod cooling;
 pub mod coupled;
 pub mod crosstalk;
@@ -42,6 +43,8 @@ pub struct BoardCopper {
     pub file: Option<(std::path::PathBuf, u64)>,
     /// Least distance between copper of different nets, from the project's settings.
     pub clearance_mm: f64,
+    /// By net: the impedance its net class asks for.
+    pub asked: HashMap<usize, classes::Asked>,
     nets: Mutex<HashMap<usize, Arc<Option<NetCopper>>>>,
 }
 
@@ -52,6 +55,7 @@ impl BoardCopper {
             layout,
             file: None,
             clearance_mm: room::USUAL_CLEARANCE_MM,
+            asked: HashMap::new(),
             nets: Mutex::default(),
         }
     }
@@ -75,6 +79,7 @@ impl BoardCopper {
             layout,
             file: self.file.clone(),
             clearance_mm: self.clearance_mm,
+            asked: self.asked.clone(),
             nets: Mutex::new(nets),
         }
     }
@@ -101,6 +106,7 @@ impl BoardCopper {
             probio_kicad::content_hash_fnv64(source.as_bytes()),
         ));
         board.clearance_mm = room::clearance_beside(path);
+        board.asked = classes::asked_beside(path, &board.layout.nets);
         Ok(board)
     }
 

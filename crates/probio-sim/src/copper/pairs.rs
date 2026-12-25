@@ -652,10 +652,18 @@ const fn rank(v: LoopVerdict) -> u8 {
 #[allow(clippy::too_many_lines)]
 fn judge_one(board: &Board, pair: &Pair, said: Option<PairKind>) -> PairReport {
     let kind = said.or_else(|| board.guess(pair)).unwrap_or(PairKind::Lvds);
-    let rules = kind.rules();
+    let mut rules = kind.rules();
     let layout = &board.copper.layout;
     let [net, partner] = pair.names.clone();
     let way = board.way(pair);
+    // What the designer wrote down counts for more than what is usual.
+    let asked = way.iter().flat_map(|w| &w.legs).find_map(|leg| {
+        let of = |n: &usize| board.copper.asked.get(n)?.of(true);
+        leg.on_board.iter().find_map(of)
+    });
+    if rules.target_ohm.is_some() {
+        rules.target_ohm = asked.or(rules.target_ohm);
+    }
     let solved = way.as_ref().and_then(|w| board.solve(w, &rules));
     let mut report = PairReport {
         row: PairRow {
@@ -978,7 +986,7 @@ fn judge_one(board: &Board, pair: &Pair, said: Option<PairKind>) -> PairReport {
         );
     }
     if !layout.has_stackup && layout.layers.len() > 2 {
-        report.notes.push("The board file has no stackup, so its layers are taken to be at equal distances. Enter it in KiCad (Board Setup, Physical Stackup).".into());
+        report.notes.push("The board file has no stackup of its own, so its layers are taken to be at equal distances. Enter it in KiCad (Board Setup, Physical Stackup).".into());
     }
     report.notes.push("The eye is that of the tracks alone, with usual drivers and loads. Vias and branches aren’t in it. Cables, connectors, transformers, ESD parts and jitter close it further, and it is no compliance test.".into());
     report

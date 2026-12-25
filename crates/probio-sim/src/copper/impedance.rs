@@ -759,9 +759,14 @@ pub fn judge(
         let of = |net: &str| question.given.number(About::Net(net), figure);
         of(&net.name).or_else(|| of(&net.partner.as_ref()?.0))
     };
-    let target = question
-        .target_ohm
-        .or_else(|| said(figure::OHMS))
+    let asked = [Some(net.on_board), partner]
+        .into_iter()
+        .flatten()
+        .filter_map(|n| copper.asked.get(&n))
+        .find_map(|a| Some((a.of(is_pair)?, a.class.as_str())));
+    let told = question.target_ohm.or_else(|| said(figure::OHMS));
+    let target = told
+        .or(asked.map(|a| a.0))
         .or_else(|| is_pair.then(|| usual_target(&net.name)));
     let known_edge = question
         .edge_s
@@ -918,6 +923,7 @@ pub fn judge(
     } else {
         match (verdict, target) {
             (LoopVerdict::Good, _) => format!("{name} {have} {range}"),
+            (_, Some(ohm)) if is_guess => format!("{name} may have {range}, not {ohm:.0} Ω"),
             (_, Some(ohm)) => format!("{name} {have} {range}, not {ohm:.0} Ω"),
             (_, None) => format!("{name} may ring"),
         }
@@ -956,6 +962,12 @@ pub fn judge(
         String::new()
     };
     let mut notes = notes(layout, is_guess, is_pair, known_edge.is_none());
+    if let (None, Some((ohm, class))) = (told, asked) {
+        notes.insert(
+            0,
+            format!("{ohm:.0} Ω is what its net class {class} asks for."),
+        );
+    }
     if all_mm > length_mm + 1.0 {
         notes.insert(0, format!("It branches. Its longest way is {length_mm:.0} mm of {all_mm:.0} mm of track, and that is what counts here."));
     }
@@ -990,7 +1002,7 @@ fn notes(
 ) -> Vec<String> {
     let mut out = Vec::new();
     if is_guess {
-        out.push("The board file has no stackup, so its layers are taken to be at equal distances. On a real board the outer ones are much closer to their planes.".to_string());
+        out.push("The board file has no stackup of its own, so its layers are taken to be at equal distances. On a real board the outer ones are much closer to their planes.".to_string());
     } else if !layout.has_stackup {
         out.push(format!("The board file has no stackup. Laminate of {USUAL_PERMITTIVITY} and 35 µm copper are assumed."));
     }

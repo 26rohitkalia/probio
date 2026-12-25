@@ -978,7 +978,7 @@ pub fn judge(
         notes.push("Part of the way has no plane under it. There the coupling is a rough guess, and large.".to_string());
     }
     if !layout.has_stackup && layout.layers.len() > 2 {
-        notes.push("The board file has no stackup, so its layers are taken to be at equal distances. Enter it in KiCad (Board Setup, Physical Stackup).".into());
+        notes.push("The board file has no stackup of its own, so its layers are taken to be at equal distances. Enter it in KiCad (Board Setup, Physical Stackup).".into());
     }
     if !layout.unfilled.is_empty() {
         notes.push("Some zones are not filled. Fill them in KiCad with B and save, or their copper is missed.".into());

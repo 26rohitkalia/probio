@@ -88,6 +88,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The verdict names two chips at one I²C address, and a program that calls an address where nobody is.
 
 ### Changed
+- Track Impedance and Differential Pairs take their target from the net class if its name states one, such as `Z100_inner`, `85Ohm-diff_PCIE` or `SE50`
+- Labels such as `3V3_SYS` and `VREG_1V8` count as supplies if chips take their power from them
+- Supply Impedance takes about a third less time on boards of eight layers
 - Reviewing a layout from the command line or through MCP takes about 45 % less time on a two-layer board. Tools that solve planes, read cross-sections or try fixes are a little faster, with the same answers
 - The **MCP server** speaks the current protocol (2026-07-28) and all before it. It finds the only project in its workspace by itself, lists the pins on every net, gives waveforms, and answers in a fraction of the length. Arguments it can’t use, unknown parts and missing figures are refused with what is known instead of being ignored.
 - Instruments are grouped by discipline: Circuit Analysis, Power Integrity, Thermal, Reliability, Yield and Components.
@@ -112,6 +115,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Scope Capture and Bring-Up. Probio is for the design, before there is a board to measure.
 
 ### Fixed
+- The stackup KiCad starts with, all laminate equally thick, is no longer taken for that of the board. Impedances on it are called a guess
+- Values such as `R_1M_0402`, `FB_120Z_3A` and the resistor array `R_4x330R` are read, and no longer reported as errors
+- A feedback pin such as `5V_FB` is no longer expected to be at the voltage in its name
 - Board Temperature no longer says that nothing gets too hot when a part of unknown package could be too hot inside
 - Crosstalk no longer calls a net quiet because the chip that drives it was left out of the simulation
 - Two supplies joined by a ferrite bead, a fuse or a few ohms, such as `V33` and `AV33`, are no longer both held at their voltage. The larger one now feeds the other, so the bead carries what the parts take instead of amperes that are not there.

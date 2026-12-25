@@ -238,7 +238,7 @@ enum SubCmd {
         /// Net, or one half of a pair. The longest pair or net if not given
         #[arg(long)]
         net: Option<String>,
-        /// Impedance it should have, in ohms. Pairs are held to what their kind asks for
+        /// Impedance it should have, in ohms. If not given, that in the name of its net class, or for a pair what its kind asks for
         #[arg(long)]
         target: Option<f64>,
         /// Rise time of the signal, such as `2n`. 1 ns if not given

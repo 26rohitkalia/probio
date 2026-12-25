@@ -345,7 +345,8 @@ once with the laminate and once without it, which gives capacitance, inductance,
 the same are solved once.
 
 Whether it matters follows from length and rise time: up to a sixth of the way an edge takes, it doesn't. A net is
-only held to a number if you give one or if it is a pair (USB 90 Ω, CAN and RS-485 120 Ω, others 100 Ω).
+only held to a number if you give one, if the name of its net class states one (`Z100_inner`, `85Ohm-diff_PCIE`, `SE50`)
+or if it is a pair (USB 90 Ω, CAN and RS-485 120 Ω, others 100 Ω).
 
 | Case | Known answer | Ours |
 |---|---|---|
@@ -354,12 +355,14 @@ only held to a number if you give one or if it is a pair (USB 90 Ω, CAN and RS-
 | Track over a plane, permittivity 1 to 10, 0.2 to 5 times as wide as high | Hammerstad and Jensen [31] | within 1 % |
 | A measured board [32] | 51.54 Ω | 51.0 Ω |
 | Its effective permittivity | 2.826 and 2.869 by two field solvers, 3.018 measured | 2.826 |
+| An open eight-layer board by Antmicro [36], pairs meant for 85 Ω, on the outside and on In3 and In5 | 85 Ω ± 10 % | 90.8 Ω and 78.5 Ω |
+| Its pairs meant for 100 Ω, on the outside | 100 Ω ± 10 % | 95.1 Ω |
 | The same track on the top and the bottom | equal | equal |
 | The width it proposes, tried on the board | the target | within 1 Ω, 1.5 Ω for a pair |
 
 What it leaves out, and what is assumed:
 
-- Without a stackup in the board file, laminate of 4.4, copper of 35 µm and even heights are assumed. With more than two layers that is a guess, and it says so.
+- Without a stackup in the board file, or with the one KiCad starts with (all laminate equally thick), laminate of 4.4, copper of 35 µm and even heights are assumed. With more than two layers that is a guess, and it says so.
 - 20 µm of solder mask with a permittivity of 3.5. Track walls are upright. Etching and laminate move a real board by up to 10 %.
 - Vias, pads, bends and connectors are not solved. They are short, but matter for edges well below 100 ps.
 - Loss leaves out the roughness of the copper, which adds to it above a few gigahertz.
@@ -415,3 +418,4 @@ What it leaves out, and what is assumed:
 - Drivers and loads are typical ones: 45 Ω at both ends for USB high speed, 36 Ω and an open input for full speed, 50 Ω for Ethernet and LVDS.
 - Vias, branches, connectors, transformers, ESD parts, cables and jitter are not in the eye. Vias and branches are checked on their own.
 - USB on a microcontroller or a serial bridge is taken to be full speed, all other USB high speed, until told otherwise.
+36. Antmicro, *Jetson Orin Baseboard*, KiCad files with stackup and net classes. https://github.com/antmicro/jetson-orin-baseboard

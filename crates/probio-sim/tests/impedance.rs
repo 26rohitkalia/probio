@@ -7,6 +7,7 @@ use std::path::Path;
 use probio_kicad::layout::read_layout;
 use probio_kicad::{figure, About, Figure};
 use probio_kicad::{parse_kicad_sch_str, SchematicDocument};
+use probio_sim::copper::classes::Asked;
 use probio_sim::copper::impedance::{
     choices, judge, partner_name, ImpedanceQuestion, ImpedanceReport,
 };
@@ -316,4 +317,71 @@ fn a_target_in_the_project_counts_unless_another_is_asked_for() {
     assert!(r.target_ohm == Some(50.0) && (r.edge_s - 2e-9).abs() < 1e-15 && !r.is_edge_assumed);
     q.target_ohm = Some(65.0);
     assert_eq!(ask(&["SCK"], &copper, &q).target_ohm, Some(65.0));
+}
+
+/// The eight layers and the pairs of an open baseboard for the Jetson Orin by Antmicro. Its net
+/// classes, such as `85Ohm-diff_PCIE`, say what its designers meant each of them to have.
+#[test]
+fn pairs_of_a_published_board_have_what_its_designers_meant() {
+    let names = [
+        "F.Cu", "In1.Cu", "In2.Cu", "In3.Cu", "In4.Cu", "In5.Cu", "In6.Cu", "B.Cu",
+    ];
+    let sheets = [0.12, 0.2, 0.24, 0.2, 0.24, 0.2, 0.12];
+    let mut stackup = String::new();
+    let mut layers = String::new();
+    for (k, name) in names.iter().enumerate() {
+        layers += &format!(r#"({k} "{name}" signal)"#);
+        stackup += &format!(r#"(layer "{name}" (type "copper") (thickness 0.035))"#);
+        if let Some(thick) = sheets.get(k) {
+            let er = if [0, 6].contains(&k) { 4.3 } else { 4.39 };
+            stackup += &format!(
+                r#"(layer "dielectric {k}" (type "core") (thickness {thick}) (epsilon_r {er}) (loss_tangent 0.02))"#
+            );
+        }
+    }
+    for (layer, width, gap, meant) in [
+        ("F.Cu", 0.155, 0.138, 85.0),
+        ("B.Cu", 0.155, 0.138, 85.0),
+        ("In3.Cu", 0.16, 0.138, 85.0),
+        ("F.Cu", 0.125, 0.12, 100.0),
+        ("B.Cu", 0.125, 0.12, 100.0),
+    ] {
+        let mut text = format!("(kicad_pcb (layers {layers}) (setup (stackup {stackup}))");
+        for (net, y) in [("TX_P", 30.0), ("TX_N", 30.0 + width + gap)] {
+            text += &format!(
+                r#"(segment (start 10 {y}) (end 90 {y}) (width {width}) (layer "{layer}") (net "{net}"))"#
+            );
+            for (x, end) in [(10.0, "A"), (90.0, "B")] {
+                text += &format!(
+                    r#"(footprint "p" (layer "F.Cu") (at {x} {y}) (property "Reference" "U{net}{end}")
+                       (pad "1" thru_hole circle (at 0 0) (size 0.1 0.1) (drill 0.05) (layers "*.Cu") (net "{net}")))"#
+                );
+            }
+        }
+        for plane in ["In1.Cu", "In2.Cu", "In4.Cu", "In6.Cu"] {
+            text += &format!(
+                r#"(zone (net "GND") (net_name "GND") (layer "{plane}") (filled_polygon (layer "{plane}") (pts {SOLID})))"#
+            );
+        }
+        text += ")";
+        let mut copper = BoardCopper::new(read_layout(&text).unwrap());
+        assert!(copper.layout.has_stackup);
+        let class = format!("{meant}Ohm");
+        for net in 0..copper.layout.nets.len() {
+            let asked = Asked {
+                ohm: meant,
+                class: class.clone(),
+            };
+            copper.asked.insert(net, asked);
+        }
+        let r = ask(&["TX_P", "TX_N"], &copper, &ImpedanceQuestion::default());
+        assert_eq!(r.target_ohm, Some(meant));
+        assert_eq!(r.verdict, LoopVerdict::Good, "{layer}: {}", r.headline);
+        assert!(r.notes[0].contains(&class), "{:?}", r.notes);
+        let [low, high] = r.ohm.unwrap();
+        assert!(
+            low > 0.9 * meant && high < 1.1 * meant,
+            "{layer}: {low} {high}"
+        );
+    }
 }
