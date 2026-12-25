@@ -8,10 +8,10 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use probio_core::ComponentId;
 use probio_kicad::{
     apply_symbol_patches_in_memory, audit_component_parameters, compute_contextual_diff,
-    content_hash_fnv64, extract_pcb_parasitics, find_curated_model, harvest_ratings,
-    load_hierarchical_schematic, parse_kicad_sch_str, parse_vendor_lib, search_curated_models,
-    write_symbol_patches_atomic, ComponentClass, CstError, DiffLineKind, ParameterSeverity,
-    ProbioConfig, SchematicComponent, SchematicError, SpatialIndex, SpecAssertion, SymbolPatch,
+    content_hash_fnv64, find_curated_model, harvest_ratings, load_hierarchical_schematic,
+    parse_kicad_sch_str, parse_vendor_lib, search_curated_models, write_symbol_patches_atomic,
+    ComponentClass, CstError, DiffLineKind, ParameterSeverity, ProbioConfig, SchematicComponent,
+    SchematicError, SpatialIndex, SpecAssertion, SymbolPatch,
 };
 
 fn unique_temp_dir(tag: &str) -> std::path::PathBuf {
@@ -343,24 +343,7 @@ R1 1 2 1T
     assert_eq!(imported[1].name, "DFAST");
     assert!(imported[1].raw_block.contains("RS=0.2"));
 
-    // 4. `.kicad_pcb` copper trace parasitic extractor
-    let pcb = r#"(kicad_pcb (version 20240108)
-      (net 0 "")
-      (net 1 "SW_NODE")
-      (net 2 "GND")
-      (segment (start 0 0) (end 20 0) (width 0.5) (layer "F.Cu") (net 1))
-      (segment (start 20 0) (end 20 10) (width 0.5) (layer "F.Cu") (net 1))
-      (via (at 20 10) (size 0.8) (drill 0.4) (layers "F.Cu" "B.Cu") (net 1))
-    )"#;
-    let para = extract_pcb_parasitics(pcb).unwrap();
-    assert_eq!(para.len(), 1);
-    assert_eq!(para[0].net_name, "SW_NODE");
-    assert!((para[0].total_length_mm - 30.0).abs() < 1e-6);
-    assert_eq!(para[0].via_count, 1);
-    assert!(para[0].resistance_ohm > 0.01 && para[0].resistance_ohm < 0.1);
-    assert!(para[0].inductance_nh > 20.0);
-
-    // 5. `probio.toml` forward-compatible unknown-field preservation & atomic write-back
+    // 4. `probio.toml` forward-compatible unknown-field preservation & atomic write-back
     let dir = unique_temp_dir("cfg");
     let cfg_path = dir.join("probio.toml");
     let future_toml = r#"

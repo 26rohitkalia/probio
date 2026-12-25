@@ -542,9 +542,11 @@ fn cli_mcp_server_end_to_end_stdio_and_path_traversal_guard() {
 
     // 1. initialize
     assert_eq!(lines[0]["result"]["serverInfo"]["name"], "probio-mcp");
-    // 2. tools/list has all 6 tools
+    // 2. tools/list has them all
     let tools = lines[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 6);
+    let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+    assert_eq!(tools.len(), 7, "{names:?}");
+    assert!(names.contains(&"analyze_copper"));
     // 3. inspect_schematic succeeded on real KiCad 9 schematic
     assert_eq!(lines[2]["result"]["isError"], false);
     assert!(

@@ -18,6 +18,14 @@ pub struct CopperLayer {
     pub thickness_mm: f64,
     /// Distance of its middle from the top of the board.
     pub depth_mm: f64,
+    /// What is between it and the next one, if the board says.
+    pub below: Option<Dielectric>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Dielectric {
+    pub permittivity: f64,
+    pub loss_tangent: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -82,6 +90,9 @@ pub struct BoardLayout {
     pub vias: Vec<Via>,
     pub pads: Vec<Pad>,
     pub fills: Vec<Fill>,
+    /// The file says what the board is made of. Without it, layers are taken to be at equal
+    /// distances and of 1 oz copper.
+    pub has_stackup: bool,
     /// Nets with a copper zone that has no fill saved in the file.
     pub unfilled: Vec<usize>,
     pub footprints: Vec<Footprint>,
@@ -299,7 +310,33 @@ impl Nets {
     }
 }
 
-fn read_layers(root: &SexP) -> Vec<CopperLayer> {
+/// Thickness, permittivity and loss of each sheet of a dielectric that says them.
+fn sheets_of(layer: &SexP) -> Vec<(f64, f64, f64)> {
+    let mut sheets: Vec<(f64, f64, f64)> = Vec::new();
+    // `addsublayer` starts another sheet, whose own numbers follow it.
+    for item in layer.as_list().into_iter().flatten() {
+        let value = item.f64_at(1).filter(|v| *v > 0.0);
+        match (item.head(), value) {
+            (Some("thickness"), Some(t)) => sheets.push((t, 0.0, 0.0)),
+            (Some("epsilon_r"), Some(e)) => {
+                if let Some(s) = sheets.last_mut() {
+                    s.1 = e;
+                }
+            }
+            (Some("loss_tangent"), Some(l)) => {
+                if let Some(s) = sheets.last_mut() {
+                    s.2 = l;
+                }
+            }
+            _ => {}
+        }
+    }
+    sheets.retain(|s| s.1 >= 1.0);
+    sheets
+}
+
+/// The copper layers, and whether the file says how they are stacked.
+fn read_layers(root: &SexP) -> (Vec<CopperLayer>, bool) {
     let names: Vec<&str> = root
         .find_child("layers")
         .and_then(SexP::as_list)
@@ -310,6 +347,7 @@ fn read_layers(root: &SexP) -> Vec<CopperLayer> {
         .collect();
     let mut layers: Vec<CopperLayer> = Vec::new();
     let mut depth = 0.0;
+    let mut spread = (0.0, 0.0, 0.0);
     for layer in root
         .find_child("setup")
         .and_then(|s| s.find_child("stackup"))
@@ -338,14 +376,28 @@ fn read_layers(root: &SexP) -> Vec<CopperLayer> {
                 name: name.to_string(),
                 thickness_mm: thickness,
                 depth_mm: depth + thickness / 2.0,
+                below: None,
             });
-            depth += thickness;
-        } else {
-            depth += thickness;
+            spread = (0.0, 0.0, 0.0);
+        } else if let Some(above) = layers.last_mut() {
+            // Sheets on top of each other act as capacitors in series.
+            for (t, er, tan) in sheets_of(layer) {
+                spread = (spread.0 + t, spread.1 + t / er, spread.2 + t * tan);
+            }
+            if spread.0 > 0.0 && spread.1 > 0.0 {
+                above.below = Some(Dielectric {
+                    permittivity: spread.0 / spread.1,
+                    loss_tangent: spread.2 / spread.0,
+                });
+            }
         }
+        depth += thickness;
     }
     if layers.len() == names.len() && !layers.is_empty() {
-        return layers;
+        if let Some(last) = layers.last_mut() {
+            last.below = None; // solder mask
+        }
+        return (layers, true);
     }
     // No stackup in the file: layers at equal distances, F.Cu first and B.Cu last.
     let total = root
@@ -363,15 +415,17 @@ fn read_layers(root: &SexP) -> Vec<CopperLayer> {
             .unwrap_or(1),
     });
     let gaps = u32::try_from(ordered.len().saturating_sub(1).max(1)).map_or(1.0, f64::from);
-    ordered
+    let layers = ordered
         .iter()
         .zip(0_u32..)
         .map(|(name, k)| CopperLayer {
             name: (*name).to_string(),
             thickness_mm: COPPER_MM,
             depth_mm: total * f64::from(k) / gaps,
+            below: None,
         })
-        .collect()
+        .collect();
+    (layers, false)
 }
 
 fn read_pad(
@@ -607,7 +661,7 @@ pub fn write_track_widths(
 /// Read the copper of a board.
 pub fn read_layout(source: &str) -> Result<BoardLayout, CstError> {
     let root = parse_sexpr(source)?;
-    let layers = read_layers(&root);
+    let (layers, has_stackup) = read_layers(&root);
     let layer_id = |name: &str| layers.iter().position(|l| l.name == name);
     let mut nets = Nets::default();
     for net in root.children_with_head("net").filter_map(SexP::as_list) {
@@ -727,6 +781,7 @@ pub fn read_layout(source: &str) -> Result<BoardLayout, CstError> {
     out.unfilled.retain(|n| !filled.contains(n));
     out.edges.retain(|e| e.len() > 1);
     out.layers = layers;
+    out.has_stackup = has_stackup;
     out.nets = nets.names;
     Ok(out)
 }
@@ -734,6 +789,30 @@ pub fn read_layout(source: &str) -> Result<BoardLayout, CstError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_what_the_board_is_made_of() {
+        let board = read_layout(
+            r#"(kicad_pcb (layers (0 "F.Cu" signal) (4 "In1.Cu" signal) (2 "B.Cu" signal))
+            (setup (stackup
+              (layer "F.Mask" (type "Top Solder Mask") (thickness 0.01) (epsilon_r 3.3))
+              (layer "F.Cu" (type "copper") (thickness 0.035))
+              (layer "dielectric 1" (type "prepreg") (thickness 0.1) (epsilon_r 4) (loss_tangent 0.02)
+                addsublayer (thickness 0.3) (epsilon_r 3) (loss_tangent 0.01))
+              (layer "In1.Cu" (type "copper") (thickness 0.0175))
+              (layer "dielectric 2" (type "core") (thickness 1))
+              (layer "B.Cu" (type "copper") (thickness 0.035))
+              (layer "B.Mask" (type "Bottom Solder Mask") (thickness 0.01) (epsilon_r 3.3)))))"#,
+        )
+        .unwrap();
+        assert!(board.has_stackup);
+        let first = board.layers[0].below.unwrap();
+        assert!((first.permittivity - 0.4 / (0.1 / 4.0 + 0.3 / 3.0)).abs() < 1e-9);
+        assert!((first.loss_tangent - 0.0125).abs() < 1e-9);
+        assert_eq!((board.layers[1].below, board.layers[2].below), (None, None));
+        let gap = board.layers[1].depth_mm - board.layers[0].depth_mm;
+        assert!((gap - 0.4 - 0.0175 - 0.00875).abs() < 1e-9);
+    }
 
     #[test]
     fn reads_a_board_in_both_ways_of_naming_nets() {

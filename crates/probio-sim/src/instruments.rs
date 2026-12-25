@@ -18,6 +18,7 @@ use probio_kicad::{find_curated_model, ComponentClass, SchematicComponent, Schem
 use serde::{Deserialize, Serialize};
 
 use crate::analyses::{BhLoopResult, ThermalPackageModel, ThermalTrajectory};
+use crate::copper::wiring::node_at;
 use crate::deck::{
     build_spice_deck, resolve_ordered_pin_ids, sanitize_node_name, AcSweepKind, AnalysisConfig,
     DeckOptions,
@@ -120,6 +121,13 @@ pub fn trace_for_pin<'a>(
     let Some(net) = doc.nets.get(net_id.0 as usize) else {
         return zeros();
     };
+    // With the board in the simulation, a part has a voltage of its own on each net.
+    if plot.find_trace("pcb_0_far").is_some() {
+        let part = &doc.components[pin.component.0 as usize].part;
+        if let Some(t) = plot.find_trace(&node_at(net, part)) {
+            return t.values.as_real();
+        }
+    }
     if net.is_ground {
         return zeros();
     }

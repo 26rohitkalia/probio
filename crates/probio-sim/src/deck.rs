@@ -1,9 +1,11 @@
 //! Sanitized SPICE deck builder from KiCad `SchematicDocument`, Virtual Bench overrides,
 //! explicit `Sim.Params` (`ESR`/`DCR`/`Rser`) parasitic expansion, curated model injection,
-//! `.kicad_pcb` copper trace parasitics, and warm-worker `.param` binding.
+//! the copper of the board, and warm-worker `.param` binding.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 pub use probio_core::signal::sanitize_node_name;
 use probio_core::signal::PlotData;
@@ -13,8 +15,8 @@ use probio_kicad::library::{battery_volts, is_battery};
 use probio_kicad::part_data::bead_ohms;
 use probio_kicad::{
     harvest_ratings, match_model, model_from_params, raw_spice_letter, sim_params, source_settings,
-    source_wave, value_in_params, ChipLoad, ComponentClass, ModelMatch, NetPcbParasitics,
-    SchematicComponent, SchematicDocument, SourceSettings,
+    source_wave, value_in_params, ChipLoad, ComponentClass, ModelMatch, SchematicComponent,
+    SchematicDocument, SourceSettings,
 };
 use probio_mcu::{
     builtin_firmware_hex_for_variant, is_mcu_gpio_pin, read_firmware, Chips, Crystal, DeviceSpec,
@@ -23,6 +25,7 @@ use probio_mcu::{
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::copper::wiring::Wiring;
 use crate::instruments::strip_source_ac_stimulus;
 use crate::parts;
 use crate::regulators::{design_card, plan as plan_regulators};
@@ -30,6 +33,10 @@ use crate::sanitizer::{sanitize_spice_deck, sanitize_spice_token, SanitizeError,
 use crate::small_signal::{LoopInjection, LoopProbe, LOOP_PIN_NODE};
 use crate::supply_names::named_supplies;
 use crate::{AnalysisKind, FaultMode};
+
+/// What a capacitor has in series at the least when the board's copper is simulated. No real one has
+/// less, and without any the copper and the capacitor ring for ever and the solver gives up.
+const LEAST_ESR_OHM: f64 = 1e-3;
 
 /// Leak from every node to ground unless overridden: 1 TΩ, the same as ngspice's own `gmin`.
 /// Without it a node reached only through capacitors has no DC solution, and ngspice's last-resort
@@ -409,8 +416,8 @@ fn apply_supply_case(body: &str, case: &SupplyCase, net_map: &HashMap<String, St
 pub struct DeckOptions {
     pub value_overrides: HashMap<ComponentId, String>,
     pub virtual_bench: Vec<VirtualBenchElement>,
-    pub include_pcb_parasitics: bool,
-    pub pcb_parasitics: Vec<NetPcbParasitics>,
+    /// The copper between the parts, for a simulation of the board and not only of the schematic.
+    pub wiring: Option<Arc<Wiring>>,
     pub temp_c: Option<f64>,
     pub gshunt: Option<f64>,
     pub reltol: Option<f64>,
@@ -836,7 +843,20 @@ pub fn build_spice_deck(
     let mut designed: Vec<(&SchematicComponent, String)> = Vec::new();
 
     let mut used_elem_refs: BTreeSet<String> = BTreeSet::new();
+    let names = &net_map;
     for comp in &doc.components {
+        // On a board, a part meets each net at a place of its own.
+        let net_map = match opts.wiring.as_ref().map(|w| w.nodes_of(&comp.part)) {
+            Some(own) if !own.is_empty() => {
+                let mut map = names.clone();
+                map.extend(
+                    own.into_iter()
+                        .map(|(n, at)| (n.to_string(), at.to_string())),
+                );
+                Cow::Owned(map)
+            }
+            _ => Cow::Borrowed(names),
+        };
         let class = ComponentClass::classify(comp);
         if class == ComponentClass::DnpMechanical {
             if comp.lib_id.to_ascii_uppercase().contains("CRYSTAL") && !comp.exclude_from_sim {
@@ -1157,7 +1177,9 @@ pub fn build_spice_deck(
 
                 // Explicit Sim.Params ESR / DCR / Rser parasitic expansion (`FR-KICAD-07`)
                 let series_r = match class {
-                    ComponentClass::Capacitor => ratings.esr_ohm.or(ratings.rser_ohm),
+                    ComponentClass::Capacitor => (ratings.esr_ohm.or(ratings.rser_ohm))
+                        .filter(|&r| r > 0.0)
+                        .or(opts.wiring.is_some().then_some(LEAST_ESR_OHM)),
                     ComponentClass::Inductor => ratings.dcr_ohm.or(ratings.rser_ohm),
                     _ => None,
                 };
@@ -1906,28 +1928,8 @@ pub fn build_spice_deck(
         }
     }
 
-    // Optional `.kicad_pcb` copper parasitic R-L-C injection (`FR-KICAD-06`)
-    if opts.include_pcb_parasitics {
-        for (i, p) in opts.pcb_parasitics.iter().enumerate() {
-            if let Some(sp) = net_map.get(&p.net_name) {
-                if sp != "0" && (p.inductance_nh > 0.0 || p.resistance_ohm > 0.0) {
-                    let _ = writeln!(
-                        body_lines,
-                        "* PCB parasitic on {}: L={:.2}nH R={:.4}Ohm Z0={:.1}Ohm",
-                        p.net_name, p.inductance_nh, p.resistance_ohm, p.approx_z0_ohm
-                    );
-                    let r_val = p.resistance_ohm.max(1e-4);
-                    let l_val = (p.inductance_nh * 1e-9).max(1e-12);
-                    let c_pf = (p.total_length_mm * 0.08).max(0.05);
-                    let mid_r = format!("pcb_r_{i}");
-                    let mid_l = format!("pcb_l_{i}");
-                    let _ = writeln!(body_lines, "R_PCB_{i} {sp} {mid_r} {r_val:e}");
-                    let _ = writeln!(body_lines, "L_PCB_{i} {mid_r} {mid_l} {l_val:e}");
-                    let _ = writeln!(body_lines, "C_PCB_{i} {mid_l} 0 {c_pf:.3}p");
-                    let _ = writeln!(body_lines, "R_PCB_SH_{i} {mid_l} 0 1G");
-                }
-            }
-        }
+    if let Some(wiring) = &opts.wiring {
+        body_lines.push_str(&wiring.elements(&net_map));
     }
 
     // The zero of an isolated side sits near ours, or its voltages would be split around it:

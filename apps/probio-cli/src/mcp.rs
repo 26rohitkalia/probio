@@ -6,6 +6,7 @@
 use std::fs;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use probio_app_core::share::is_internal_trace_name;
 use probio_core::calculators::{
@@ -223,7 +224,20 @@ fn mcp_tool_definitions() -> Value {
                     "uic": { "type": "boolean", "default": false },
                     "overrides": { "type": "object", "description": "Map of RefDes -> temporary SPICE value (e.g. {\"R1\": \"4.7k\"})" },
                     "bypasses": { "type": "object", "description": "Map of RefDes -> \"OPEN\" | \"SHORT\" non-destructive bypass" },
+                    "board": { "type": "boolean", "default": false, "description": "Simulate the board and not only the schematic: with the resistance, inductance and capacitance of its copper between the parts. Needs a .kicad_pcb next to the schematic" },
                     "why": { "type": "array", "items": { "type": "string" }, "description": "Nets whose voltage to explain, part by part back to its source" }
+                },
+                "required": ["project"]
+            }
+        },
+        {
+            "name": "analyze_copper",
+            "description": "What the copper of the .kicad_pcb adds between the parts on each net: DC resistance, inductance at fast edges and capacitance to ground, solved from its tracks, zones, vias and layers. Also lists parts that are not routed yet.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project": { "type": "string" },
+                    "net": { "type": "string", "description": "Only this net" }
                 },
                 "required": ["project"]
             }
@@ -400,7 +414,14 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
             let project_dir = sch.parent().map(Path::to_path_buf);
             let allowed_roots = project_dir.iter().cloned().collect::<Vec<_>>();
             let (loads, copper) = crate::board_facts(&sch)?;
+            let wiring = args
+                .get("board")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+                .then(|| crate::board::wiring(&sch, &doc, copper.as_ref()))
+                .transpose()?;
             let mut opts = DeckOptions {
+                wiring: wiring.map(Arc::new),
                 virtual_bench: loads
                     .iter()
                     .cloned()
@@ -562,6 +583,18 @@ fn call_mcp_tool(workspace_root: &Path, name: &str, args: &Value) -> Result<Valu
                 "devices": ran.devices,
                 "parts_not_simulated_as_themselves": gen.model_notes,
             }))
+        }
+        "analyze_copper" => {
+            let proj = args
+                .get("project")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "missing required `project` argument".to_string())?;
+            let sch = resolve_sch_path(&resolve_scoped_path(workspace_root, proj)?)?;
+            let doc = load_hierarchical_schematic(&sch).map_err(|e| e.to_string())?;
+            let (_, copper) = crate::board_facts(&sch)?;
+            let wiring = crate::board::wiring(&sch, &doc, copper.as_ref())?;
+            let net = args.get("net").and_then(Value::as_str);
+            serde_json::to_value(crate::board::report(&wiring, net)?).map_err(|e| e.to_string())
         }
         "verify_specs" => {
             let proj = args

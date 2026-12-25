@@ -15,6 +15,7 @@ mod grid;
 pub mod heat;
 pub mod room;
 pub mod view;
+pub mod wiring;
 
 use probio_kicad::layout::{distance, BoardLayout, Pad, Point, Track};
 

@@ -1,6 +1,7 @@
 //! Headless CLI & Hardware CI Gate (`probio doctor`, `check`, `run`, `verify`, `export-html`).
 //! 100% project-agnostic: zero hardcoded stop times, frequencies, or silent trace fallbacks.
 
+mod board;
 mod mcp;
 mod revision;
 
@@ -9,6 +10,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -83,6 +85,21 @@ enum SubCmd {
         /// Transient stop time (e.g., `2m`, `500u`)
         #[arg(long, default_value = "2m")]
         stop: String,
+        /// Simulate the board: with the resistance, inductance and capacitance of its copper between
+        /// the parts, instead of ideal wires
+        #[arg(long)]
+        board: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Work out what the copper of the board adds between the parts: resistance, inductance and
+    /// capacitance, from its tracks, zones, vias and layers.
+    Copper {
+        /// Path to `.kicad_pro`, `.kicad_sch`, or project directory
+        project: PathBuf,
+        /// Only this net
+        #[arg(long)]
+        net: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -128,6 +145,10 @@ enum SubCmd {
         /// Optional explicit AC excitation source RefDes (e.g., `V_IN`)
         #[arg(long)]
         ac_source: Option<String>,
+        /// Simulate the board: with the resistance, inductance and capacitance of its copper between
+        /// the parts, instead of ideal wires
+        #[arg(long)]
+        board: bool,
         #[arg(long)]
         json: bool,
         #[arg(long)]
@@ -504,6 +525,7 @@ fn run_sim_for_doc(
     doc: &SchematicDocument,
     analysis: &AnalysisConfig,
     ac_source: Option<String>,
+    board: bool,
 ) -> Result<SimRun, String> {
     let env = discover_environment();
     let worker_bin = env
@@ -512,7 +534,11 @@ fn run_sim_for_doc(
     let project_dir = sch_path.parent().map(Path::to_path_buf);
     let allowed_roots = project_dir.iter().cloned().collect::<Vec<_>>();
     let (loads, copper) = board_facts(sch_path)?;
+    let wiring = board
+        .then(|| board::wiring(sch_path, doc, copper.as_ref()))
+        .transpose()?;
     let opts = DeckOptions {
+        wiring: wiring.map(Arc::new),
         inject_ammeters: true,
         virtual_bench: loads
             .iter()
@@ -585,7 +611,7 @@ fn run_specs(
             let cfg = build_analysis(&AnalysisFlags { kind, ..*flags })?;
             runs.push((
                 kind,
-                run_sim_for_doc(sch, doc, &cfg, ac_source.map(String::from))?,
+                run_sim_for_doc(sch, doc, &cfg, ac_source.map(String::from), false)?,
             ));
         }
         if let Some((_, run)) = runs.iter().find(|(k, _)| *k == kind) {
@@ -626,7 +652,7 @@ fn try_version(
     let doc = load_hierarchical_schematic(&sch).map_err(|e| e.to_string())?;
     let mut runs = Vec::new();
     let run = build_analysis(flags)
-        .and_then(|cfg| run_sim_for_doc(&sch, &doc, &cfg, None))
+        .and_then(|cfg| run_sim_for_doc(&sch, &doc, &cfg, None, false))
         .and_then(|first| {
             runs.push((flags.kind, first));
             run_specs(&sch, &doc, specs, flags, None, &mut runs)
@@ -801,6 +827,7 @@ fn main() -> ExitCode {
             project,
             analysis,
             stop,
+            board,
             json,
         } => {
             let run = resolve_sch_path(&project).and_then(|sch| {
@@ -815,7 +842,7 @@ fn main() -> ExitCode {
                     f_stop: "1Meg",
                     points: 35,
                 })?;
-                let run = run_sim_for_doc(&sch, &doc, &cfg, None)?;
+                let run = run_sim_for_doc(&sch, &doc, &cfg, None, board)?;
                 Ok((run, doc.assumed_ground))
             });
             let (run, zero) = match run {
@@ -844,6 +871,25 @@ fn main() -> ExitCode {
             }
         }
 
+        SubCmd::Copper { project, net, json } => {
+            let answer = resolve_sch_path(&project).and_then(|sch| {
+                let doc = load_hierarchical_schematic(&sch).map_err(|e| e.to_string())?;
+                let (_, copper) = board_facts(&sch)?;
+                board::report(&board::wiring(&sch, &doc, copper.as_ref())?, net.as_deref())
+            });
+            match answer {
+                Ok(r) if json => println!(
+                    "{}",
+                    serde_json::to_string_pretty(&r).unwrap_or_else(|_| "{}".to_string())
+                ),
+                Ok(r) => board::print(&r),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(2);
+                }
+            }
+            ExitCode::SUCCESS
+        }
         SubCmd::Why {
             project,
             net,
@@ -862,7 +908,7 @@ fn main() -> ExitCode {
                     f_stop: "1Meg",
                     points: 35,
                 })?;
-                let run = run_sim_for_doc(&sch, &doc, &cfg, None)?;
+                let run = run_sim_for_doc(&sch, &doc, &cfg, None, false)?;
                 explain_net(
                     &CheckInput {
                         doc: &doc,
@@ -905,6 +951,7 @@ fn main() -> ExitCode {
             f_stop,
             points,
             ac_source,
+            board,
             json,
             csv,
         } => {
@@ -938,7 +985,7 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
-            let run = match run_sim_for_doc(&sch, &doc, &cfg, ac_source) {
+            let run = match run_sim_for_doc(&sch, &doc, &cfg, ac_source, board) {
                 Ok(res) => res,
                 Err(e) => {
                     eprintln!("error: {e}");
@@ -1257,7 +1304,7 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
-            let run = match run_sim_for_doc(&sch, &doc, &cfg, None) {
+            let run = match run_sim_for_doc(&sch, &doc, &cfg, None, false) {
                 Ok(r) => r,
                 Err(e) => {
                     eprintln!("error: {e}");
