@@ -115,8 +115,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Scope Capture and Bring-Up. Probio is for the design, before there is a board to measure.
 
 ### Fixed
+- The sense pins of current monitors such as the INA219 and PAC1954 may be above the supply of the chip
 - Supplies named `VCC3V3`, `VDD1V1` or `AVDD1V8`, the kind and the voltage in one word, are known to be supplies. Boards that use them ran at 0 V
 - `1V1_VIN`, the input of a converter for 1.1 V, is no longer taken to be at 1.1 V, and `VCC5V0_INT` is an internal supply and no interrupt
+- Checks no longer miss a capacitor behind a 0 Ω link, at a pin whose resistor sets a current, or on a block of a chip that is left open
+- Findings about a net without a name say which pin it is at, where they said “this net”
 - Crosstalk: buses such as I²C and I3C that rest on a large resistor now disturb their neighbours as strongly as the chip that pulls them down. They counted as almost silent
 - Crosstalk finds the worst net of dense boards, where it could stop at one that is less bad. Nets are now picked by what all their neighbours do together
 - Crosstalk: a net in the list is no longer called bad where nothing says that its neighbour drives anything. The Design Review names the four worst nets and counts the others, so that a bus does not fill it

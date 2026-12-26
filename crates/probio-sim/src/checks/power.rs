@@ -1,6 +1,6 @@
 //! Supplies, regulators, and what each part is asked to take.
 
-use probio_core::value::ESeries;
+use probio_core::value::{parse_kicad_component_value, ESeries};
 use probio_core::NetId;
 use probio_kicad::part_data::{fixed_volts, package_heating, regulator_reference_volts};
 use probio_kicad::{harvest_ratings, ComponentClass, SchematicComponent};
@@ -613,9 +613,20 @@ fn gate_voltage(board: &mut Board) {
     board.cover("MOSFET gate voltages", checked, Vec::new());
 }
 
-/// Fitted capacitors on a net.
+/// Fitted capacitors on a net, and on what links of 0 Ω join it to.
 pub(super) fn capacitors_on(board: &Board, net: NetId) -> usize {
-    neighbours(board.doc, net, ComponentClass::Capacitor)
-        .filter(|(c, _)| board.fitted[c.id.0 as usize])
-        .count()
+    let fitted = |c: &SchematicComponent| board.fitted[c.id.0 as usize];
+    let on = |net: NetId| {
+        neighbours(board.doc, net, ComponentClass::Capacitor)
+            .filter(|(c, _)| fitted(c))
+            .count()
+    };
+    let is_link = |c: &SchematicComponent| {
+        let text = c.short_value.as_ref().unwrap_or(&c.value);
+        parse_kicad_component_value(text, true).is_ok_and(|v| v.value == 0.0)
+    };
+    let joined = neighbours(board.doc, net, ComponentClass::Resistor)
+        .filter(|(c, far)| fitted(c) && *far != net && is_link(c))
+        .map(|(_, far)| on(far));
+    on(net) + joined.sum::<usize>()
 }

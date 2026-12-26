@@ -324,6 +324,23 @@ fn logic_levels(board: &mut Board) {
     board.cover("Logic levels between supplies", checked, Vec::new());
 }
 
+/// A current monitor senses a supply that is often above its own, and its sense pins are made for it.
+fn is_sense_pin(value: &str, pin: &str) -> bool {
+    const MONITORS: [&str; 20] = [
+        "INA138", "INA139", "INA168", "INA169", "INA18", "INA19", "INA20", "INA21", "INA22",
+        "INA23", "INA24", "INA28", "INA29", "INA322", "PAC19", "LTC294", "MAX4080", "MAX4081",
+        "MAX4372", "MAX9938",
+    ];
+    let (value, pin) = (value.to_ascii_uppercase(), pin.to_ascii_uppercase());
+    // The INA217 is an amplifier for microphones.
+    MONITORS.iter().any(|m| value.starts_with(m))
+        && !value.starts_with("INA217")
+        && !pin.starts_with("INT")
+        && ["IN", "VIN", "SENSE", "VSENSE", "VBUS", "RS"]
+            .iter()
+            .any(|p| pin.starts_with(p))
+}
+
 /// Signals that go above the supply of the chip they enter.
 fn over_supply(board: &mut Board) {
     let doc = board.doc;
@@ -350,6 +367,9 @@ fn over_supply(board: &mut Board) {
             let Some(level) = board.simulated(net) else {
                 continue;
             };
+            if is_sense_pin(&doc.components[pin.component.0 as usize].value, &pin.name) {
+                continue;
+            }
             checked += 1;
             if level.max > supply + 0.5 {
                 found.push((

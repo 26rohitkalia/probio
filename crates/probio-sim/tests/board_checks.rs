@@ -419,6 +419,46 @@ fn open_pins_and_missing_capacitors() {
         &format!("{bare}\nC1 Device:C 100n 1=VCC 2=GND"),
         []
     );
+    // Nor is one missing behind a link of 0 Ω, at a pin that sets a current, or on a block that is
+    // left open, whose pins only meet each other.
+    let more = |pins: &str| {
+        format!(
+            "V1 Simulation_SPICE:VDC 5 1=VCC 2=GND
+            C1 Device:C 100n 1=VCC 2=GND
+            U1 x:FPGA FPGA VDD:power_in=VCC GND:power_in=GND {pins}"
+        )
+    };
+    let linked = more("VCCO:power_in=BANK\nR1 Device:R 0R 1=VCC 2=BANK");
+    expect!("decoupling", &linked, []);
+    expect!(
+        "decoupling",
+        &linked.replace("0R", "2R2"),
+        ["WARN U1 No capacitor on BANK"]
+    );
+    let sets = more("MGTRREF:power_in=REF\nR1 Device:R 100 1=VCC 2=REF");
+    expect!("decoupling", &sets, []);
+    let open = more("AVCC:power_in=PARK AVCC:power_in=PARK");
+    expect!("decoupling", &open, []);
+}
+
+#[test]
+fn current_monitors_may_sense_above_their_supply() {
+    let board = |value: &str| {
+        format!(
+            "V1 Simulation_SPICE:VDC 3.3 1=VCC 2=GND
+            V2 Simulation_SPICE:VDC 12 1=MOTOR 2=GND
+            U1 x:MON {value} VDD:power_in=VCC GND:power_in=GND IN+:input=MOTOR SDA:bidirectional=VCC INT:input=VCC"
+        )
+    };
+    expect!(
+        "pin-voltage",
+        &board("SENSOR"),
+        ["WARN U1 IN+ reaches 12 V"]
+    );
+    expect!("pin-voltage", &board("INA219"), []);
+    // Their logic pins are like any other.
+    let wrong = board("PAC1954T-E").replace("SDA:bidirectional=VCC", "SDA:bidirectional=MOTOR");
+    expect!("pin-voltage", &wrong, ["WARN U1 SDA reaches 12 V"]);
 }
 
 #[test]

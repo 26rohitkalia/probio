@@ -453,11 +453,28 @@ impl<'a> Board<'a> {
             .map_or("", |n| n.name.as_str())
     }
 
-    /// The net's name, or a description when KiCad gave it none.
+    /// The net's name, or a pin on it when KiCad gave it none: `the net at U3 VREF`.
     fn describe(&self, net: NetId) -> Cow<'a, str> {
         match self.doc.nets.get(net.0 as usize) {
             Some(n) if !n.is_unnamed() => Cow::Borrowed(n.name.as_str()),
-            _ => Cow::Borrowed("this net"),
+            _ => {
+                let part =
+                    |p: &PlacedPin| self.doc.components[p.component.0 as usize].part.as_str();
+                // A pin of a chip says more than one of a resistor.
+                let pin = self
+                    .fitted_pins_on(net)
+                    .min_by_key(|p| !(part(p).starts_with('U') || part(p).starts_with("IC")));
+                pin.map_or(Cow::Borrowed("this net"), |p| {
+                    let part = part(p);
+                    Cow::Owned(
+                        if matches!(p.name.as_str(), "" | "~") || p.name == p.number {
+                            format!("the net at {part} pin {}", p.number)
+                        } else {
+                            format!("the net at {part} {}", p.name)
+                        },
+                    )
+                })
+            }
         }
     }
 
@@ -579,6 +596,13 @@ impl<'a> Board<'a> {
         if ["GND", "VSS", "EP", "PAD", "VEE", "V-", "GROUND"]
             .iter()
             .any(|g| name.starts_with(g))
+        {
+            return false;
+        }
+        // A resistor there sets a current. Symbols often call it a supply.
+        if ["RREF", "RCAL", "REXT", "RBIAS", "RSET"]
+            .iter()
+            .any(|r| name.contains(r))
         {
             return false;
         }

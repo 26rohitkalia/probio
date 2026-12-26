@@ -1,6 +1,6 @@
 //! Parts that belong next to other parts, and values that disagree with each other.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use probio_core::value::{
     format_engineering, parse_engineering_value, parse_kicad_component_value, ESeries,
@@ -45,8 +45,10 @@ fn decoupling(board: &mut Board) {
     }
     let checked = users.len();
     for (net, parts) in users {
-        // An open supply pin is reported as that.
-        if capacitors_on(board, net) > 0 || board.fitted_pins_on(net).count() < 2 {
+        // An open supply pin is reported as that. Chips often have several, one on top of the other.
+        let on_net: BTreeSet<_> = board.fitted_pins_on(net).map(|p| p.component.0).collect();
+        let is_open = on_net.len() < 2;
+        if is_open || capacitors_on(board, net) > 0 {
             continue;
         }
         let Some(reference) = parts.first().cloned().or_else(|| {
