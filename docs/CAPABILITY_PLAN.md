@@ -312,6 +312,14 @@ Result of step 2:
 | 3.3 Coupling between adjacent layers | `coupled.rs`, `crosstalk.rs` | reciprocity, second solver |
 | 3.4 One **Signals** view in place of Track Impedance, Crosstalk and Differential Pairs: a net, its path element by element, its verdict | UI | nothing the three tools show is lost |
 
+Result of step 3.1:
+
+- V4: five of six stub resonances within 5 %. The longest is 17 % high and misses the limit of 10 %. It is the only one that is not
+  drilled, and the size of its last pad is not published.
+- One solution of a round body took the place of separate closed forms for barrel, pads and cavity.
+- Vias are in the eye of every pair, with "back-drill" as a fix where it opens the eye. The nearer layer is named, but
+  not tried, because the tracks there would have to move.
+
 ### Step 4: Chips and memory (needs 3)
 
 | Part | Code | Done when |

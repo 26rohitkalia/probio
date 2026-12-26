@@ -459,6 +459,29 @@ What it leaves out, and what is assumed:
 - Where there is no plane at all, a fixed rough guess of the coupling, on the large side. It says so.
 - A symbol that names no outputs gives no hint of what switches. Any pin of such a chip is taken to be one, and the result is then never called more than risky.
 
+### Vias (`crates/probio-field/src/vias.rs`)
+
+A via is solved as a round body in the board: barrel, pads, and planes with an opening around it. The unknown is the
+magnetic field around the barrel on a grid of radius and depth, at every frequency up to 30 GHz. Resonances of what
+leads nowhere come out of it, with the load of pads and planes that a quarter-wave formula leaves out.
+The planes end at a ring that stands for the ground vias nearby. In a pair it is no further away than the other via,
+because the voltage halfway between the two is zero. Vias that are alike are solved once.
+
+| Case | Known answer | Ours |
+|---|---|---|
+| A piece of coaxial line | 0.880 nH, 0.455 pF without its ends | 0.927 nH, 0.518 pF with its ends |
+| Stubs of 0.45, 0.70, 0.97, 1.22 and 1.85 mm, measured [45] | 38, 34.3, 28.3, 23.2 and 16.1 GHz | 38.2, 32.8, 27.4, 23.3 and 16.6 GHz |
+| A stub of 2.41 mm, the whole via, measured [45] | 10.9 GHz | 12.8 GHz, 17 % high |
+| A quarter-wave formula for the same six | | 1.3 to 2.3 times too high |
+
+What it leaves out, and what is assumed:
+
+- The last stub ends in a pad on the outer layer whose size the source does not give. It is outside of the 10 % that was set as the limit.
+- The published values are read from a plot, as the mean over four sizes of opening.
+- Openings are taken as round, at the smallest distance on each layer. A via with no plane around it is left out, and the result says so.
+- The laminate has one permittivity, the mean of the stackup. Loss of the barrel is left out.
+- The way to a pad that the via sits in counts from its layer, without the ball or lead.
+
 ### Differential pairs (`crates/probio-sim/src/copper/pairs.rs`)
 
 Two nets are a pair if their names say so, and their parts say what it carries or they run side by side for more than
@@ -467,7 +490,7 @@ the coupled lines above: once with an edge on each half. The sum is the differen
 common to both. From the step comes the worst eye by peak distortion analysis [35]: one bit at its best moment, less
 the size of every echo of the bits around it.
 
-Loss, coupling, resistors and branches are all solved together, see lines over frequency above.
+Loss, coupling, resistors, branches and vias are all solved together, see lines over frequency above.
 
 The limits for USB, PCI Express, SATA, HDMI and MIPI are those of TI [33], for Ethernet those of [34]. A pair outside of them whose eye stays
 open is called outside the guidelines, not broken.
@@ -486,7 +509,7 @@ What it leaves out, and what is assumed:
 - The speed is what is usual for the name: 5 Gbit/s for USB SuperSpeed and PCI Express, 6 for SATA, 5.4 for DisplayPort, 3.4 for HDMI, 2.5 for MIPI. A faster link needs a tool that knows its receiver. For DisplayPort no published limits are used.
 - Where tables of [33] differ between chips, the larger number of vias counts.
 - Drivers and loads are typical ones: 45 Ω at both ends for USB high speed, 36 Ω and an open input for full speed, 50 Ω for Ethernet and LVDS.
-- Vias, connectors, transformers, ESD parts, cables and jitter are not in the eye. Vias are checked on their own. A branch counts as open at its end.
+- Connectors, transformers, ESD parts, cables and jitter are not in the eye. The stubs of vias count as a fault only if the eye opens by 5 % of the swing or more without them. A branch counts as open at its end.
 - USB on a microcontroller or a serial bridge is taken to be full speed, all other USB high speed, until told otherwise.
 36. Antmicro, *Jetson Orin Baseboard*, KiCad files with stackup and net classes. https://github.com/antmicro/jetson-orin-baseboard
 37. Antmicro, *SO-DIMM DDR5 Tester*, KiCad files of twelve layers with stackup and net classes. https://github.com/antmicro/sodimm-ddr5-tester
@@ -497,3 +520,4 @@ What it leaves out, and what is assumed:
 42. Antmicro, *Signal Integrity Test Board*, Gerber files and network analyser data in gerber2ems. https://github.com/antmicro/gerber2ems
 43. Bharath, *Signal and power integrity co-simulation using the multi-layer finite difference method*, thesis, Georgia Institute of Technology, 2009. https://epsilon.ece.gatech.edu/Members/Graduated_students/Dissertations/krishna_b.pdf
 44. Odabasioglu, Celik, Pileggi, *PRIMA: passive reduced-order interconnect macromodeling algorithm*, IEEE Transactions on Computer-Aided Design, 1998. https://doi.org/10.1109/43.712097
+45. A. Ippich, *Influence of via stub length and antipad size on the insertion loss profile*, figures 4, 13, 17 and 29. https://www.electronics.org/system/files/technical_resource/E2%26S18_02.pdf

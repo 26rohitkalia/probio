@@ -11,11 +11,13 @@ pub mod capacitance;
 pub mod convolution;
 pub mod kernel;
 pub mod lines;
+mod modes;
 pub mod network;
 pub mod peec;
 pub mod planes;
 pub mod ports;
 pub mod raster;
+pub mod vias;
 pub mod waves;
 
 pub use rustfft::num_complex::Complex64;

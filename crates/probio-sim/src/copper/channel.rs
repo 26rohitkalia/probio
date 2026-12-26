@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use probio_field::ports::{Circuit, Edge};
+use probio_field::vias::Via;
 use probio_field::waves::{Foil, Laminate, Waves};
 use probio_field::Complex64;
 use probio_kicad::layout::{BoardLayout, Point};
@@ -14,11 +15,13 @@ use super::impedance::{Shape, Slicer};
 use super::route::{Branch, Root};
 
 /// One of the two: its nets on the board, track and place of each cell, resistors after some of the
-/// cells, and what hangs on it at which cell.
+/// cells, vias before some, and what hangs on it at which cell.
 pub(super) struct Lane {
     pub cells: Vec<(usize, Point)>,
     pub nets: Vec<usize>,
     pub series: Vec<(usize, f64)>,
+    /// Vias, each before the cell with this number.
+    pub vias: Vec<(usize, Arc<Via>)>,
     /// Branches of each leg, with the cell that the leg starts at.
     pub branches: Vec<(usize, Vec<Branch>)>,
 }
@@ -34,6 +37,7 @@ pub(super) struct Channel {
     nodes: usize,
     pieces: Vec<Piece>,
     ohms: Vec<(usize, usize, f64)>,
+    vias: Vec<([usize; 2], Arc<Via>)>,
     /// Of both lanes.
     starts: [usize; 2],
     ends: [usize; 2],
@@ -102,6 +106,7 @@ impl Channel {
             nodes: 0,
             pieces: Vec::new(),
             ohms: Vec::new(),
+            vias: Vec::new(),
             starts: [0; 2],
             ends: [0; 2],
             has_loose: found.has_loose,
@@ -113,6 +118,7 @@ impl Channel {
             let lane = &lanes[k];
             let mut cuts = vec![0, lane.cells.len()];
             cuts.extend(lane.series.iter().map(|s| s.0 + 1));
+            cuts.extend(lane.vias.iter().map(|v| v.0));
             for (from, branches) in &lane.branches {
                 cuts.extend(branches.iter().filter_map(|b| match b.root {
                     Root::Way(mm) => Some(cell_at(*from, mm, pitch, lane.cells.len())),
@@ -137,7 +143,7 @@ impl Channel {
                 cuts[k].extend([r.starts[k], r.starts[k] + r.cells]);
             }
         }
-        // A node on each side of every cut, which are the same without a resistor.
+        // A node on each side of every cut, which are the same if nothing is between them.
         let mut sides: [Vec<(usize, [usize; 2])>; 2] = [Vec::new(), Vec::new()];
         for k in [0, 1] {
             cuts[k].sort_unstable();
@@ -150,17 +156,20 @@ impl Channel {
                     .filter(|s| s.0 + 1 == at && at < lanes[k].cells.len())
                     .map(|s| s.1)
                     .sum();
-                let after = if ohm > 0.0 {
-                    let after = out.node();
+                let mut after = before;
+                if ohm > 0.0 {
+                    after = out.node();
                     out.ohms.push((before, after, ohm));
-                    after
-                } else {
-                    before
-                };
+                }
+                for (_, via) in lanes[k].vias.iter().filter(|v| v.0 == at) {
+                    let next = out.node();
+                    out.vias.push(([after, next], Arc::clone(via)));
+                    after = next;
+                }
                 sides[k].push((at, [before, after]));
             }
-            out.starts[k] = sides[k].first()?.1[1];
-            out.ends[k] = sides[k].last()?.1[0];
+            out.starts[k] = sides[k].first()?.1[0];
+            out.ends[k] = sides[k].last()?.1[1];
         }
         let node = |k: usize, at: usize, side: usize| -> Option<usize> {
             let i = sides[k].binary_search_by_key(&at, |s| s.0).ok()?;
@@ -273,7 +282,8 @@ impl Channel {
                     let n = p.nodes.len() / 2;
                     (0..n).map(move |i| (p.nodes[i], p.nodes[n + i], p.mm))
                 })
-                .chain(self.ohms.iter().map(|o| (o.0, o.1, 1e-3)));
+                .chain(self.ohms.iter().map(|o| (o.0, o.1, 1e-3)))
+                .chain(self.vias.iter().map(|v| (v.0[0], v.0[1], 1e-3)));
             for (a, b, long) in links {
                 for (from, to) in [(a, b), (b, a)] {
                     if mm[from] + long < mm[to] - 1e-12 {
@@ -297,6 +307,7 @@ impl Channel {
             .iter_mut()
             .flat_map(|p| p.nodes.iter_mut())
             .chain(self.ohms.iter_mut().flat_map(|o| [&mut o.0, &mut o.1]))
+            .chain(self.vias.iter_mut().flat_map(|v| v.0.iter_mut()))
             .chain(self.starts.iter_mut())
             .chain(self.ends.iter_mut());
         for n in renamed {
@@ -321,6 +332,9 @@ impl Channel {
         }
         for &(a, b, ohm) in &self.ohms {
             circuit.join(a, Some(b), real(1.0 / ohm));
+        }
+        for (nodes, via) in &self.vias {
+            circuit.add(&via.admittance(s)?, nodes);
         }
         let source = 1.0 / ends.source_ohm.max(0.1);
         for k in [0, 1] {
@@ -348,7 +362,7 @@ impl Channel {
 }
 
 /// The cut that is nearest to a place on a leg.
-fn cell_at(from: usize, mm: f64, pitch: f64, cells: usize) -> usize {
+pub(super) fn cell_at(from: usize, mm: f64, pitch: f64, cells: usize) -> usize {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let at = (mm / pitch).round().max(0.0) as usize;
     (from + at).min(cells)

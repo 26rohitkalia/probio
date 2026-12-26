@@ -23,6 +23,7 @@ pub mod crosstalk;
 pub mod emission;
 mod grid;
 pub mod heat;
+mod holes;
 pub mod impedance;
 pub mod pairs;
 mod planes;

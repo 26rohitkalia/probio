@@ -9,12 +9,12 @@ use std::f64::consts::{PI, TAU};
 use probio_field::planes::{Barrel, Cavities, Planes, Port, Tap};
 use probio_field::ports::Matrix;
 use probio_field::raster::{Conductors, Grid, Layer, Outline, Shape};
-use probio_field::waves::Laminate;
 use probio_field::{Complex64, COPPER_OHM_MM};
 use probio_kicad::layout::{distance, is_inside, BoardLayout, Pad, Point};
 
+use super::holes::laminate;
 use super::planes::extent;
-use super::wiring::{EDGE_HZ, USUAL_PERMITTIVITY};
+use super::wiring::EDGE_HZ;
 use super::PLATING_MM;
 
 /// Cells of a layer, and the finest they get.
@@ -28,7 +28,6 @@ const LONGEST_MM: f64 = 8.0;
 const MOST_TAPS: usize = 8;
 /// Above this a board's planes have more resonances than anyone can use.
 pub(super) const PLANES_TO_HZ: f64 = 1e9;
-const USUAL_LOSS: f64 = 0.02;
 
 /// A chip and its capacitors on the planes between them. The chip comes first.
 pub(super) struct PlaneWays {
@@ -286,27 +285,6 @@ impl PlaneWays {
     pub fn resonance_from(&self, hertz: f64) -> Option<f64> {
         let all = self.planes.resonances(PLANES_TO_HZ * 1e-9);
         all.iter().map(|ghz| ghz * 1e9).find(|f| *f >= hertz)
-    }
-}
-
-/// Mean of what is between the layers.
-fn laminate(layout: &BoardLayout) -> Laminate {
-    let all: Vec<(f64, f64, f64)> = layout
-        .layers
-        .windows(2)
-        .map(|w| {
-            let mm = w[1].depth_mm - w[0].depth_mm;
-            w[0].below
-                .map_or((mm, USUAL_PERMITTIVITY, USUAL_LOSS), |d| {
-                    (mm, d.permittivity, d.loss_tangent)
-                })
-        })
-        .collect();
-    let mm: f64 = all.iter().map(|a| a.0).sum::<f64>().max(1e-9);
-    Laminate {
-        permittivity: all.iter().map(|a| a.0 * a.1).sum::<f64>() / mm,
-        loss_tangent: all.iter().map(|a| a.0 * a.2).sum::<f64>() / mm,
-        known_at_ghz: 1.0,
     }
 }
 

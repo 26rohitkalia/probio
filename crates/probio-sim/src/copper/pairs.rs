@@ -4,16 +4,17 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use probio_core::NetId;
-use probio_kicad::layout::{BoardLayout, Point};
+use probio_kicad::layout::{distance, BoardLayout, Point};
 use probio_kicad::{
     figure, About, Assumptions, ComponentClass, SchematicComponent, SchematicDocument,
 };
 use serde::{Deserialize, Serialize};
 
-use super::channel::{Answer, Channel, Lane};
+use super::channel::{cell_at, Answer, Channel, Lane};
 use super::coupled::Ends;
 use super::crosstalk::{cells_of, farads_of};
 use super::emission::{nets_on_board, supplies};
+use super::holes::{crossings, notch_ghz, shape_of, stub_of, Crossing, SHORTEST_STUB_MM};
 use super::impedance::{self, partner_name, ImpedanceQuestion, ImpedanceReport, Slicer, WidthFix};
 use super::route::{route_to, Route};
 use super::switching::LoopVerdict;
@@ -28,6 +29,10 @@ const COUPLING_OHM: f64 = 0.05;
 const SERIES_OHM: f64 = 60.0;
 /// Track off the way that is no more than the inside of a pad.
 const STUB_MM: f64 = 1.0;
+/// Vias of both halves that are this close to each other carry one signal together.
+const BESIDE_MM: f64 = 2.5;
+/// The eye has to open by this much for a stub to be worth drilling.
+const WORTH_DRILLING: f64 = 0.05;
 const NONE: &str = "No pair is routed on the board. A pair is two nets that run together and end in + and −, P and N, or DP and DM";
 /// Pairs that are solved to find the worst.
 const PAIRS: usize = 8;
@@ -293,6 +298,21 @@ pub struct PairCheck {
     pub at: Option<(Point, usize)>,
 }
 
+/// A via on the way of a pair.
+#[derive(Debug, Clone, Serialize)]
+pub struct PairVia {
+    pub net: String,
+    pub at: Point,
+    /// Layers it comes from and goes to.
+    pub layers: [usize; 2],
+    /// Part of it that leads nowhere.
+    pub stub_mm: f64,
+    /// First frequency that the stub shorts, up to 30 GHz.
+    pub notch_ghz: Option<f64>,
+    /// There are no planes around it, so it is left out of the eye.
+    pub is_left_out: bool,
+}
+
 /// A pair of the board in a line.
 #[derive(Debug, Clone, Serialize)]
 pub struct PairRow {
@@ -322,6 +342,9 @@ pub struct PairReport {
     pub common: Option<f64>,
     pub checks: Vec<PairCheck>,
     pub fixes: Vec<WidthFix>,
+    pub vias: Vec<PairVia>,
+    /// How open the eye is with the stubs of all vias drilled out, if they are worth it.
+    pub drilled_eye: Option<f64>,
     /// Two bits long, for every pattern of five: s, share of the full swing.
     pub traces: Vec<Vec<[f64; 2]>>,
     pub pairs: Vec<PairRow>,
@@ -363,6 +386,23 @@ fn through(layout: &BoardLayout, way: &Route) -> f64 {
         .windows(2)
         .map(|s| (layout.layers[s[0].layer].depth_mm - layout.layers[s[1].layer].depth_mm).abs())
         .sum()
+}
+
+/// Changes of layer of one half, each with the via of the other half that is beside it.
+fn partners(layout: &BoardLayout, leg: &Leg, half: usize) -> Vec<(Crossing, Option<usize>)> {
+    let others = crossings(layout, &leg.ways[1 - half]);
+    crossings(layout, &leg.ways[half])
+        .into_iter()
+        .map(|c| {
+            let at = layout.vias[c.via].at;
+            let far = |v: usize| distance(layout.vias[v].at, at);
+            let other = others
+                .iter()
+                .filter(|o| far(o.via) < BESIDE_MM)
+                .min_by(|a, b| far(a.via).total_cmp(&far(b.via)));
+            (c, other.map(|o| o.via))
+        })
+        .collect()
 }
 
 impl<'a> Board<'a> {
@@ -597,8 +637,35 @@ impl<'a> Board<'a> {
         Some(way)
     }
 
+    fn vias_of(&self, way: &Way, pair: &Pair) -> Vec<PairVia> {
+        let layout = &self.copper.layout;
+        let mut out = Vec::new();
+        for leg in &way.legs {
+            for half in [0, 1] {
+                for (c, partner) in partners(layout, leg, half) {
+                    let via = shape_of(layout, &c, partner, false)
+                        .and_then(|shape| self.slicer.via(&shape));
+                    let stub_mm = stub_of(layout, &c).0;
+                    out.push(PairVia {
+                        net: pair.names[half].clone(),
+                        at: layout.vias[c.via].at,
+                        layers: c.layers,
+                        stub_mm,
+                        notch_ghz: via
+                            .as_ref()
+                            .filter(|_| stub_mm >= SHORTEST_STUB_MM)
+                            .and_then(|v| notch_ghz(v)),
+                        is_left_out: via.is_none(),
+                    });
+                }
+            }
+        }
+        out
+    }
+
     /// Both ways as lines, and what an edge on each half does to both: seen from the first, and from the second.
-    fn solve(&self, way: &Way, rules: &Rules) -> Option<Solved> {
+    /// Stubs of vias may be taken for drilled out.
+    fn solve(&self, way: &Way, rules: &Rules, is_drilled: bool) -> Option<Solved> {
         let layout = &self.copper.layout;
         let long = |half: usize| way.legs.iter().map(|l| l.ways[half].mm()).sum::<f64>();
         let longest = long(0).max(long(1));
@@ -612,6 +679,7 @@ impl<'a> Board<'a> {
                 cells: Vec::new(),
                 nets: way.legs.iter().map(|l| l.on_board[half]).collect(),
                 series: Vec::new(),
+                vias: Vec::new(),
                 branches: Vec::new(),
             };
             for (i, leg) in way.legs.iter().enumerate() {
@@ -622,7 +690,15 @@ impl<'a> Board<'a> {
                 let route = &leg.ways[half];
                 lane.branches
                     .push((lane.cells.len(), route.branches.clone()));
+                let start = lane.cells.len();
                 lane.cells.extend(cells_of(route, pitch));
+                for (c, partner) in partners(layout, leg, half) {
+                    let via = shape_of(layout, &c, partner, is_drilled)
+                        .and_then(|shape| self.slicer.via(&shape));
+                    let Some(via) = via else { continue };
+                    let at = cell_at(start, c.mm, pitch, lane.cells.len());
+                    lane.vias.push((at, via));
+                }
             }
             Some(lane)
         };
@@ -778,7 +854,7 @@ fn judge_one(board: &Board, pair: &Pair, said: Option<PairKind>) -> PairReport {
     if rules.target_ohm.is_some() {
         rules.target_ohm = asked.or(rules.target_ohm);
     }
-    let solved = way.as_ref().and_then(|w| board.solve(w, &rules));
+    let solved = way.as_ref().and_then(|w| board.solve(w, &rules, false));
     let mut report = PairReport {
         row: PairRow {
             net: net.clone(),
@@ -798,6 +874,8 @@ fn judge_one(board: &Board, pair: &Pair, said: Option<PairKind>) -> PairReport {
         common: None,
         checks: Vec::new(),
         fixes: Vec::new(),
+        vias: Vec::new(),
+        drilled_eye: None,
         traces: Vec::new(),
         pairs: Vec::new(),
         notes: Vec::new(),
@@ -964,6 +1042,43 @@ fn judge_one(board: &Board, pair: &Pair, said: Option<PairKind>) -> PairReport {
         },
         at: first_via,
     });
+    report.vias = board.vias_of(&way, pair);
+    let longest_stub = report
+        .vias
+        .iter()
+        .max_by(|a, b| a.stub_mm.total_cmp(&b.stub_mm))
+        .filter(|v| v.stub_mm >= SHORTEST_STUB_MM)
+        .cloned();
+    if let Some(via) = longest_stub {
+        // A bit has little left above five times its rate.
+        let matters = via
+            .notch_ghz
+            .is_some_and(|ghz| ghz < 5.0 / (2.0 * rules.bit_ns));
+        let now = report.row.eye.unwrap_or_default();
+        report.drilled_eye = (matters && step.is_some())
+            .then(|| board.solve(&way, &rules, true)?.step)
+            .flatten()
+            .map(|s| s.eye(rules.bit_ns).1.clamp(0.0, 1.0))
+            .filter(|open| *open > now + WORTH_DRILLING);
+        checks.push(PairCheck {
+            name: "Via stubs",
+            value: format!("{:.1} mm", via.stub_mm),
+            limit: String::new(),
+            verdict: meets(report.drilled_eye.is_none()),
+            text: match (via.notch_ghz, report.drilled_eye) {
+                (_, Some(open)) => format!(
+                    "Without them the eye opens from {:.0} to {:.0} %",
+                    now * 100.0,
+                    open * 100.0
+                ),
+                (Some(ghz), None) => {
+                    format!("They short the signal at {ghz:.0} GHz, above its data rate")
+                }
+                (None, None) => "Not critical below 30 GHz".into(),
+            },
+            at: Some((via.at, via.layers[0])),
+        });
+    }
     let aside = way
         .legs
         .iter()
@@ -1058,6 +1173,8 @@ fn judge_one(board: &Board, pair: &Pair, said: Option<PairKind>) -> PairReport {
     };
     report.todo = if is_off("Plane") {
         "Add ground beneath the entire route.".into()
+    } else if let (true, Some(open)) = (is_off("Via stubs"), report.drilled_eye) {
+        advice_on_stubs(layout, &way, open)
     } else if is_off("Impedance") && !report.fixes.is_empty() {
         format!("{}.", report.fixes[0].text)
     } else if is_off("Length match") {
@@ -1103,11 +1220,46 @@ fn judge_one(board: &Board, pair: &Pair, said: Option<PairKind>) -> PairReport {
             "Part of the route has no plane beneath it and is a coarse estimate in the eye.".into(),
         );
     }
+    if report.vias.iter().any(|v| v.is_left_out) {
+        report
+            .notes
+            .push("Vias without a plane around them are not included in the eye.".into());
+    }
     if !layout.has_stackup && layout.layers.len() > 2 {
         report.notes.push("The board file has no stackup of its own, so equal layer spacing is assumed. Enter it in KiCad (Board Setup, Physical Stackup).".into());
     }
-    report.notes.push("The eye covers the tracks with typical drivers and loads, including branches, and the loss of laminate and of copper with reverse-treated foil. Vias, cables, connectors, transformers, ESD parts and jitter are not included and reduce it further. It is not a compliance test.".into());
+    report.notes.push("The eye covers the tracks with typical drivers and loads, including branches and vias with their stubs, and the loss of laminate and of copper with reverse-treated foil. Cables, connectors, transformers, ESD parts and jitter are not included and reduce it further. It is not a compliance test.".into());
     report
+}
+
+/// Drill the stubs, or go to a layer that leaves none.
+fn advice_on_stubs(layout: &BoardLayout, way: &Way, open: f64) -> String {
+    let stubs: Vec<(Crossing, bool)> = way
+        .legs
+        .iter()
+        .flat_map(|leg| &leg.ways)
+        .flat_map(|w| crossings(layout, w))
+        .filter_map(|c| {
+            let (mm, is_below) = stub_of(layout, &c);
+            (mm >= SHORTEST_STUB_MM).then_some((c, is_below))
+        })
+        .collect();
+    let Some(&(first, is_below)) = stubs.first() else {
+        return String::new();
+    };
+    let inner = if is_below {
+        first.layers[0].max(first.layers[1])
+    } else {
+        first.layers[0].min(first.layers[1])
+    };
+    format!(
+        "Drill the stubs of {} vias from the {} to just before {}, which opens the eye to {:.0} %. A layer nearer to the {} would shorten them as well.",
+        stubs.len(),
+        if is_below { "bottom" } else { "top" },
+        layout.layers[inner].name,
+        open * 100.0,
+        if is_below { "bottom" } else { "top" },
+    )
 }
 
 /// Judge a pair, or find the one of the board that is worst off.

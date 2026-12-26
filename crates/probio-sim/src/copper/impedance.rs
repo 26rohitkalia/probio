@@ -10,6 +10,7 @@ use std::sync::Arc;
 use probio_core::signal::PlotData;
 use probio_core::Unit;
 use probio_field::lines::{Bar, CrossSection, Lines, Material, LIGHT_MM_NS};
+use probio_field::vias::Via;
 use probio_field::waves::{Foil, Waves};
 use probio_kicad::layout::{distance, BoardLayout, Point, Track};
 use probio_kicad::SchematicDocument;
@@ -192,6 +193,7 @@ pub struct Slicer<'a> {
     quiet: Vec<Vec<(&'a [Point], [Point; 2])>>,
     solved: RefCell<HashMap<Shape, Option<Rc<Lines>>>>,
     waves: RefCell<HashMap<Shape, Option<Arc<Waves>>>>,
+    pub(super) vias: RefCell<HashMap<Vec<i64>, Option<Arc<Via>>>>,
 }
 
 impl std::fmt::Debug for Slicer<'_> {
@@ -245,6 +247,7 @@ impl<'a> Slicer<'a> {
             quiet,
             solved: RefCell::default(),
             waves: RefCell::default(),
+            vias: RefCell::default(),
         }
     }
 

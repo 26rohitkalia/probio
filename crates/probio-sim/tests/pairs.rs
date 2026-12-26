@@ -345,3 +345,99 @@ fn boards_without_a_pair_and_wrong_names_say_so() {
     let r = judge(&doc, &copper, &PairQuestion::default()).unwrap();
     assert!(r.row.kind == PairKind::UsbHigh && r.row.net == "USB_DP");
 }
+
+/// A thick board of six layers. The pair dives to the third one and comes back up.
+fn thick_board(names: [&str; 2], thick: f64) -> BoardCopper {
+    let core = thick - 0.8;
+    let layers = ["F.Cu", "In1.Cu", "In2.Cu", "In3.Cu", "In4.Cu", "B.Cu"];
+    let gaps = [0.2, 0.2, core, 0.2, 0.2];
+    let mut stack = String::new();
+    for (k, name) in layers.iter().enumerate() {
+        stack += &format!(r#"(layer "{name}" (type "copper") (thickness 0.035))"#);
+        if let Some(gap) = gaps.get(k) {
+            stack += &format!(
+                r#"(layer "dielectric {k}" (type "core") (thickness {gap}) (epsilon_r 3.8) (loss_tangent 0.01))"#
+            );
+        }
+    }
+    let mut copper = String::new();
+    let apart = 1.0;
+    for (k, net) in names.iter().enumerate() {
+        #[allow(clippy::cast_precision_loss)]
+        let y = 30.0 + apart * k as f64;
+        copper += &(pad("U1", k + 1, net, [10.0, y]) + &pad("J1", k + 1, net, [90.0, y]));
+        copper += &(line(net, 0.2, &[[10.0, y], [15.0, y]])
+            + &line(net, 0.2, &[[85.0, y], [90.0, y]])
+            + &line(net, 0.2, &[[15.0, y], [85.0, y]]).replace("F.Cu", "In2.Cu"));
+        for x in [15.0, 85.0] {
+            copper += &format!(
+                r#"(via (at {x} {y}) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "{net}"))"#
+            );
+        }
+    }
+    // Planes with an octagon left out around each via, cut in with a slit.
+    for layer in ["In1.Cu", "In3.Cu", "In4.Cu"] {
+        // Slits from the upper and lower edge, where no track is.
+        let hole = |x: f64, y: f64, edge: f64| {
+            let mut points = format!(" (xy {x} {edge})");
+            let side = if edge < y { -0.48 } else { 0.48 };
+            for n in 0..=8 {
+                let (s, c) = (f64::from(n) * std::f64::consts::PI / 4.0).sin_cos();
+                points += &format!(" (xy {} {})", x + side * s, y + side * c);
+            }
+            points + &format!(" (xy {x} {edge})")
+        };
+        let mut points = String::from("(xy 0 0)");
+        points += &(hole(15.0, 30.0, 0.0) + &hole(85.0, 30.0, 0.0));
+        points += " (xy 200 0) (xy 200 60)";
+        points += &(hole(85.0, 31.0, 60.0) + &hole(15.0, 31.0, 60.0));
+        points += " (xy 0 60)";
+        copper += &format!(
+            r#"(zone (net "GND") (net_name "GND") (layer "{layer}") (filled_polygon (layer "{layer}") (pts {points})))"#
+        );
+    }
+    let text = format!(
+        r#"(kicad_pcb (general (thickness {thick})) (layers (0 "F.Cu" signal) (4 "In1.Cu" signal) (6 "In2.Cu" signal) (8 "In3.Cu" signal) (10 "In4.Cu" signal) (2 "B.Cu" signal))
+        (setup (stackup {stack})) (gr_rect (start 0 0) (end 200 60) (layer "Edge.Cuts")) {copper})"#
+    );
+    BoardCopper::new(read_layout(&text).unwrap())
+}
+
+#[test]
+fn stubs_of_vias_count_where_the_board_is_thick_and_the_link_fast() {
+    let names = ["PCIE_TX_P", "PCIE_TX_N"];
+    let doc = schematic(names, None, "Chip:Hub");
+    let find = |thick: f64, kind| {
+        let q = PairQuestion {
+            kind: Some(kind),
+            ..PairQuestion::default()
+        };
+        let r = judge(&doc, &thick_board(names, thick), &q).unwrap();
+        for v in &r.vias {
+            println!("  {v:?}");
+        }
+        println!(
+            "{thick} mm {:?} drilled {:?}: {}",
+            r.row.eye, r.drilled_eye, r.todo
+        );
+        r
+    };
+    let thick = find(6.0, PairKind::Pcie);
+    let thin = find(1.6, PairKind::Pcie);
+    let slow = find(6.0, PairKind::UsbHigh);
+    assert_eq!(thick.vias.len(), 4);
+    assert!(thick
+        .vias
+        .iter()
+        .all(|v| !v.is_left_out && matches!(v.layers, [0, 2] | [2, 0])));
+    // Two of 5.2 mm, which is a quarter of a wave below 7 GHz.
+    let notch = thick.vias[0].notch_ghz.unwrap();
+    assert!((3.0..7.0).contains(&notch), "{notch}");
+    assert!(thin.vias[0].notch_ghz.unwrap() > 2.0 * notch);
+    assert!(thick.drilled_eye.unwrap() > thick.row.eye.unwrap() + 0.05);
+    assert!(
+        verdict(&thick, "Via stubs") != LoopVerdict::Good && thick.todo.contains("before In2.Cu")
+    );
+    assert!(thin.drilled_eye.is_none() && verdict(&thin, "Via stubs") == LoopVerdict::Good);
+    assert!(slow.drilled_eye.is_none());
+}
