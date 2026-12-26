@@ -1,7 +1,7 @@
 /** Design Review: every finding of the simulation and the layout tools in one list, most severe first. */
 
 import { countToAct } from './checks.js';
-import { asFinding, askReason, byRank, findingKey, keepReview, LEVEL } from './findings.js';
+import { asFinding, askReason, byRank, findingKey, compareWithKept, keepReview, LEVEL } from './findings.js';
 import { badge, card, escapeHtml, verdict, wire } from './instrument_kit.js';
 
 /** Areas in the order they are evaluated, the quick ones first, and the tool behind each. */
@@ -74,7 +74,9 @@ function writeTimes(project, seconds) {
 export const reviewIsCurrent = (state, api) => !kept || (kept.run === state.simSummary && kept.board === api.boardHash());
 
 export async function renderReview(root, state, api, { title }) {
-  root.innerHTML = card(title, '',
+  const tried = api.fixes.tried();
+  const withFixes = () => !!root.querySelector('#rv-with')?.checked;
+  root.innerHTML = card(title, tried.count ? `<label class="inst-check"><input type="checkbox" id="rv-with" ${state.reviewWithFixes ? 'checked' : ''} /><span>With ${tried.count} collected layout fix${tried.count === 1 ? '' : 'es'}</span></label>` : '',
     `<div class="inst-verdict" id="rv-verdict"></div>
      <div class="rv-change hidden" id="rv-change"></div>
      <div class="rv-list" id="rv-rows"></div>
@@ -87,11 +89,13 @@ export async function renderReview(root, state, api, { title }) {
   const $ = (id) => root.querySelector(`#${id}`);
   const form = root.querySelector('.inst-form');
   const run = state.simSummary;
-  const told = () => JSON.stringify(api.given.rows());
+  const told = () => JSON.stringify([api.given.rows(), withFixes() && tried]);
+  root.querySelector('#rv-with')?.addEventListener('change', () => { state.reviewWithFixes = withFixes(); form.requestSubmit(); });
   let latest = 0;
 
   const paint = async (areas, isDone, change = null, isStopped = false) => {
     const mine = ++latest;
+    const isTrial = withFixes();
     const all = reviewRows({ findings: run?.lint_findings, limits: run ? api.limits() : [], areas });
     const stands = await api.findingStandings(all.map(asFinding)).catch(() => []);
     if (mine !== latest || !form.isConnected) return;
@@ -102,7 +106,7 @@ export async function renderReview(root, state, api, { title }) {
     const leftOut = areas.flatMap((a) => a.left_out.map((t) => `${TOOL[a.area].name}: ${t}`));
     $('rv-verdict').innerHTML = isDone ? verdict(...reviewVerdict(shown, { simulated: !!run, hasBoard: api.hasBoard() })) : isStopped ? verdict('', 'Stopped', `${areas.length} of ${AREAS.length} layout areas evaluated.`) : `${badge('', 'Evaluating')}<span>${countToAct(run?.lint_findings) ? 'The simulation has findings. Evaluating the layout.' : 'Evaluating the layout.'}</span>`;
     const tags = (r) => [change?.fresh.has(findingKey(r)) && 'New', change?.worse.has(findingKey(r)) && 'Worse', r.changed && 'Changed'].filter(Boolean);
-    $('rv-rows').innerHTML = shown.map((r, i) => rowHtml(r, { n: isDone && i + 1, tags: tags(r), actions: isDone ? actions(button('show', 'Show'), button('accept', 'Accept…')) : '' })).join('');
+    $('rv-rows').innerHTML = shown.map((r, i) => rowHtml(r, { n: isDone && !isTrial && i + 1, tags: tags(r), actions: isDone ? actions(...(isTrial ? [] : [button('show', 'Show')]), button('accept', 'Accept…')) : '' })).join('');
     const fold = (id, list, head, html) => {
       $(id).classList.toggle('hidden', !list.length);
       $(id).querySelector('summary').textContent = head;
@@ -111,12 +115,13 @@ export async function renderReview(root, state, api, { title }) {
     const gone = change?.resolved ?? [];
     const counts = change && [[change.fresh.size, 'new'], [change.worse.size, 'worse'], [gone.length, 'resolved']].filter(([n]) => n).map(([n, what]) => `${n} ${what}`);
     $('rv-change').classList.toggle('hidden', !counts?.length);
-    $('rv-change').textContent = counts?.length ? `Since the previous review: ${counts.join(', ')}.` : '';
+    $('rv-change').textContent = counts?.length ? `${isTrial ? 'Compared with the design without them' : 'Since the previous review'}: ${counts.join(', ')}.` : '';
     fold('rv-gone', gone, `Resolved: ${gone.length}`, gone.map((r) => `<div class="linter-row-body">${escapeHtml(r.headline)} (${escapeHtml(r.from)})</div>`).join(''));
     fold('rv-accepted', accepted, `Accepted: ${accepted.length}`, accepted.map((r) => rowHtml(r, { actions: actions(button('withdraw', 'Withdraw')) })).join(''));
     fold('rv-fine', fine, `Pass: ${fine.length}`, fine.map((r) => rowHtml(r)).join(''));
     fold('rv-left', leftOut, `Not evaluated: ${leftOut.length}`, leftOut.map((t) => `<div class="linter-row-body">${escapeHtml(t)}</div>`).join(''));
-    if (isDone) api.findings.set(shown);
+    // Pins show the board as it is.
+    if (isDone && !isTrial) api.findings.set(shown);
 
     const settle = async (r, reason) => {
       try { await api.acceptFinding(asFinding(r), reason); } catch (err) { api.warn(String(err)); return; }
@@ -154,7 +159,7 @@ export async function renderReview(root, state, api, { title }) {
       say(`${name}, ${i + 1} of ${AREAS.length}…`);
       left(AREAS.slice(i).reduce((sum, [a]) => sum + (took[a] ?? NaN), 0));
       const began = performance.now();
-      const answer = await api.reviewLayout(area).catch((err) => ({ area, name, judged: [], left_out: [String(err)], failed: true }));
+      const answer = await api.reviewLayout(area, withFixes() ? { crosstalk: tried.crosstalk, emissions: tried.emissions } : null).catch((err) => ({ area, name, judged: [], left_out: [String(err)], failed: true }));
       if (!form.isConnected) return { areas }; // left: the rest is not worth the work
       if (isStopped()) return { areas, isStopped: true };
       spent[area] = (performance.now() - began) / 1000;
@@ -164,7 +169,7 @@ export async function renderReview(root, state, api, { title }) {
     if (api.hasBoard()) writeTimes(state.projectPath, spent);
     const rows = reviewRows({ findings: run?.lint_findings, limits: run ? api.limits() : [], areas });
     const sources = [...(run ? ['Checks', 'Limits'] : []), ...areas.filter((a) => !a.failed).map((a) => TOOL[a.area].name)];
-    const change = keepReview(localStorage, state.projectPath || state.projectTitle, { rows, sources });
+    const change = (withFixes() ? compareWithKept : keepReview)(localStorage, state.projectPath || state.projectTitle, { rows, sources });
     kept = { run, board, project: state.projectPath, told: told(), areas, change };
     return kept;
   }, ({ areas, change, isStopped }) => paint(areas, !isStopped, change, isStopped));

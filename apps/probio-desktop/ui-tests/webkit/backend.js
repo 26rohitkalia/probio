@@ -458,7 +458,7 @@ window.__TAURI__ = {
           window.__stopped = (window.__stopped || 0) + 1;
           return null;
         case 'review_layout':
-          return window.__review(a.area);
+          return window.__review(a.area, a.tried);
         case 'judge_pairs':
           if (window.__pairsFail) throw window.__pairsFail;
           return window.__pairs(a.question);

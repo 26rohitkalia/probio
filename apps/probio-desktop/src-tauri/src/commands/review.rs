@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use probio_kicad::accepted::{accept, standing, Accepted, Finding, Standing};
 use probio_kicad::ProbioConfig;
-use probio_sim::copper::review::{review, Area, AreaReview, Reviewed};
+use probio_sim::copper::review::{review, Area, AreaReview, Reviewed, Tried};
 use serde::Serialize;
 use tauri::State;
 
@@ -19,8 +19,10 @@ static ASKED: AtomicU64 = AtomicU64::new(0);
 #[tauri::command]
 pub async fn review_layout(
     area: Area,
+    tried: Option<Tried>,
     state: State<'_, AppRuntimeState>,
 ) -> Result<AreaReview, String> {
+    let tried = tried.unwrap_or_default();
     let mine = ASKED.fetch_add(1, Ordering::SeqCst) + 1;
     let now = board_facts(&state.rt)
         .copper
@@ -46,6 +48,7 @@ pub async fn review_layout(
             flows: run.as_ref().map(|r| &*r.flows),
             plot: plot.as_ref(),
             given: &given,
+            tried: &tried,
         };
         review(area, of, &mut || ASKED.load(Ordering::Relaxed) == mine).ok_or(STOPPED.to_string())
     })

@@ -52,6 +52,13 @@ export function keepReview(storage, project, { rows, sources }) {
   return compareReviews(before, now);
 }
 
+/** What another review of the same design would change. Nothing is kept. */
+export function compareWithKept(storage, project, { rows, sources }) {
+  let known = null;
+  try { known = JSON.parse(storage.getItem(HISTORY_KEY))?.[project]; } catch (_) {}
+  return compareReviews(known?.now, { rows: rows.filter((r) => r.verdict !== 'good'), sources });
+}
+
 /** Pins that would cover each other become one. `places` are `{ n, x, y }` in pixels, in the order of their numbers. */
 export function groupPins(places, reach = PIN_PX) {
   const groups = [];

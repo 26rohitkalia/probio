@@ -2909,6 +2909,12 @@ body.reduced-motion .refused { animation-name: probioValFlash; }
 .accept-form { display: flex; flex: 1; gap: 6px; align-items: center; }
 .accept-form .btn-small { margin-top: 0; }
 .accept-form .eng-input { flex: 1; min-width: 0; font-family: inherit; text-align: left; }
+.fix-buttons { display: inline-flex; gap: 6px; }
+.fix-buttons [aria-pressed="true"] { color: var(--accent-text); }
+.fix-done { display: flex; gap: 8px; align-items: baseline; color: var(--ink-1); font-family: var(--font-ui); }
+.fix-done input, .inst-check input { accent-color: var(--accent); }
+.fix-done.is-done span { color: var(--ink-3); text-decoration: line-through; }
+.inst-check { display: inline-flex; align-items: center; gap: 8px; height: var(--ctl-h); align-self: flex-end; font-size: var(--fs-sm); color: var(--ink-2); }
 .rv-change { font-size: var(--fs-sm); color: var(--ink-2); }
 #rv-gone, #rv-accepted { max-width: 92ch; }
 .cp-btn b { font-weight: 500; color: var(--ink-3); }

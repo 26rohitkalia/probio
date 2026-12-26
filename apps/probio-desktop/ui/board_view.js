@@ -360,6 +360,23 @@ export function createBoardView(invoke, hooks) {
     await apply(after);
   }
 
+  /** The widths being tried, one entry per choice, for a list of all edits. */
+  function listEdits() {
+    return edits.map((e) => {
+      const of = board.tracks.filter((t) => e.sources.includes(t.source));
+      const was = [...new Set(of.map((t) => t.width))];
+      const net = of.length ? nameOf(of[0].net) : '';
+      return {
+        name: `Width of ${net}`, was: was.length === 1 ? mm(was[0]) : 'Mixed', will: mm(e.width),
+        remove: () => {
+          const [before, after] = [edits, withEdit(edits, e.sources, null)];
+          hooks.record({ name: `the width of ${net}`, prev: mm(e.width), next: 'as it was', undo: () => apply(before), redo: () => apply(after) });
+          return apply(after);
+        },
+      };
+    });
+  }
+
   /** The selected track, for the top of its net in the inspector. */
   function trackHtml() {
     if (!on || !track) return '';
@@ -417,6 +434,7 @@ export function createBoardView(invoke, hooks) {
       $('view-board').title = unsaved ? 'The board as it is open in KiCad, where it is not saved yet (G)' : 'Show the board (G)';
     },
     get edits() { return edits; },
+    listEdits,
     get track() { return track; },
     /** For remembering between launches. */
     get saved() { return edits.length ? { hash: board.hash, edits } : undefined; },

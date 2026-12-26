@@ -11,7 +11,7 @@ use probio_kicad::{figure, parse_kicad_sch_str, About, Assumptions, Figure, Sche
 use probio_sim::copper::crosstalk::{
     judge, judge_while, Change, ChangeKind, CrosstalkQuestion, CrosstalkReport,
 };
-use probio_sim::copper::review::{review, Area, Reviewed};
+use probio_sim::copper::review::{review, Area, Reviewed, Tried};
 use probio_sim::copper::route::route;
 use probio_sim::copper::switching::LoopVerdict;
 use probio_sim::copper::BoardCopper;
@@ -485,6 +485,7 @@ fn a_bus_does_not_flood_the_review() {
     let copper = board(&tracks, "");
     let given = Assumptions::default();
     let of = Reviewed {
+        tried: Tried::NOTHING,
         doc: &doc,
         copper: &copper,
         flows: None,

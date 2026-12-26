@@ -29,6 +29,7 @@ import { createKicadLink } from './kicad_link.js';
 import { createCircuitAnswers, effects } from './circuit_answers.js';
 import { createMarks } from './circuit_marks.js';
 import { asFinding, createFindings } from './findings.js';
+import { createFixList } from './fix_list.js';
 import { closePickList, installPickLists } from './pick_list.js';
 import { reviewIsCurrent } from './review_view.js';
 import { powerTreeHtml } from './power_tree.js';
@@ -621,6 +622,7 @@ function queueValueScrub(job) {
   return _valueScrubQueue;
 }
 
+let fixes = null; // the collected fixes, see `fix_list.js`
 let findings = null; // the pins of the design review, once there is a board view to draw them on
 
 const schCanvas = new SchematicCanvas(
@@ -1012,7 +1014,9 @@ function setDockTab(tab) {
   document.getElementById('dock-body-limits').classList.toggle('hidden', tab !== 'limits');
   document.getElementById('dock-body-linter').classList.toggle('hidden', tab !== 'linter');
   document.getElementById('dock-body-changes').classList.toggle('hidden', tab !== 'changes');
+  document.getElementById('dock-body-fixes').classList.toggle('hidden', tab !== 'fixes');
   document.getElementById('dock-body-console').classList.toggle('hidden', tab !== 'console');
+  fixes?.render();
   elScopeLegend.classList.toggle('hidden', tab !== 'scope');
   elScopeControls.classList.toggle('hidden', tab !== 'scope');
   const decodeOn = document.getElementById('scope-decode-btn')?.classList.contains('on');
@@ -1474,6 +1478,7 @@ function applyLoadedProject(payload, saved = null) {
   state.pinnedCallouts = [];
   boardView.forget();
   findings.set([]);
+  fixes.load();
   boardWires.forget(saved?.wires);
   state.valueOverrides.clear();
   for (const e of saved?.edits || []) state.valueOverrides.set(e.id, e.value);
@@ -2088,6 +2093,7 @@ function updateUnsyncedBadge() {
   elUnsyncedCount.textContent = String(n);
   elBtnDiff.classList.toggle('warn-btn', n > 0);
   rememberProjectView();
+  fixes?.render();
   if (elProjDirtyDot) elProjDirtyDot.classList.toggle('hidden', n === 0);
   // Don't clutter the top bar with `Sync 0` on built-in demos that have no disk file yet
   elBtnDiff.classList.toggle('hidden', state.isDemo && n === 0);
@@ -2539,6 +2545,28 @@ const boardView = createBoardView(invoke, {
 });
 
 installPickLists();
+
+/** Values and properties that differ from the schematic file, once per chip. */
+function listEdits() {
+  const values = [...state.valueOverrides].map(([id, value]) => [compById(id), value])
+    .filter(([c]) => c && unitsOf(c).every((u) => u.id >= c.id))
+    .map(([c, value]) => ({ name: `Value of ${c.part}`, was: c.value, will: value, remove: () => applyValues([{ part: c.reference, value: c.value }]) }));
+  const properties = [...state.propertyPatches].flatMap(([id, all]) => [...all].map(([name, value]) => ({ name: `${name} of ${compById(id)?.part ?? id}`, was: '', will: value, remove: () => { all.delete(name); if (!all.size) state.propertyPatches.delete(id); updateUnsyncedBadge(); } })));
+  return [...values, ...properties, ...boardView.listEdits()];
+}
+
+fixes = createFixList({ panel: document.getElementById('fixes-panel'), tab: document.getElementById('dock-tab-fixes'), countEl: document.getElementById('fixes-count') }, localStorage, {
+  project: () => state.projectPath || state.projectTitle,
+  title: () => state.projectTitle,
+  edits: listEdits,
+  show: (f) => { if (f.place && boardView.available) instApi.showPlace(f.place.at, f.place.layer); else showFinding(f); },
+  open: openFinding,
+  review: () => { state.reviewWithFixes = true; openInstrument('review'); },
+  write: openDiffGate,
+  copy: copyText,
+  isOpen: () => state.dockTab === 'fixes',
+});
+
 document.addEventListener('stop-tool', () => invoke('stop_tool').catch(() => {}));
 
 /** Finding pins and their card over whichever canvas is in view. */
@@ -5413,11 +5441,12 @@ const instApi = {
   setChipLoad: (part, net, was, amps) => changeChipLoad(part, net, was, amps),
   openInstrument: (kind, focus) => openInstrument(kind, focus),
   get findings() { return findings; },
+  get fixes() { return fixes; },
   openFinding,
   findingStandings: (list) => invoke('finding_standings', { findings: list }),
   acceptFinding: (finding, reason) => invoke('accept_finding', { finding, reason }),
   warn: (text) => showToast(text, { tone: 'warn' }),
-  reviewLayout: (area) => invoke('review_layout', { area }),
+  reviewLayout: (area, tried = null) => invoke('review_layout', { area, tried }),
   boardHash: () => boardView.hash,
   openLimits: () => openLimits(),
   copy: (text, at) => copyText(text, at),

@@ -1,6 +1,7 @@
 /** Crosstalk: how far neighbouring tracks move a net, which one is to blame, and what would stop it. */
 
 import { readFigure, sayFigure } from './assumptions.js';
+import { fixButtons, wireFixButtons } from './fix_list.js';
 import {
   badge, card, drawPlot, emptyCard, escapeHtml, facts, field, figure, getSchematicNets, option, select, table, verdict, wire,
 } from './instrument_kit.js';
@@ -88,12 +89,14 @@ export async function renderCrosstalk(root, state, api, { title, net }) {
     $('xt-show').innerHTML = worst && r.map ? '<button type="button" class="btn-ghost" data-show>Show on Board</button>' : '';
     root.querySelector('[data-show]')?.addEventListener('click', () => api.showLoop(views(r), 0));
 
+    const offered = r.fixes.map((f) => ({ kind: 'xtalk', from: 'Crosstalk', area: 'crosstalk', change: f.change, net: r.net, text: f.text, was: volts(r.volts), will: volts(f.volts) }));
     $('xt-fixes').innerHTML = r.fixes.length ? table(['Change', 'Moves it by', '', ''], r.fixes.map((f, i) => [
       `<span class="t-ink">${escapeHtml(f.text)}</span>`,
       `${volts(r.volts)} → <span class="t-ink">${volts(f.volts)}</span>`,
       badge(TONE[f.verdict], LEVEL[f.verdict]),
-      `<button type="button" class="btn-ghost btn-small" data-try="${i}">Try it</button>`,
+      fixButtons(api, offered[i], i, `<button type="button" class="btn-ghost btn-small" data-try="${i}">Try it</button>`),
     ])) : '';
+    wireFixButtons($('xt-fixes'), api, offered);
     root.querySelectorAll('[data-try]').forEach((b) => b.addEventListener('click', () => {
       mine.net = r.net;
       mine.tried.push(r.fixes[b.dataset.try].change);

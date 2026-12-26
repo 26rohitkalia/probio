@@ -8,7 +8,7 @@ use probio_kicad::layout::read_layout;
 use probio_kicad::{parse_kicad_sch_str, Assumptions, SchematicDocument};
 use probio_sim::checks::{BoardFlows, PartHeat};
 use probio_sim::copper::impedance::{self, ImpedanceQuestion};
-use probio_sim::copper::review::{rank, review, Area, Reviewed};
+use probio_sim::copper::review::{rank, review, Area, Reviewed, Tried};
 use probio_sim::BoardCopper;
 
 fn empty() -> (SchematicDocument, BoardCopper) {
@@ -25,6 +25,7 @@ fn empty() -> (SchematicDocument, BoardCopper) {
 fn an_empty_board_is_not_called_fine() {
     let (doc, copper) = empty();
     let of = Reviewed {
+        tried: Tried::NOTHING,
         doc: &doc,
         copper: &copper,
         flows: None,
@@ -166,6 +167,7 @@ fn every_tool_works_on_one_to_ten_layers() {
             let copper = board(count, on);
             assert_eq!(copper.layout.layers.len(), count);
             let of = Reviewed {
+                tried: Tried::NOTHING,
                 doc: &doc,
                 copper: &copper,
                 flows: Some(&flows),

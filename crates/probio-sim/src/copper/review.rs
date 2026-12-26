@@ -85,6 +85,23 @@ pub struct Reviewed<'a> {
     pub flows: Option<&'a BoardFlows>,
     pub plot: Option<&'a PlotData>,
     pub given: &'a Assumptions,
+    /// Changes to the layout that are taken as made.
+    pub tried: &'a Tried,
+}
+
+/// Changes to the layout, for the tools that can solve several at once.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(default)]
+pub struct Tried {
+    pub crosstalk: Vec<crosstalk::Change>,
+    pub emissions: Vec<super::emission::Change>,
+}
+
+impl Tried {
+    pub const NOTHING: &'static Self = &Self {
+        crosstalk: Vec::new(),
+        emissions: Vec::new(),
+    };
 }
 
 /// The worst first. What can't be told comes before what is fine.
@@ -310,6 +327,7 @@ const MOST_NETS: usize = 3;
 fn crosstalk_of(of: Reviewed, out: &mut AreaReview, go_on: &mut dyn FnMut() -> bool) -> Option<()> {
     let question = CrosstalkQuestion {
         given: of.given.clone(),
+        tried: of.tried.crosstalk.clone(),
         ..CrosstalkQuestion::default()
     };
     match crosstalk::judge_while(of.doc, of.copper, of.plot, &question, &mut |_| go_on()) {
@@ -376,7 +394,7 @@ fn emissions(of: Reviewed, out: &mut AreaReview) {
     let question = EmissionQuestion::default().with(of.given, of.doc);
     match EmissionStudy::new(of.doc, of.copper, of.plot, &question) {
         Ok(study) => {
-            let r = study.report(&[]);
+            let r = study.report(&of.tried.emissions);
             if !r.unknown.is_empty() {
                 out.left_out.push(format!(
                     "{}: how fast they switch is not known",

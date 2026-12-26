@@ -1,6 +1,7 @@
 /** Radiated Emissions: the most the board can give off with its cables, the track to blame and what helps. */
 
 import { EMISSION_LIMITS, readFigure } from './assumptions.js';
+import { fixButtons, wireFixButtons } from './fix_list.js';
 import {
   badge, card, drawPlot, emptyCard, escapeHtml, facts, field, figure, getSchematicNets, option, select, shareBar, table, verdict, wire,
 } from './instrument_kit.js';
@@ -90,13 +91,15 @@ export async function renderEmissions(root, state, api, { title, net }) {
     $('em-show').innerHTML = worst && r.map ? '<button type="button" class="btn-ghost" data-show>Show on Board</button>' : '';
     root.querySelector('[data-show]')?.addEventListener('click', () => api.showLoop(views(r), 0));
 
+    const offered = r.fixes.map((f) => ({ kind: 'emc', from: 'Radiated Emissions', area: 'emissions', change: f.change, net: worst.net, text: f.text, was: against(worst.level_db, worst.limit_db), will: against(f.level_db, f.limit_db) }));
     $('em-fixes').innerHTML = r.fixes.length ? table(['Change', 'At most', '', '', ''], r.fixes.map((f, i) => [
       `<span class="t-ink">${escapeHtml(f.text)}</span>`,
       `${escapeHtml(against(worst.level_db, worst.limit_db))} → <span class="t-ink">${escapeHtml(against(f.level_db, f.limit_db))}</span>`,
       badge(TONE[f.verdict], LEVEL[f.verdict]),
       f.outline.length ? `<button type="button" class="btn-ghost btn-small" data-place="${i + 1}">Show</button>` : '',
-      `<button type="button" class="btn-ghost btn-small" data-try="${i}">Try it</button>`,
+      fixButtons(api, offered[i], i, `<button type="button" class="btn-ghost btn-small" data-try="${i}">Try it</button>`),
     ])) : '';
+    wireFixButtons($('em-fixes'), api, offered);
     root.querySelectorAll('[data-place]').forEach((b) => b.addEventListener('click', () => api.showLoop(views(r), Number(b.dataset.place))));
     root.querySelectorAll('[data-try]').forEach((b) => b.addEventListener('click', () => { mine.tried.push(r.fixes[b.dataset.try].change); again(); }));
 

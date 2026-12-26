@@ -1,6 +1,7 @@
 /** Switching Loop: how far a regulator or half bridge may ring, the copper that causes it, and what helps. */
 
 import { badge, card, emptyCard, escapeHtml, facts, field, linkParts, number, option, parseEngNumber, partLink, select, shareBar, table, verdict, wire, withProgress } from './instrument_kit.js';
+import { fixButtons, wireFixButtons } from './fix_list.js';
 import { formatEngUnit } from './scope_canvas.js';
 
 const KIND = { step_down: 'step-down', step_up: 'step-up', half_bridge: 'half bridge' };
@@ -69,15 +70,18 @@ export async function renderSwitchingLoop(root, state, api, { title, part }) {
     root.querySelector('[data-show]')?.addEventListener('click', () => api.showLoop(loops(fixes ?? []), 0));
 
     const before = copper ? 1 : 0;
+    const options = fixes?.length ? loops(fixes).options : [];
+    const offered = (fixes ?? []).map((f, i) => ({ kind: 'switching', from: 'Switching Loop', text: f.text, was: copper ? nh(copper.nanohenries) : '—', will: nh(f.nanohenries), place: options[i + before] && { at: options[i + before].at, layer: options[i + before].layer } }));
     $('sw-fixes').innerHTML = !fixes ? (api.hasBoard() ? '<p class="inst-note">Trying changes to the layout…</p>' : '')
       : fixes.length ? table(['Change', 'Loop', 'Highest voltage', '', ''], fixes.map((f, i) => [
         `<span class="t-ink">${escapeHtml(f.text)}</span>`,
         copper ? `${nh(copper.nanohenries)} → <span class="t-ink">${nh(f.nanohenries)}</span>` : nh(f.nanohenries),
         f.ringing ? escapeHtml(between(f.ringing.peak_volts, 'V')) : '—',
         badge(TONE[f.verdict], f.verdict === 'good' ? 'Good' : f.verdict === 'risky' ? 'Better' : 'Not enough'),
-        `<button type="button" class="btn-ghost btn-small" data-try="${i + before}">Try it</button>`,
+        fixButtons(api, offered[i], i, `<button type="button" class="btn-ghost btn-small" data-try="${i + before}">Try it</button>`),
       ]))
         : copper && r.verdict !== 'good' ? '<p class="inst-note">Moving a capacitor or adding a plane does not help here, or there is no room next to the switches.</p>' : '';
+    wireFixButtons($('sw-fixes'), api, offered);
     root.querySelectorAll('[data-try]').forEach((b) => b.addEventListener('click', () => api.showLoop(loops(fixes), Number(b.dataset.try))));
 
     const most = copper ? Math.max(...copper.pieces.map((p) => p.nanohenries)) : 0;

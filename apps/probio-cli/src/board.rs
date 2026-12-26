@@ -16,7 +16,7 @@ use probio_sim::copper::impedance::{
     choices, judge, ImpedanceQuestion, ImpedanceReport, NetChoice,
 };
 use probio_sim::copper::pairs::{PairKind, PairQuestion, PairReport};
-use probio_sim::copper::review::{rank, review_all, Area, AreaReview, Judged, Reviewed};
+use probio_sim::copper::review::{rank, review_all, Area, AreaReview, Judged, Reviewed, Tried};
 use probio_sim::copper::supply::{loads, Load, Need, SupplyCopper};
 use probio_sim::copper::switching::{improve, inspect, rail_volts, stages, Given, LoopVerdict};
 use probio_sim::copper::wiring::{Effort, NetReport, Wiring, WiringReport};
@@ -335,6 +335,7 @@ pub fn review_layout(
     let (_, copper) = crate::board_facts(sch)?;
     let copper = copper.ok_or("there is no board next to this schematic")?;
     let of = Reviewed {
+        tried: Tried::NOTHING,
         doc,
         copper: &copper,
         flows: run.map(|r| &r.checks.flows),

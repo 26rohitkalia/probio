@@ -1,6 +1,7 @@
 /** Supply Impedance: whether the capacitors of a chip hold its supply steady, and which it lacks. */
 
 import { badge, baselineButtons, card, chips, defaultRail, drawPlot, emptyCard, escapeHtml, facts, field, figure, linkParts, netSelectOptions, number, option, parseEngNumber, partLink, range, readNumber, readRange, select, shareBar, table, verdict, wire, wireBaseline, withProgress } from './instrument_kit.js';
+import { fixButtons, wireFixButtons } from './fix_list.js';
 import { formatEngUnit } from './scope_canvas.js';
 
 const TONE = { good: 'ok', risky: 'warn', bad: 'err', open: '' };
@@ -77,14 +78,17 @@ export async function renderSupplyImpedance(root, state, api, { title, net, part
 
     const before = r.map ? 1 : 0;
     const lacks = r.verdict !== 'good';
+    const options = fixes?.length ? loops(fixes).options : [];
+    const offered = (fixes ?? []).map((f, i) => ({ kind: 'pdn', from: 'Supply Impedance', part: r.part, net: r.net, text: f.text, was: has ? ohm(r.weakest.ohms) : '—', will: ohm(f.weakest.ohms), place: options[i + before] && { at: options[i + before].at, layer: options[i + before].layer } }));
     $('pdn-fixes').innerHTML = !fixes ? (lacks && api.hasBoard() ? '<p class="inst-note">Trying more capacitors…</p>' : '')
       : fixes.length ? table(['Change', 'Highest', '', ''], fixes.map((f, i) => [
         `<span class="t-ink">${escapeHtml(f.text)}</span>`,
         `${has ? `${ohm(r.weakest.ohms)} → ` : ''}<span class="t-ink">${ohm(f.weakest.ohms)}</span>`,
         badge(TONE[f.verdict], f.verdict === 'good' ? 'Good' : 'Better, not enough'),
-        `<button type="button" class="btn-ghost btn-small" data-try="${i + before}">Try it</button>`,
+        fixButtons(api, offered[i], i, `<button type="button" class="btn-ghost btn-small" data-try="${i + before}">Try it</button>`),
       ]))
         : lacks && r.map ? '<p class="inst-note">More capacitors do not help here, or there is no room next to the chip.</p>' : '';
+    wireFixButtons($('pdn-fixes'), api, offered);
     root.querySelectorAll('[data-try]').forEach((b) => b.addEventListener('click', () => api.showLoop(loops(fixes), Number(b.dataset.try))));
 
     $('pdn-parts').innerHTML = !has ? '' : table(['Capacitor', 'Left at this voltage', 'Way to the chip', 'Part of the current', ''], r.capacitors.map((c) => [

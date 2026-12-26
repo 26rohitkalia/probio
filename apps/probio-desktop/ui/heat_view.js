@@ -1,6 +1,7 @@
 /** Board Temperature: which part or track gets hottest on the board, why, and what would cool it. */
 
 import { FIGURES, readFigure, sayFigure } from './assumptions.js';
+import { fixButtons, wireFixButtons } from './fix_list.js';
 import { badge, card, escapeHtml, facts, field, linkParts, number, option, partLink, readNumber, select, shareBar, table, verdict, wire, withProgress } from './instrument_kit.js';
 import { formatEngUnit } from './scope_canvas.js';
 
@@ -68,14 +69,17 @@ export async function renderBoardHeat(root, state, api, { title, part }) {
     root.querySelector('[data-show]')?.addEventListener('click', () => api.showLoop(views(fixes ?? []), 0));
 
     const isHot = r.verdict === 'risky' || r.verdict === 'bad';
+    const options = fixes?.length ? views(fixes).options : [];
+    const offered = (fixes ?? []).map((f, i) => ({ kind: 'heat', from: 'Board Temperature', text: f.text, was: c(hottest()), will: c(f.c), place: options[i + 1] && { at: options[i + 1].at, layer: options[i + 1].layer } }));
     $('bt-fixes').innerHTML = !isHot ? ''
       : !fixes ? '<p class="inst-note">Trying what would cool it…</p>'
         : fixes.length ? table(['Change', 'Hottest', '', ''], fixes.map((f, i) => [
           `<span class="t-ink">${escapeHtml(f.text)}</span>`,
           `${c(hottest())} → <span class="t-ink">${c(f.c)}</span>`,
           badge(TONE[f.verdict], f.verdict === 'good' ? 'Good' : f.verdict === 'risky' ? 'Close to its limit' : 'Better, not enough'),
-          `<button type="button" class="btn-ghost btn-small" data-try="${i + 1}">Try it</button>`,
+          fixButtons(api, offered[i], i, `<button type="button" class="btn-ghost btn-small" data-try="${i + 1}">Try it</button>`),
         ])) : r.map ? '<p class="inst-note">Vias and more copper were tried. They make little difference here, or there is no room.</p>' : '';
+    wireFixButtons($('bt-fixes'), api, offered);
     root.querySelectorAll('[data-try]').forEach((b) => b.addEventListener('click', () => api.showLoop(views(fixes), Number(b.dataset.try))));
 
     const heatOf = (p) => `<input class="eng-input" data-watts="${escapeHtml(p.part)}" value="${p.watts == null ? '' : formatEngUnit(p.watts, 'W', 2)}" placeholder="Not known" title="Heat of ${escapeHtml(p.part)}. Clear it to go back to the simulation" aria-label="Heat of ${escapeHtml(p.part)}" />`;
