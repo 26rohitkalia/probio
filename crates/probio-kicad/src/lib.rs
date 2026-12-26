@@ -31,9 +31,9 @@ pub use project_patch::{
     PlannedFile,
 };
 pub use schema::{
-    audit_component_parameters, find_curated_model, harvest_ratings, is_fitted, parse_vendor_lib,
-    raw_spice_letter, search_curated_models, ComponentClass, ComponentRatings, CuratedModel,
-    ImportedSpiceModel, ParameterIssue, ParameterSeverity,
+    audit_component_parameters, find_curated_model, harvest_ratings, is_fitted, raw_spice_letter,
+    search_curated_models, ComponentClass, ComponentRatings, CuratedModel, ParameterIssue,
+    ParameterSeverity,
 };
 pub use schematic::{
     load_hierarchical_schematic, parent_dir, parse_kicad_sch_str, ElectricalNet, LabelKind, LibPin,

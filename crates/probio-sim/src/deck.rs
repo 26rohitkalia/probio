@@ -2845,6 +2845,9 @@ pub fn resolve_ordered_pin_ids(doc: &SchematicDocument, comp: &SchematicComponen
             if let Some((lhs, rhs)) = tok.split_once('=') {
                 // KiCad writes `<pin of the symbol>=<pin of the model>`, the latter by its place or
                 // its function: `1=2 2=1`, `1=G 2=D 3=S`.
+                if rhs == "~" {
+                    continue; // stated to be open
+                }
                 let slot = rhs.parse().ok().or_else(|| spice_role_slot(class, rhs));
                 if let (Some(pin), Some(slot)) = (placed.iter().find(|p| p.number == lhs), slot) {
                     mapped.push((slot, pin.id));

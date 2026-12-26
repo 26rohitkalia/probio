@@ -5,6 +5,7 @@
 #![recursion_limit = "256"]
 
 mod board;
+mod library;
 mod mcp;
 mod revision;
 
@@ -104,6 +105,17 @@ enum SubCmd {
         /// switching loops and supplies. Only a certain problem fails the review.
         #[arg(long)]
         layout: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List the parts of a SPICE model library and try each of them in ngspice.
+    /// Fails if a part named with `--part` can't be simulated.
+    Library {
+        /// Path to the library, such as `LM358.lib`
+        file: PathBuf,
+        /// Only this part
+        #[arg(long)]
+        part: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -1165,6 +1177,37 @@ fn run() -> ExitCode {
             }
         }
 
+        SubCmd::Library { file, part, json } => {
+            // The user named the file, so what it includes from beside it may be read too.
+            let beside = file
+                .canonicalize()
+                .ok()
+                .and_then(|f| f.parent().map(Path::to_path_buf));
+            let may_read = |p: &Path| {
+                p.canonicalize()
+                    .is_ok_and(|p| beside.as_ref().is_some_and(|b| p.starts_with(b)))
+            };
+            match library::report(&file, part.as_deref(), &may_read) {
+                Ok(r) => {
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&r).unwrap_or_else(|_| "{}".to_string())
+                        );
+                    } else {
+                        library::print(&r);
+                    }
+                    if part.is_some() && r.parts.iter().any(|p| p.problem.is_some()) {
+                        return ExitCode::from(1);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(2);
+                }
+            }
+            ExitCode::SUCCESS
+        }
         SubCmd::Copper { project, net, json } => {
             let answer = resolve_sch_path(&project).and_then(|sch| {
                 let doc = load_hierarchical_schematic(&sch).map_err(|e| e.to_string())?;

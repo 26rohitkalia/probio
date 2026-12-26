@@ -925,6 +925,15 @@ pub(super) fn call(workspace_root: &Path, name: &str, args: &Value) -> Result<Va
                 "parts_not_simulated_as_themselves": model_notes.unwrap_or_default(),
             }))
         }
+        "check_model_library" => {
+            let file = args["library"].as_str().unwrap_or_default();
+            let path = super::resolve_scoped_path(workspace_root, file)?;
+            let may_read =
+                |p: &Path| super::resolve_scoped_path(workspace_root, &p.to_string_lossy()).is_ok();
+            let part = args.get("part").and_then(Value::as_str);
+            let report = crate::library::report(&path, part, &may_read)?;
+            serde_json::to_value(report).map_err(|e| e.to_string())
+        }
         "propose_kicad_patch" => {
             let sch = project(workspace_root, args)?;
             let doc = load_hierarchical_schematic(&sch).map_err(|e| e.to_string())?;

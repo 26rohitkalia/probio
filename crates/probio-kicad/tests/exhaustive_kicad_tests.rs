@@ -9,9 +9,9 @@ use probio_core::ComponentId;
 use probio_kicad::{
     apply_symbol_patches_in_memory, audit_component_parameters, compute_contextual_diff,
     content_hash_fnv64, find_curated_model, harvest_ratings, load_hierarchical_schematic,
-    parse_kicad_sch_str, parse_vendor_lib, search_curated_models, write_symbol_patches_atomic,
-    ComponentClass, CstError, DiffLineKind, ParameterSeverity, ProbioConfig, SchematicComponent,
-    SchematicError, SpatialIndex, SpecAssertion, SymbolPatch,
+    parse_kicad_sch_str, search_curated_models, write_symbol_patches_atomic, ComponentClass,
+    CstError, DiffLineKind, ParameterSeverity, ProbioConfig, SchematicComponent, SchematicError,
+    SpatialIndex, SpecAssertion, SymbolPatch,
 };
 
 fn unique_temp_dir(tag: &str) -> std::path::PathBuf {
@@ -321,29 +321,7 @@ fn schema_enforcement_curated_search_vendor_lib_pcb_and_probio_toml() {
     let schottky = search_curated_models("schottky 40v");
     assert!(schottky.iter().any(|m| m.name == "1N5819"));
 
-    // 3. Multi-.subckt vendor .lib parser
-    let lib = "
-* TI OPA2134 Audio Op-Amp
-* Pins: IN+ IN- V+ V- OUT
-.SUBCKT OPA2134 1 2 3 4 5
-R1 1 2 1T
-.ENDS OPA2134
-
-* Fast diode model
-.MODEL DFAST D(IS=1e-9
-+ RS=0.2 BV=100)
-";
-    let imported = parse_vendor_lib(lib);
-    assert_eq!(imported.len(), 2);
-    assert!(imported[0].is_subckt);
-    assert_eq!(imported[0].name, "OPA2134");
-    assert_eq!(imported[0].pins, vec!["1", "2", "3", "4", "5"]);
-    assert!(imported[0].header_comments.contains("IN+ IN- V+ V- OUT"));
-    assert!(!imported[1].is_subckt);
-    assert_eq!(imported[1].name, "DFAST");
-    assert!(imported[1].raw_block.contains("RS=0.2"));
-
-    // 4. `probio.toml` forward-compatible unknown-field preservation & atomic write-back
+    // 3. `probio.toml` forward-compatible unknown-field preservation & atomic write-back
     let dir = unique_temp_dir("cfg");
     let cfg_path = dir.join("probio.toml");
     let future_toml = r#"

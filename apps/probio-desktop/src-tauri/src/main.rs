@@ -330,6 +330,7 @@ fn main() {
             kicad::search_models,
             kicad::pick_spice_lib_file,
             kicad::import_vendor_library,
+            kicad::check_library_part,
             kicad::apply_component_spice_mapping,
             mcu::pick_hex_firmware_file,
             mcu::load_mcu_firmware,

@@ -528,6 +528,16 @@ window.__TAURI__ = {
         case 'remove_virtual_stimulus':
           window.__stimuli = (window.__stimuli || []).filter((s) => s.id !== a.id);
           return window.__stimuli;
+        case 'pick_spice_lib_file':
+          return '/p/parts.lib';
+        case 'import_vendor_library':
+          if (window.__libraryError) throw window.__libraryError;
+          return window.__library;
+        case 'check_library_part':
+          return window.__partCheck[a.name];
+        case 'apply_component_spice_mapping':
+          window.__mapping = a;
+          return null;
         case 'search_models':
         case 'list_virtual_stimuli':
           return [];

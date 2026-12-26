@@ -31,6 +31,7 @@ import { createMarks } from './circuit_marks.js';
 import { asFinding, createFindings } from './findings.js';
 import { createFixList } from './fix_list.js';
 import { createStart, isFirstLaunch } from './start.js';
+import { openLibrary } from './library_import.js';
 import { closePickList, installPickLists } from './pick_list.js';
 import { reviewIsCurrent } from './review_view.js';
 import { powerTreeHtml } from './power_tree.js';
@@ -5601,166 +5602,55 @@ async function pickAndImportVendorLib() {
 }
 
 async function importVendorLibPath(path) {
+  let library;
   try {
-    const models = await invoke('import_vendor_library', { path });
-    setStatus(`Imported ${models.length} vendor SPICE model(s): ${models.slice(0, 4).map((m) => m.name).join(', ')}`);
-    if (state.selectedComp) renderInspector(state.selectedComp);
-    if (models.length && state.schematic) {
-      openLibPinMapperModal(models);
-    }
+    library = await invoke('import_vendor_library', { path });
   } catch (err) {
-    setStatus(`Library import failed: ${err}`);
+    setStatus(`Library not imported: ${err}`);
+    showToast(`Library not imported: ${err}`, { tone: 'err', durationMs: 8000 });
+    return;
   }
+  setStatus(`${library.file}: ${library.parts.length} models`);
+  if (state.selectedComp) renderInspector(state.selectedComp);
+  // One entry per chip, with the pins of all its units.
+  const seen = new Set();
+  const parts = (state.schematic?.components || [])
+    .filter((c) => !c.reference.startsWith('#') && !c.exclude_from_sim && !seen.has(c.part) && seen.add(c.part))
+    .map((c) => ({
+      id: c.id,
+      reference: c.part,
+      value: c.value,
+      pins: unitsOf(c).flatMap((u) => u.pins || []).map((id) => state.schematic.pins[id]).filter(Boolean)
+        .map((p) => ({ number: p.number, name: p.name, net: state.schematic.nets[p.net]?.name })),
+    }))
+    .filter((c) => c.pins.length >= 2)
+    .sort((a, b) => a.reference.localeCompare(b.reference, undefined, { numeric: true }));
+  if (!parts.length) return;
+  const selected = state.selectedComp && parts.find((c) => c.reference === state.selectedComp.part);
+  openLibrary(library, parts, selected ?? parts.find((c) => /^[QMDU]/i.test(c.reference)), {
+    openModal,
+    closeModal,
+    check: (name) => invoke('check_library_part', { name }),
+    use: useLibraryModel,
+  });
 }
 
-/** Visual Symbol pin <-> `.SUBCKT` Node Mapper Modal (prevents silent GDS/DGS pinout swaps!). */
-function openLibPinMapperModal(models) {
-  const comps = (state.schematic?.components || []).filter(
-    (c) => !c.reference.startsWith('#') && !c.exclude_from_sim && (c.pins || []).length >= 2
-  );
-  if (!comps.length || !models.length) return;
-  const initComp = (state.selectedComp && comps.some((c) => c.id === state.selectedComp.id))
-    ? state.selectedComp
-    : comps.find((c) => /^[MQDU]/i.test(c.reference)) || comps[0];
-
-  const compOpts = comps
-    .map((c) => `<option value="${c.id}" ${c.id === initComp.id ? 'selected' : ''}>${escapeHtml(c.reference)} · ${escapeHtml(c.value)} (${(c.pins || []).length} pins)</option>`)
-    .join('');
-  const modelOpts = models
-    .map((m, idx) => `<option value="${idx}">${escapeHtml(m.name)} (${m.is_subckt ? '.SUBCKT' : '.MODEL'}${m.pins?.length ? ': ' + escapeHtml(m.pins.join(' ')) : ''})</option>`)
-    .join('');
-
-  openModal('pinmap', 'Match Pins', `
-    <div class="t-sm t-soft">Pins are matched by function. Use the arrows to correct a match.</div>
-    <div class="funcgen-grid">
-      <div class="funcgen-field"><label>Part</label><select id="pm-comp-sel" class="ctl-sm select-flat">${compOpts}</select></div>
-      <div class="funcgen-field"><label>Model</label><select id="pm-mod-sel" class="ctl-sm select-flat">${modelOpts}</select></div>
-    </div>
-    <div id="pm-table-host" class="mt-6"></div>
-    <div class="kv-row mono" style="margin-top:8px;padding:6px 8px;background:var(--ground);border:1px solid var(--rule)">
-      <span class="t-dim">Written to KiCad as Sim.Pins</span>
-      <strong id="pm-sim-pins-preview" class="t-ok">—</strong>
-    </div>
-    <div class="row-end gap-8 mt-8">
-      <button id="pm-cancel" class="btn-flat">Cancel</button>
-      <button id="pm-apply" class="btn-flat accent">Use Model and Run</button>
-    </div>`);
-
-  let currentOrder = []; // array of KiCad pin numbers aligned to .subckt node index 0..N-1
-
-  const pinRoleScore = (kicadName, spiceNode) => {
-    const k = String(kicadName || '').toUpperCase().replace(/[^A-Z0-9+-]/g, '');
-    const s = String(spiceNode || '').toUpperCase().replace(/[^A-Z0-9+-]/g, '');
-    if (!k || !s) return 0;
-    if (k === s) return 100;
-    const groups = [
-      ['D', 'DRAIN'], ['G', 'GATE'], ['S', 'SOURCE'],
-      ['C', 'COL', 'COLLECTOR'], ['B', 'BASE'], ['E', 'EMIT', 'EMITTER'],
-      ['A', 'ANODE', 'P', 'POS'], ['K', 'CATHODE', 'N', 'NEG'],
-      ['+', 'IN+', 'INP', 'NONINV', 'VIP'], ['-', 'IN-', 'INN', 'INV', 'VIN'],
-      ['OUT', 'VO', 'VOUT', 'O'],
-      ['V+', 'VCC', 'VDD', 'VS+', 'VP'], ['V-', 'VEE', 'VSS', 'GND', 'VS-', 'VN'],
-    ];
-    for (const grp of groups) {
-      if (grp.includes(k) && grp.includes(s)) return 80;
-    }
-    return 0;
-  };
-
-  const rebuildMapping = () => {
-    const cid = Number(document.getElementById('pm-comp-sel').value);
-    const comp = compById(cid);
-    const mod = models[Number(document.getElementById('pm-mod-sel').value) || 0];
-    if (!comp || !mod) return;
-    const symPins = (comp.pins || [])
-      .map((pid) => state.schematic.pins[pid])
-      .filter(Boolean);
-    const subNodes = (mod.pins && mod.pins.length) ? mod.pins : symPins.map((_, i) => `N${i + 1}`);
-
-    // Auto-match KiCad pins to .SUBCKT node order greedily by electrical role!
-    const remaining = [...symPins];
-    currentOrder = subNodes.map((sn) => {
-      let bestIdx = 0, bestScore = -1;
-      for (let i = 0; i < remaining.length; i++) {
-        const sc = pinRoleScore(remaining[i].name || remaining[i].number, sn);
-        if (sc > bestScore) { bestScore = sc; bestIdx = i; }
-      }
-      return remaining.length ? remaining.splice(bestIdx, 1)[0] : null;
-    });
-    renderPinTable(subNodes);
-  };
-
-  const renderPinTable = (subNodes) => {
-    const host = document.getElementById('pm-table-host');
-    const previewEl = document.getElementById('pm-sim-pins-preview');
-    const rows = subNodes.map((sn, i) => {
-      const kp = currentOrder[i];
-      const kpLabel = kp ? `Pin ${escapeHtml(kp.number)} (${escapeHtml(kp.name || '~')})` : '(unmapped)';
-      return `<tr>
-        <td class="t-ok t-bold mono">#${i + 1} ${escapeHtml(sn)}</td>
-        <td class="t-center t-dim">↔</td>
-        <td class="mono">${kpLabel}</td>
-        <td class="t-right">
-          <button class="sc-btn" data-pm-up="${i}" ${i === 0 ? 'disabled' : ''} title="Swap with previous pin">↑</button>
-          <button class="sc-btn" data-pm-dn="${i}" ${i === subNodes.length - 1 ? 'disabled' : ''} title="Swap with next pin">↓</button>
-        </td>
-      </tr>`;
-    }).join('');
-    host.innerHTML = `<table class="data-table"><thead><tr><th>Model pin</th><th></th><th>Symbol pin</th><th class="t-right">Order</th></tr></thead><tbody>${rows}</tbody></table>`;
-
-    const simPinsStr = currentOrder
-      .map((kp, i) => (kp ? `${i + 1}=${kp.number}` : null))
-      .filter(Boolean)
-      .join(' ');
-    if (previewEl) previewEl.textContent = simPinsStr || '(default)';
-
-    host.querySelectorAll('[data-pm-up]').forEach((b) => {
-      b.addEventListener('click', () => {
-        const idx = Number(b.dataset.pmUp);
-        if (idx > 0) {
-          [currentOrder[idx - 1], currentOrder[idx]] = [currentOrder[idx], currentOrder[idx - 1]];
-          renderPinTable(subNodes);
-        }
-      });
-    });
-    host.querySelectorAll('[data-pm-dn]').forEach((b) => {
-      b.addEventListener('click', () => {
-        const idx = Number(b.dataset.pmDn);
-        if (idx + 1 < currentOrder.length) {
-          [currentOrder[idx], currentOrder[idx + 1]] = [currentOrder[idx + 1], currentOrder[idx]];
-          renderPinTable(subNodes);
-        }
-      });
-    });
-  };
-
-  document.getElementById('pm-comp-sel').addEventListener('change', rebuildMapping);
-  document.getElementById('pm-mod-sel').addEventListener('change', rebuildMapping);
-  document.getElementById('pm-cancel').addEventListener('click', closeModal);
-  document.getElementById('pm-apply').addEventListener('click', async () => {
-    const cid = Number(document.getElementById('pm-comp-sel').value);
-    const mod = models[Number(document.getElementById('pm-mod-sel').value) || 0];
-    const simPins = document.getElementById('pm-sim-pins-preview')?.textContent?.trim() || '';
-    if (!mod) return;
-    try {
-      const msg = await invoke('apply_component_spice_mapping', {
-        componentId: cid,
-        modelName: mod.name,
-        simPins: simPins === '(default)' ? '' : simPins,
-        isSubckt: !!mod.is_subckt,
-      });
-      if (!state.propertyPatches.has(cid)) state.propertyPatches.set(cid, new Map());
-      state.propertyPatches.get(cid).set('Sim.Name', mod.name);
-      if (simPins && simPins !== '(default)') state.propertyPatches.get(cid).set('Sim.Pins', simPins);
-      updateUnsyncedBadge();
-      closeModal();
-      setStatus(msg);
-      await runSimulation();
-    } catch (err) {
-      setStatus(`Pin mapping failed: ${err}`);
-    }
-  });
-  rebuildMapping();
+/** Give a part a model of an opened library, and keep the fields for KiCad. */
+async function useLibraryModel({ comp, part, pins, library }) {
+  const isSubckt = part.kind === 'SUBCKT';
+  try {
+    await invoke('apply_component_spice_mapping', { componentId: comp.id, modelName: part.name, simPins: pins, library, isSubckt });
+  } catch (err) {
+    setStatus(`Model not assigned: ${err}`);
+    return;
+  }
+  const fields = new Map([...(state.propertyPatches.get(comp.id) ?? []),
+    ['Sim.Library', library], ['Sim.Name', part.name], ['Sim.Pins', pins], ...(isSubckt ? [['Sim.Device', 'SUBCKT']] : [])]);
+  state.propertyPatches.set(comp.id, fields);
+  updateUnsyncedBadge();
+  closeModal();
+  setStatus(`${comp.reference} uses ${part.name}`);
+  await runSimulation();
 }
 
 const MENU_ACTIONS = {
@@ -5866,7 +5756,7 @@ function showContextualDropOverlay(paths = []) {
   const card = elDropScrim.querySelector('.drop-card');
   const first = String(paths[0] || '');
   const isHex = /\.(hex|ihex|elf|uf2)$/i.test(first);
-  const isLib = /\.(lib|mod|cir|sub|sp)$/i.test(first);
+  const isLib = /\.(lib|mod|cir|sub|subckt|spice|spi|sp)$/i.test(first);
   const isKicad = /\.(kicad_sch|kicad_pro)$/i.test(first);
 
   if (isHex && state.schematic) {
@@ -5923,7 +5813,7 @@ listenEvent('tauri://drag-drop', (ev) => {
   hideContextualDropOverlay();
   const paths = (ev.payload && ev.payload.paths) || [];
   const kicad = paths.find((p) => /\.(kicad_sch|kicad_pro)$/i.test(p));
-  const lib = paths.find((p) => /\.(lib|mod|cir|sub|sp)$/i.test(p));
+  const lib = paths.find((p) => /\.(lib|mod|cir|sub|subckt|spice|spi|sp)$/i.test(p));
   const hex = paths.find((p) => /\.(hex|ihex|elf|uf2)$/i.test(p));
   if (kicad) { if (start.isOpen) start.run(kicad); else loadLocalProject(kicad); }
   else if (lib) importVendorLibPath(lib);
@@ -5949,7 +5839,7 @@ window.addEventListener('drop', (e) => {
   const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
   if (file && file.path && /\.(kicad_sch|kicad_pro)$/i.test(file.path)) {
     loadLocalProject(file.path);
-  } else if (file && file.path && /\.(lib|mod|cir|sub|sp)$/i.test(file.path)) {
+  } else if (file && file.path && /\.(lib|mod|cir|sub|subckt|spice|spi|sp)$/i.test(file.path)) {
     importVendorLibPath(file.path);
   } else if (file && file.path && /\.(hex|ihex|elf|uf2)$/i.test(file.path)) {
     const targetMcu = (state.selectedComp && isMcuComponent(state.selectedComp))

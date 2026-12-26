@@ -5,10 +5,13 @@
 //! ngspice can't read no longer keeps the rest of the file from working, two dialects can meet in one
 //! circuit, and a command hidden in a downloaded file never reaches the simulator.
 
+mod check;
 mod dialect;
 mod digital;
 pub mod expr;
 mod laplace;
+
+pub use check::{PartCheck, PartInfo};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -20,6 +23,9 @@ use thiserror::Error;
 const LARGEST: u64 = 64 << 20;
 /// A library that includes itself has to end somewhere.
 const DEEPEST: usize = 16;
+/// Lines of remarks kept before a definition, and letters after its first line.
+const MOST_REMARKS: usize = 24;
+const LONGEST_REMARK: usize = 1200;
 /// Libraries kept in memory.
 const MOST_KEPT: usize = 16;
 
@@ -59,6 +65,8 @@ pub enum LibraryError {
 pub(crate) struct Line {
     pub no: usize,
     pub text: String,
+    /// Remarks before and after the first line of a definition.
+    pub about: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -89,6 +97,7 @@ pub(crate) enum Dialect {
 /// Definitions of a library file and of the files it includes.
 #[derive(Debug, Clone)]
 pub struct Library {
+    path: Option<PathBuf>,
     file: String,
     dialect: Dialect,
     definitions: Vec<Definition>,
@@ -120,6 +129,7 @@ impl Library {
         gather(path, section, may_read, &mut sources, &mut lines)?;
         let mut library = Self::of(&name_of(path), lines);
         library.sources = sources;
+        library.path = Some(path.to_path_buf());
         Ok(library)
     }
 
@@ -183,6 +193,7 @@ impl Library {
             low.starts_with(".control") || (low.starts_with(".model") && names_code_model(&low))
         });
         let mut library = Self {
+            path: None,
             file: file.to_string(),
             dialect: if native {
                 Dialect::Native
@@ -237,6 +248,7 @@ impl Library {
                             lines: vec![Line {
                                 no: line.no,
                                 text: format!(".param {name}={value}"),
+                                about: String::new(),
                             }],
                             name,
                             open: false,
@@ -288,6 +300,12 @@ impl Library {
             .iter()
             .filter(|d| matches!(d.kind, Kind::Subcircuit | Kind::Model))
             .map(|d| d.name.as_str())
+    }
+
+    /// Where it was read from.
+    #[must_use]
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
     }
 
     #[must_use]
@@ -754,6 +772,7 @@ fn statements(text: &str) -> Vec<Line> {
     let mut out: Vec<Line> = Vec::new();
     // Whether the last line was a comment that a `+` may go on with.
     let mut remark = false;
+    let mut remarks: Vec<&str> = Vec::new();
     for (i, raw) in text.split('\n').flat_map(|l| l.split('\r')).enumerate() {
         let line = uncommented(raw).trim();
         if line.is_empty() {
@@ -761,6 +780,15 @@ fn statements(text: &str) -> Vec<Line> {
         }
         if let Some(text) = line.strip_prefix('*') {
             remark = text.starts_with(|c: char| c.is_ascii_alphabetic());
+            let text = text.trim_end().trim_start_matches('*');
+            match out.last_mut().filter(|_| remarks.is_empty()) {
+                // Right after the head of a subcircuit, or before anything else.
+                Some(head) if is_head(&head.text) && head.about.len() < LONGEST_REMARK => {
+                    head.about.push_str(text);
+                    head.about.push('\n');
+                }
+                _ => remarks.push(text),
+            }
             continue;
         }
         if line.starts_with('+') && remark && !line.contains('=') {
@@ -771,13 +799,26 @@ fn statements(text: &str) -> Vec<Line> {
             last.text.push(' ');
             last.text.push_str(rest.trim());
         } else {
+            let about = if is_head(line) {
+                let from = remarks.len().saturating_sub(MOST_REMARKS);
+                remarks[from..].iter().flat_map(|r| [*r, "\n"]).collect()
+            } else {
+                String::new()
+            };
+            remarks.clear();
             out.push(Line {
                 no: i + 1,
                 text: line.to_string(),
+                about,
             });
         }
     }
     out
+}
+
+fn is_head(line: &str) -> bool {
+    let word = first_word(line);
+    word == ".subckt" || word == ".model"
 }
 
 /// `;` begins a comment. So does `$`, unless a name follows it at once, as in `$G_DPWR`.

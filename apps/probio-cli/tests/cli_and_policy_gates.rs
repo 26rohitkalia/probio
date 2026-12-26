@@ -559,7 +559,7 @@ fn cli_mcp_server_end_to_end_stdio_and_path_traversal_guard() {
     // 2. tools/list has them all
     let tools = lines[1]["result"]["tools"].as_array().unwrap();
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
-    assert_eq!(tools.len(), 17, "{names:?}");
+    assert_eq!(tools.len(), 18, "{names:?}");
     for name in [
         "review_design",
         "analyze_copper",

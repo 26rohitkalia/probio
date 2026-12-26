@@ -11,11 +11,12 @@ use notify::{RecursiveMode, Watcher};
 use probio_kicad::{
     apply_symbol_patches_in_memory, audit_component_parameters, compute_contextual_diff,
     layout::write_track_widths, load_hierarchical_schematic, open_in_kicad, parent_dir,
-    parse_kicad_sch_str, parse_vendor_lib, patches_for_whole_parts, plan_project_patches,
-    search_curated_models, write_project_patches, Assumptions, DiffLine, ImportedSpiceModel,
-    ParameterIssue, SchematicDocument, SheetAnalysis, SymbolPatch,
+    parse_kicad_sch_str, patches_for_whole_parts, plan_project_patches, search_curated_models,
+    write_project_patches, Assumptions, DiffLine, ParameterIssue, SchematicDocument, SheetAnalysis,
+    SymbolPatch,
 };
-use probio_sim::{discover_environment, sanitize_spice_deck, SanitizePolicy};
+use probio_sim::discover_environment;
+use probio_sim::vendor::{Library, PartCheck, PartInfo};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
@@ -29,6 +30,9 @@ use crate::state::{
     DesktopEnvironmentPayload, LoadedProjectPayload, SimulationReadinessSummary, Wires,
 };
 use crate::worker_pool::ensure_primary_worker;
+
+/// Models shown for one search.
+const MOST_FOUND: usize = 200;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ModelSearchItem {
@@ -488,28 +492,21 @@ pub fn search_models(
             .rt
             .lock()
             .map_err(|_| "state lock poisoned".to_string())?;
-        for m in &rt.imported_models {
-            let hay = format!(
-                "{} {} {}",
-                m.name.to_ascii_lowercase(),
-                m.pins.join(" ").to_ascii_lowercase(),
-                m.header_comments.to_ascii_lowercase()
-            );
-            if q_low.is_empty() || q_low.split_whitespace().all(|tok| hay.contains(tok)) {
-                out.push(ModelSearchItem {
-                    name: m.name.clone(),
-                    summary: format!(
-                        "Vendor {} ({})",
-                        if m.is_subckt { ".subckt" } else { ".model" },
-                        if m.pins.is_empty() {
-                            "device".to_string()
-                        } else {
-                            format!("pins: {}", m.pins.join(" "))
-                        }
-                    ),
-                    pins: m.pins.clone(),
-                    from_vendor_lib: true,
-                });
+        for library in &rt.libraries {
+            for part in library.catalogue() {
+                let pins = part.pins.join(" ");
+                let hay = format!("{} {pins} {}", part.name, part.about).to_ascii_lowercase();
+                if q_low.split_whitespace().all(|word| hay.contains(word)) {
+                    out.push(ModelSearchItem {
+                        name: part.name,
+                        summary: format!("{} · {} · {pins}", library.file(), part.kind),
+                        pins: part.pins,
+                        from_vendor_lib: true,
+                    });
+                }
+                if out.len() >= MOST_FOUND {
+                    break;
+                }
             }
         }
     }
@@ -526,72 +523,93 @@ pub fn search_models(
 
 #[tauri::command]
 pub async fn pick_spice_lib_file(app: AppHandle) -> Result<Option<String>, String> {
-    let endings = &["lib", "mod", "cir", "sub", "subckt", "spice", "sp"];
+    let endings = &["lib", "mod", "cir", "sub", "subckt", "spice", "spi", "sp"];
     pick_file(app, "Import a SPICE model library", "SPICE models", endings).await
+}
+
+/// A library that was opened, and what is in it.
+#[derive(Debug, Serialize)]
+pub struct OpenedLibrary {
+    pub file: String,
+    /// What to write into `Sim.Library`: relative to the project if it lies inside.
+    pub stored: String,
+    pub in_project: bool,
+    pub parts: Vec<PartInfo>,
 }
 
 #[tauri::command(async)]
 pub fn import_vendor_library(
     path: String,
     state: State<'_, AppRuntimeState>,
-) -> Result<Vec<ImportedSpiceModel>, String> {
-    let p = PathBuf::from(&path);
-    let raw = fs::read_to_string(&p)
-        .map_err(|e| format!("failed to read SPICE library `{}`: {e}", p.display()))?;
-    let parsed = parse_vendor_lib(&raw);
-    if parsed.is_empty() {
-        return Err(format!(
-            "no `.subckt` or `.model` cards found in `{}`",
-            p.display()
-        ));
+) -> Result<OpenedLibrary, String> {
+    let path = PathBuf::from(&path)
+        .canonicalize()
+        .map_err(|e| format!("{path}: {e}"))?;
+    // The user named this file, so what it includes from beside it may be read too.
+    let beside = parent_dir(&path).to_path_buf();
+    let may_read = |p: &Path| p.canonicalize().is_ok_and(|p| p.starts_with(&beside));
+    let library = Library::shared(&path, None, &may_read).map_err(|e| e.to_string())?;
+    let parts = library.catalogue();
+    if parts.is_empty() {
+        return Err(format!("{} has no `.subckt` or `.model`", library.file()));
     }
-    let policy = SanitizePolicy::default();
-    let mut sanitized_blocks = Vec::with_capacity(parsed.len());
-    for m in &parsed {
-        let probe_deck = format!("* vendor import\n{}\n.end\n", m.raw_block);
-        let clean = sanitize_spice_deck(&probe_deck, &policy)
-            .map_err(|e| format!("vendor model `{}` rejected by sanitizer: {e}", m.name))?;
-        let body: String = clean
-            .lines()
-            .skip(1)
-            .take_while(|l| !l.trim().eq_ignore_ascii_case(".end"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        sanitized_blocks.push(body);
-    }
-
     let mut rt = state
         .rt
         .lock()
         .map_err(|_| "state lock poisoned".to_string())?;
-    for (m, block) in parsed.iter().zip(sanitized_blocks) {
-        if let Some(pos) = rt
-            .imported_models
-            .iter()
-            .position(|e| e.name.eq_ignore_ascii_case(&m.name))
-        {
-            rt.imported_models[pos] = m.clone();
-            if pos < rt.extra_models.len() {
-                rt.extra_models[pos] = block;
-            }
-        } else {
-            rt.imported_models.push(m.clone());
-            rt.extra_models.push(block);
-        }
-    }
-    Ok(parsed)
+    let project = rt
+        .current_path
+        .as_deref()
+        .and_then(|p| parent_dir(p).canonicalize().ok());
+    let inside = project.and_then(|dir| path.strip_prefix(dir).ok().map(Path::to_path_buf));
+    let file = library.file().to_string();
+    rt.libraries.retain(|l| l.path() != Some(path.as_path()));
+    rt.libraries.insert(0, library);
+    Ok(OpenedLibrary {
+        file,
+        in_project: inside.is_some(),
+        stored: inside.unwrap_or(path).to_string_lossy().replace('\\', "/"),
+        parts,
+    })
 }
 
-/// Bind a vendor `.SUBCKT`/`.MODEL` and verified `Sim.Pins` pin-mapping onto a schematic component
-/// in memory (ready for immediate `libngspice` execution & lossless KiCad CST diff sync).
+/// Translate one part of an opened library and solve it alone.
+#[tauri::command(async)]
+pub fn check_library_part(
+    name: String,
+    state: State<'_, AppRuntimeState>,
+) -> Result<PartCheck, String> {
+    let (library, path) = {
+        let rt = state
+            .rt
+            .lock()
+            .map_err(|_| "state lock poisoned".to_string())?;
+        let library = rt
+            .libraries
+            .iter()
+            .find(|l| l.has(&name))
+            .cloned()
+            .ok_or_else(|| format!("`{name}` is in none of the open libraries"))?;
+        (library, rt.current_path.clone())
+    };
+    let mut slot = state
+        .primary_worker
+        .lock()
+        .map_err(|_| "worker lock poisoned".to_string())?;
+    let worker = ensure_primary_worker(&mut slot, path.as_deref())?;
+    Ok(library.check(&name, Some(worker)))
+}
+
+/// Give a part a model of an opened library, in memory. Writing it to KiCad is a step of its own.
 #[tauri::command]
 pub fn apply_component_spice_mapping(
     component_id: u32,
     model_name: String,
     sim_pins: String,
+    library: String,
     is_subckt: bool,
     state: State<'_, AppRuntimeState>,
-) -> Result<String, String> {
+) -> Result<(), String> {
     let mut rt = state
         .rt
         .lock()
@@ -600,31 +618,26 @@ pub fn apply_component_spice_mapping(
         .doc
         .as_mut()
         .ok_or_else(|| "no schematic loaded".to_string())?;
-    let comp = doc
+    let part = doc
         .components
-        .iter_mut()
+        .iter()
         .find(|c| c.id.0 == component_id)
+        .map(|c| c.part.clone())
         .ok_or_else(|| format!("component #{component_id} not found"))?;
-    comp.properties
-        .insert("Sim.Name".to_string(), model_name.clone());
+    let mut fields = vec![("Sim.Library", library), ("Sim.Name", model_name)];
     if !sim_pins.trim().is_empty() {
-        comp.properties
-            .insert("Sim.Pins".to_string(), sim_pins.trim().to_string());
+        fields.push(("Sim.Pins", sim_pins.trim().to_string()));
     }
     if is_subckt {
-        comp.properties
-            .insert("Sim.Device".to_string(), "SUBCKT".to_string());
+        fields.push(("Sim.Device", "SUBCKT".to_string()));
     }
-    Ok(format!(
-        "Mapped {} → {} (Sim.Pins: {})",
-        comp.reference,
-        model_name,
-        if sim_pins.trim().is_empty() {
-            "default"
-        } else {
-            sim_pins.trim()
+    // Every unit of a chip has the fields, as in KiCad.
+    for comp in doc.components.iter_mut().filter(|c| c.part == part) {
+        for (name, value) in &fields {
+            comp.properties.insert((*name).to_string(), value.clone());
         }
-    ))
+    }
+    Ok(())
 }
 
 #[tauri::command]

@@ -245,7 +245,7 @@ Each step is merged in parts, each with its tests. A step begins when the one it
 | 0.4a Gates, flip-flops, latches and their analog boundary | `probio-sim/src/vendor/digital.rs` | truth tables; delays; 5 V and 3.3 V parts in one circuit; same result as ngspice on purely digital parts; latch and oscillator tests |
 | 0.4b Count of digital types used by the corpus | as 0.2 | decides the order of 0.4c |
 | 0.4c `LOGICEXP`, `PINDLY`, `CONSTRAINT` | as 0.4a | logic and delays of datasheets; each violation is reported |
-| 0.5 Import: drop a file, match pins to the symbol, self-test, clear refusal | `model_match.rs`, part model picker | a wrong pin order is noticed |
+| 0.5 Import: drop a file, match pins to the symbol, self-test, clear refusal | `vendor/check.rs`, `library_import.js`, `probio library` | a wrong pin order is noticed |
 
 Result of 0.1 to 0.4, on 2,407 plain-text parts of the public KiCad-Spice-Library with ngspice 47:
 
@@ -262,6 +262,7 @@ Result of 0.1 to 0.4, on 2,407 plain-text parts of the public KiCad-Spice-Librar
   most of them emitter coupled logic. 2 bus transceivers (74LS716, 74AS758) find no operating point.
 - An included library is read and checked by Probio and never opened by ngspice. Before, a `.control` block in it could run
   commands of the operating system.
+- Import pairs pins by name or function and leaves the others to the user. Each model is solved alone before it is used.
 - Open: `CONSTRAINT` is ignored, so setup, hold and pulse width violations are not reported.
 
 ### Step 1: Engine and accurate lines

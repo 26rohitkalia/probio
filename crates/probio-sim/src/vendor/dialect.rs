@@ -1621,6 +1621,12 @@ fn unmodelled(kind: &str, level: f64, name: &str) -> bool {
         && !(kind == "nmos" && level > 3.0)
 }
 
+/// The kind of a model, such as `npn`.
+pub(super) fn kind_of(library: &Library, name: &str) -> Option<String> {
+    let part = Part::of(library, None);
+    part.find_model(name).map(|card| card.kind)
+}
+
 fn is_level(level: Option<f64>, n: f64) -> bool {
     level.is_some_and(|v| (v - n).abs() < 0.5)
 }

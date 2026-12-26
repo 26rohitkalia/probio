@@ -1,5 +1,5 @@
 //! 16-class KiCad component parameter enforcement schema, curated verified SPICE model library
-//! with spec-based fuzzy search, and multi-`.subckt`/`.model` vendor `.lib` importer.
+//! with spec-based fuzzy search.
 
 use std::collections::{HashMap, HashSet};
 
@@ -1149,102 +1149,4 @@ pub fn search_curated_models(query: &str) -> Vec<&'static CuratedModel> {
             tokens.iter().all(|t| hay.contains(t.as_str()))
         })
         .collect()
-}
-
-/// Top-level model or subcircuit parsed from a vendor `.lib`/`.mod`/`.cir` file (`SRS §3.8`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ImportedSpiceModel {
-    pub name: String,
-    pub is_subckt: bool,
-    pub pins: Vec<String>,
-    pub header_comments: String,
-    pub raw_block: String,
-}
-
-/// Extract all top-level `.subckt` and `.model` definitions plus their preceding comment headers
-/// from a vendor SPICE library file.
-#[must_use]
-pub fn parse_vendor_lib(lib_text: &str) -> Vec<ImportedSpiceModel> {
-    let mut results = Vec::new();
-    let lines: Vec<&str> = lib_text.lines().collect();
-    let mut i = 0;
-    let mut pending_comments = Vec::new();
-
-    while i < lines.len() {
-        let trimmed = lines[i].trim();
-        if trimmed.starts_with('*') {
-            pending_comments.push(trimmed);
-            i += 1;
-            continue;
-        }
-        let lower = trimmed.to_ascii_lowercase();
-        if lower.starts_with(".subckt ") {
-            let mut header = trimmed.to_string();
-            let mut block = vec![lines[i]];
-            i += 1;
-            while i < lines.len() && lines[i].trim_start().starts_with('+') {
-                block.push(lines[i]);
-                if let Some(rest) = lines[i].trim_start().strip_prefix('+') {
-                    header.push(' ');
-                    header.push_str(rest.trim());
-                }
-                i += 1;
-            }
-            let tokens: Vec<&str> = header.split_whitespace().collect();
-            let name = tokens.get(1).copied().unwrap_or("SUBCKT").to_string();
-            let pins: Vec<String> = tokens
-                .iter()
-                .skip(2)
-                .take_while(|t| !t.eq_ignore_ascii_case("params:") && !t.contains('='))
-                .map(|s| s.trim_matches(|c| c == '(' || c == ')').to_string())
-                .filter(|s| !s.is_empty())
-                .collect();
-            let mut depth = 1_usize;
-            while i < lines.len() {
-                block.push(lines[i]);
-                let sub_low = lines[i].trim().to_ascii_lowercase();
-                if sub_low.starts_with(".subckt ") {
-                    depth += 1;
-                } else if sub_low == ".ends" || sub_low.starts_with(".ends ") {
-                    depth = depth.saturating_sub(1);
-                    if depth == 0 {
-                        i += 1;
-                        break;
-                    }
-                }
-                i += 1;
-            }
-            results.push(ImportedSpiceModel {
-                name,
-                is_subckt: true,
-                pins,
-                header_comments: pending_comments.join("\n"),
-                raw_block: block.join("\n"),
-            });
-            pending_comments.clear();
-        } else if lower.starts_with(".model ") {
-            let tokens: Vec<&str> = trimmed.split_whitespace().collect();
-            let name = tokens.get(1).copied().unwrap_or("MODEL").to_string();
-            let mut block = vec![lines[i]];
-            i += 1;
-            while i < lines.len() && lines[i].trim_start().starts_with('+') {
-                block.push(lines[i]);
-                i += 1;
-            }
-            results.push(ImportedSpiceModel {
-                name,
-                is_subckt: false,
-                pins: Vec::new(),
-                header_comments: pending_comments.join("\n"),
-                raw_block: block.join("\n"),
-            });
-            pending_comments.clear();
-        } else {
-            if !trimmed.is_empty() {
-                pending_comments.clear();
-            }
-            i += 1;
-        }
-    }
-    results
 }

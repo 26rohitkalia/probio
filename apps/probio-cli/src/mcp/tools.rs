@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use super::schema::close;
 
 /// The names a person sees, and all the tools there are.
-const TITLES: [(&str, &str); 17] = [
+const TITLES: [(&str, &str); 18] = [
     ("review_design", "Design Review"),
     ("inspect_schematic", "Inspect Schematic"),
     ("audit_parameters", "Audit Parameters"),
@@ -22,6 +22,7 @@ const TITLES: [(&str, &str); 17] = [
     ("analyze_inductor", "Magnetic Core"),
     ("analyze_yield", "Monte Carlo"),
     ("verify_specs", "Verify Limits"),
+    ("check_model_library", "Check a Model Library"),
     ("propose_kicad_patch", "Propose a Change to KiCad"),
     ("design_calculator", "Design Calculator"),
 ];
@@ -263,6 +264,18 @@ fn list() -> Value {
                     "analysis": { "type": "string", "enum": ["op", "tran", "ac"], "default": "tran", "description": "For specs that do not name their own analysis" },
                     "stop": { "type": "string", "default": "2m" }
                 }
+            }
+        },
+        {
+            "name": "check_model_library",
+            "description": "List the parts of a SPICE model library (.lib, .sub, .mod, .cir) with the names and order of their pins and the remarks beside them, and try each in ngspice. `problem` says why a part can't be simulated, with its line. `ignored` lists model parameters without effect. To use a part, set Sim.Library, Sim.Name, Sim.Device (SUBCKT) and Sim.Pins (symbol pin = model pin, such as `1=OUT 2=IN-`) with propose_kicad_patch.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "library": { "type": "string", "description": "Path of the library, inside the workspace" },
+                    "part": { "type": "string", "description": "Only this part" }
+                },
+                "required": ["library"]
             }
         },
         {

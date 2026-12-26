@@ -600,3 +600,44 @@ fn a_library_is_read_again_only_when_it_changed() {
     folder.write("parts.lib", ".SUBCKT TWO A B\nR1 A B 1\n.ENDS\n");
     assert!(read().has("TWO"));
 }
+
+#[test]
+fn a_library_says_what_is_in_it_and_what_works() {
+    let folder = Folder::new("catalogue");
+    let library = open(
+        &folder,
+        "\
+* Low power amplifier
+* Connections: IN+ IN- OUT
+.SUBCKT AMP 1 2 3
+E1 3 0 1 2 100
+.ENDS
+.SUBCKT GATE A Y
++ OPTIONAL: DPWR=$G_DPWR DGND=$G_DGND
+U1 INV DPWR DGND A Y D0 IO_HC
+.MODEL D0 UGATE ()
+.ENDS
+.MODEL FAST D(IS=1N IBVL=1U)
+.MODEL POWER VDMOS(VTO=3 KP=10)
+.SUBCKT BROKEN A
+U1 ROM(1,1) DPWR DGND A A DM IO_STD
+.ENDS
+",
+    )
+    .unwrap();
+    let parts = library.catalogue();
+    let names: Vec<&str> = parts.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["AMP", "GATE", "FAST", "POWER", "BROKEN"]);
+    assert!(parts[0].about.contains("IN+ IN- OUT"), "{:?}", parts[0]);
+    assert_eq!(parts[1].pins, ["A", "Y"]);
+    assert_eq!(parts[1].optional, ["DPWR", "DGND"]);
+    assert_eq!(parts[2].pins, ["A", "K"]);
+    assert_eq!((parts[3].kind.as_str(), parts[3].pins.len()), ("VDMOS", 3));
+    let mut worker = worker();
+    for part in &parts {
+        let check = library.check(&part.name, worker.as_mut());
+        assert_eq!(check.problem.is_some(), part.name == "BROKEN", "{check:?}");
+        assert!(!check.unsettled, "{check:?}");
+        assert_eq!(check.ignored.len(), usize::from(part.name == "FAST"));
+    }
+}

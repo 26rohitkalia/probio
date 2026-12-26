@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Model libraries of part makers** work without editing. Probio reads the library itself and translates each part that is used: expressions, tables, controlled sources, switches, transfer functions, and digital gates, flip-flops and logic blocks with levels that follow their own supply pins. A line without a counterpart leaves the part out and is named. Encrypted files are recognised.
+- **Model Library** dialog: drop a library, choose the part and the model, and see which pins match by name or function. Pins without a match are left to you, with the remarks of the library beside them. The model is solved alone before it is used. `probio library` and the MCP tool `check_model_library` do the same for a whole file.
 - **Findings on the board**: Design Review numbers its findings and pins them on the board and the schematic. A pin opens the finding with its reason, its fix and its tool. `Findings` in the canvas toolbar hides the pins.
 - **Accept a finding** with a reason. It is stored in `probio.toml`, listed apart and no longer counted, and returns when its verdict worsens or its figures move by more than 10 %. `probio review` and the MCP tool `review_design` follow it.
 - **Changes since the previous review**: Design Review marks what is new or worse and lists what is resolved. Tools that were not evaluated both times are not compared.

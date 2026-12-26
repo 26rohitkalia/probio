@@ -17,11 +17,11 @@ use probio_core::value::{format_engineering, parse_kicad_component_value};
 use probio_core::ComponentId;
 use probio_kicad::{
     find_curated_model, harvest_ratings, source_wave, wave_period, Assumptions, ChipLoad,
-    ComponentClass, ImportedSpiceModel, ParameterIssue, SchematicDocument, SheetAnalysis,
-    SpecAssertion,
+    ComponentClass, ParameterIssue, SchematicDocument, SheetAnalysis, SpecAssertion,
 };
 use probio_mcu::{ChipStates, ElfSymbol, McuRunSpec, McuWatch};
 use probio_sim::copper::wiring::{Effort, Wiring, WiringReport};
+use probio_sim::vendor::Library;
 use probio_sim::{
     applies_to, audit_soa_stress, check_board, check_spec, extract_real_component_vi,
     pin_voltage_at_idx, resolve_ordered_pin_ids, sanitize_node_name, BoardCopper, BoardFlows,
@@ -62,8 +62,8 @@ pub struct DesktopRuntime {
     pub last_log: String,
     pub engine_version: Option<String>,
     pub demo_notes: HashMap<String, String>,
-    pub imported_models: Vec<ImportedSpiceModel>,
-    pub extra_models: Vec<String>,
+    /// Model libraries that the user opened, the last one first.
+    pub libraries: Vec<Arc<Library>>,
     pub mcu_firmware_overrides: HashMap<u32, String>,
     pub mcu_uart_rx: HashMap<u32, String>,
     pub mcu_watch: HashMap<u32, McuWatch>,
@@ -141,7 +141,7 @@ impl DesktopRuntime {
         });
         let opts = DeckOptions {
             gshunt: self.last_gshunt,
-            extra_models: self.extra_models.clone(),
+            libraries: self.libraries.clone(),
             sanitize_policy: project_policy_for_path(self.current_path.as_deref()).2,
             virtual_bench: faults.chain(self.added_elements()).collect(),
             pot_wipers: by_component(&self.pot_wipers),
@@ -1279,7 +1279,7 @@ mod tests {
             last_value_overrides: HashMap::from([(edited.0, "123k".to_string())]),
             last_faults: HashMap::from([(opened.0, "OPEN".to_string())]),
             switch_states: HashMap::from([(7, true)]),
-            extra_models: vec![".model X D".to_string()],
+            libraries: vec![Arc::new(Library::read("x.lib", ".model X D").unwrap())],
             ..DesktopRuntime::default()
         };
         let (doc, opts) = rt.bench().unwrap();
@@ -1290,7 +1290,7 @@ mod tests {
             [VirtualBenchElement::Fault { component, mode: FaultMode::Open }] if component == opened
         ));
         assert_eq!(opts.switch_states.get(&ComponentId(7)), Some(&true));
-        assert_eq!(opts.extra_models, rt.extra_models);
+        assert!(opts.libraries[0].has("X"));
     }
 
     /// What is on the screen in KiCad counts, saved or not, and its own order of lines doesn't.
