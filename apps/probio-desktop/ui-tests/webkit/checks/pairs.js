@@ -21,7 +21,7 @@ window.__pairs = (q) => {
   const off = r.verdict === 'risky';
   return {
     ...r, is_kind_guess: !q.kind, because: 'At the far end the eye stays 91 % open in the worst case.', todo: off ? 'Make both 0.36 mm wide on F.Cu for 90 Ω.' : '',
-    length_mm: [42.1, 42.5], skew_ps: 2.3, together: 0.93, common: 0.012,
+    length_mm: [42.1, 42.5], skew_ps: 2.3, together: 0.93, common: 0.012, cable_file: q.cableFile ?? null,
     checks: [{ name: 'Impedance', value: '118 to 131 Ω', limit: '90 Ω ± 10 %', verdict: r.verdict, text: 'Between the two halves', at: [[20, 12], 0] }, { name: 'Eye', value: '91 % open', limit: '75 %', verdict: 'good', text: 'Share of the full swing at the far end, for the worst bit pattern', at: null }, { name: 'Length match', value: '0.40 mm', limit: '', verdict: 'good', text: 'USB_DM is longer, by 2 ps', at: null }],
     fixes: off ? [{ text: 'Make both 0.36 mm wide on F.Cu for 90 Ω', sources: [0], width: 0.36, blocked_by: null }] : [],
     traces, pairs: [usb, can], notes: ['The limits are those of TI SPRAAR7.'],
@@ -55,6 +55,17 @@ await choose($('#dp-net'), 'USB_DP');
 check('and the first remembers what was said', asked().kind === 'usb_full');
 await choose($('#dp-kind'), '');
 check('back to the guess', asked().kind === null && !!root.querySelector('[data-try]'));
+$('#dp-cable').click();
+await wait(200);
+check('no file chosen changes nothing', asked().cableFile === null && $('#dp-cable').textContent === 'Add File…');
+window.__cableFile = 'cables/usb_2m.s4p';
+$('#dp-cable').click();
+await wait(300);
+check('a cable from a file is part of the question', asked().cableFile === 'cables/usb_2m.s4p' && $('#dp-cable').textContent === 'usb_2m.s4p', JSON.stringify(asked()));
+await screenshot('pairs_cable');
+$('#dp-cable-off').click();
+await wait(300);
+check('and can be removed', asked().cableFile === null && $('#dp-cable-off').classList.contains('hidden'));
 const before = calls().length;
 root.querySelector('[data-try]').click();
 await wait(400);

@@ -14,6 +14,7 @@ use super::channel::{cell_at, Answer, Channel, Lane};
 use super::coupled::Ends;
 use super::crosstalk::{cells_of, farads_of};
 use super::emission::{nets_on_board, supplies};
+use super::far_end::FarEnd;
 use super::holes::{crossings, notch_ghz, shape_of, stub_of, Crossing, SHORTEST_STUB_MM};
 use super::impedance::{self, partner_name, ImpedanceQuestion, ImpedanceReport, Slicer, WidthFix};
 use super::route::{route_to, Route};
@@ -281,6 +282,8 @@ pub struct PairQuestion {
     pub net: Option<String>,
     /// If the user says what it carries.
     pub kind: Option<PairKind>,
+    /// Touchstone file of what follows at the far end, relative to the project.
+    pub cable_file: Option<String>,
     /// What the project says about its nets and the board. What is asked here comes first.
     #[serde(skip)]
     pub given: Assumptions,
@@ -340,6 +343,8 @@ pub struct PairReport {
     pub together: f64,
     /// Part of the signal that turns into noise common to both.
     pub common: Option<f64>,
+    /// File of the cable or connector at the far end, as it was given.
+    pub cable_file: Option<String>,
     pub checks: Vec<PairCheck>,
     pub fixes: Vec<WidthFix>,
     pub vias: Vec<PairVia>,
@@ -665,7 +670,13 @@ impl<'a> Board<'a> {
 
     /// Both ways as lines, and what an edge on each half does to both: seen from the first, and from the second.
     /// Stubs of vias may be taken for drilled out.
-    fn solve(&self, way: &Way, rules: &Rules, is_drilled: bool) -> Option<Solved> {
+    fn solve(
+        &self,
+        way: &Way,
+        rules: &Rules,
+        far_end: Option<&FarEnd>,
+        is_drilled: bool,
+    ) -> Option<Solved> {
         let layout = &self.copper.layout;
         let long = |half: usize| way.legs.iter().map(|l| l.ways[half].mm()).sum::<f64>();
         let longest = long(0).max(long(1));
@@ -702,7 +713,10 @@ impl<'a> Board<'a> {
             }
             Some(lane)
         };
-        let channel = Channel::new(&self.slicer, layout, &[lane(0)?, lane(1)?], pitch)?;
+        let mut channel = Channel::new(&self.slicer, layout, &[lane(0)?, lane(1)?], pitch)?;
+        if far_end.is_some_and(|f| !channel.follow(&f.data)) {
+            return None;
+        }
         let ends = Ends {
             source_ohm: rules.source_ohm,
             load_pf: rules.load_pf,
@@ -710,7 +724,8 @@ impl<'a> Board<'a> {
         };
         // Until the last echo is gone, there and back a few times.
         let flight = longest / 150.0;
-        let until = (f64::from(BITS + 3) * rules.bit_ns).max(6.0 * flight + 3.0 * rules.edge_ns);
+        let until = (f64::from(BITS + 3) * rules.bit_ns).max(6.0 * flight + 3.0 * rules.edge_ns)
+            + far_end.map_or(0.0, |f| 2.0 * f.data.lasts_ns());
         let answer = channel.answer(ends, rules.edge_ns, until)?;
         Some(Solved {
             step: Step::of(&answer),
@@ -840,7 +855,13 @@ const fn rank(v: LoopVerdict) -> u8 {
 }
 
 #[allow(clippy::too_many_lines)]
-fn judge_one(board: &Board, pair: &Pair, said: Option<PairKind>) -> PairReport {
+fn judge_one(
+    board: &Board,
+    pair: &Pair,
+    said: Option<PairKind>,
+    cable: Option<(&str, &Result<FarEnd, String>)>,
+) -> PairReport {
+    let far_end = cable.and_then(|c| c.1.as_ref().ok());
     let kind = said.or_else(|| board.guess(pair)).unwrap_or(PairKind::Lvds);
     let mut rules = kind.rules();
     let layout = &board.copper.layout;
@@ -854,7 +875,9 @@ fn judge_one(board: &Board, pair: &Pair, said: Option<PairKind>) -> PairReport {
     if rules.target_ohm.is_some() {
         rules.target_ohm = asked.or(rules.target_ohm);
     }
-    let solved = way.as_ref().and_then(|w| board.solve(w, &rules, false));
+    let solved = way
+        .as_ref()
+        .and_then(|w| board.solve(w, &rules, far_end, false));
     let mut report = PairReport {
         row: PairRow {
             net: net.clone(),
@@ -872,6 +895,7 @@ fn judge_one(board: &Board, pair: &Pair, said: Option<PairKind>) -> PairReport {
         skew_ps: 0.0,
         together: solved.as_ref().map_or(0.0, |s| s.together),
         common: None,
+        cable_file: cable.map(|c| c.0.to_string()),
         checks: Vec::new(),
         fixes: Vec::new(),
         vias: Vec::new(),
@@ -914,6 +938,46 @@ fn judge_one(board: &Board, pair: &Pair, said: Option<PairKind>) -> PairReport {
             text: "Share of the full swing at the far end, for the worst bit pattern".into(),
             at: None,
         });
+    }
+    match cable.map(|c| c.1) {
+        Some(Ok(found)) => {
+            let ghz = 0.5 / rules.bit_ns;
+            let [_, last] = found.data.ghz;
+            checks.push(PairCheck {
+                name: "Cable",
+                value: format!("{:.1} dB", 20.0 * found.through(ghz).max(1e-6).log10()),
+                limit: String::new(),
+                verdict: if last < 1.5 * ghz {
+                    LoopVerdict::Open
+                } else {
+                    LoopVerdict::Good
+                },
+                text: if last < 1.5 * ghz {
+                    format!(
+                        "{} ends at {last:.3} GHz, too low for this data rate",
+                        found.file
+                    )
+                } else {
+                    format!("{} at {ghz:.3} GHz, included in the eye", found.file)
+                },
+                at: None,
+            });
+            if found.data.one_way > 0.05 {
+                report.notes.push(format!(
+                    "{} passes signals differently in each direction, which a cable does not. Check its ports.",
+                    found.file
+                ));
+            }
+        }
+        Some(Err(why)) => checks.push(PairCheck {
+            name: "Cable",
+            value: "Not included".into(),
+            limit: String::new(),
+            verdict: LoopVerdict::Open,
+            text: why.clone(),
+            at: None,
+        }),
+        None => {}
     }
     // Outside of what is asked for, but the eye decides whether it is a fault.
     let outside = if report
@@ -1056,7 +1120,7 @@ fn judge_one(board: &Board, pair: &Pair, said: Option<PairKind>) -> PairReport {
             .is_some_and(|ghz| ghz < 5.0 / (2.0 * rules.bit_ns));
         let now = report.row.eye.unwrap_or_default();
         report.drilled_eye = (matters && step.is_some())
-            .then(|| board.solve(&way, &rules, true)?.step)
+            .then(|| board.solve(&way, &rules, far_end, true)?.step)
             .flatten()
             .map(|s| s.eye(rules.bit_ns).1.clamp(0.0, 1.0))
             .filter(|open| *open > now + WORTH_DRILLING);
@@ -1228,7 +1292,9 @@ fn judge_one(board: &Board, pair: &Pair, said: Option<PairKind>) -> PairReport {
     if !layout.has_stackup && layout.layers.len() > 2 {
         report.notes.push("The board file has no stackup of its own, so equal layer spacing is assumed. Enter it in KiCad (Board Setup, Physical Stackup).".into());
     }
-    report.notes.push("The eye covers the tracks with typical drivers and loads, including branches and vias with their stubs, and the loss of laminate and of copper with reverse-treated foil. Cables, connectors, transformers, ESD parts and jitter are not included and reduce it further. It is not a compliance test.".into());
+    report.notes.push(format!("The eye covers the tracks with typical drivers and loads, including branches and vias with their stubs, and the loss of laminate and of copper with reverse-treated foil. {} transformers, ESD parts and jitter are not included and reduce it further. It is not a compliance test.",
+        if far_end.is_some() { "Other connectors," } else { "Cables, connectors," }
+    ));
     report
 }
 
@@ -1324,7 +1390,16 @@ pub fn judge_while(
                     let of = |n: &String| question.given.text(About::Net(n), figure::CARRIES);
                     PairKind::named(of(&pair.names[0]).or_else(|| of(&pair.names[1]))?)
                 });
-            let found = judge_one(&board, pair, said);
+            let stored = question
+                .cable_file
+                .as_deref()
+                .filter(|_| asked.is_none() || asked == Some(i))
+                .or_else(|| {
+                    let of = |n: &String| question.given.text(About::Net(n), figure::CABLE_FILE);
+                    of(&pair.names[0]).or_else(|| of(&pair.names[1]))
+                });
+            let cable = stored.map(|s| (s, FarEnd::open(copper, s)));
+            let found = judge_one(&board, pair, said, cable.as_ref().map(|c| (c.0, &c.1)));
             // Names alone, such as those of a supply, make no pair of two nets that go separate ways.
             let is_pair = (found.together > 0.5 && !feels_a_voltage(&pair.names[0]))
                 || board.guess(pair).is_some()

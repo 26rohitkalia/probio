@@ -4,7 +4,26 @@ use probio_sim::copper::pairs::{judge_while, PairQuestion, PairReport};
 use tauri::{AppHandle, State};
 
 use super::assumptions;
+use super::kicad::{pick_file, stored_path};
 use crate::state::{begin, board_facts, with_progress, AppRuntimeState};
+
+/// The Touchstone file of a cable or connector, as it is written into `probio.toml`.
+#[tauri::command]
+pub async fn pick_cable_file(
+    app: AppHandle,
+    state: State<'_, AppRuntimeState>,
+) -> Result<Option<String>, String> {
+    let endings = &["s2p", "s4p", "ts"];
+    let title = "Cable or connector at the far end";
+    let Some(path) = pick_file(app, title, "Touchstone", endings).await? else {
+        return Ok(None);
+    };
+    let rt = state
+        .rt
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?;
+    Ok(Some(stored_path(&rt, std::path::Path::new(&path)).0))
+}
 
 /// Judge a pair, or find the one that is worst off.
 #[tauri::command]

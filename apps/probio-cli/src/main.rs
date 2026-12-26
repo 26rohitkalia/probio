@@ -290,6 +290,9 @@ enum SubCmd {
         /// Its interface, if detected incorrectly: usb-high, usb-full, ethernet-1000, ethernet-100, can, lvds, usb-super, pcie, sata, hdmi, display-port, mipi
         #[arg(long)]
         kind: Option<String>,
+        /// Touchstone file (.s2p, .s4p, .ts) of the cable or connector at the far end
+        #[arg(long)]
+        cable: Option<PathBuf>,
         #[arg(long)]
         json: bool,
     },
@@ -1420,13 +1423,22 @@ fn run() -> ExitCode {
             project,
             net,
             kind,
+            cable,
             json,
         } => {
             let answer = resolve_sch_path(&project).and_then(|sch| {
                 let kind = kind.as_deref().map(board::pair_kind).transpose()?;
+                // As typed, it is relative to where the user is, not to the project.
+                let cable = cable
+                    .map(|c| {
+                        c.canonicalize()
+                            .map_err(|e| format!("{}: {e}", c.display()))
+                    })
+                    .transpose()?;
                 let question = PairQuestion {
                     net,
                     kind,
+                    cable_file: cable.map(|c| c.to_string_lossy().into_owned()),
                     ..PairQuestion::default()
                 };
                 board::pairs(&sch, &question)

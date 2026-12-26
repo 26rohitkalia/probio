@@ -2734,6 +2734,8 @@ body.reduced-motion .refused { animation-name: probioValFlash; }
 .funcgen-svg { width: 100%; height: 60px; background: var(--ground); border: 1px solid var(--rule); border-radius: var(--r-sm); display: block; }
 .funcgen-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .funcgen-field { display: flex; flex-direction: column; gap: 3px; }
+.file-pick { display: flex; align-items: center; gap: 8px; }
+.file-pick .btn-small { height: var(--ctl-h); margin: 0; }
 .funcgen-field label { font-size: var(--fs-xs); color: var(--ink-3); }
 .funcgen-field input, .block-form input {
   height: var(--ctl-h);

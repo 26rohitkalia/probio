@@ -93,7 +93,7 @@ const fillIn = (c, a) => {
   if (c === 'run_board_heat') Object.assign(a, { airC: board('air_c') ?? 25, limitC: board('part_limit_c') ?? 125, watts: Object.fromEntries(parts.filter((r) => 'watts' in r).map((r) => [r.part, r.watts])) });
   if (c === 'judge_impedance') Object.assign(q, { targetOhm: said({ net: q.net ?? 'USB_DP' }, 'ohms'), edgeS: said({ net: q.net ?? 'USB_DP' }, 'rise_seconds') });
   if (c === 'judge_crosstalk') Object.assign(q, { limitV: said({ net: q.net ?? 'vout' }, 'may_move_volts'), edgeS: board('neighbour_rise_seconds'), swingV: board('neighbour_volts') });
-  if (c === 'judge_pairs') Object.assign(q, { kind: said({ net: q.net ?? 'USB_DP' }, 'carries') });
+  if (c === 'judge_pairs') Object.assign(q, { kind: said({ net: q.net ?? 'USB_DP' }, 'carries'), cableFile: said({ net: q.net ?? 'USB_DP' }, 'cable_file') });
   if (c === 'study_emissions') {
     const cables = parts.filter((r) => 'cable' in r);
     const signals = Object.fromEntries(window.__assumptions.filter((r) => r.net).map((r) => [r.net, Object.fromEntries([['hertz', 'hertz'], ['volts', 'volts'], ['rise_seconds', 'edgeS']].filter(([k]) => k in r).map(([k, to]) => [to, r[k]]))]).filter(([, g]) => Object.keys(g).length));
@@ -528,6 +528,8 @@ window.__TAURI__ = {
         case 'remove_virtual_stimulus':
           window.__stimuli = (window.__stimuli || []).filter((s) => s.id !== a.id);
           return window.__stimuli;
+        case 'pick_cable_file':
+          return window.__cableFile ?? null;
         case 'pick_spice_lib_file':
           return '/p/parts.lib';
         case 'import_vendor_library':

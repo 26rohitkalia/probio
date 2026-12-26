@@ -21,6 +21,7 @@ pub mod cooling;
 pub mod coupled;
 pub mod crosstalk;
 pub mod emission;
+mod far_end;
 mod grid;
 pub mod heat;
 mod holes;

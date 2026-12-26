@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use probio_field::measured::Measured;
 use probio_field::ports::{Circuit, Edge};
 use probio_field::vias::Via;
 use probio_field::waves::{Foil, Laminate, Waves};
@@ -38,6 +39,8 @@ pub(super) struct Channel {
     pieces: Vec<Piece>,
     ohms: Vec<(usize, usize, f64)>,
     vias: Vec<([usize; 2], Arc<Via>)>,
+    /// Networks from files, with the node at each of their ports.
+    files: Vec<(Vec<usize>, Arc<Measured>)>,
     /// Of both lanes.
     starts: [usize; 2],
     ends: [usize; 2],
@@ -107,6 +110,7 @@ impl Channel {
             pieces: Vec::new(),
             ohms: Vec::new(),
             vias: Vec::new(),
+            files: Vec::new(),
             starts: [0; 2],
             ends: [0; 2],
             has_loose: found.has_loose,
@@ -261,6 +265,27 @@ impl Channel {
         Some(out)
     }
 
+    /// Put a network with two or four ports after the ends of both lanes. False if it has others.
+    pub fn follow(&mut self, by: &Arc<Measured>) -> bool {
+        let to = [self.node(), self.node()];
+        let from = self.ends;
+        if let Some(sides) = by.sides() {
+            let mut nodes = vec![0; 4];
+            for (port, node) in sides.into_iter().zip([from[0], from[1], to[0], to[1]]) {
+                nodes[port] = node;
+            }
+            self.files.push((nodes, Arc::clone(by)));
+        } else if by.ports() == 2 {
+            for k in [0, 1] {
+                self.files.push((vec![from[k], to[k]], Arc::clone(by)));
+            }
+        } else {
+            return false;
+        }
+        self.ends = to;
+        true
+    }
+
     fn node(&mut self) -> usize {
         self.nodes += 1;
         self.nodes - 1
@@ -335,6 +360,15 @@ impl Channel {
         }
         for (nodes, via) in &self.vias {
             circuit.add(&via.admittance(s)?, nodes);
+        }
+        // The same for both halves, if it has two ports.
+        let mut last: Option<(*const Measured, _)> = None;
+        for (nodes, by) in &self.files {
+            let key = Arc::as_ptr(by);
+            if last.as_ref().map_or(true, |l| l.0 != key) {
+                last = Some((key, by.admittance(s)?));
+            }
+            circuit.add(&last.as_ref()?.1, nodes);
         }
         let source = 1.0 / ends.source_ohm.max(0.1);
         for k in [0, 1] {

@@ -19,7 +19,8 @@ export async function renderPairs(root, state, api, { title, net }) {
   if (net) mine.net = net;
   root.innerHTML = card(title,
     field('Pair', select('dp-net', option('', 'Most critical on the board', true)))
-    + field('Carries', select('dp-kind', option('', 'By its names and parts', true) + PAIR_KINDS.map(([k, name]) => option(k, name)).join(''))),
+    + field('Carries', select('dp-kind', option('', 'By its names and parts', true) + PAIR_KINDS.map(([k, name]) => option(k, name)).join('')))
+    + field('Cable at the far end', '<span class="file-pick"><button type="button" class="btn-ghost btn-small" id="dp-cable" title="Touchstone file (.s2p, .s4p) of the cable or connector. The eye includes it">Add File…</button><button type="button" class="btn-ghost btn-small hidden" id="dp-cable-off" aria-label="Remove the cable">Remove</button></span>'),
     `<div class="inst-verdict" id="dp-verdict"></div>
      <div class="inst-facts" id="dp-facts"></div>
      <div id="dp-checks"></div>
@@ -42,6 +43,23 @@ export async function renderPairs(root, state, api, { title, net }) {
     again();
   });
 
+  const sayCable = async (file) => {
+    await api.given.say({ net: shown.partner }, { cable_file: null });
+    await api.given.say({ net: shown.net }, { cable_file: file });
+    mine.net = shown.net;
+    again();
+  };
+  $('dp-cable').addEventListener('click', async () => {
+    if (!shown) return;
+    try {
+      const file = await api.pickCableFile();
+      if (file && root.contains($('dp-cable'))) await sayCable(file);
+    } catch (err) {
+      api.warn(String(err));
+    }
+  });
+  $('dp-cable-off').addEventListener('click', () => shown && sayCable(null));
+
   const paint = (r) => {
     shown = r;
     mine.net = r.net;
@@ -49,6 +67,10 @@ export async function renderPairs(root, state, api, { title, net }) {
     const guess = $('dp-kind').options[0];
     guess.textContent = r.is_kind_guess ? `${r.kind_name}?` : 'By its names and parts';
     $('dp-kind').value = r.is_kind_guess ? '' : r.kind;
+
+    const cable = r.cable_file;
+    $('dp-cable').textContent = cable ? cable.split(/[\\/]/).pop() : 'Add File…';
+    $('dp-cable-off').classList.toggle('hidden', !cable);
 
     $('dp-verdict').innerHTML = verdict(TONE[r.verdict], r.headline, [r.because, r.todo].filter(Boolean).join(' '));
     $('dp-facts').innerHTML = r.checks.length ? facts([

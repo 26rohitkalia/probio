@@ -482,6 +482,24 @@ What it leaves out, and what is assumed:
 - The laminate has one permittivity, the mean of the stackup. Loss of the barrel is left out.
 - The way to a pad that the via sits in counts from its layer, without the ball or lead.
 
+### Cables and connectors from files (`crates/probio-field/src/touchstone.rs`, `measured.rs`)
+
+Touchstone files of versions 1 and 2 with two or four ports stand at the far end of a pair, in the same equations as its
+tracks. The data are brought to even steps, continued to zero frequency, and turned into an answer in time, from which
+every complex frequency follows. Which ports belong together is found from what gets through.
+
+| Case | Known answer | Ours |
+|---|---|---|
+| A delay of 0.4 ns with 10 % loss, at complex frequencies | exact | within 0.01 |
+| Transmission of a filter, measured by a network analyser [42] | the file | within 0.02 up to 4.2 GHz |
+| A cable without delay or loss | the eye without it | within 0.02 |
+| Damaged, cut short, or not numbers | refused, with the line | passes |
+
+- A file is refused if it returns over 10 % more power than it gets, with the first frequency, or if over 5 % of its answer comes before the signal. Smaller gains are taken for noise of the analyser and removed.
+- Nothing gets through above the last frequency of the file. The last quarter of it fades out.
+- Mixed-mode files, hybrid parameters and ports with different references are refused.
+- A file that can't be used leaves the pair undetermined at best, and never good.
+
 ### Differential pairs (`crates/probio-sim/src/copper/pairs.rs`)
 
 Two nets are a pair if their names say so, and their parts say what it carries or they run side by side for more than

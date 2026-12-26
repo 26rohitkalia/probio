@@ -105,6 +105,8 @@ pub mod figure {
     pub const OHMS: &str = "ohms";
     pub const MAY_MOVE_VOLTS: &str = "may_move_volts";
     pub const CARRIES: &str = "carries";
+    /// Touchstone file of the cable or connector at the far end, relative to the project.
+    pub const CABLE_FILE: &str = "cable_file";
     // Of a part.
     pub const WATTS: &str = "watts";
     pub const CABLE: &str = "cable";
@@ -124,7 +126,9 @@ impl Figure {
         use figure as f;
         let is_right = match (name, self) {
             (f::CABLE, Self::Flag(_)) => true,
-            (f::CARRIES | f::EMISSION_LIMIT | f::NOTE, Self::Text(t)) => !t.trim().is_empty(),
+            (f::CARRIES | f::CABLE_FILE | f::EMISSION_LIMIT | f::NOTE, Self::Text(t)) => {
+                !t.trim().is_empty()
+            }
             (f::AIR_C, Self::Number(v)) => v.is_finite(),
             (f::WATTS, Self::Number(v)) => v.is_finite() && *v >= 0.0,
             (
@@ -150,6 +154,7 @@ impl Figure {
             f::OHMS,
             f::MAY_MOVE_VOLTS,
             f::CARRIES,
+            f::CABLE_FILE,
             f::WATTS,
             f::CABLE,
             f::AIR_C,

@@ -527,6 +527,19 @@ pub async fn pick_spice_lib_file(app: AppHandle) -> Result<Option<String>, Strin
     pick_file(app, "Import a SPICE model library", "SPICE models", endings).await
 }
 
+/// How a file is written down: relative to the project if it lies inside, and whether it does.
+pub(super) fn stored_path(rt: &crate::state::DesktopRuntime, path: &Path) -> (String, bool) {
+    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let project = rt
+        .current_path
+        .as_deref()
+        .and_then(|p| parent_dir(p).canonicalize().ok());
+    let inside = project.and_then(|dir| path.strip_prefix(dir).ok().map(Path::to_path_buf));
+    let is_inside = inside.is_some();
+    let stored = inside.unwrap_or(path);
+    (stored.to_string_lossy().replace('\\', "/"), is_inside)
+}
+
 /// A library that was opened, and what is in it.
 #[derive(Debug, Serialize)]
 pub struct OpenedLibrary {
@@ -557,18 +570,14 @@ pub fn import_vendor_library(
         .rt
         .lock()
         .map_err(|_| "state lock poisoned".to_string())?;
-    let project = rt
-        .current_path
-        .as_deref()
-        .and_then(|p| parent_dir(p).canonicalize().ok());
-    let inside = project.and_then(|dir| path.strip_prefix(dir).ok().map(Path::to_path_buf));
+    let (stored, in_project) = stored_path(&rt, &path);
     let file = library.file().to_string();
     rt.libraries.retain(|l| l.path() != Some(path.as_path()));
     rt.libraries.insert(0, library);
     Ok(OpenedLibrary {
         file,
-        in_project: inside.is_some(),
-        stored: inside.unwrap_or(path).to_string_lossy().replace('\\', "/"),
+        stored,
+        in_project,
         parts,
     })
 }

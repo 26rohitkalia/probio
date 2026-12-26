@@ -20,6 +20,7 @@ export const FIGURES = {
   ohms: { of: 'net', name: 'Impedance it should have', unit: 'Ω', used: ['line'] },
   may_move_volts: { of: 'net', name: 'May be moved by', unit: 'V', used: ['xtalk'] },
   carries: { of: 'net', name: 'Carries', choices: PAIR_KINDS, used: ['pair'] },
+  cable_file: { of: 'net', name: 'Cable at its far end', file: true, used: ['pair'] },
   watts: { of: 'part', name: 'Heat', unit: 'W', least: 0, used: ['heat'] },
   cable: { of: 'part', name: 'Has a cable', choices: [[true, 'Yes'], [false, 'No']], used: ['emc'] },
   air_c: { of: 'board', name: 'Air around the board', unit: '°C', least: -60, usual: 25, used: ['heat'] },

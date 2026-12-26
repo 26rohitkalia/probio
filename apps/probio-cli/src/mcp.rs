@@ -37,7 +37,7 @@ Answers have a verdict, a headline, because (the evidence) and todo or fixes, ea
 Tell the user what is assumed (`assumed`, `notes`, parts_not_simulated_as_themselves, `skipped`) along with the verdict: an answer covers only what was checked. \
 `cut_short` names lists that were too long to show whole: ask for the rest by net or part. \
 What the user knows about nets, parts or the board belongs in probio.toml next to the project, where every tool reads it: \
-[[assumptions]] with net = \"SCK\" or part = \"U3\" (neither for the whole board), figures such as hertz, volts, rise_seconds, ohms, watts, carries, air_c, and note = where it is from. \
+[[assumptions]] with net = \"SCK\" or part = \"U3\" (neither for the whole board), figures such as hertz, volts, rise_seconds, ohms, watts, carries, cable_file (Touchstone file of the cable at the far end of a pair), air_c, and note = where it is from. \
 Nothing here writes to a file. propose_kicad_patch returns a diff for the user to apply.";
 
 /// Canonicalize `requested` and enforce that it stays strictly inside `workspace_root`.

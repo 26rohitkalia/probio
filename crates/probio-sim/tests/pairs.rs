@@ -441,3 +441,64 @@ fn stubs_of_vias_count_where_the_board_is_thick_and_the_link_fast() {
     assert!(thin.drilled_eye.is_none() && verdict(&thin, "Via stubs") == LoopVerdict::Good);
     assert!(slow.drilled_eye.is_none());
 }
+
+/// A four-port file: halves enter at 1 and 3 and leave at 2 and 4, later by `ns` and weaker by the
+/// square root of frequency.
+fn cable_file(name: &str, ns: f64, db_at_1_ghz: f64) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("probio_cable_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut text = String::from("! made for a test\n# GHz S DB R 50\n");
+    for k in 1..=800 {
+        let ghz = 0.025 * f64::from(k);
+        let db = db_at_1_ghz * ghz.sqrt();
+        // The same root turns the phase, or it would answer too early.
+        let turn = -360.0 * ghz * ns - (db / 8.686).to_degrees();
+        let (gone, through) = ("-200 0", format!("-{db} {turn}"));
+        text += &format!("{ghz} {gone} {through} {gone} {gone}\n {through} {gone} {gone} {gone}\n {gone} {gone} {gone} {through}\n {gone} {gone} {through} {gone}\n");
+    }
+    let path = dir.join(name);
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+#[test]
+fn a_cable_from_a_file_closes_the_eye_by_its_loss() {
+    let doc = schematic(USB, None, "Chip:Hub");
+    let copper = board(&straight(USB, 80.0, W, APART), SOLID);
+    let with = |file: Option<std::path::PathBuf>| {
+        let q = PairQuestion {
+            net: Some(USB[0].into()),
+            kind: Some(PairKind::Pcie),
+            cable_file: file.map(|f| f.to_string_lossy().into_owned()),
+            ..PairQuestion::default()
+        };
+        let r = judge(&doc, &copper, &q).unwrap();
+        println!("{:?}", r.row.eye);
+        for c in r.checks.iter().filter(|c| c.name == "Cable") {
+            println!("  {} {:?} {}", c.value, c.verdict, c.text);
+        }
+        r
+    };
+    let bare = with(None).row.eye.unwrap();
+    let through = with(Some(cable_file("through.s4p", 0.05, 0.0)));
+    assert!((through.row.eye.unwrap() - bare).abs() < 0.02);
+    let short = with(Some(cable_file("short.s4p", 1.0, 2.0)))
+        .row
+        .eye
+        .unwrap();
+    let long = with(Some(cable_file("long.s4p", 5.0, 9.0)));
+    assert!(short < bare - 0.05 && long.row.eye.unwrap() < short - 0.2);
+    // The square root of 2.5 GHz.
+    let row = long.checks.iter().find(|c| c.name == "Cable").unwrap();
+    assert!(row.value == "-14.2 dB", "{}", row.value);
+    // Without the file, the answer is said to be incomplete.
+    let gone = with(Some("nowhere.s4p".into()));
+    assert!((gone.row.eye.unwrap() - bare).abs() < 1e-9);
+    assert_eq!(verdict(&gone, "Cable"), LoopVerdict::Open);
+    assert_ne!(gone.row.verdict, LoopVerdict::Good);
+    let other = with(Some("notes.txt".into()));
+    assert!(other
+        .checks
+        .iter()
+        .any(|c| c.text.contains("not a Touchstone file")));
+}

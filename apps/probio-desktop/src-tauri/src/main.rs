@@ -386,6 +386,7 @@ fn main() {
             impedance::judge_impedance,
             crosstalk::judge_crosstalk,
             pairs::judge_pairs,
+            pairs::pick_cable_file,
             switching::switching_stages,
             switching::run_switching_loop,
             supplies::run_abuse,

@@ -320,6 +320,12 @@ Result of step 3.1:
 - Vias are in the eye of every pair, with "back-drill" as a fix where it opens the eye. The nearer layer is named, but
   not tried, because the tracks there would have to move.
 
+Result of step 3.2:
+
+- The reader is in `probio-field`, next to the matrices it needs. A project names the file as `cable_file` of a net.
+- V3: the filter's transmission is read. Its reflection file is read too, with up to 8 % more power out than in, which is within the
+  tolerance for noise.
+
 ### Step 4: Chips and memory (needs 3)
 
 | Part | Code | Done when |
