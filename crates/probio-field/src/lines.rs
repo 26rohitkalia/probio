@@ -4,7 +4,9 @@
 //! are endless and taken care of by mirror images, so they need no elements. Inductance follows
 //! from the capacitance of the same copper in air. Lengths are in millimetres.
 
+use std::collections::HashMap;
 use std::f64::consts::PI;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 /// Permittivity of empty space in pF/mm.
 const EPS0: f64 = 8.854_187_8e-3;
@@ -97,6 +99,11 @@ fn log_slope(x: f64, y: f64, h: f64) -> [f64; 2] {
     };
     [along, away]
 }
+
+/// A capacitance matrix, there once it is solved.
+type Known = Arc<OnceLock<Option<Vec<Vec<f64>>>>>;
+/// Matrices kept, of a few hundred bytes each.
+const MOST_KNOWN: usize = 20_000;
 
 impl CrossSection {
     fn material_at(&self, y: f64) -> f64 {
@@ -460,7 +467,47 @@ impl CrossSection {
         Some(right)
     }
 
+    /// Everything that the capacitance depends on. In air that is the copper alone.
+    fn key(&self, is_air: bool, fineness: f64) -> Vec<u64> {
+        let mut key = vec![
+            u64::from(is_air) + 2 * u64::from(self.has_floor),
+            fineness.to_bits(),
+            self.ceiling.map_or(u64::MAX, f64::to_bits),
+            self.bars.len() as u64,
+        ];
+        for b in &self.bars {
+            key.push(b.net as u64);
+            key.extend([b.left, b.right, b.bottom, b.top].map(f64::to_bits));
+        }
+        if !is_air {
+            key.push(u64::from(self.coat.is_some()));
+            for (to, m) in self.coat.iter().chain(&self.sheets) {
+                key.extend([to.to_bits(), m.permittivity.to_bits()]);
+            }
+        }
+        key
+    }
+
+    /// Tracks of one kind come back in every tool and on every net, so each is solved once.
     fn capacitance(&self, nets: usize, is_air: bool, fineness: f64) -> Option<Vec<Vec<f64>>> {
+        static KNOWN: OnceLock<Mutex<HashMap<Vec<u64>, Known>>> = OnceLock::new();
+        let known = {
+            let mut all = KNOWN
+                .get_or_init(Mutex::default)
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if all.len() >= MOST_KNOWN {
+                all.clear();
+            }
+            Arc::clone(all.entry(self.key(is_air, fineness)).or_default())
+        };
+        // Whoever needs the same one meanwhile waits for it.
+        known
+            .get_or_init(|| self.new_capacitance(nets, is_air, fineness))
+            .clone()
+    }
+
+    fn new_capacitance(&self, nets: usize, is_air: bool, fineness: f64) -> Option<Vec<Vec<f64>>> {
         let elements = self.elements(is_air, fineness);
         let charges = self.charges(&elements, nets)?;
         let mut c = vec![vec![0.0; nets]; nets];

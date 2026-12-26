@@ -101,3 +101,18 @@ A published board of twelve layers, 727 parts and 32 supplies takes 61 s for the
 and every other tool answers within 5 s.
 On more layers, nearly all time goes into the planes around the six supplies that the review solves. In the
 app this work is done in the background, and the review shows each area as soon as it is judged.
+
+### Where a full review spends its time
+
+Sampled on a fast machine, `probio review --layout`. Shares are of the longest chain of work, so they say what a faster
+solver would gain.
+
+| Board | Before | Now | What dominates |
+|---|---:|---:|---|
+| USB hub, 2 layers, 140 parts | 51 s | 8.5 s | 98 % cross-sections of tracks (boundary elements) |
+| Ethernet board, 2 layers, 225 parts | 5.3 s | 4.4 s | planes and tracks in similar parts |
+| Module baseboard, 6 layers | 21 s | 21 s | 57 % supply planes, 14 % board temperature, 14 % pairs, 10 % switching loops |
+
+On the hub 11,118 cross-sections were solved, of which 1,697 differ. The solver now keeps each one, for all tools and all runs of
+the app. Results are the same to the last digit. The planes are what is left, see step 2 of the
+[plan](CAPABILITY_PLAN.md).
