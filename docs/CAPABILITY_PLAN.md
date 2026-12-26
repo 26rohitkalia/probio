@@ -45,8 +45,7 @@ Design principles:
    [S3], nominally 2.5 mm, resonates near 11 GHz. Pads and planes load the barrel and have to be in the model.
 4. **Branches are flagged, not solved.** Fly-by and stub topologies have no waveform.
 5. **Connectors, cables and packages cannot be described.** There is no Touchstone import.
-6. **Drivers are one resistance and one rise time.** `parse_ibis_file` reads tables from an IBIS file, but only a test
-   calls it.
+6. **Drivers were one resistance and one rise time** until step 4.1.
 7. **No DDR analysis**: no byte lanes, no fly-by topology, no setup and hold margin.
 8. **Crosstalk is same-layer only.** Neighbours on an adjacent layer and coupled vias are not included.
 
@@ -103,6 +102,19 @@ Design principles:
     output swing and slew rate, rise time of I²C with the capacitance of its tracks, ringback on clocks.
 24. **The transient simulation has no plane, via or cable.** They are solved over frequency and stay outside of ngspice.
 25. **Only KiCad boards can be read.** Optional.
+
+### Faults, stress and build
+
+26. **A run that does not converge names a node at best.** `pinpoint_convergence_root_cause` reads the log of ngspice. It does not
+    examine the circuit, and says nothing before the run.
+27. **Pulsed stress is not tied to the datasheet.** `analyses.rs` heats a part over time with a fixed network per package. The transient impedance
+    of the part, its limit for single pulses and thermal instability in linear mode are not covered.
+28. **Supplies are examined in the states that a run happens to reach.** Current fed back through a body diode while one rail is off, and
+    enables that wait for each other, go unnoticed.
+29. **Nothing says whether a net can be probed.** Nets that matter at bring-up can have no reachable copper.
+30. **Pads that heat unevenly are not reported.** Small chips with one pad in a plane stand up in reflow.
+31. **Supply noise and clock timing are separate results.** The jitter that one causes in the other is not computed.
+32. **Bow of the board and strain at the corners of large packages are not computed.**
 
 ## 3. Method for each gap
 
@@ -248,11 +260,83 @@ They are not to be implemented from until the full text has been read.
 ### N-ports in the circuit simulation (gap 24)
 
 - Vector fitting [S9] with common poles, stable by construction, then a passivity test on the eigenvalues of the
-  Hamiltonian matrix, and correction of the residues until none is left [S28, S29]. The Loewner and AAA methods are tried only if
-  vector fitting needs too many poles.
+  Hamiltonian matrix, and correction of the residues until none is left [S28, S29]. The Loewner method and block-AAA [S42]
+  need no first guess of the poles. They are compared with vector fitting on the V3 files in 8.1, and the better one is kept. Neither guarantees
+  stable poles, and interpolation suffers from noise in measured data, so stability, symmetry and passivity are enforced after either.
 - The result is a plain subcircuit of resistors, capacitors and controlled sources. It carries its error against the data
   and the highest frequency it holds for. It is never handed over if it is not passive or if its error is above the limit.
 - Sources: Touchstone files, supply planes and vias. The DC point is kept exact, because it sets the bias of the circuit.
+
+### Faults in the equations (gap 26)
+
+- Three tests, because none finds everything:
+  1. *Connection.* Islands without a DC path to ground, by union-find over parts that conduct at DC. This has to be separate: two
+     resistors that float together give equations of full structural rank which are singular all the same.
+  2. *Voltage loops.* Voltage sources and inductors that close a loop, by a spanning tree. The loop itself is the report. A floating loop
+     also passes a purely structural test.
+  3. *Structure.* Matching and Dulmage-Mendelsohn decomposition [S30] of the DC equations, for controlled sources and models, where
+     the first two do not apply. It gives the smallest block with too few or too many equations.
+- The equations come from the deck as it is sent to ngspice, with a record of which symbol and net each line belongs to. Names are looked
+  up in that record, never searched for in text, so a comment or title cannot match.
+- The tests run before every simulation and explain a failure after it. A circuit that passes them and still stalls is a nonlinear case. There the
+  last node and part named by ngspice are given as a hint, not as the cause.
+- Cost: linear in the size of the circuit, except for the matching, which is O(E·√V) at worst.
+
+### Pulsed stress of transistors (gap 27)
+
+- Junction temperature over time from the power in the run and a Foster network of 3 to 5 terms, updated step by step. The update is exact
+  for power that is linear between two points, and its cost grows with the number of points only.
+- The network is fitted to the transient impedance of the datasheet. Without that curve, the fixed network of the package is used and the
+  result is marked "assumed". Peak voltage, peak current and the pulsed limit are compared with the values of the part.
+- Thermal instability [S31, S32]: `S = V_DS · Z_θ(t) · ∂I_D/∂T`, stable below 1. The slope needs transfer curves at two temperatures, from
+  the datasheet or the model. Many vendor models do not follow temperature. Without a slope the check says so and does not pass the part.
+- S describes a uniform chip. Hot spots form earlier, so a value near 1 is a warning.
+
+### Rails that feed each other (gap 28)
+
+- A graph of rails with the paths between them: regulators, switches, body and protection diodes, pull-ups between supplies, enables.
+- For a given set of rails that are on, what gets supplied through these paths follows from propagation until nothing changes. This is
+  monotone for diodes and pull-ups. An inverted enable is not monotone, so its state is set from outside and both states are tested.
+- A path that feeds a rail that is off depends on the two rails and the path between them, so pairs are searched, not all 2^R states.
+  Enables that wait for each other are cycles in the graph.
+- A pair that is found is run in ngspice for its current, and only that decides. A power-up that depends on time stays with the Power-Up tool.
+
+### Access for probes (gap 29)
+
+- Exact distance transform [S33] over the board raster, from exposed copper to the nearest other copper, and to the nearest ground point.
+- Heights of parts come from their 3D models or from a field, else they are unknown. A tall part of unknown height is named and not assumed to be low.
+- Reported for supplies, clocks, resets and feedback: reachable, reachable on one side, or covered. Tip size and spacing are inputs.
+- A net that ends under a package without a pad or via elsewhere is reported even without the raster.
+
+### Creepage over the edge (gap 19)
+
+- 7.1 already covers slots, cutouts and the way over the edge with a visibility graph, whose lengths are exact. A path over the raster (fast marching
+  [S34] or the heat method [S35]) is a first-order approximation and can be too long, so it would report too much distance. It is
+  used to find candidates where many slots make the graph large. The length that counts is always the exact one.
+
+### Small chips that stand up (gap 30)
+
+- Copper that leaves each pad within a stated radius, thermal reliefs included, compared between both pads of a two-pad chip of 0603 and below.
+- No published defect rate for this ratio has been found. [S36] describes thermal balance as one factor among paste, pad shape and placement.
+  The result is therefore a remark with the ratio, never a failure.
+
+### Jitter from supply noise (gap 31)
+
+- Supply impedance times the current of the load gives the noise at the pins. A transfer function from supply voltage to delay [S37, S38, S39]
+  turns it into jitter, line by line over frequency.
+- The transfer function depends on the inside of the chip. A single buffer with known delay sensitivity has a closed form. For other chips the
+  sensitivity in ps/mV is an input from the datasheet, and without it there is no answer. An oscillator or PLL needs its own function [S40].
+- Distortion of RF stages stays with RF, which is postponed. Its method is noted here: two tones on whole numbers of periods, so
+  the spectrum needs no window. It depends on device models that hold for large signals.
+
+### Bow and strain (gap 32)
+
+- Each layer gets stiffness and expansion per cell from its copper share and direction. Averaging alone, without direction, is known to be
+  inaccurate [S41]. Laminate theory reduces the stack to one plate. A plate equation with three unknowns per cell gives the bow.
+- Material data are the weak point. KiCad stores no stiffness or expansion, laminate softens near its glass transition, and stress from
+  pressing is not known. Bow is given as a comparison between layouts and a range over materials, with elastic behaviour assumed.
+- Strain at the corners of large packages from the difference in expansion and the distance to the centre. It ranks packages. No lifetime is given,
+  since that takes fatigue data of the solder and the temperature cycle.
 
 ### Boards from other layout tools (gap 25, optional)
 
@@ -490,14 +574,30 @@ No new tools are added. Each part extends a view, command and MCP tool that exis
 | 8.2 Passivity test and correction | same | constructed violations are found and removed; no energy gained with random passive ends |
 | 8.3 Subcircuit for ngspice, from Touchstone files, planes and vias | `deck.rs` | AC run gives the N-port back; transient agrees with the channel of 1.2; DC exact |
 
-### Step 9, optional: boards from other layout tools
+### Step 9: Faults, stress and build (9.2 after 0; 9.6 needs 2; the rest is independent)
+
+No new tools here either. Times are targets on a 2015 MacBook Air, to be measured and recorded with each part.
+
+| Part | Code | Where it shows | Target | Done when |
+|---|---|---|---|---|
+| 9.1 Floating nets, voltage loops and singular blocks before the run, faults mapped to symbols after it | new `checks/structure.rs`, in place of `pinpoint_convergence_root_cause` | Checks, Console, any failed run | 1 ms | floating island, voltage loop, bad controlled source and stalling circuit each name the exact part or net; names in comments and titles never match |
+| 9.2 Pulsed stress and linear-mode stability | `analyses.rs`, `checks/power.rs` | Component Stress | 2 ms for 100,000 points | closed form of a power step within 10⁻⁶; a hot-swap circuit that passes at DC and fails here |
+| 9.3 Rails that feed each other, enables that wait for each other | new `checks/rails.rs`, `power_up.rs` | Checks, Power-Up | 1 ms before ngspice | boards with two and three rails, with a diode missing and an enable inverted, name path and rails; the repaired ones pass |
+| 9.4 Access for probes | new `copper/access.rs` | Design Review, board view | 5 ms | distances equal to brute force on random rasters; reachable and covered nets on constructed boards |
+| 9.5 Uneven pads of small chips; raster search for creepage as part of 7.1 | `copper/distances.rs`, `heat.rs` | Design Review | 20 ms | a 0402 with one pad in a plane is named, the same with reliefs is not; the way over the edge equals thickness plus both setbacks |
+| 9.6 Jitter from supply noise | `copper/supply.rs`, `waveform.rs` | Supply Impedance, Signals | 1 ms | within 15 % of a buffer in ngspice with noise on its supply |
+| 9.7 Bow of the board, strain at package corners | new `copper/bow.rs` | Board Temperature | 0.5 s | symmetric stackup gives none; two-layer strip within 5 % of Timoshenko's formula; "not validated" until compared with a measured board (V10) |
+
+Order within the step: 9.1, 9.3, 9.2, 9.5, 9.4, 9.6, 9.7. The first three find faults that stop a board from working and depend on nothing else.
+
+### Step 10, optional: boards from other layout tools
 
 | Part | Code | Done when |
 |---|---|---|
-| 9.1 IPC-2581 | new `probio-kicad/src/ipc2581.rs` | a KiCad board exported by KiCad and read back gives the same copper, nets and results |
-| 9.2 ODB++ | new module | as 9.1, and public samples |
+| 10.1 IPC-2581 | new `probio-kicad/src/ipc2581.rs` | a KiCad board exported by KiCad and read back gives the same copper, nets and results |
+| 10.2 ODB++ | new module | as 10.1, and public samples |
 
-Order: 0, 1, 2, 3, 4, 5, 6, 7, 8, and 9 if there is demand. Step 5 can move forward at any time, and so can 7.1 and 7.3 to 7.6. The command line and the MCP server get each result together
+Order: 0 to 9, and 10 if there is demand. Step 5 can move forward at any time, and so can 7.1, 7.3 to 7.6 and 9.1 to 9.5. The command line and the MCP server get each result together
 with the UI.
 
 Postponed until these are done: enclosure and airflow, small-signal RF, network reduction. Their
@@ -521,6 +621,7 @@ figure and their source are stored in this repository, never the figure or the p
 | V7 | Loop gain of a buck converter | [S21] | values to be extracted | curve | 2 dB, 10° |
 | V8 | Temperatures in a sealed chassis | [S17] | complete, 2D | numerical | 15 % |
 | V9 | Capacitance of X7R parts over 1,000 hours under DC voltage | [S23] | case size and rating given | curve | inside the stated range |
+| V10 | Bow of a printed board over a reflow cycle | not found yet. [S41] is a starting point | open | curve | open |
 
 Known problems with this data:
 
@@ -560,6 +661,8 @@ Scope changed by this plan: DDR3, DDR4 and a local full-wave solver were exclude
 | Checking side effects takes too long | Fixes appear late | Only checks the change can reach, only for the fix that is opened |
 | Correct vendor models are reported as faulty | Reports are ignored | Mark, never refuse; false reports counted on the corpus |
 | A corrected N-port moves away from its data | Wrong waveform | Error is shown with the part and limited |
+| Data of a part are missing (thermal curve, temperature slope, sensitivity to supply noise) | 9.2 and 9.6 have no answer for most parts | Ask for the value, name the page of the datasheet that has it, never pass a part without it |
+| Stiffness and expansion of the laminate are unknown | Bow is wrong by an unknown factor | Range over materials, comparison of layouts, no verdict |
 | Validation fails after implementation | Tool stays "not validated" | It gives no verdict until corrected |
 
 ## Sources
@@ -595,7 +698,23 @@ Scope changed by this plan: DDR3, DDR4 and a local full-wave solver were exclude
 | S27 | NXP, [UM10204, *I²C-bus specification and user manual*](https://www.nxp.com/docs/en/user-guide/UM10204.pdf) | index |
 | S28 | S. Grivet-Talocia, A. Ubolli, [passivity enforcement for large macromodels](https://iris.polito.it/bitstream/11583/1830869/2/jnl-2006-TADVP-LargePassivity-ieeexplore.pdf), IEEE Trans. Advanced Packaging, 2006 | index |
 | S29 | S. Grivet-Talocia, A. Ubolli, [comparison of passivity enforcement schemes](https://iris.polito.it/retrieve/handle/11583/1861486/50514/jnl-2008-tadvp-PassivityMethods-ieeexplore.pdf), IEEE Trans. Advanced Packaging, 2008 | index |
+| S30 | A. Pothen, C.-J. Fan, [*Computing the block triangular form of a sparse matrix*](https://www.cs.purdue.edu/homes/apothen/Papers/BTF.pdf), ACM Trans. Mathematical Software 16 (4), 1990 | index |
+| S31 | A. Consoli et al., *Thermal instability of low voltage power-MOSFETs*, IEEE Trans. Power Electronics 15 (3), 2000, [doi](https://doi.org/10.1109/63.844518) | index |
+| S32 | P. Spirito et al., *Analytical model for thermal instability of low voltage power MOS and S.O.A. in pulse operation*, ISPSD 2002, pp. 269–272. Free alternative: onsemi, [AND8199](https://www.onsemi.com/pub/Collateral/AND8199-D.PDF) | citation only; index |
+| S33 | P. Felzenszwalb, D. Huttenlocher, [*Distance transforms of sampled functions*](https://cs.brown.edu/people/pfelzens/papers/dt.pdf), Theory of Computing 8, 2012 | index |
+| S34 | J. Sethian, *A fast marching level set method for monotonically advancing fronts*, PNAS 93, 1996 | citation only |
+| S35 | K. Crane, C. Weischedel, M. Wardetzky, [*Geodesics in heat*](https://www.cs.cmu.edu/~kmcrane/Projects/HeatMethod/paperTOG.pdf), ACM Trans. Graphics 32, 2013 | index |
+| S36 | IPC technical paper, [assembly of 0201 parts, 58,320 resistors](https://www.electronics.org/system/files/technical_resource/E9%26S07_02.pdf) | index |
+| S37 | C. Hwang et al., [*Analytical transfer functions relating power and ground voltage fluctuations to jitter at a single-ended full-swing buffer*](https://scholarsmine.mst.edu/ele_comeng_facwork/2347), IEEE Trans. CPMT 3 (1), 2013 | index |
+| S38 | Kim et al., [*Precise analytical model of power supply induced jitter transfer function at inverter chains*](https://scholarsmine.mst.edu/ele_comeng_facwork/2365), IEEE Trans. EMC 60 (5), 2018 | index |
+| S39 | J. Tripathi, V. Sharma, H. Shrimali, *A review on power supply induced jitter*, IEEE Trans. CPMT 9 (3), 2019 | index |
+| S40 | A. Hajimiri, T. Lee, *A general theory of phase noise in electrical oscillators*, IEEE J. Solid-State Circuits 33 (2), 1998 | citation only |
+| S41 | L. McCaslin, [*Methodology for predicting microelectronic substrate warpage incorporating copper trace pattern characteristics*](https://repository.gatech.edu/entities/publication/527c39eb-e4c1-4f1e-84d5-3ed8ab337960), thesis, Georgia Institute of Technology | index |
+| S42 | I. Gosea, S. Güttel, [*Algorithms for the rational approximation of matrix-valued functions*](https://arxiv.org/abs/2003.06410), SIAM J. Scientific Computing, 2021 | index |
 
-Full texts still to be obtained before their step begins: S23 to S29, IEC 62368-1 and IEC 60664-1 (7.1),
+Two sources proposed for step 9 and for 8.1 were searched for and not found: a paper by Kim et al. on warpage in IEEE Trans. CPMT, 2016, and one on
+reciprocal Loewner models in IEEE Trans. MTT, 2023. Nothing here relies on them.
+
+Full texts still to be obtained before their step begins: S23 to S42, IEC 62368-1 and IEC 60664-1 (7.1),
 S5 and S8 (3.1), a measured DDR source (4.2), a measured airflow
 source (airflow), the original of S9 (vector fitting).
