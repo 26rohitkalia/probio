@@ -111,6 +111,7 @@ solver would gain.
 |---|---:|---:|---|
 | USB hub, 2 layers, 140 parts | 51 s | 8.5 s | 98 % cross-sections of tracks (boundary elements) |
 | Ethernet board, 2 layers, 225 parts | 5.3 s | 4.4 s | planes and tracks in similar parts |
+| Module with many supplies, 8 layers | 89 s | 25 s | supply planes. Before: the search for spare capacitors |
 | Module baseboard, 6 layers | 21 s | 21 s | 57 % supply planes, 14 % board temperature, 14 % pairs, 10 % switching loops |
 
 On the hub 11,118 cross-sections were solved, of which 1,697 differ. The solver now keeps each one, for all tools and all runs of

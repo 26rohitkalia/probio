@@ -22,7 +22,7 @@ const cap = (part, nominal_f, farads, nanohenries, share, spare = false, estimat
 const report = (a) => ({
   net: a.net, part: a.part, volts: a.volts, verdict: 'risky', headline: 'Above the target', because: `${a.part} sees 1.1 Ω at 50 MHz, 1.7 times the target.`, todo: 'Put capacitors closer to U3.',
   target_ohm: a.volts * a.share / a.amps, band_hz: [1e5, a.upToHz], capacitors: [cap('R2', 1e-5, [5e-6, 8.2e-6], 4.4, 0.44), cap('C2', 1e-7, [1e-7, 1e-7], 4.2, 0.5), cap('C9', 1e-7, [1e-7, 1e-7], 21, 0.06, true, true)],
-  unrouted: ['C7'], source: 'J1', hertz, ohms: z(5e-6, 3.5), ohms_nominal: z(1e-5, 3.5), weakest: { hertz: 5e7, ohms: 1.1, times: 1.7 }, holds_to_hz: 2.9e7, plane_pf: 76, grid_mm: 0.2, map: map(20, 12), middle: [10, 9],
+  unrouted: ['C7'], source: 'J1', hertz, ohms: z(5e-6, 3.5), ohms_nominal: z(1e-5, 3.5), weakest: { hertz: 5e7, ohms: 1.1, times: 1.7 }, holds_to_hz: 2.9e7, plane_pf: 76, planes_to_hz: 1e9, planes_resonate_hz: 3.8e8, grid_mm: 0.2, map: map(20, 12), middle: [10, 9],
 });
 const fix = (verdict, ohms) => ({ text: 'Add 2 × 100 nF next to U3', farads: [1e-7, 1e-7], outline: [[[9, 8], [11, 8], [11, 10], [9, 10]]], layer: 0, ohms: z(5e-6, 1.5), weakest: { hertz: 5e7, ohms, times: ohms / 0.66 }, verdict, map: map(10, 8) });
 window.__loads = [{ net: 'vbus', part: 'U1', volts: null, capacitors: 1, pins: 1 }, { net: '+3V3', part: 'U3', volts: 3.3, capacitors: 3, pins: 4 }];
@@ -44,6 +44,7 @@ check('the answer comes first', /Above the target/.test(text('#pdn-verdict')) &&
 check('capacitors show what is left of them', /5 µF – 8\.2 µF of 10 µF/.test(text('#pdn-parts')) && /≈ 21 nH/.test(text('#pdn-parts')) && /Spare here/.test(text('#pdn-parts')), text('#pdn-parts'));
 check('what was assumed or left out is said', /not included: C7/.test(text('#pdn-notes')) && /J1 feeds.*20 mΩ and 100 nH/.test(text('#pdn-notes')), text('#pdn-notes'));
 check('the change shows before and after', /1\.1 Ω → 600 mΩ/.test(text('#pdn-fixes')) && /Pass/.test(text('#pdn-fixes')), text('#pdn-fixes'));
+check('what the planes do is said', /Planes resonate from\s*380 MHz/i.test(text('#pdn-facts')) && /solved as cavities/.test(text('#pdn-notes')), text('#pdn-facts'));
 await screenshot('supply');
 
 $('#pdn-step').value = '1 A';

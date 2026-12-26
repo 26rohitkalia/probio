@@ -52,7 +52,7 @@ Design principles:
 
 ### Power
 
-9. **Supply impedance stops near 50 MHz.** Resonance between planes is not modelled.
+9. **Supply impedance stopped near 50 MHz.** Resonance between planes is modelled since step 2.
 10. **Loop gain of a switching converter** is available only where an averaged model of the regulator exists. A converter
     built from a controller, MOSFETs and a coil has none.
 11. **Runtime.** On an A18 a full review of a real board takes 2 to 8 s, of which ngspice takes less than 0.1 s. The
@@ -290,6 +290,18 @@ Result of step 1:
 | 2.1 Triangulation of planes with holes and splits | new `probio-field/src/mesh.rs` | every board of the corpus |
 | 2.2 Plane solver with frequency sweep | new `probio-field/src/planes.rs` | V6, rectangular planes with known resonance |
 | 2.3 Supply impedance above 50 MHz, faster capacitor search | `supply.rs` | agrees with the present solver below 50 MHz |
+
+Result of step 2:
+
+- V6: published resonances of rectangular planes within 0.03 %. A measured pair of cavities with an opening between them has both resonances
+  4 % low, by the same factor, which is the unknown laminate. Levels agree within 2 dB.
+- 2.1 was not built. A grid with cells that are partly copper needs no triangulation, uses the same raster as the other
+  tools and has no geometry that can fail.
+- The cavities do not replace the full solution of the copper. Under ball grid arrays they give 25 to 30 % too little inductance, because their
+  grid does not see the clearance holes. They extend the full solution above 50 MHz and agree with it below.
+- The search for spare capacitors took 29 s on a supply with many of them and takes 0.04 s. It solves once and corrects for each one left out.
+  The review of that board went from 89 s to 25 s.
+- The limit of twelve capacitors within 35 mm stays. More of them would lengthen the full solution, which takes most of the time.
 
 ### Step 3: The whole path (needs 2)
 

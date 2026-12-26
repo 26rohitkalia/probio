@@ -227,3 +227,29 @@ fn what_is_missing_is_said() {
     assert!(SupplyCopper::new(&doc, Some(&copper), &l, None, &mut |_| false).is_none());
     assert!(need(0.0).checked().is_err() && need(1.0).checked().is_ok());
 }
+
+/// Two ways of solving the same copper: every loop in full, and the planes as cavities.
+#[test]
+fn planes_and_loops_agree_until_the_planes_resonate() {
+    let parts = [("C1", "100n", SMALL), ("C2", "10u", SMALL)];
+    let (supply, r, copper) = ask(&parts, &[("C1", 5.0), ("C2", 12.0)], 0.5);
+    assert!(r.planes_to_hz.is_none());
+    let supply = supply.with_planes(Some(&copper));
+    let with = supply.judge(need(0.5));
+    assert_eq!(with.planes_to_hz, Some(1e9));
+    // 90 by 50 mm of FR-4: half a wave along the longer side.
+    let first = with.planes_resonate_hz.unwrap();
+    let want = 299.792e9 / 2.0 / 90.0 / 4.4_f64.sqrt();
+    println!("{first:e} {want:e}");
+    assert!((first / want - 1.0).abs() < 0.05);
+    let ohms = |r: &SupplyReport, hertz: f64| {
+        let k = r.hertz.iter().position(|f| *f >= hertz).unwrap();
+        r.ohms[k]
+    };
+    for hertz in [5.2e7, 6e7, 8e7] {
+        let (a, b) = (ohms(&r, hertz), ohms(&with, hertz));
+        println!("{hertz:e} {a} {b}");
+        assert!((b / a - 1.0).abs() < 0.12);
+    }
+    assert!(*with.hertz.last().unwrap() > 9e8);
+}

@@ -151,7 +151,28 @@ impl Network {
             }
             islands += 1;
         }
-        let order: Vec<usize> = elimination_order(&links, at)
+        Self::factor(at, &links, &held, island, None)
+    }
+
+    /// A network in which every node has some way to ground, given as the matrix of its equations:
+    /// symmetric, with what is on the diagonal and `(row, column, value)` once for each pair.
+    #[must_use]
+    pub fn grounded(at: &[Point], diagonal: &[f64], pairs: &[(usize, usize, f64)]) -> Self {
+        let edges: Vec<(usize, usize, f64)> = pairs.iter().map(|&(a, b, v)| (a, b, -v)).collect();
+        let links = Links::new(at.len(), &edges);
+        let held = vec![false; at.len()];
+        Self::factor(at, &links, &held, vec![0; at.len()], Some(diagonal))
+    }
+
+    fn factor(
+        at: &[Point],
+        links: &Links,
+        held: &[bool],
+        island: Vec<usize>,
+        diagonal: Option<&[f64]>,
+    ) -> Self {
+        let size = at.len();
+        let order: Vec<usize> = elimination_order(links, at)
             .into_iter()
             .filter(|&n| !held[n])
             .collect();
@@ -193,8 +214,13 @@ impl Network {
             let mut top = count;
             flag[k] = k;
             let mut path = Vec::new();
+            if let Some(d) = diagonal {
+                pivots[k] = d[n];
+            }
             for at in links.start[n]..links.start[n + 1] {
-                pivots[k] += links.siemens[at];
+                if diagonal.is_none() {
+                    pivots[k] += links.siemens[at];
+                }
                 let mut i = place[links.to[at]];
                 if i >= k {
                     continue;

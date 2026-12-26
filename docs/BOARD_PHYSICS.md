@@ -207,13 +207,41 @@ What it leaves out, and what is assumed:
 - The part that feeds the supply is taken for 20 mΩ and 100 nH. If this decides, the report says so and calls it
   risky at most.
 - Up to twelve capacitors within 35 mm are solved. Those further away are estimated and marked.
-- The capacitance between planes is one capacitor at the chip. Resonances of planes, from a few hundred megahertz on
-  boards of 10 cm, are not in it, which is why 50 MHz is the usual limit.
+- Up to 50 MHz the capacitance between planes is one capacitor at the chip. Above it the planes are solved as below, up
+  to 1 GHz, in Supply Impedance, `probio supply` and `analyze_supply`. Design Review judges up to 50 MHz and leaves them out.
 - Judged from 100 kHz. Below that it is up to the control loop of the regulator.
 - Spare capacitors are spare for this chip only, and the report says so.
 
 Capacitors to add are 0603, put next to supply pins on a copy of the board where there is room, and solved with
 the rest. Nothing is written to KiCad.
+
+### Planes (`crates/probio-field/src/planes.rs`, `crates/probio-sim/src/copper/cavities.rs`)
+
+Between two sheets of copper there is a cavity, and only the voltage between the sheets counts [43]. The zones of the
+supply and of its ground are laid on a grid. Where a sheet ends, the cavities above and below it become one, so
+holes and splits couple them without a special case. Vias of one net hold its sheets together. The equations are factored
+once. A small set of solutions then gives every frequency up to 1 GHz [44], with skin effect and the causal laminate of
+the tracks.
+
+| Case | Reference | Probio |
+|---|---|---|
+| Square planes of 100 mm, 0.2 mm apart, permittivity 4 | 0.7495, 1.060, 1.499, 1.676 GHz [43, table 1] | within 0.03 % |
+| Between two places on 80 × 50 mm, 50 MHz to 1.9 GHz | double sum over the modes | within 3 % |
+| Three planes with an opening in the middle one, measured | 1.345 and 1.61 GHz, ratio 1.197 [43, figure 35] | 1.289 and 1.543 GHz, ratio 1.197 |
+| The same, let through at both resonances and at 0.7 GHz | about −16, −16 and −50 dB | −15, −16 and −50 dB |
+
+The laminate of the measured planes is only called FR-4. With the usual 4.4, both resonances are 4 % low by the same factor.
+
+What it cannot do alone, and how that is handled:
+
+- Under a chip with hundreds of balls the planes are more hole than copper. A grid of 0.5 to 1 mm does not see that, and the
+  cavities give 25 to 30 % less inductance than the full solution of the copper. The full solution changes by less than 15 %
+  between grids of 0.7 and 0.3 mm. So the loops of the full solution stay, and what they have more than the
+  cavities is put in series with them. Both then agree below 50 MHz by construction. On an open board with 24 supply balls they still differ by less than 1 %
+  at 100 MHz.
+- If the two differ by more than 60 % for any capacitor, or the result would give energy, the planes are not used, and the report says so when it is asked for more than 50 MHz.
+  Supplies without a plane, or with one reached only through tracks, are among these.
+- The package of the chip is not included. From 50 MHz on it often decides, so results above that are not part of the default verdict.
 
 ### Board temperature (`crates/probio-sim/src/copper/heat.rs`, `cooling.rs`)
 
@@ -467,3 +495,5 @@ What it leaves out, and what is assumed:
 40. A. Djordjević, D. Tošić, *Causality of circuit and electromagnetic-field models*, 2010, figure 2. https://mtt.etf.bg.ac.rs/Mikrotalasna.Tehnika/Clanci/CAUSAL_ECCSC%202010.pdf
 41. L. Simonovich, *Practical method for modeling conductor surface roughness using the cannonball stack principle*, 2015, table 1, figures 10 and 11. https://www.polarinstruments.com/support/si/AP8203.pdf
 42. Antmicro, *Signal Integrity Test Board*, Gerber files and network analyser data in gerber2ems. https://github.com/antmicro/gerber2ems
+43. Bharath, *Signal and power integrity co-simulation using the multi-layer finite difference method*, thesis, Georgia Institute of Technology, 2009. https://epsilon.ece.gatech.edu/Members/Graduated_students/Dissertations/krishna_b.pdf
+44. Odabasioglu, Celik, Pileggi, *PRIMA: passive reduced-order interconnect macromodeling algorithm*, IEEE Transactions on Computer-Aided Design, 1998. https://doi.org/10.1109/43.712097

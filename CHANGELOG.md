@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Model libraries of part makers** work without editing. Probio reads the library itself and translates each part that is used: expressions, tables, controlled sources, switches, transfer functions, and digital gates, flip-flops and logic blocks with levels that follow their own supply pins. A line without a counterpart leaves the part out and is named. Encrypted files are recognised.
 - **Model Library** dialog: drop a library, choose the part and the model, and see which pins match by name or function. Pins without a match are left to you, with the remarks of the library beside them. The model is solved alone before it is used. `probio library` and the MCP tool `check_model_library` do the same for a whole file.
 - **Lines over frequency.** Loss counts rough copper and a laminate whose permittivity falls with frequency. It agrees with a measured stripline within 7 % up to 40 GHz, where smooth copper is 30 % off. Track Impedance gives it as a range over common foils.
+- **Supply Impedance up to 1 GHz** on supplies with planes: their capacitance and resonances are solved as cavities, with holes, splits and stitching vias. Resonances agree with published ones within 0.03 %.
 - The eye of a differential pair includes branches along the route.
 - **Findings on the board**: Design Review numbers its findings and pins them on the board and the schematic. A pin opens the finding with its reason, its fix and its tool. `Findings` in the canvas toolbar hides the pins.
 - **Accept a finding** with a reason. It is stored in `probio.toml`, listed apart and no longer counted, and returns when its verdict worsens or its figures move by more than 10 %. `probio review` and the MCP tool `review_design` follow it.
@@ -107,6 +108,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Track Impedance and Differential Pairs take their target from the net class if its name states one, such as `Z100_inner`, `85Ohm-diff_PCIE` or `SE50`
 - Labels such as `3V3_SYS` and `VREG_1V8` count as supplies if chips take their power from them
 - Supply Impedance takes about a third less time on boards of eight layers
+- Rails with many capacitors are judged in a fraction of a second instead of up to half a minute, which also shortens Design Review
 - Reviewing a layout from the command line or through MCP takes about 45 % less time on a two-layer board. Tools that solve planes, read cross-sections or try fixes are a little faster, with the same answers
 - The **MCP server** speaks the current protocol (2026-07-28) and all before it. It finds the only project in its workspace by itself, lists the pins on every net, gives waveforms, and answers in a fraction of the length. Arguments it can’t use, unknown parts and missing figures are refused with what is known instead of being ignored.
 - Instruments are grouped by discipline: Circuit Analysis, Power Integrity, Thermal, Reliability, Yield and Components.

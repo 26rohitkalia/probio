@@ -72,6 +72,7 @@ export async function renderSupplyImpedance(root, state, api, { title, net, part
       ['Target', ohm(r.target_ohm)],
       ...(has ? [['Highest', `${ohm(r.weakest.ohms)} at ${formatEngUnit(r.weakest.hertz, 'Hz', 2)}`], ['Target met up to', r.holds_to_hz == null ? 'Nowhere' : formatEngUnit(r.holds_to_hz, 'Hz', 2)]] : []),
       ...(r.plane_pf >= 1 ? [['Between planes', formatEngUnit(r.plane_pf * 1e-12, 'F', 2)]] : []),
+      ...(r.planes_resonate_hz ? [['Planes resonate from', formatEngUnit(r.planes_resonate_hz, 'Hz', 2)]] : []),
     ]);
     $('pdn-show').innerHTML = r.map ? '<button type="button" class="btn-ghost" data-show>Show on Board</button>' : '';
     root.querySelector('[data-show]')?.addEventListener('click', () => api.showLoop(loops(fixes ?? []), 0));
@@ -104,6 +105,8 @@ export async function renderSupplyImpedance(root, state, api, { title, net, part
       r.map && 'The way of each capacitor is solved from the copper, with all of them together. Those marked ≈ are far away and estimated.',
       has && 'Capacitance under DC bias is estimated from value, case and rating. The range covers different manufacturers.',
       r.source && `${r.source} feeds this supply. Assumed for it: 20 mΩ and 100 nH.`,
+      r.planes_to_hz && 'Above 50 MHz the curve includes the capacitance and the resonances of the planes, solved as cavities. The package of the chip is not included.',
+      !r.planes_to_hz && r.band_hz[1] > 5.1e7 && 'Above 50 MHz the curve is indicative: this supply has no plane between the chip and its capacitors that could be solved.',
       'Judged from 100 kHz on. Below that it is up to the regulator.',
     ].filter(Boolean).map((t) => `<p>${escapeHtml(t)}</p>`).join('');
 

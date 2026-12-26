@@ -14,6 +14,7 @@ use probio_kicad::layout::read_layout;
 /// What a study answers when it was told to stop.
 pub const STOPPED: &str = "Stopped";
 
+mod cavities;
 mod channel;
 pub mod classes;
 pub mod cooling;

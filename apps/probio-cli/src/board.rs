@@ -225,7 +225,8 @@ pub fn supply(
     let solve = |load: &Load, volts: f64| -> Result<Value, String> {
         let need = Need::asked(volts, ask.share, ask.amps, ask.up_to_hz)?;
         let solved = SupplyCopper::new(doc, copper, load, Some(volts), &mut |_| true)
-            .ok_or("the supply could not be solved")?;
+            .ok_or("the supply could not be solved")?
+            .with_planes(copper);
         let r = solved.judge(need);
         let fixes: Vec<Value> = copper
             .filter(|_| ask.fixes)
@@ -245,6 +246,7 @@ pub fn supply(
             "target_ohm": r.target_ohm, "band_hz": r.band_hz, "highest": r.weakest,
             "holds_to_hz": r.holds_to_hz, "capacitors": r.capacitors,
             "unrouted": r.unrouted, "source": r.source, "plane_pf": r.plane_pf,
+            "planes_to_hz": r.planes_to_hz, "planes_resonate_hz": r.planes_resonate_hz,
             "chip_at_mm": r.middle, "fixes": fixes,
         }))
     };

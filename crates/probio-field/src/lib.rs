@@ -13,6 +13,7 @@ pub mod kernel;
 pub mod lines;
 pub mod network;
 pub mod peec;
+pub mod planes;
 pub mod ports;
 pub mod raster;
 pub mod waves;

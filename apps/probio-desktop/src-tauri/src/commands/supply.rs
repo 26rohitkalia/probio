@@ -113,7 +113,7 @@ fn work(
     } else {
         let mut solving = tell(0.0, 50.0, "Solving the copper of the supply…");
         let supply = SupplyCopper::new(&doc, copper.as_deref(), &load, Some(volts), &mut solving)
-            .map(Arc::new)
+            .map(|s| Arc::new(s.with_planes(copper.as_deref())))
             .ok_or(STOPPED)?;
         if let Ok(mut last) = LAST.lock() {
             *last = Some(Solved {
