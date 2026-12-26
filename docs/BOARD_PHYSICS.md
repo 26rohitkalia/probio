@@ -15,7 +15,7 @@ answers known from elsewhere.
 
 ## Steps
 
-Each is merged on its own, once it passes.
+Each is merged on its own, once it passes. What comes after these steps is in [CAPABILITY_PLAN.md](CAPABILITY_PLAN.md).
 
 | # | Step | Method | Done when |
 |---|---|---|---|

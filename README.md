@@ -128,6 +128,7 @@ note = "datasheet, at 1 A"
 
 - [Verified Performance Report](docs/PERFORMANCE.md)
 - [Specification](docs/SRS.md)
+- [Capability plan](docs/CAPABILITY_PLAN.md): what is missing, the published methods for it, and the order of work
 - [Architecture Decision Records](docs/adr/)
 - [Contributing](CONTRIBUTING.md)
 - [Changelog](CHANGELOG.md)
