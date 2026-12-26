@@ -292,8 +292,12 @@ pub fn route_to(
     // Ends that lie on each other.
     for (k, a) in spots.iter().enumerate() {
         for b in &spots[..k] {
-            if a.0 == b.0 && distance(a.1, b.1) < a.2.max(b.2) {
-                graph.join(a.3, b.3, distance(a.1, b.1) + 1e-6, Link::Joint);
+            let (off, half) = (distance(a.1, b.1), a.2.max(b.2));
+            if a.0 == b.0 && off < half {
+                // Ends that only overlap are joined where nothing else does it. The short pieces of an arc
+                // overlap too, and have to be walked one after the other.
+                let detour = if off < 1e-3 { 0.0 } else { 8.0 * half };
+                graph.join(a.3, b.3, off + detour + 1e-6, Link::Joint);
             }
         }
     }
