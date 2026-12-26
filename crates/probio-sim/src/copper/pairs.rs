@@ -213,6 +213,14 @@ impl PairKind {
     }
 }
 
+/// Two tracks that take the voltage of a supply back to its regulator, or that across a shunt. They
+/// run side by side and carry no bits.
+fn feels_a_voltage(net: &str) -> bool {
+    let name = net.to_ascii_uppercase();
+    name.split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|w| matches!(w, "SEN" | "SENSE" | "SNS" | "ISEN" | "ISENSE" | "ISNS"))
+}
+
 /// The kinds that a name gives away on its own.
 fn fast_kind(net: &str) -> Option<PairKind> {
     let name = net.to_ascii_uppercase();
@@ -1248,7 +1256,9 @@ pub fn judge(
                 });
             let found = judge_one(&board, pair, said);
             // Names alone, such as those of a supply, make no pair of two nets that go separate ways.
-            let is_pair = found.together > 0.5 || board.guess(pair).is_some() || said.is_some();
+            let is_pair = (found.together > 0.5 && !feels_a_voltage(&pair.names[0]))
+                || board.guess(pair).is_some()
+                || said.is_some();
             if is_pair || asked == Some(i) {
                 all.push((i, found));
             }
@@ -1341,6 +1351,7 @@ mod tests {
         ] {
             assert_eq!(fast_kind(net), kind, "{net}");
         }
+        assert!(feels_a_voltage("Supply_MGTAVCC_SEN_+") && !feels_a_voltage("SENSOR_TX_P"));
         assert_eq!(usual_signal("USB_DP"), Some((3.3, 4e-9)));
         assert_eq!(usual_signal("PCIE_WAKE"), None);
         for kind in ["usb_super", "pcie", "sata", "hdmi", "display_port", "mipi"] {

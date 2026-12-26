@@ -16,7 +16,7 @@ use probio_sim::copper::impedance::{
 };
 use probio_sim::copper::pairs::{PairKind, PairQuestion, PairReport};
 use probio_sim::copper::review::{rank, review_all, Area, AreaReview, Reviewed};
-use probio_sim::copper::supply::{loads, Need, SupplyCopper};
+use probio_sim::copper::supply::{loads, Load, Need, SupplyCopper};
 use probio_sim::copper::switching::{improve, inspect, rail_volts, stages, Given, LoopVerdict};
 use probio_sim::copper::wiring::{Effort, NetReport, Wiring, WiringReport};
 use probio_sim::magnetics::{loaded_inductors, CoreReport, Question, Winding};
@@ -221,20 +221,7 @@ pub fn supply(
             }
         ));
     }
-    let (mut supplies, mut others) = (Vec::new(), Vec::new());
-    for load in &found {
-        let volts = ask.volts.or(load.volts);
-        let why = if volts.is_none() {
-            Some("its voltage is not known: give it as volts")
-        } else if supplies.len() >= ask.most {
-            Some("not solved yet: ask for it by part and net")
-        } else {
-            None
-        };
-        let (Some(volts), None) = (volts, why) else {
-            others.push(json!({ "part": load.part, "net": load.net, "why": why }));
-            continue;
-        };
+    let solve = |load: &Load, volts: f64| -> Result<Value, String> {
         let need = Need::asked(volts, ask.share, ask.amps, ask.up_to_hz)?;
         let solved = SupplyCopper::new(doc, copper, load, Some(volts), &mut |_| true)
             .ok_or("the supply could not be solved")?;
@@ -251,14 +238,48 @@ pub fn supply(
                 })
             })
             .collect();
-        supplies.push(json!({
+        Ok(json!({
             "part": r.part, "net": r.net, "volts": volts, "verdict": r.verdict,
             "headline": r.headline, "because": r.because, "todo": r.todo,
             "target_ohm": r.target_ohm, "band_hz": r.band_hz, "highest": r.weakest,
             "holds_to_hz": r.holds_to_hz, "capacitors": r.capacitors,
             "unrouted": r.unrouted, "source": r.source, "plane_pf": r.plane_pf,
             "chip_at_mm": r.middle, "fixes": fixes,
-        }));
+        }))
+    };
+    let (mut asked, mut others) = (Vec::new(), Vec::new());
+    for load in &found {
+        let volts = ask.volts.or(load.volts);
+        let why = if volts.is_none() {
+            Some("its voltage is not known: give it as volts")
+        } else if asked.len() >= ask.most {
+            Some("not solved yet: ask for it by part and net")
+        } else {
+            None
+        };
+        let (Some(volts), None) = (volts, why) else {
+            others.push(json!({ "part": load.part, "net": load.net, "why": why }));
+            continue;
+        };
+        asked.push((load, volts));
+    }
+    // Two at a time, as each of them waits for memory about as much as it works.
+    let mut supplies = Vec::with_capacity(asked.len());
+    let solve = &solve;
+    for two in asked.chunks(2) {
+        let solved: Vec<_> = std::thread::scope(|s| {
+            let running: Vec<_> = two
+                .iter()
+                .map(|&(load, volts)| s.spawn(move || solve(load, volts)))
+                .collect();
+            running
+                .into_iter()
+                .map(|r| r.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+                .collect()
+        });
+        for one in solved {
+            supplies.push(one?);
+        }
     }
     Ok(json!({
         "supplies": supplies,

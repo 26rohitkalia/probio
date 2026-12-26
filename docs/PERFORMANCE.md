@@ -95,5 +95,9 @@ program on throttled efficiency cores. That stands in for an old laptop. No 2015
 | `probio review --layout` | 3.0 s | 18.6 s | 9.0 s | 56.8 s |
 
 `supply` and `switching` also try fixes and solve the board again for each, which the review leaves out.
+
+A published board of twelve layers, 727 parts and 32 supplies takes 61 s for the whole review and 198 s for all of
+`supply`, or 10 to 20 s for one chip, on fast cores. It needs up to 1.8 GB of memory for that. Every other tool answers
+within 5 s.
 On more layers, nearly all time goes into the planes around the six supplies that the review solves. In the
 app this work is done in the background, and the review shows each area as soon as it is judged.
