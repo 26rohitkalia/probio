@@ -1,6 +1,7 @@
 //! Pairs that carry USB, Ethernet and the like: followed through the resistors in their way, held
 //! against what their makers ask for, and solved in time for the eye that the far end sees.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use probio_core::NetId;
@@ -10,7 +11,7 @@ use probio_kicad::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::channel::{cell_at, Answer, Channel, Lane};
+use super::channel::{cell_at, Answer, Channel, Lane, Through};
 use super::coupled::Ends;
 use super::crosstalk::{cells_of, farads_of};
 use super::emission::{nets_on_board, supplies};
@@ -19,6 +20,7 @@ use super::holes::{crossings, notch_ghz, shape_of, stub_of, Crossing, SHORTEST_S
 use super::impedance::{self, partner_name, ImpedanceQuestion, ImpedanceReport, Slicer, WidthFix};
 use super::route::{route_to, Route};
 use super::switching::LoopVerdict;
+use super::window::{passage, Found, Key, Transition, WindowReport};
 use super::BoardCopper;
 use crate::regulators::{neighbours, ohms};
 
@@ -284,6 +286,9 @@ pub struct PairQuestion {
     pub kind: Option<PairKind>,
     /// Touchstone file of what follows at the far end, relative to the project.
     pub cable_file: Option<String>,
+    /// Solve its changes of layers in 3D, with the copper around them as it is. Needs a net.
+    #[serde(default)]
+    pub in_3d: bool,
     /// What the project says about its nets and the board. What is asked here comes first.
     #[serde(skip)]
     pub given: Assumptions,
@@ -314,6 +319,8 @@ pub struct PairVia {
     pub notch_ghz: Option<f64>,
     /// There are no planes around it, so it is left out of the eye.
     pub is_left_out: bool,
+    /// If it was asked for in 3D.
+    pub window: Option<WindowReport>,
 }
 
 /// A pair of the board in a line.
@@ -383,6 +390,8 @@ pub(super) struct Board<'a> {
     /// Net of the layout by net of the schematic.
     pub places: BTreeMap<u32, usize>,
     quiet: BTreeSet<u32>,
+    /// Changes of layers that were asked for in 3D.
+    windows: RefCell<HashMap<Key, Found>>,
 }
 
 /// Millimetres through the board where a way changes layers.
@@ -391,6 +400,26 @@ fn through(layout: &BoardLayout, way: &Route) -> f64 {
         .windows(2)
         .map(|s| (layout.layers[s[0].layer].depth_mm - layout.layers[s[1].layer].depth_mm).abs())
         .sum()
+}
+
+/// A change of layers of one half as a window has it, with the other half if it changes to the same layer beside it.
+/// The first half always comes first.
+fn transition<'a>(
+    layout: &BoardLayout,
+    leg: &'a Leg,
+    half: usize,
+    at: (&Crossing, Option<usize>),
+    is_drilled: bool,
+) -> Transition<'a> {
+    let (c, partner) = at;
+    let mate = crossings(layout, &leg.ways[1 - half])
+        .into_iter()
+        .find(|o| Some(o.via) == partner && o.layers == c.layers);
+    let mut sides = vec![(*c, &leg.ways[half])];
+    if let Some(mate) = mate {
+        sides.insert(1 - half, (mate, &leg.ways[1 - half]));
+    }
+    Transition { sides, is_drilled }
 }
 
 /// Changes of layer of one half, each with the via of the other half that is beside it.
@@ -424,6 +453,7 @@ impl<'a> Board<'a> {
             slicer: Slicer::new(&copper.layout, &still, copper.clearance_mm),
             places,
             quiet,
+            windows: RefCell::default(),
         }
     }
 
@@ -642,15 +672,71 @@ impl<'a> Board<'a> {
         Some(way)
     }
 
+    /// Solve every change of layers of a pair in 3D.
+    fn solve_windows(&self, pair: &Pair, go_on: &mut dyn FnMut(f64) -> bool) -> bool {
+        let layout = &self.copper.layout;
+        let Some(way) = self.way(pair) else {
+            return true;
+        };
+        let mut all: Vec<Transition> = Vec::new();
+        for (leg, half) in way.legs.iter().flat_map(|l| [(l, 0), (l, 1)]) {
+            for (c, partner) in partners(layout, leg, half) {
+                let next = transition(layout, leg, half, (&c, partner), false);
+                if all.iter().all(|t| t.key() != next.key()) {
+                    all.push(next);
+                }
+            }
+        }
+        self.solve_all(&all, go_on)
+    }
+
+    /// False if it was stopped.
+    pub fn solve_all(&self, all: &[Transition], go_on: &mut dyn FnMut(f64) -> bool) -> bool {
+        for (i, what) in all.iter().enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            if !go_on(i as f64 / all.len() as f64) {
+                return false;
+            }
+            let found = passage(self.copper, &self.slicer, what);
+            self.windows.borrow_mut().insert(what.key(), found);
+        }
+        true
+    }
+
+    /// A change of layers for the channel: the window if it was asked for, or else the via by itself.
+    pub fn through(&self, what: &Transition, own: (&Crossing, Option<usize>)) -> Option<Through> {
+        let layout = &self.copper.layout;
+        if !self.windows.borrow().is_empty() {
+            let mut known = self.windows.borrow().get(&what.key()).cloned();
+            // What is drilled is asked for later, and only where the whole via was solved.
+            if known.is_none() && what.is_drilled {
+                let found = passage(self.copper, &self.slicer, what);
+                self.windows.borrow_mut().insert(what.key(), found.clone());
+                known = Some(found);
+            }
+            if let Some(Ok(found)) = known {
+                return Some(Through::Window(found));
+            }
+        }
+        let shape = shape_of(layout, own.0, own.1, what.is_drilled)?;
+        self.slicer.via(&shape).map(Through::Via)
+    }
+
+    /// What was found for a change of layers in 3D, if it was asked for.
+    pub fn window(&self, what: &Transition) -> Option<Found> {
+        self.windows.borrow().get(&what.key()).cloned()
+    }
+
     fn vias_of(&self, way: &Way, pair: &Pair) -> Vec<PairVia> {
         let layout = &self.copper.layout;
         let mut out = Vec::new();
         for leg in &way.legs {
             for half in [0, 1] {
                 for (c, partner) in partners(layout, leg, half) {
-                    let via = shape_of(layout, &c, partner, false)
-                        .and_then(|shape| self.slicer.via(&shape));
+                    let what = transition(layout, leg, half, (&c, partner), false);
+                    let via = self.through(&what, (&c, partner));
                     let stub_mm = stub_of(layout, &c).0;
+                    let lane = if what.sides.len() == 2 { half } else { 0 };
                     out.push(PairVia {
                         net: pair.names[half].clone(),
                         at: layout.vias[c.via].at,
@@ -659,8 +745,9 @@ impl<'a> Board<'a> {
                         notch_ghz: via
                             .as_ref()
                             .filter(|_| stub_mm >= SHORTEST_STUB_MM)
-                            .and_then(|v| notch_ghz(v)),
+                            .and_then(|v| notch_ghz(|ghz| v.passes(ghz, lane))),
                         is_left_out: via.is_none(),
+                        window: self.window(&what).map(|w| WindowReport::new(&w, lane)),
                     });
                 }
             }
@@ -705,9 +792,10 @@ impl<'a> Board<'a> {
                 let start = lane.cells.len();
                 lane.cells.extend(cells_of(route, pitch));
                 for (c, partner) in partners(layout, leg, half) {
-                    let via = shape_of(layout, &c, partner, is_drilled)
-                        .and_then(|shape| self.slicer.via(&shape));
-                    let Some(via) = via else { continue };
+                    let what = transition(layout, leg, half, (&c, partner), is_drilled);
+                    let Some(via) = self.through(&what, (&c, partner)) else {
+                        continue;
+                    };
                     let at = cell_at(start, c.mm, pitch, lane.cells.len());
                     lane.vias.push((at, via));
                 }
@@ -1365,6 +1453,12 @@ pub fn judge_while(
         ),
         None => None,
     };
+    if question.in_3d {
+        let a = asked.ok_or("Name a net to solve its vias in 3D")?;
+        if !board.solve_windows(&pairs[a], go_on) {
+            return Err(super::STOPPED.into());
+        }
+    }
     let mut all: Vec<(usize, PairReport)> = Vec::new();
     let mut seen: BTreeSet<u32> = BTreeSet::new();
     for (i, pair) in pairs.iter().enumerate() {
@@ -1429,6 +1523,10 @@ pub fn judge_while(
         .unwrap_or(0);
     let mut report = all.swap_remove(chosen).1;
     report.pairs = rows;
+    if question.in_3d {
+        let windows = report.vias.iter().map(|v| v.window.as_ref());
+        report.notes.insert(0, super::window::note(windows));
+    }
     if pairs.len() > PAIRS {
         report.notes.push(format!(
             "{} more pairs were not evaluated. Select one by its net.",

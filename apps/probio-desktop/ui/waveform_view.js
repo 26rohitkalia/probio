@@ -1,7 +1,7 @@
 /** Waveform: what the receivers of a net see, with the driver from its IBIS file and the tracks from the board. */
 
 import { readFigure, sayFigure } from './assumptions.js';
-import { badge, card, drawPlot, emptyCard, escapeHtml, facts, field, figure, getSchematicNets, option, seeded, select, table, verdict, wire } from './instrument_kit.js';
+import { badge, card, drawPlot, emptyCard, escapeHtml, facts, field, figure, getSchematicNets, option, seeded, select, table, verdict, VIAS, wire } from './instrument_kit.js';
 import { formatEngUnit } from './scope_canvas.js';
 
 const TONE = { good: 'ok', risky: 'warn', bad: 'err', open: '' };
@@ -26,7 +26,8 @@ export async function renderWaveform(root, state, api, { title, net, seed, onSta
     + field('Driver', select('wf-driver', option('', 'By its pins', true)))
     + field('IBIS file of the driver', '<span class="file-pick"><button type="button" class="btn-ghost btn-small" id="wf-file" title="File from the maker of the chip (.ibs) with the behaviour of its pins">Add File…</button><button type="button" class="btn-ghost btn-small hidden" id="wf-file-off" aria-label="Remove the IBIS file">Remove</button></span>')
     + field('Pin setting', select('wf-model', option('', 'Only one', true)))
-    + field('Frequency', '<input id="wf-hertz" class="eng-input" title="Clear for single edges, each until it has settled" />'),
+    + field('Frequency', '<input id="wf-hertz" class="eng-input" title="Clear for single edges, each until it has settled" />')
+    + field('Vias', select('wf-vias', VIAS)),
     `<div class="inst-verdict" id="wf-verdict"></div>
      <div class="inst-actions" id="wf-tried"></div>
      <div class="inst-facts" id="wf-facts"></div>
@@ -44,7 +45,8 @@ export async function renderWaveform(root, state, api, { title, net, seed, onSta
     again();
   };
 
-  $('wf-net').addEventListener('change', () => { Object.assign(mine, { net: $('wf-net').value || null, series: null }); again(); });
+  $('wf-net').addEventListener('change', () => { Object.assign(mine, { net: $('wf-net').value || null, series: null, in3d: false }); again(); });
+  $('wf-vias').addEventListener('change', () => { mine.in3d = $('wf-vias').value === '3d'; again(); });
   // Another driver has settings of its own.
   $('wf-driver').addEventListener('change', () => shown && say({ net: shown.net }, { driven_by: $('wf-driver').value || null, driver_model: null }));
   $('wf-model').addEventListener('change', () => shown && say({ net: shown.net }, { driver_model: $('wf-model').value || null }));
@@ -68,6 +70,9 @@ export async function renderWaveform(root, state, api, { title, net, seed, onSta
     shown = r;
     mine.net = r.net;
     $('wf-net').value = r.net;
+    mine.in3d = r.windows.length > 0;
+    $('wf-vias').value = mine.in3d ? '3d' : '';
+    const lost = Math.max(...r.windows.map((w) => w.loss_db?.[1] ?? -1));
     const { driver } = r;
     const said = api.given.get({ net: r.net }, 'driven_by');
     $('wf-driver').innerHTML = option('', said ? 'By its pins' : `${driver.part}?`, !said) + r.drivers.map((p) => option(p, p, p === said)).join('');
@@ -96,6 +101,7 @@ export async function renderWaveform(root, state, api, { title, net, seed, onSta
       ['Rise time, 20 to 80 %', formatEngUnit(r.rise_ns * 1e-9, 's', 2)],
       ['Model', driver.model ? DRIVE[r.drive] : 'Assumed'],
       ...(r.file_error == null ? [] : [['Against its file', `Within ${Math.max(0.1, r.file_error * 100).toFixed(1)} %`]]),
+      ...(lost < 0 ? [] : [['Lost in a via at 10 GHz', `Up to ${lost.toFixed(1)} dB`]]),
     ]);
     $('wf-fix').innerHTML = r.fix ? table(['Change', 'Above the supply', '', ''], [[
       `<span class="t-ink">${escapeHtml(r.fix.text)}</span>`,
@@ -122,5 +128,5 @@ export async function renderWaveform(root, state, api, { title, net, seed, onSta
     $('wf-notes').innerHTML = r.notes.map((t) => `<p>${escapeHtml(t)}.</p>`).join('');
   };
 
-  await wire(root, seeded({ seed: mine.series == null ? seed : null, onStart, onAnswer }, () => api.judgeWaveform({ net: mine.net, seriesOhm: mine.series })), paint);
+  await wire(root, seeded({ seed: mine.series == null ? seed : null, onStart, onAnswer }, () => api.judgeWaveform({ net: mine.net, seriesOhm: mine.series, in3d: Boolean(mine.in3d) })), paint);
 }

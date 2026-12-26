@@ -442,6 +442,44 @@ fn stubs_of_vias_count_where_the_board_is_thick_and_the_link_fast() {
     assert!(slow.drilled_eye.is_none());
 }
 
+#[test]
+fn vias_solved_in_3d_agree_with_round_ones_where_the_board_is_as_simple() {
+    let doc = schematic(USB, None, "Chip:Hub");
+    let copper = thick_board(USB, 1.6);
+    let of = |in_3d: bool| {
+        let q = PairQuestion {
+            net: Some(USB[0].into()),
+            kind: Some(PairKind::Pcie),
+            in_3d,
+            ..PairQuestion::default()
+        };
+        judge(&doc, &copper, &q).unwrap()
+    };
+    let (round, solid) = (of(false), of(true));
+    for r in [&round, &solid] {
+        println!("{:?} {:?}", r.row.eye, r.common);
+        for v in &r.vias {
+            println!("  {} {:?} {:?}", v.net, v.notch_ghz, v.window);
+        }
+    }
+    assert!(round.vias.iter().all(|v| v.window.is_none()));
+    let eyes = [&round, &solid].map(|r| r.row.eye.unwrap());
+    assert!((eyes[0] - eyes[1]).abs() < 0.05, "{eyes:?}");
+    // Both halves are alike, so nothing turns into common noise.
+    assert!(solid.common.unwrap() < 0.02);
+    for v in &solid.vias {
+        let [low, high] = v.window.as_ref().unwrap().loss_db.unwrap();
+        assert!(low > 0.0 && high > low && high < 6.0);
+    }
+    assert!(solid.notes[0].contains("4 of 4 vias are solved in 3D"));
+    // Without a net there is nothing to choose it by.
+    let q = PairQuestion {
+        in_3d: true,
+        ..PairQuestion::default()
+    };
+    assert!(judge(&doc, &copper, &q).is_err());
+}
+
 /// A four-port file: halves enter at 1 and 3 and leave at 2 and 4, later by `ns` and weaker by the
 /// square root of frequency.
 fn cable_file(name: &str, ns: f64, db_at_1_ghz: f64) -> std::path::PathBuf {

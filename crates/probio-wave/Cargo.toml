@@ -1,0 +1,16 @@
+[package]
+name = "probio-wave"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Full-wave fields in a window of a printed circuit board for Probio."
+
+[dependencies]
+probio-field = { path = "../probio-field" }
+spade = "2"
+
+[lints]
+workspace = true

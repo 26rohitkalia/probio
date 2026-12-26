@@ -14,12 +14,13 @@ use super::channel::{cell_at, Channel, Lane, Port};
 use super::crosstalk::{cells_of, farads_of};
 use super::emission::sounds_like_a_clock;
 use super::far_end::read_stored;
-use super::holes::{crossings, shape_of};
+use super::holes::crossings;
 use super::impedance::{choices, partner_name};
 use super::pairs::Board;
 use super::route::{along, route_to, Root, Route};
 use super::swing::{End, Lines};
 use super::switching::LoopVerdict;
+use super::window::{self, Transition, WindowReport};
 use super::BoardCopper;
 use crate::ibis::{Buffer, Corner, Drive, Ibis, Lead, Model};
 use crate::regulators::{is_ground, neighbours, ohms};
@@ -51,6 +52,9 @@ pub struct WaveQuestion {
     pub net: Option<String>,
     /// Resistor to try next to the driver.
     pub series_ohm: Option<f64>,
+    /// Solve its changes of layers in 3D, with the copper around them as it is.
+    #[serde(default)]
+    pub in_3d: bool,
     #[serde(skip)]
     pub given: Assumptions,
 }
@@ -132,6 +136,8 @@ pub struct WaveReport {
     pub traces: Vec<Trace>,
     pub series_ohm: Option<f64>,
     pub fix: Option<SeriesFix>,
+    /// Vias on the way, if they were asked for in 3D.
+    pub windows: Vec<WindowReport>,
     pub notes: Vec<String>,
 }
 
@@ -556,7 +562,11 @@ impl<'a> Study<'a> {
             lane.branches.push((start, way.branches.clone()));
             lane.cells.extend(cells_of(way, pitch));
             for c in crossings(layout, way) {
-                let via = shape_of(layout, &c, None, false).and_then(|s| self.board.slicer.via(&s));
+                let what = Transition {
+                    sides: vec![(c, way)],
+                    is_drilled: false,
+                };
+                let via = self.board.through(&what, (&c, None));
                 if let Some(via) = via {
                     lane.vias
                         .push((cell_at(start, c.mm, pitch, lane.cells.len()), via));
@@ -955,11 +965,24 @@ impl Study<'_> {
 ///
 /// # Errors
 /// If the net is not on the board, or connects no two chips.
-#[allow(clippy::too_many_lines)]
 pub fn judge(
     doc: &SchematicDocument,
     copper: &BoardCopper,
     question: &WaveQuestion,
+) -> Result<WaveReport, String> {
+    judge_while(doc, copper, question, &mut |_| true)
+}
+
+/// Like [`judge`]. `go_on` hears the share that is done, and stops the work by saying no.
+///
+/// # Errors
+/// As for [`judge`], or [`super::STOPPED`].
+#[allow(clippy::too_many_lines)]
+pub fn judge_while(
+    doc: &SchematicDocument,
+    copper: &BoardCopper,
+    question: &WaveQuestion,
+    go_on: &mut dyn FnMut(f64) -> bool,
 ) -> Result<WaveReport, String> {
     if question
         .series_ohm
@@ -986,6 +1009,26 @@ pub fn judge(
             study.chips.len() + study.loads.len()
         ));
     }
+    let legs = study.legs().filter(|_| question.in_3d).unwrap_or_default();
+    let changes: Vec<Transition> = legs
+        .iter()
+        .flat_map(|(_, way)| {
+            crossings(&copper.layout, way)
+                .into_iter()
+                .map(move |c| (c, way))
+        })
+        .map(|side| Transition {
+            sides: vec![side],
+            is_drilled: false,
+        })
+        .collect();
+    if !board.solve_all(&changes, go_on) {
+        return Err(super::STOPPED.into());
+    }
+    let windows: Vec<WindowReport> = changes
+        .iter()
+        .filter_map(|c| Some(WindowReport::new(&board.window(c)?, 0)))
+        .collect();
     let chip = &study.chips[study.driver];
     let about = About::Net(&net);
     let supply = question
@@ -1052,6 +1095,7 @@ pub fn judge(
         series_ohm: question.series_ohm,
         fix: None,
         notes: study.notes.clone(),
+        windows,
         net,
     };
     let weight = |r: &Receiver| (rank(r.verdict), r.back_v.max(r.over_v).max(r.under_v));
@@ -1168,6 +1212,11 @@ pub fn judge(
         };
         report.todo = todo;
         report.fix = None;
+    }
+    if question.in_3d {
+        // The view ends each note with a full stop.
+        let note = window::note(report.windows.iter().map(Some));
+        report.notes.push(note.trim_end_matches('.').into());
     }
     report.notes.extend(remarks(&study, &report, &driver));
     Ok(report)

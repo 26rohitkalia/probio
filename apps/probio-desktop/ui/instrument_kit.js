@@ -228,6 +228,9 @@ export function seeded({ seed, onStart, onAnswer }, ask) {
   };
 }
 
+/** How vias are solved, for the views of a signal. */
+export const VIAS = option('', 'As round openings', true) + option('3d', 'In 3D, some seconds each');
+
 /** Listen to a progress event while `work` runs. Nothing arrives once the view is gone. */
 export async function withProgress(root, event, onProgress, work) {
   const form = root.querySelector('.inst-form');

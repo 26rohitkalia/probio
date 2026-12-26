@@ -539,6 +539,22 @@ What it leaves out, and what is assumed:
 - The laminate has one permittivity, the mean of the stackup. Loss of the barrel is left out.
 - The way to a pad that the via sits in counts from its layer, without the ball or lead.
 
+### Windows in 3D (`crates/probio-wave`, `crates/probio-sim/src/copper/window.rs`)
+
+Edge elements on prisms: a triangulation of the window is extruded through the layers, so tracks, pads, openings and barrels keep their outlines. The sides, top and bottom let waves out. The equations are factored once at a real frequency, where they are symmetric and positive, and a space of a few solutions gives every other frequency. Loss of the laminate is exact in that space. Loss of copper is taken from the field on its faces, to first order.
+
+| Known answer | Found |
+|---|---|
+| Box of 20 × 13 × 3 mm, modes at 6.876 and 9.456 GHz | 6.890 and 9.492 GHz |
+| Coaxial line, 0.1666 nH/mm, from the difference of two lengths | 0.1674 nH/mm |
+| The same with a laminate, capacitance and its loss | 1.5 % and 3 % high |
+| Loss of its copper | 6 % low |
+| Track over a plane, 49.7 and 83.7 Ω as solved in cross-section | 48.5 and 80.0 Ω |
+| Resonance of via stubs of 0.70, 0.966 and 1.85 mm, measured at 34.3, 28.3 and 16.1 GHz (Ippich 2013) | 34.7, 29.2 and 17.4 GHz |
+| Pair of vias against the round vias above, share that goes through at 5 and 10 GHz | 0.926 against 0.932, 0.735 against 0.741 |
+
+What a window leaves out: copper of other signals, solder mask, and anything further than 2 mm from the vias. The planes beyond it count as tied together 30 mm away. Its tracks are taken off again as lines, because the path has them already.
+
 ### Cables and connectors from files (`crates/probio-field/src/touchstone.rs`, `measured.rs`)
 
 Touchstone files of versions 1 and 2 with two or four ports stand at the far end of a pair, in the same equations as its

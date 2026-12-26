@@ -568,6 +568,20 @@ Result of step 5.2:
 | 6.1 Prototype: unknowns, time and memory on the budget machine | separate branch | go or no-go, recorded here |
 | 6.2 Solver for one via group, launch or connector; "Solve in 3D" in Signals | new crate `probio-wave` | cavity and waveguide, V3, V4, openEMS |
 
+**Result of step 6.1: go.**
+
+- A window around one via or a pair of vias has 80,000 to 170,000 unknowns on real boards of 6 and 8 layers. The factor takes 0.2 to 0.4 GB in single precision. Every frequency follows from one factorisation.
+- 4 to 10 s for each window on the development machine (Apple A18 Pro). The budget machine is not measured. From the operation count it is expected to take about four times as long.
+- Finer meshes over 6 mm need 3 to 11 GB. The solver counts the memory before it starts, takes a smaller window or a coarser mesh, and otherwise says why there is no result.
+
+**Result of step 6.2**
+
+- Stub resonance measured in [S3]: within 2 to 9 % for stubs of 0.45 to 1.85 mm, always high for the longer ones. At 2.41 mm it is 22 % high; that stub ends in a pad whose size is not published.
+- A pair on a constructed board, against the round vias of step 3, which use another method: 0.926 and 0.932 of the wave go through at 5 GHz, and the notch is at 17.5 and 18 GHz.
+- This comparison uncovered a fault in the path of step 3: a track across the opening of its own via counted as one without a plane. It is corrected, so eyes and impedance next to vias changed.
+- In Signals (Pairs and Waveform), `probio pairs --3d`, `probio waveform --3d`, `analyze_pairs` and `analyze_impedance`.
+- Open: openEMS and Palace were not run. Pads of connectors are not solved as windows yet. Copper of other signals in a window is left out.
+
 ### Alongside
 
 | Part | Code | Done when |

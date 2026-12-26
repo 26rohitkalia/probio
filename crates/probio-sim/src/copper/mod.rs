@@ -39,6 +39,7 @@ pub mod switching;
 pub mod trial;
 pub mod view;
 pub mod waveform;
+pub mod window;
 pub mod wiring;
 
 use probio_kicad::layout::{distance, BoardLayout, Pad, Point, Track};
@@ -57,6 +58,8 @@ pub struct BoardCopper {
     /// By net: the impedance its net class asks for.
     pub asked: HashMap<usize, classes::Asked>,
     nets: Mutex<HashMap<usize, Arc<Option<NetCopper>>>>,
+    /// Changes of layers that were solved in 3D.
+    windows: Mutex<HashMap<window::Key, window::Found>>,
 }
 
 impl BoardCopper {
@@ -68,6 +71,7 @@ impl BoardCopper {
             clearance_mm: room::USUAL_CLEARANCE_MM,
             asked: HashMap::new(),
             nets: Mutex::default(),
+            windows: Mutex::default(),
         }
     }
 
@@ -92,6 +96,7 @@ impl BoardCopper {
             clearance_mm: self.clearance_mm,
             asked: self.asked.clone(),
             nets: Mutex::new(nets),
+            windows: Mutex::default(),
         }
     }
 

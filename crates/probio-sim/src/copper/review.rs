@@ -287,6 +287,7 @@ fn heat(of: Reviewed, out: &mut AreaReview) {
 fn pairs_of(of: Reviewed, out: &mut AreaReview, go_on: &mut dyn FnMut() -> bool) -> Option<()> {
     let mut ask = |net: Option<String>| {
         let question = PairQuestion {
+            in_3d: false,
             net,
             given: of.given.clone(),
             ..PairQuestion::default()

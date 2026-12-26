@@ -38,8 +38,10 @@ const MASK: (f64, Material) = (
 const USUAL_LOSS: f64 = 0.02;
 /// Board files give permittivity and loss without a frequency.
 const KNOWN_AT_GHZ: f64 = 1.0;
+/// The opening of a plane around a via is within this of its pad.
+const OPENING_MM: f64 = 0.6;
 /// Reverse-treated foil, about in the middle of what is common.
-const USUAL_FOIL: Foil = Foil {
+pub(super) const USUAL_FOIL: Foil = Foil {
     rz_mm: [4.4e-3, 3.2e-3],
 };
 /// Very low profile, and standard foil with its teeth.
@@ -397,8 +399,23 @@ impl<'a> Slicer<'a> {
         let d = [-along[1], along[0]];
         let half = t.width / 2.0;
         let layers = self.layout.layers.len();
-        let above = (0..t.layer).rev().find(|&k| self.covers(k, at, d, half));
-        let below = (t.layer + 1..layers).find(|&k| self.covers(k, at, d, half));
+        // The opening around a via of the net belongs to the via. The track is taken as it is beside it.
+        let mut looks = vec![at];
+        let is_own = |v: &probio_kicad::layout::Via| {
+            v.net == t.net && distance(v.at, at) < v.size / 2.0 + OPENING_MM
+        };
+        if self.layout.vias.iter().any(is_own) {
+            let own = (at[0] - t.from[0]) * along[0] + (at[1] - t.from[1]) * along[1];
+            looks.extend(
+                (-6..=6)
+                    .map(|k| own + 0.2 * f64::from(k))
+                    .filter(|mm| (0.0..=long).contains(mm))
+                    .map(|mm| [0, 1].map(|a| t.from[a] + mm * along[a])),
+            );
+        }
+        let covered = |k: usize| looks.iter().any(|p| self.covers(k, *p, d, half));
+        let above = (0..t.layer).rev().find(|&k| covered(k));
+        let below = (t.layer + 1..layers).find(|&k| covered(k));
         let mut ground = [None; 2];
         for c in self.copper_across(t.layer, at, d, half + BESIDE_MM) {
             // Zones keep their distance once they are filled again, also from a track that got wider.

@@ -109,6 +109,28 @@ fn alike<'a>(sheets: impl Iterator<Item = &'a mut Sheet>) {
     }
 }
 
+/// From where to where the copper of a via goes, in mm from the top of the board.
+pub(super) fn barrel_of(layout: &BoardLayout, c: &Crossing, is_drilled: bool) -> [f64; 2] {
+    let via = &layout.vias[c.via];
+    let depth = |l: usize| layout.layers[l].depth_mm;
+    let half = |l: usize| layout.layers[l].thickness_mm / 2.0;
+    let mut barrel = [
+        depth(via.layers.0) - half(via.layers.0),
+        depth(via.layers.1) + half(via.layers.1),
+    ];
+    if is_drilled {
+        let (mm, is_below) = stub_of(layout, c);
+        let left = LEFT_BY_DRILL_MM.min(mm);
+        let used = [c.layers[0].min(c.layers[1]), c.layers[0].max(c.layers[1])];
+        if is_below {
+            barrel[1] = depth(used[1]) + half(used[1]) + left;
+        } else {
+            barrel[0] = depth(used[0]) - half(used[0]) - left;
+        }
+    }
+    barrel
+}
+
 /// A via as the field solver wants it. `partner` is the via of the other half of a pair. `is_drilled`
 /// leaves out what a drill from the far side can take away. None without planes around it.
 pub(super) fn shape_of(
@@ -145,21 +167,7 @@ pub(super) fn shape_of(
         Some(about(least).max(about(radius) + 0.05))
     };
     let depth = |l: usize| layout.layers[l].depth_mm;
-    let half = |l: usize| layout.layers[l].thickness_mm / 2.0;
-    let mut barrel = [
-        depth(via.layers.0) - half(via.layers.0),
-        depth(via.layers.1) + half(via.layers.1),
-    ];
-    if is_drilled {
-        let (mm, is_below) = stub_of(layout, c);
-        let left = LEFT_BY_DRILL_MM.min(mm);
-        let used = [c.layers[0].min(c.layers[1]), c.layers[0].max(c.layers[1])];
-        if is_below {
-            barrel[1] = depth(used[1]) + half(used[1]) + left;
-        } else {
-            barrel[0] = depth(used[0]) - half(used[0]) - left;
-        }
-    }
+    let barrel = barrel_of(layout, c, is_drilled);
     let mut sheets: Vec<Sheet> = (0..layout.layers.len())
         .map(|l| {
             let has_pad = (via.layers.0..=via.layers.1).contains(&l)
@@ -265,13 +273,8 @@ impl Slicer<'_> {
     }
 }
 
-/// First frequency at which a via lets nothing through, up to [`UP_TO_GHZ`].
-pub(super) fn notch_ghz(via: &Via) -> Option<f64> {
-    let through = |ghz: f64| -> Option<f64> {
-        let s = probio_field::Complex64::new(0.0, std::f64::consts::TAU * ghz);
-        let s = probio_field::ports::scattering_of_z(&via.impedance(s), 50.0)?;
-        Some(s[(0, 1)].norm())
-    };
+/// First frequency at which almost nothing goes through, up to [`UP_TO_GHZ`]. `through` is the share that does.
+pub(super) fn notch_ghz(through: impl Fn(f64) -> Option<f64>) -> Option<f64> {
     let all: Vec<f64> = (1..=60)
         .map(|k| through(f64::from(k) * UP_TO_GHZ / 60.0))
         .collect::<Option<_>>()?;

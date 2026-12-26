@@ -1,7 +1,7 @@
 /** Differential Pairs: whether USB, Ethernet and the like are routed as they should be, and the eye at the far end. */
 
 import { PAIR_KINDS } from './assumptions.js';
-import { badge, card, drawPlot, emptyCard, escapeHtml, facts, field, figure, option, seeded, select, table, verdict, wire } from './instrument_kit.js';
+import { badge, card, drawPlot, emptyCard, escapeHtml, facts, field, figure, option, seeded, select, table, verdict, VIAS, wire } from './instrument_kit.js';
 import { lineName } from './impedance_view.js';
 
 const TONE = { good: 'ok', risky: 'warn', bad: 'err', open: '' };
@@ -16,11 +16,15 @@ export async function renderPairs(root, state, api, { title, net, seed, onStart,
   const project = state.projectPath || state.projectTitle;
   if (state.pairs?.of !== project) state.pairs = { of: project, net: null };
   const mine = state.pairs;
-  if (net) mine.net = net;
+  if (net) {
+    if (net !== mine.net) mine.in3d = false;
+    mine.net = net;
+  }
   root.innerHTML = card(title,
     field('Pair', select('dp-net', option('', 'Most critical on the board', true)))
     + field('Carries', select('dp-kind', option('', 'By its names and parts', true) + PAIR_KINDS.map(([k, name]) => option(k, name)).join('')))
-    + field('Cable at the far end', '<span class="file-pick"><button type="button" class="btn-ghost btn-small" id="dp-cable" title="Touchstone file (.s2p, .s4p) of the cable or connector. The eye includes it">Add File…</button><button type="button" class="btn-ghost btn-small hidden" id="dp-cable-off" aria-label="Remove the cable">Remove</button></span>'),
+    + field('Cable at the far end', '<span class="file-pick"><button type="button" class="btn-ghost btn-small" id="dp-cable" title="Touchstone file (.s2p, .s4p) of the cable or connector. The eye includes it">Add File…</button><button type="button" class="btn-ghost btn-small hidden" id="dp-cable-off" aria-label="Remove the cable">Remove</button></span>')
+    + field('Vias', select('dp-vias', VIAS)),
     `<div class="inst-verdict" id="dp-verdict"></div>
      <div class="inst-facts" id="dp-facts"></div>
      <div id="dp-checks"></div>
@@ -32,7 +36,8 @@ export async function renderPairs(root, state, api, { title, net, seed, onStart,
   const again = () => root.querySelector('.inst-form').requestSubmit();
   let shown = null;
 
-  $('dp-net').addEventListener('change', () => { mine.net = $('dp-net').value; again(); });
+  $('dp-net').addEventListener('change', () => { Object.assign(mine, { net: $('dp-net').value, in3d: false }); again(); });
+  $('dp-vias').addEventListener('change', () => { Object.assign(mine, { net: shown?.net ?? mine.net, in3d: $('dp-vias').value === '3d' }); again(); });
   $('dp-kind').addEventListener('change', async () => {
     if (!shown) return;
     mine.net = shown.net;
@@ -68,6 +73,12 @@ export async function renderPairs(root, state, api, { title, net, seed, onStart,
     guess.textContent = r.is_kind_guess ? `${r.kind_name}?` : 'By its names and parts';
     $('dp-kind').value = r.is_kind_guess ? '' : r.kind;
 
+    const windows = r.vias.map((v) => v.window).filter(Boolean);
+    mine.in3d = windows.length > 0;
+    $('dp-vias').value = mine.in3d ? '3d' : '';
+    $('dp-vias').disabled = !r.vias.length;
+    const lost = Math.max(...windows.map((w) => w.loss_db?.[1] ?? -1));
+
     const cable = r.cable_file;
     $('dp-cable').textContent = cable ? cable.split(/[\\/]/).pop() : 'Add File…';
     $('dp-cable-off').classList.toggle('hidden', !cable);
@@ -78,6 +89,7 @@ export async function renderPairs(root, state, api, { title, net, seed, onStart,
       ['Side by side', percent(r.together)],
       ['Skew', `${Math.round(r.skew_ps)} ps`],
       ['Mode conversion', r.common == null ? '' : r.common < 0.005 ? 'Below 1 %' : percent(r.common)],
+      ...(lost < 0 ? [] : [['Lost in a via at 10 GHz', `Up to ${lost.toFixed(1)} dB`]]),
     ]) : '';
     $('dp-checks').innerHTML = r.checks.length ? table(['', 'Here', 'Asked for', '', '', ''], r.checks.map((c, i) => [
       `<span class="t-ink">${c.name}</span>`, `<span class="t-ink">${escapeHtml(c.value)}</span>`, c.limit ? escapeHtml(c.limit) : '—',
@@ -108,11 +120,11 @@ export async function renderPairs(root, state, api, { title, net, seed, onStart,
       `<span class="t-ink">${escapeHtml(lineName(p))}</span>`, escapeHtml(p.kind_name), p.eye == null ? '—' : percent(p.eye), badge(TONE[p.verdict], LEVEL[p.verdict]),
       `<button type="button" class="btn-ghost btn-small" data-net="${escapeHtml(p.net)}">Show</button>`,
     ])) : '';
-    root.querySelectorAll('[data-net]').forEach((b) => b.addEventListener('click', () => { mine.net = b.dataset.net; again(); }));
+    root.querySelectorAll('[data-net]').forEach((b) => b.addEventListener('click', () => { Object.assign(mine, { net: b.dataset.net, in3d: false }); again(); }));
     $('dp-notes').innerHTML = r.notes.map((t) => `<p>${escapeHtml(t)}</p>`).join('');
   };
 
-  const ask = (of) => api.judgePairs({ net: of });
+  const ask = (of) => api.judgePairs({ net: of, in3d: Boolean(of && mine.in3d) });
   await wire(root, seeded({ seed, onStart, onAnswer }, async () => {
     const of = mine.net || null;
     try {

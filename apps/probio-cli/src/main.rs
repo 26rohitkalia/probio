@@ -266,6 +266,10 @@ enum SubCmd {
         /// Try a resistor next to the driver, in ohms
         #[arg(long)]
         series: Option<f64>,
+        /// Solve the vias of the net in 3D, with the planes, openings and ground vias around them. Takes
+        /// some seconds for each
+        #[arg(long = "3d")]
+        in_3d: bool,
         #[arg(long)]
         json: bool,
     },
@@ -358,6 +362,10 @@ enum SubCmd {
         /// Touchstone file (.s2p, .s4p, .ts) of the cable or connector at the far end
         #[arg(long)]
         cable: Option<PathBuf>,
+        /// Solve the vias of the net in 3D, with the planes, openings and ground vias around them. Takes
+        /// some seconds for each
+        #[arg(long = "3d", requires = "net")]
+        in_3d: bool,
         #[arg(long)]
         json: bool,
     },
@@ -1457,12 +1465,14 @@ fn run() -> ExitCode {
             project,
             net,
             series,
+            in_3d,
             json,
         } => {
             let answer = resolve_sch_path(&project).and_then(|sch| {
                 let question = WaveQuestion {
                     net,
                     series_ohm: series,
+                    in_3d,
                     ..WaveQuestion::default()
                 };
                 board::waveform(&sch, &question)
@@ -1578,6 +1588,7 @@ fn run() -> ExitCode {
             net,
             kind,
             cable,
+            in_3d,
             json,
         } => {
             let answer = resolve_sch_path(&project).and_then(|sch| {
@@ -1593,6 +1604,7 @@ fn run() -> ExitCode {
                     net,
                     kind,
                     cable_file: cable.map(|c| c.to_string_lossy().into_owned()),
+                    in_3d,
                     ..PairQuestion::default()
                 };
                 board::pairs(&sch, &question)

@@ -21,7 +21,7 @@ window.__waveform = (q) => {
     driver: pin('U1', file ? { file: 'chip.ibs', model: model ?? 'io_slow', choices: [['io_slow', 'GPIO, slow'], ['io_fast', 'GPIO, fast']], is_unchosen: !model } : {}),
     drive: file ? 'two_edges' : 'ramp', file_error: file ? 0.0048 : null, driver_ohm: [17.9, null], rise_ns: 0.219, supply_v: 3.3, drivers: ['U1', 'U2'],
     receivers: [receiver('U2', 2.22), receiver('U3', 0.3)], worst: 0, traces: ['typical', 'slow', 'fast'].map((corner, k) => ({ corner, points: wave(k) })),
-    series_ohm: q.seriesOhm, fix: verdict === 'bad' ? { ohm: 30, text: 'Add 30 Ω in series next to U1', verdict: 'good', over_v: 0.1, back_v: 0 } : null,
+    series_ohm: q.seriesOhm, windows: [], fix: verdict === 'bad' ? { ohm: 30, text: 'Add 30 Ω in series next to U1', verdict: 'good', over_v: 0.1, back_v: 0 } : null,
     notes: ['Typical, slow and fast corners are solved. Supply and ground of the chips are ideal'],
   };
 };

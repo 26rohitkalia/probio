@@ -4,6 +4,7 @@ members = [
     "crates/probio-core",
     "crates/probio-kicad",
     "crates/probio-field",
+    "crates/probio-wave",
     "crates/probio-mcu",
     "crates/probio-sim",
     "crates/probio-app-core",
@@ -54,6 +55,10 @@ strip = true
 
 # The field solver is arithmetic from end to end. Unoptimised, its tests take minutes.
 [profile.dev.package.probio-field]
+opt-level = 3
+[profile.dev.package.probio-wave]
+opt-level = 3
+[profile.dev.package.spade]
 opt-level = 3
 [profile.dev.package.rustfft]
 opt-level = 3

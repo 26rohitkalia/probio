@@ -843,6 +843,14 @@ pub fn print_pairs(r: &PairReport) {
             c.name, c.value, c.verdict, c.text
         );
     }
+    for v in &r.vias {
+        if let Some([low, high]) = v.window.as_ref().and_then(|w| w.loss_db) {
+            println!(
+                "  Via of {} in 3D: {low:.2} dB at 5 GHz, {high:.2} dB at 10 GHz",
+                v.net
+            );
+        }
+    }
     for f in &r.fixes {
         println!("  → {}", f.text);
     }

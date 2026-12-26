@@ -64,6 +64,13 @@ impl Foil {
         (of(self.rz_mm[0]) + of(self.rz_mm[1])) / 2.0
     }
 
+    /// Impedance of a face of thick copper in ohm, at a frequency in 1/ns.
+    #[must_use]
+    pub fn face_ohm(self, s: Complex64) -> Complex64 {
+        let root = (s * MU0 / COPPER_OHM_MM).sqrt();
+        root * COPPER_OHM_MM * self.factor(root)
+    }
+
     /// Loss of rough against smooth copper at a frequency.
     #[must_use]
     pub fn loss_factor(self, ghz: f64) -> f64 {

@@ -51,6 +51,7 @@ Measured on Apple Silicon (6 cores, `--release`, real `libngspice` 47) — full 
 
 - `crates/probio-core` — `f64` electrical quantities, streaming `.raw` reader, envelope decimation, DSP & protocol decoders
 - `crates/probio-kicad` — KiCad S-expression CST parser/writer, symbol geometry, parameter rules
+- `crates/probio-field`, `crates/probio-wave` — field solvers for the copper of a board, in cross-section, in planes and in 3D
 - `crates/probio-mcu` — pure-Rust lockstep AVR8, ARM Cortex-M0/M0+ Thumb, and RV32IMAC RISC-V cores + ELF32/IHEX loaders
 - `crates/probio-sim` — solver ports, deck builder, binary IPC, parallel `WarmWorkerPool`, SHA-256 bundle verifier, reliability analyses
 - `crates/probio-app-core` — headless application state, command bus, undo stack

@@ -67,6 +67,7 @@ pub async fn pick_ibis_file(
 /// The waveform of a net at its receivers.
 #[tauri::command]
 pub async fn judge_waveform(
+    app: AppHandle,
     mut question: WaveQuestion,
     state: State<'_, AppRuntimeState>,
 ) -> Result<WaveReport, String> {
@@ -81,9 +82,14 @@ pub async fn judge_waveform(
         question.given = assumptions::read(&rt)?;
         rt.doc.clone().ok_or("no schematic loaded")?
     };
-    tauri::async_runtime::spawn_blocking(move || waveform::judge(&doc, &copper, &question))
-        .await
-        .map_err(|e| e.to_string())?
+    let cancel = begin(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        with_progress(&app, "Waveform", &cancel, |go_on| {
+            waveform::judge_while(&doc, &copper, &question, go_on)
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// The nets between a controller and its memory.

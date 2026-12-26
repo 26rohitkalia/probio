@@ -22,6 +22,7 @@ window.__pairs = (q) => {
   return {
     ...r, is_kind_guess: !q.kind, because: 'At the far end the eye stays 91 % open in the worst case.', todo: off ? 'Make both 0.36 mm wide on F.Cu for 90 Ω.' : '',
     length_mm: [42.1, 42.5], skew_ps: 2.3, together: 0.93, common: 0.012, cable_file: q.cableFile ?? null,
+    vias: [0, 1].map((h) => ({ net: ['USB_DP', 'USB_DM'][h], at: [20, 12], layers: [0, 1], stub_mm: 1.2, notch_ghz: 18, is_left_out: false, window: q.in3d ? { unknowns: 80634, loss_db: [0.67, 4.2 - h], why_not: null } : null })),
     checks: [{ name: 'Impedance', value: '118 to 131 Ω', limit: '90 Ω ± 10 %', verdict: r.verdict, text: 'Between the two halves', at: [[20, 12], 0] }, { name: 'Eye', value: '91 % open', limit: '75 %', verdict: 'good', text: 'Share of the full swing at the far end, for the worst bit pattern', at: null }, { name: 'Length match', value: '0.40 mm', limit: '', verdict: 'good', text: 'USB_DM is longer, by 2 ps', at: null }],
     fixes: off ? [{ text: 'Make both 0.36 mm wide on F.Cu for 90 Ω', sources: [0], width: 0.36, blocked_by: null }] : [],
     traces, pairs: [usb, can], notes: ['The limits are those of TI SPRAAR7.'],
@@ -55,6 +56,11 @@ await choose($('#dp-net'), 'USB_DP');
 check('and the first remembers what was said', asked().kind === 'usb_full');
 await choose($('#dp-kind'), '');
 check('back to the guess', asked().kind === null && !!root.querySelector('[data-try]'));
+await choose($('#dp-vias'), '3d');
+check('vias can be solved in 3D', asked().in3d === true && asked().net === 'USB_DP' && $('#dp-vias').value === '3d' && /Up to 4\.2 dB/.test(text('#dp-facts')), text('#dp-facts'));
+await choose($('#dp-net'), 'CANH');
+check('but only for the pair it was asked for', asked().in3d === false && $('#dp-vias').value === '');
+await choose($('#dp-net'), 'USB_DP');
 $('#dp-cable').click();
 await wait(200);
 check('no file chosen changes nothing', asked().cableFile === null && $('#dp-cable').textContent === 'Add File…');

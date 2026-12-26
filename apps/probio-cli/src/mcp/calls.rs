@@ -695,6 +695,7 @@ pub(super) fn call(workspace_root: &Path, name: &str, args: &Value) -> Result<Va
             let question = PairQuestion {
                 net: text("net").map(String::from),
                 kind: text("kind").map(crate::board::pair_kind).transpose()?,
+                in_3d: args.get("in_3d").and_then(Value::as_bool) == Some(true),
                 ..PairQuestion::default()
             };
             let report = crate::board::pairs(&sch, &question)?;
@@ -733,6 +734,7 @@ pub(super) fn call(workspace_root: &Path, name: &str, args: &Value) -> Result<Va
                 let question = WaveQuestion {
                     net: found["net"].as_str().map(String::from),
                     series_ohm: args.get("series_ohm").and_then(Value::as_f64),
+                    in_3d: args.get("in_3d").and_then(Value::as_bool) == Some(true),
                     ..WaveQuestion::default()
                 };
                 let report = crate::board::waveform(&sch, &question)?;

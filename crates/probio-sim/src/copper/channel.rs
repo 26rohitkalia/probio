@@ -14,6 +14,7 @@ use super::coupled::Ends;
 use super::crosstalk::{join, Joined, LOOSE};
 use super::impedance::{Shape, Slicer};
 use super::route::{Branch, Root};
+use super::window::Passage;
 use crate::ibis::Lead;
 
 /// One of the two: its nets on the board, track and place of each cell, resistors after some of the
@@ -23,11 +24,18 @@ pub(super) struct Lane {
     pub nets: Vec<usize>,
     pub series: Vec<(usize, f64)>,
     /// Vias, each before the cell with this number.
-    pub vias: Vec<(usize, Arc<Via>)>,
+    pub vias: Vec<(usize, Through)>,
     /// Branches of each leg, with the cell that the leg starts at.
     pub branches: Vec<(usize, Vec<Branch>)>,
     /// Places that something is connected to, by leg.
     pub taps: Vec<(usize, Root)>,
+}
+
+/// A change of layers: a via between round openings, or a window of the board with one or both lanes in it.
+#[derive(Clone)]
+pub(super) enum Through {
+    Via(Arc<Via>),
+    Window(Arc<Passage>),
 }
 
 impl Lane {
@@ -64,6 +72,8 @@ pub(super) struct Channel {
     pieces: Vec<Piece>,
     ohms: Vec<(usize, usize, f64)>,
     vias: Vec<([usize; 2], Arc<Via>)>,
+    /// Windows, with the nodes before them, then those after.
+    windows: Vec<(Vec<usize>, Arc<Passage>)>,
     /// Networks from files, with the node at each of their ports.
     files: Vec<(Vec<usize>, Arc<Measured>)>,
     /// Of both lanes.
@@ -86,7 +96,7 @@ pub(super) struct Answer {
 }
 
 /// Lines with no plane near them. A coarse estimate without loss.
-fn loose(shared: Option<[f64; 2]>) -> Waves {
+pub(super) fn loose(shared: Option<[f64; 2]>) -> Waves {
     let n = if shared.is_some() { 2 } else { 1 };
     let of = |own: f64, both: f64| -> Vec<Vec<f64>> {
         (0..n)
@@ -137,6 +147,7 @@ impl Channel {
             pieces: Vec::new(),
             ohms: Vec::new(),
             vias: Vec::new(),
+            windows: Vec::new(),
             files: Vec::new(),
             starts: [0; 2],
             ends: [0; 2],
@@ -180,6 +191,7 @@ impl Channel {
         }
         // A node on each side of every cut, which are the same if nothing is between them.
         let mut sides: [Vec<(usize, [usize; 2])>; 2] = [Vec::new(), Vec::new()];
+        let mut halves: [Vec<([usize; 2], Arc<Passage>)>; 2] = [Vec::new(), Vec::new()];
         for k in [0, 1] {
             cuts[k].sort_unstable();
             cuts[k].dedup();
@@ -198,13 +210,33 @@ impl Channel {
                 }
                 for (_, via) in lanes[k].vias.iter().filter(|v| v.0 == at) {
                     let next = out.node();
-                    out.vias.push(([after, next], Arc::clone(via)));
+                    match via {
+                        Through::Via(via) => out.vias.push(([after, next], Arc::clone(via))),
+                        Through::Window(of) => halves[k].push(([after, next], Arc::clone(of))),
+                    }
                     after = next;
                 }
                 sides[k].push((at, [before, after]));
             }
             out.starts[k] = sides[k].first()?.1[0];
             out.ends[k] = sides[k].last()?.1[1];
+        }
+        // The second lane has the other half of what the first has.
+        let [first, mut second] = halves;
+        for (a, of) in first {
+            let mut nodes = a.to_vec();
+            if of.lanes() == 2 {
+                let mate = second.iter().position(|b| Arc::ptr_eq(&b.1, &of))?;
+                let b = second.remove(mate).0;
+                nodes = vec![a[0], b[0], a[1], b[1]];
+            }
+            out.windows.push((nodes, of));
+        }
+        for (b, of) in second {
+            if of.lanes() == 2 {
+                return None;
+            }
+            out.windows.push((b.to_vec(), of));
         }
         let node = |k: usize, at: usize, side: usize| -> Option<usize> {
             let i = sides[k].binary_search_by_key(&at, |s| s.0).ok()?;
@@ -388,6 +420,10 @@ impl Channel {
                 })
                 .chain(self.ohms.iter().map(|o| (o.0, o.1, 1e-3)))
                 .chain(self.vias.iter().map(|v| (v.0[0], v.0[1], 1e-3)))
+                .chain(self.windows.iter().flat_map(|w| {
+                    let n = w.0.len() / 2;
+                    (0..n).map(move |i| (w.0[i], w.0[n + i], 1e-3))
+                }))
                 .chain(self.ports.iter().map(|p| (p.0[0], p.0[1], 1e-3)));
             for (a, b, long) in links {
                 for (from, to) in [(a, b), (b, a)] {
@@ -413,6 +449,7 @@ impl Channel {
             .flat_map(|p| p.nodes.iter_mut())
             .chain(self.ohms.iter_mut().flat_map(|o| [&mut o.0, &mut o.1]))
             .chain(self.vias.iter_mut().flat_map(|v| v.0.iter_mut()))
+            .chain(self.windows.iter_mut().flat_map(|w| w.0.iter_mut()))
             .chain(self.ports.iter_mut().flat_map(|p| p.0.iter_mut()))
             .chain(self.taps.iter_mut())
             .chain(self.starts.iter_mut())
@@ -447,6 +484,9 @@ impl Channel {
         }
         for (nodes, via) in &self.vias {
             circuit.add(&via.admittance(s)?, nodes);
+        }
+        for (nodes, of) in &self.windows {
+            circuit.add(&of.admittance(s)?, nodes);
         }
         // The same for both halves, if it has two ports.
         let mut last: Option<(*const Measured, _)> = None;
