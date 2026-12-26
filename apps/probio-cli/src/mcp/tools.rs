@@ -146,15 +146,17 @@ fn list() -> Value {
         },
         {
             "name": "analyze_heat",
-            "description": "Solve how warm the .kicad_pcb gets: heat of the parts from a simulation (or given in watts) and of the current in tracks, zones and vias, through every copper layer, into still air. Gives a verdict with its reason, each part's board and inside temperature, the warmest tracks, chips whose heat is not known, and what would cool the hottest place (thermal vias, more copper, a wider track), each solved. Off by about 15 % of the warming.",
+            "description": "Solve how warm the .kicad_pcb gets: heat of the parts from a simulation (or given in watts) and of the current in tracks, zones and vias, through every copper layer, into still air. Gives a verdict with its reason, each part's board and inside temperature, the warmest tracks, chips whose heat is not known, and what would cool the hottest place (thermal vias, more copper, a wider track), each solved. `over_time` has when limits are reached from cold and, with `pulse_s` and `period_s`, how warm a pulsed load gets. Off by about 15 % of the warming.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "project": project.clone(),
                     "air_c": { "type": "number", "minimum": -60, "maximum": 150, "description": "Air around the board. Default 25, or the value in the project" },
-                    "limit_c": { "type": "number", "maximum": 300, "description": "What the inside of the parts may reach. 1Default 25, or the value in the project" },
+                    "limit_c": { "type": "number", "maximum": 300, "description": "What the inside of the parts may reach. Default 125, or the value in the project" },
                     "watts": { "type": "object", "additionalProperties": { "type": "number", "minimum": 0 }, "description": "Heat by part, such as {\"U3\": 1.2}, in place of what the simulation gives" },
                     "stop": { "type": "string", "default": "2m", "description": "How long to simulate" },
+                    "pulse_s": { "type": "number", "minimum": 0.001, "description": "Seconds that all heat stays on. Without it, always" },
+                    "period_s": { "type": "number", "minimum": 0.001, "description": "Seconds from one pulse to the next. Without it, there is one pulse" },
                     "fixes": { "type": "boolean", "default": true, "description": "Also try what would cool the hottest place" }
                 }
             }

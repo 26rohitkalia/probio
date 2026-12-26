@@ -553,6 +553,14 @@ Result of step 5.1:
 - In Loop Gain, `probio loop`, and `run_simulation` with `analysis: loop`.
 - A pin that draws no current gave a wrong loop gain in the existing method. That is corrected.
 
+Result of step 5.2:
+
+- Closed forms are met: an evenly heated board, a strip heated at its end, trains of pulses, and the settled board.
+- Against ROHM's published curves of a TO-252 on six boards it is at most 4 % low. Pulses of a few seconds are reported up to
+  9 °C/W too warm, because a part is taken to warm inside at once.
+- Boards of 8 to 12 layers take 1.0 to 1.4 s on the development machine. The budget machine is not measured.
+- In Board Temperature, `probio heat --pulse --period`, and `analyze_heat`.
+
 ### Step 6: 3D window (needs 3)
 
 | Part | Code | Done when |

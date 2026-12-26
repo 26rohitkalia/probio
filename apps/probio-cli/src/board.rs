@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicBool;
 use probio_kicad::accepted::{standing, Accepted, Finding, Standing};
 use probio_kicad::{load_hierarchical_schematic, SchematicDocument};
 use probio_sim::checks::BoardFlows;
-use probio_sim::copper::cooling::{BoardHeat, Surroundings};
+use probio_sim::copper::cooling::{BoardHeat, Pulse, Surroundings};
 use probio_sim::copper::crosstalk::{CrosstalkQuestion, CrosstalkReport};
 use probio_sim::copper::emission::{
     EmissionQuestion, EmissionReport, EmissionStudy, GivenSignal, Standard,
@@ -542,7 +542,9 @@ pub fn heat(
     watts: BTreeMap<String, f64>,
     stop: &str,
     fixes: bool,
+    pulse: Pulse,
 ) -> Result<Value, String> {
+    let pulse = pulse.checked()?;
     let (_, copper) = crate::board_facts(sch)?;
     let copper = copper.ok_or("there is no .kicad_pcb with a board beside the schematic")?;
     let is_on = |p: &str| copper.layout.footprints.iter().any(|f| f.reference == p);
@@ -576,6 +578,7 @@ pub fn heat(
         "verdict": r.verdict, "headline": r.headline, "because": r.because, "todo": r.todo,
         "watts": r.watts, "copper_watts": r.copper_watts, "parts": r.parts, "tracks": r.tracks,
         "heat_not_known": r.unknown, "fixes": fixes, "simulation_failed": not_run,
+        "over_time": solved.in_time(pulse),
         "assumed": {
             "air_c": around.air_c, "air": "still, on both sides of the board",
             "off_by": "about 15 % of the warming, from comparisons with published measurements",
@@ -1116,6 +1119,11 @@ pub fn print_heat(r: &Value) {
             t["amps"].as_f64().unwrap_or_default(),
             c(&t["c"]).trim()
         );
+    }
+    let time = &r["over_time"];
+    if time.is_object() {
+        println!("  over time: {}", text(&time["headline"]));
+        println!("    {}", text(&time["because"]));
     }
     for f in list("fixes") {
         println!("  → {}: {} °C", text(&f["do"]), c(&f["hottest_c"]).trim());

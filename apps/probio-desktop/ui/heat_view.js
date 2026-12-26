@@ -2,12 +2,13 @@
 
 import { FIGURES, readFigure, sayFigure } from './assumptions.js';
 import { fixButtons, wireFixButtons } from './fix_list.js';
-import { badge, card, escapeHtml, facts, field, linkParts, number, option, partLink, readNumber, select, shareBar, table, verdict, wire, withProgress } from './instrument_kit.js';
+import { badge, card, drawPlot, escapeHtml, facts, field, figure, linkParts, number, option, partLink, readNumber, select, shareBar, table, verdict, wire, withProgress } from './instrument_kit.js';
 import { formatEngUnit } from './scope_canvas.js';
 
 const TONE = { good: 'ok', risky: 'warn', bad: 'err', open: '' };
 const c = (v) => (v == null ? '—' : `${Math.round(v)} °C`);
 const PARTS_SHOWN = 12;
+const seconds = (s) => (s < 100 ? formatEngUnit(s, 's', 2) : s < 5700 ? `${+(s / 60).toPrecision(2)} min` : `${+(s / 3600).toPrecision(2)} h`);
 
 export async function renderBoardHeat(root, state, api, { title, part }) {
   const { given } = api;
@@ -16,11 +17,14 @@ export async function renderBoardHeat(root, state, api, { title, part }) {
   const usual = (key) => given.get({}, key) ?? FIGURES[key].usual;
   root.innerHTML = card(title,
     field('Ambient', number('bt-air', sayFigure('air_c', usual('air_c')), 'Still air on both sides of the board. In a closed case it is warmer than outside'))
-      + field('Junction limit', number('bt-limit', sayFigure('part_limit_c', usual('part_limit_c')), 'Highest temperature inside a part, from its datasheet')),
+      + field('Junction limit', number('bt-limit', sayFigure('part_limit_c', usual('part_limit_c')), 'Highest temperature inside a part, from its datasheet'))
+      + field('Pulse width', number('bt-pulse', '', 'How long all heat sources stay on, such as 10 or 500m, in seconds. Empty: constant load', 'Constant'))
+      + field('Period', number('bt-period', '', 'Seconds from the start of one pulse to the next. Empty: a single pulse', 'Single')),
     `<div class="inst-verdict" id="bt-verdict"></div>
      <div class="inst-facts" id="bt-facts"></div>
      <div class="inst-actions" id="bt-show"></div>
      <div id="bt-fixes"></div>
+     <div id="bt-time"></div>
      <div id="bt-parts"></div>
      <div class="inst-actions" id="bt-more"></div>
      <div id="bt-tracks"></div>
@@ -119,15 +123,34 @@ export async function renderBoardHeat(root, state, api, { title, part }) {
     ].filter(Boolean).map((t) => `<p>${escapeHtml(t)}</p>`).join('');
   };
 
+  /** From cold: when a limit is reached, or how warm pulses get. */
+  const paintTime = (t) => {
+    if (!t) { $('bt-time').innerHTML = ''; return; }
+    const first = t.places[0];
+    $('bt-time').innerHTML = `<div class="inst-verdict" id="bt-time-verdict">${verdict(TONE[t.verdict], t.headline, t.because)}</div>
+      ${figure('bt-time-plot', `Temperature from cold under constant load: ${escapeHtml(first.name)}${first.is_track ? '' : first.is_inside ? ', inside' : ', board under it'}`)}
+      ${table(['From cold', t.pulse.onS == null ? 'Settles at' : 'Peak', 'Limit', 'Constant load reaches it after', '90 % of the rise'], t.places.slice(0, 6).map((p) => [
+        p.is_track ? escapeHtml(p.name) : partLink(p.name), c(p.highest_c), c(p.limit_c), p.limit_after_s == null ? 'Never' : seconds(p.limit_after_s), p.settles_s == null ? '—' : seconds(p.settles_s),
+      ]))}`;
+    linkParts($('bt-time'), api);
+    drawPlot('bt-time-plot', {
+      series: [{ name: first.name, color: 0, xs: t.seconds, ys: t.c }], xLog: true, xUnit: 's', yUnit: '°C',
+      levels: [{ y: first.limit_c, label: `limit ${c(first.limit_c)}` }], marks: [{ x: t.pulse.onS, label: 'pulse' }],
+    });
+  };
+
   await wire(root, async ({ say, result }) => {
     const [air, limit] = [readNumber(root, 'bt-air', 'The air'), readNumber(root, 'bt-limit', 'The limit')];
     // The usual needs no word in the project.
     const own = (key, v) => (v === usual(key) ? null : { [key]: v === FIGURES[key].usual ? null : v });
     const changed = { ...own('air_c', air), ...own('part_limit_c', limit) };
     if (Object.keys(changed).length) await given.say({}, changed);
+    const time = (id, name) => ($(id).value.trim() ? readNumber(root, id, name, { above: 0 }) : null);
+    const pulse = { onS: time('bt-pulse', 'The pulse width'), periodS: time('bt-period', 'The period') };
     report = null;
     const fixes = await withProgress(root, 'sim-progress', (p) => p.task === 'Board Temperature' && !p.done && !report && say(p.detail),
-      () => withProgress(root, 'board-heat', (r) => { result.classList.remove('hidden'); paint(r, null); say(''); }, () => api.runBoardHeat()));
+      () => withProgress(root, 'board-heat', (r) => { result.classList.remove('hidden'); paintTime(null); paint(r, null); say(''); }, 
+        () => withProgress(root, 'board-heat-time', paintTime, () => api.runBoardHeat(pulse))));
     if (!report) throw 'The board could not be solved.';
     return fixes;
   }, (fixes) => paint(report, fixes));

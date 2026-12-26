@@ -33,6 +33,15 @@ const MOST_NODES: usize = 30_000;
 /// The same for the closer look at a part, and how many parts get one.
 const MOST_IN_WINDOW: usize = 12_000;
 const CLOSER: usize = 4;
+/// Most of them when the board is followed in time.
+const MOST_IN_TIME: usize = 8_000;
+/// Joules per kelvin and cubic millimetre of copper and of FR-4.
+const COPPER_STORES: f64 = 3.45e-3;
+const FR4_STORES: f64 = 2.05e-3;
+/// The first step in seconds, how many of one length, and how much longer the next ones are.
+const FIRST_STEP_S: f64 = 2e-3;
+const STEPS: usize = 5;
+const LONGER: f64 = 2.5;
 /// Between a track and the zone around it.
 const USUAL_GAP_MM: f64 = 0.25;
 /// Nothing on a board survives more. It would go on for ever where a track melts.
@@ -48,6 +57,8 @@ pub struct Source {
     /// Where it enters the board: outlines of its pads, or if it has none, of the part.
     pub at: Vec<Vec<Point>>,
     pub layer: usize,
+    /// Joules its body takes for each kelvin. Only counts when it is followed in time.
+    pub stores: f64,
 }
 
 impl Source {
@@ -73,6 +84,7 @@ impl Source {
                 seat(pads)
             },
             layer: if place.back { last } else { 0 },
+            stores: 0.0,
         })
     }
 }
@@ -136,6 +148,20 @@ pub struct Warmth {
     pub watts: f64,
 }
 
+impl Heat {
+    /// All of it, so many times stronger.
+    #[must_use]
+    pub fn times(&self, by: f64) -> Self {
+        let mut out = self.clone();
+        out.parts.iter_mut().for_each(|p| p.watts *= by);
+        out.zones.iter_mut().for_each(|z| z.2 *= by);
+        for t in out.tracks.iter_mut().chain(&mut out.vias) {
+            t.1 *= by.sqrt();
+        }
+        out
+    }
+}
+
 impl Warmth {
     #[must_use]
     pub fn track(&self, index: usize) -> Option<f64> {
@@ -148,6 +174,69 @@ impl Warmth {
             .iter()
             .copied()
             .max_by(|a, b| a.1.total_cmp(&b.1))
+    }
+}
+
+/// How a board warms from the moment its heat is turned on, in degrees above the air.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Rise {
+    pub seconds: Vec<f64>,
+    /// By part, as in the heat it was solved for.
+    pub parts: Vec<Course>,
+    /// Tracks by index.
+    pub tracks: Vec<(usize, Course)>,
+}
+
+/// One place: how warm it is at each moment, and where it settles.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Course {
+    pub warming_c: Vec<f64>,
+    pub end_c: f64,
+}
+
+impl Rise {
+    /// Between two moments, by their logarithm. Before the first one, it grows as the time.
+    #[must_use]
+    pub fn at(&self, of: &Course, t: f64) -> f64 {
+        let k = self.seconds.partition_point(|s| *s < t);
+        match (k, self.seconds.get(k)) {
+            (_, None) => of.end_c,
+            (0, Some(&first)) => of.warming_c[0] * (t / first).max(0.0),
+            (_, Some(&after)) => {
+                let before = self.seconds[k - 1];
+                let share = (t / before).ln() / (after / before).ln();
+                of.warming_c[k - 1] + (of.warming_c[k] - of.warming_c[k - 1]) * share
+            }
+        }
+    }
+
+    /// When so many degrees are reached.
+    #[must_use]
+    pub fn when(&self, of: &Course, degrees: f64) -> Option<f64> {
+        if degrees <= 0.0 {
+            return Some(0.0);
+        }
+        let k = of.warming_c.iter().position(|c| *c >= degrees)?;
+        if k == 0 {
+            return Some(self.seconds[0] * degrees / of.warming_c[0]);
+        }
+        let (a, b) = (of.warming_c[k - 1], of.warming_c[k]);
+        let share = (degrees - a) / (b - a).max(1e-12);
+        Some(self.seconds[k - 1] * (self.seconds[k] / self.seconds[k - 1]).powf(share))
+    }
+
+    /// The highest point once pulses of `on` seconds have come every `period` seconds for long. The
+    /// board is linear here, so every pulse is a step up and one down.
+    #[must_use]
+    pub fn peak(&self, of: &Course, on: f64, period: f64) -> f64 {
+        const ONE_BY_ONE: u32 = 300;
+        let sum: f64 = (0..ONE_BY_ONE)
+            .map(|n| f64::from(n) * period)
+            .map(|from| self.at(of, from + on) - self.at(of, from))
+            .sum();
+        // Those long ago count by their mean.
+        let ago = f64::from(ONE_BY_ONE) * period - (period - on) / 2.0;
+        sum + on / period * (of.end_c - self.at(of, ago)).max(0.0)
     }
 }
 
@@ -419,7 +508,7 @@ impl Squares {
     }
 
     /// None if the board has no size.
-    fn of(board: &BoardLayout) -> Option<Self> {
+    fn of(board: &BoardLayout, most_nodes: usize) -> Option<Self> {
         let all: Vec<Point> = if board.edges.is_empty() {
             let fills = board.fills.iter().flat_map(|f| f.outline.iter().copied());
             let tracks = board.tracks.iter().flat_map(|t| [t.from, t.to]);
@@ -442,7 +531,7 @@ impl Squares {
             return None;
         }
         let longest = size[0].max(size[1]);
-        let few = (size[0] * size[1] * real(board.layers.len()) / real(MOST_NODES)).sqrt();
+        let few = (size[0] * size[1] * real(board.layers.len()) / real(most_nodes)).sqrt();
         let pitch = (longest / real(MOST)).max(few).max(0.25);
         Some(Self::cut(board, low, size, pitch, None))
     }
@@ -644,8 +733,8 @@ pub fn warm(board: &BoardLayout, heat: &Heat, air: Air) -> Option<Warmth> {
     if !gives {
         return None;
     }
-    let grid = Squares::of(board)?;
-    let mut all = solve(board, heat, air, &grid, &[])?;
+    let grid = Squares::of(board, MOST_NODES)?;
+    let mut all = solve(board, heat, air, &grid, &[], None)?;
     if grid.pitch <= 0.4 {
         return Some(all);
     }
@@ -658,7 +747,7 @@ pub fn warm(board: &BoardLayout, heat: &Heat, air: Air) -> Option<Warmth> {
     order.sort_by(|a, b| about(b).total_cmp(&about(a)));
     for k in order.into_iter().take(CLOSER) {
         let window = grid.window(board, &heat.parts[k].at);
-        let Some(near) = solve(board, heat, air, &window, &all.layers) else {
+        let Some(near) = solve(board, heat, air, &window, &all.layers, None) else {
             continue;
         };
         all.parts[k] = near.parts[k];
@@ -680,6 +769,16 @@ pub fn warm(board: &BoardLayout, heat: &Heat, air: Air) -> Option<Warmth> {
     Some(all)
 }
 
+/// Follow the board in time from the moment `heat` is turned on.
+/// What the air takes and what copper resists are those of the end, so it ends where [`warm`] does.
+#[must_use]
+pub fn over_time(board: &BoardLayout, heat: &Heat, air: Air) -> Option<Rise> {
+    let grid = Squares::of(board, MOST_IN_TIME)?;
+    let mut rise = Rise::default();
+    solve(board, heat, air, &grid, &[], Some(&mut rise))?;
+    Some(rise)
+}
+
 /// One set of squares. A window has its edge as warm as the layers of the whole board are there.
 #[allow(clippy::too_many_lines)]
 fn solve(
@@ -688,6 +787,7 @@ fn solve(
     air: Air,
     grid: &Squares,
     around: &[HeatMap],
+    in_time: Option<&mut Rise>,
 ) -> Option<Warmth> {
     let (count, levels, pitch) = (grid.on_board.len(), board.layers.len(), grid.pitch);
     // The air is the first node, which the solver holds at 0.
@@ -946,6 +1046,7 @@ fn solve(
     };
     let mut taken: Vec<(usize, f64)> = Vec::new();
     let mut network = None;
+    let mut given = Vec::new();
     for round in 0..ROUNDS {
         let mut inject = steady.clone();
         copper_watts = heat.zones.iter().map(|z| z.2).sum();
@@ -976,6 +1077,7 @@ fn solve(
             }
         }
         let next = network.as_ref()?.solve(&inject, 0);
+        given = inject;
         let mut moved = 0.0_f64;
         for (w, n) in warmth.iter_mut().zip(next) {
             let n = n.unwrap_or(0.0).min(MELTS_C);
@@ -987,7 +1089,7 @@ fn solve(
             break;
         }
     }
-    let at_most = |list: &[(usize, f64, Carrier)]| {
+    let at_most = |list: &[(usize, f64, Carrier)], warmth: &[f64]| -> Vec<(usize, f64)> {
         list.iter()
             .map(|(k, amps, c)| {
                 let most = c.nodes.iter().map(|&n| own(c, *amps, warmth[n]));
@@ -995,23 +1097,111 @@ fn solve(
             })
             .collect()
     };
+    let under_parts = |warmth: &[f64]| -> Vec<f64> {
+        let mean =
+            |on: &Vec<usize>| on.iter().map(|&n| warmth[n]).sum::<f64>() / real(on.len().max(1));
+        seats
+            .iter()
+            .map(|pads| pads.iter().map(mean).fold(0.0, f64::max))
+            .collect()
+    };
+    if let Some(rise) = in_time {
+        let mut all = links;
+        all.extend(taken.iter().map(|&(n, w)| (0, n, w)));
+        let mut stores = vec![0.0; places.len()];
+        for l in 0..levels {
+            for &i in &on {
+                let c = &grid.copper[l];
+                let tracks = c.tracks[0][i] + c.tracks[1][i];
+                let copper = (c.sheet[i] + tracks).min(1.0) * board.layers[l].thickness_mm;
+                stores[id(l, i)] = pitch * pitch * (copper * COPPER_STORES + slab(l) * FR4_STORES);
+            }
+        }
+        for s in &heat.parts {
+            let (under, shares) = nodes(s.layer.min(levels - 1), grid.under(&s.at));
+            for n in under {
+                stores[n] += s.stores / shares;
+            }
+        }
+        let end = Network::new(&places, &all).solve(&given, 0);
+        let end: Vec<f64> = end.into_iter().map(|w| w.unwrap_or(0.0)).collect();
+        let course = |end_c: f64| Course {
+            warming_c: Vec::new(),
+            end_c,
+        };
+        rise.parts = under_parts(&end).into_iter().map(course).collect();
+        let ends = at_most(&tracks, &end).into_iter();
+        rise.tracks = ends.map(|(k, c)| (k, course(c))).collect();
+        march(&places, &all, &stores, &given, &end, &mut |t, now| {
+            rise.seconds.push(t);
+            for (to, now) in rise.parts.iter_mut().zip(under_parts(now)) {
+                to.warming_c.push(now);
+            }
+            for (to, now) in rise.tracks.iter_mut().zip(at_most(&tracks, now)) {
+                to.1.warming_c.push(now.1);
+            }
+        });
+    }
     Some(Warmth {
         map: grid.map(|i| warmth[id(0, i)].max(warmth[id(levels - 1, i)])),
         layers: (0..levels)
             .map(|l| grid.map(|i| warmth[id(l, i)]))
             .collect(),
-        parts: seats
-            .iter()
-            .map(|pads| {
-                let mean = |on: &Vec<usize>| {
-                    on.iter().map(|&n| warmth[n]).sum::<f64>() / real(on.len().max(1))
-                };
-                pads.iter().map(mean).fold(0.0, f64::max)
-            })
-            .collect(),
-        tracks: at_most(&tracks),
-        vias: at_most(&vias),
+        parts: under_parts(&warmth),
+        tracks: at_most(&tracks, &warmth),
+        vias: at_most(&vias, &warmth),
         copper_watts,
         watts,
     })
+}
+
+/// Go through time from cold until everything is within 1 % of `end`, in steps that grow, each of
+/// second order and stable at any length (SDIRK2). `links` hold node 0, the air, at 0.
+fn march(
+    places: &[Point],
+    links: &[(usize, usize, f64)],
+    stores: &[f64],
+    watts: &[f64],
+    end: &[f64],
+    tell: &mut dyn FnMut(f64, &[f64]),
+) {
+    let gamma = 1.0 - std::f64::consts::FRAC_1_SQRT_2;
+    let most = end.iter().copied().fold(0.0, f64::max);
+    let mut now = vec![0.0; places.len()];
+    let (mut t, mut step) = (0.0, FIRST_STEP_S);
+    // 2.5 to the 20th is far past any board.
+    for _ in 0..20 {
+        let keeps: Vec<f64> = stores.iter().map(|c| c / (gamma * step)).collect();
+        let mut all = links.to_vec();
+        all.extend((1..places.len()).map(|n| (0, n, keeps[n])));
+        let network = Network::new(places, &all);
+        let solve = |from: &[f64]| -> Vec<f64> {
+            let inject: Vec<f64> = (0..from.len())
+                .map(|n| {
+                    if n == 0 {
+                        0.0
+                    } else {
+                        keeps[n].mul_add(from[n], watts[n])
+                    }
+                })
+                .collect();
+            let next = network.solve(&inject, 0);
+            next.into_iter().map(|w| w.unwrap_or(0.0)).collect()
+        };
+        for _ in 0..STEPS {
+            let half = solve(&now);
+            let from: Vec<f64> = now
+                .iter()
+                .zip(&half)
+                .map(|(a, b)| a + (b - a) * (1.0 - gamma) / gamma)
+                .collect();
+            now = solve(&from);
+            t += step;
+            tell(t, &now);
+        }
+        if now.iter().zip(end).all(|(a, b)| b - a <= 0.01 * most) {
+            break;
+        }
+        step *= LONGER;
+    }
 }

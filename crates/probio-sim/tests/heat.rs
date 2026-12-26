@@ -4,7 +4,9 @@ use std::f64::consts::PI;
 use std::fmt::Write as _;
 
 use probio_kicad::layout::{read_layout, BoardLayout, Point};
-use probio_sim::copper::heat::{seat, warm, Air, Heat, HeatMap, Source, Warmth};
+use probio_sim::copper::heat::{
+    over_time, seat, warm, Air, Course, Heat, HeatMap, Rise, Source, Warmth,
+};
 use probio_sim::copper::warming_c;
 
 fn board(layers: &str, items: &str) -> BoardLayout {
@@ -52,6 +54,7 @@ fn part(watts: f64, at: Point, side: f64) -> Heat {
             watts,
             at: square(at, side),
             layer: 0,
+            stores: 0.0,
         }],
         ..Heat::default()
     }
@@ -317,6 +320,7 @@ fn packages_on_the_standard_board_warm_as_their_makers_say() {
                 watts,
                 at: seat(at),
                 layer: 0,
+                stores: 0.0,
             }],
             ..Heat::default()
         };
@@ -324,5 +328,187 @@ fn packages_on_the_standard_board_warm_as_their_makers_say() {
         let got = w.parts[0] / watts + inside;
         println!("{name}: {got:.0} °C/W, {low} to {high}");
         assert!(got > 0.85 * low && got < 1.1 * high);
+    }
+}
+
+#[test]
+fn a_board_warmed_all_over_follows_an_exponential() {
+    // 60 by 40 mm of FR-4 between 35 µm of copper, heated all over, 10 W/m²K from both.
+    let copper = |l| sheet(l, [0.0, 0.0], [60.0, 40.0]);
+    let b = board(TWO, &(edge(60.0, 40.0) + &copper("F.Cu") + &copper("B.Cu")));
+    let heat = Heat {
+        parts: [0, 1]
+            .map(|layer| Source {
+                watts: 0.5,
+                at: vec![vec![[0.0, 0.0], [60.0, 0.0], [60.0, 40.0], [0.0, 40.0]]],
+                layer,
+                stores: 0.0,
+            })
+            .to_vec(),
+        ..Heat::default()
+    };
+    let rise = over_time(&b, &heat, Air::Fixed(10.0)).unwrap();
+    let stores = 2.0 * 0.035 * 3.45e-3 + 1.6 * 2.05e-3;
+    let tau = stores / 2.0e-5;
+    let of = &rise.parts[0];
+    for t in [20.0, 60.0, 170.0, 400.0] {
+        let (got, want) = (rise.at(of, t) / of.end_c, 1.0 - (-t / tau).exp());
+        println!("{t} s: {got:.4}, exact {want:.4}");
+        assert!((got - want).abs() < 0.002);
+    }
+    let t63 = rise.when(of, of.end_c * (1.0 - (-1.0_f64).exp())).unwrap();
+    assert!((t63 / tau - 1.0).abs() < 0.01, "{t63} s against {tau} s");
+    // It settles where the board without time does, over all squares of it.
+    let settled = warm(&b, &heat, Air::Fixed(10.0)).unwrap();
+    let layer = &settled.layers[0].warming_c;
+    let on: Vec<f64> = layer.iter().copied().filter(|c| c.is_finite()).collect();
+    let mean = on.iter().sum::<f64>() / f64::from(u32::try_from(on.len()).unwrap());
+    println!(
+        "settles at {:.2}, without time {mean:.2} and {:.2} in the closer look",
+        of.end_c, settled.parts[0]
+    );
+    assert!((of.end_c / mean - 1.0).abs() < 0.01);
+    assert!(of.warming_c.last().unwrap() / of.end_c > 0.98);
+}
+
+#[test]
+fn heat_runs_along_a_strip_as_the_root_of_time() {
+    // Copper on both sides of a strip, heated at its end and nearly without air. Until heat reaches
+    // the far end, the hot end is P/w · 2 √(t / (π k ρc)) warm.
+    let (w, l) = (20.0, 200.0);
+    let copper = |s| sheet(s, [0.0, 0.0], [l, w]);
+    let b = board(TWO, &(edge(l, w) + &copper("F.Cu") + &copper("B.Cu")));
+    let heat = Heat {
+        parts: [0, 1]
+            .map(|layer| Source {
+                watts: 0.1,
+                at: vec![vec![[0.0, 0.0], [0.5, 0.0], [0.5, w], [0.0, w]]],
+                layer,
+                stores: 0.0,
+            })
+            .to_vec(),
+        ..Heat::default()
+    };
+    let rise = over_time(&b, &heat, Air::Fixed(0.5)).unwrap();
+    // By millimetre of width: conductance and heat stored in the whole thickness.
+    let conducts = 2.0 * 0.035 * 0.393 + 1.6 * 0.000_81;
+    let stores = 2.0 * 0.035 * 3.45e-3 + 1.6 * 2.05e-3;
+    let by_hand = |t: f64| 2.0 * 0.2 / w * (t / (PI * conducts * stores)).sqrt();
+    for t in [30.0, 60.0, 120.0] {
+        // The first square is as warm as its middle, which is 1 mm away from the end.
+        let got = rise.at(&rise.parts[0], t);
+        println!("{t} s: {got:.2} °C, by hand {:.2} °C", by_hand(t));
+        assert!((got / by_hand(t) - 1.0).abs() < 0.06);
+    }
+    let gained = rise.at(&rise.parts[0], 120.0) - rise.at(&rise.parts[0], 30.0);
+    assert!((gained / (by_hand(120.0) - by_hand(30.0)) - 1.0).abs() < 0.03);
+}
+
+#[test]
+fn pulses_add_up() {
+    // One pole: a train of pulses peaks at (1 - e^-on/τ) / (1 - e^-T/τ) of the full warming.
+    let seconds: Vec<f64> = (0..400).map(|k| 1e-3 * 1.05_f64.powi(k)).collect();
+    let full = |t: f64| 1.0 - (-t / 30.0).exp();
+    let of = Course {
+        warming_c: seconds.iter().map(|t| full(*t)).collect(),
+        end_c: 1.0,
+    };
+    let rise = Rise {
+        seconds,
+        ..Rise::default()
+    };
+    for (on, period) in [(1.0, 10.0), (20.0, 60.0), (0.01, 0.1), (100.0, 1000.0)] {
+        let want = full(on) / full(period);
+        let got = rise.peak(&of, on, period);
+        println!("{on} of {period} s: {got:.4}, exact {want:.4}");
+        assert!((got / want - 1.0).abs() < 0.01);
+    }
+}
+
+/// TO-252 on boards of 76.2 by 114.3 mm, from ROHM's application note 64AN140E.
+fn to252(layers: usize, copper_mm2: f64) -> (BoardLayout, Heat) {
+    let (at, half) = ([38.1, 35.0], 3.5);
+    let side = copper_mm2.sqrt() / 2.0;
+    let around = |h: f64| ([at[0] - h, at[1] - h], [at[0] + h, at[1] + h]);
+    let (low, high) = around(side);
+    let mut items = edge(76.2, 114.3) + &sheet("F.Cu", low, high);
+    let full = |l| sheet(l, [1.0, 1.0], [75.2, 75.2]);
+    if layers > 1 {
+        items += &full("B.Cu");
+        for k in 0..36 {
+            let [x, y] = [k % 6, k / 6].map(|n| f64::from(n) * 1.2 - 3.0);
+            let _ = write!(
+                items,
+                r#"(via (at {} {}) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 2))"#,
+                at[0] + x,
+                at[1] + y
+            );
+        }
+    }
+    if layers > 2 {
+        items += &(full("In1.Cu") + &full("In2.Cu"));
+    }
+    let mut b = board(if layers > 2 { FOUR } else { TWO }, &items);
+    for l in [0, b.layers.len() - 1] {
+        b.layers[l].thickness_mm = 0.07;
+    }
+    (b, part(1.0, at, 2.0 * half))
+}
+
+#[test]
+fn a_package_warms_in_time_as_its_maker_measured() {
+    // From inside to the board, as TI gives it for this package, and what 92 mm³ of it take.
+    let (inside, stores) = (10.0, 92.0 * 2.0e-3);
+    for (name, layers, area, known, tenth) in [
+        (
+            "1 layer, 49 mm²",
+            1,
+            49.0,
+            [33.8, 99.1, 131.8],
+            [22.3, 38.4],
+        ),
+        (
+            "1 layer, 300 mm²",
+            1,
+            300.0,
+            [16.9, 43.7, 61.1],
+            [13.2, 19.4],
+        ),
+        (
+            "1 layer, 600 mm²",
+            1,
+            600.0,
+            [15.3, 32.5, 44.9],
+            [11.5, 16.9],
+        ),
+        (
+            "1 layer, 1200 mm²",
+            1,
+            1200.0,
+            [14.4, 26.7, 35.9],
+            [10.3, 15.7],
+        ),
+        ("2 layers", 2, 49.0, [14.6, 22.9, 30.3], [9.5, 15.7]),
+        ("4 layers", 4, 49.0, [11.5, 16.6, 23.1], [8.4, 12.4]),
+    ] {
+        let (b, mut heat) = to252(layers, area);
+        heat.parts[0].stores = stores;
+        let air = Air::Still(25.0);
+        let end = warm(&b, &heat, air).unwrap().parts[0];
+        let rise = over_time(&b, &heat, air).unwrap();
+        let of = &rise.parts[0];
+        let more = inside + (end - of.end_c).max(0.0);
+        println!("{name}: ends {end:.1}, in time {:.1}", of.end_c);
+        for (t, known) in [10.0, 100.0, 1000.0].into_iter().zip(known) {
+            let got = rise.at(of, t) + more;
+            println!("  {t} s: {got:.1}, measured {known}");
+            // On the safe side: at most a little less, and never much more.
+            assert!(got > 0.95 * known && got < known + 9.0);
+        }
+        for (on, known) in [1.0, 10.0].into_iter().zip(tenth) {
+            let got = rise.peak(of, on, 10.0 * on) + more;
+            println!("  {on} s of {}: {got:.1}, measured {known}", 10.0 * on);
+            assert!(got > 0.95 * known && got < known + 9.0);
+        }
     }
 }

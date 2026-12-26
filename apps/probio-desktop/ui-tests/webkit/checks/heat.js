@@ -26,6 +26,15 @@ const fixes = [
   { text: '8 vias of 0.3 mm at R2, to GND', c: 118, verdict: 'risky', outline: [[[19, 11], [21, 11], [21, 13], [19, 13]]], layer: 0, map: map(66, 90) },
 ];
 window.__heat = (a) => [report(a), fixes];
+const seconds = Array.from({ length: 60 }, (_, i) => 0.002 * 1.26 ** i);
+const place = (name, highest_c, limit_after_s, more = {}) => ({ name, is_track: false, is_inside: true, highest_c, settled_c: 141, limit_c: 125, limit_after_s, limit_earliest_s: limit_after_s && limit_after_s * 0.7, settles_s: 240, ...more });
+window.__heatTime = (pulse) => ({
+  verdict: pulse.onS ? 'good' : 'bad', pulse,
+  headline: pulse.onS ? 'R2 peaks at about 58 °C after one pulse of 1 s' : 'R2 reaches 125 °C after about 95 s',
+  because: 'It dissipates 1.00 W while on. 66 s at the earliest, within the expected error.',
+  places: [place('R2', pulse.onS ? 58 : 141, 95), place('/vdd', 64, null, { is_track: true, is_inside: false, limit_c: 105 })],
+  seconds, c: seconds.map((t) => 25 + 30 * (1 - Math.exp(-t)) + 86 * (1 - Math.exp(-t / 90))), not_followed: [],
+});
 const square = ([x, y], s) => [[x - s, y - s], [x + s, y - s], [x + s, y + s], [x - s, y + s]];
 window.__board = {
   file: '/p/t.kicad_pcb', hash: '7', layers: ['F.Cu', 'B.Cu'], nets: ['/vdd'], schematic_nets: ['vdd'],
@@ -41,7 +50,20 @@ check('the hottest part comes first', /R2 gets to about 141/.test(text('#bt-verd
 check('what is not known is said', /Package not known/.test(text('#bt-parts')) && /Stands free/.test(text('#bt-parts')) && /U7/.test(text('#bt-parts')), text('#bt-parts'));
 check('changes show before and after', /141 °C → 82 °C/.test(text('#bt-fixes')) && /Near limit/.test(text('#bt-fixes')), text('#bt-fixes'));
 check('tracks show where they get to', /\/vdd\s+F\.Cu\s+0\.8 mm\s+2\.2 A\s+64 °C/.test(text('#bt-tracks')), text('#bt-tracks'));
+check('time to the limit is told', /R2 reaches 125 °C after about 95 s/.test(text('#bt-time-verdict')) && /95 s/.test(text('#bt-time table')) && /Never/.test(text('#bt-time table')) && /4 min/.test(text('#bt-time table')), text('#bt-time'));
+check('constant load unless a pulse is given', asked().pulse.onS === null && asked().pulse.periodS === null, JSON.stringify(asked().pulse));
 await screenshot('heat');
+$('#bt-pulse').value = '500m';
+$('#bt-period').value = '5';
+await submit();
+check('a pulse is asked for', asked().pulse.onS === 0.5 && asked().pulse.periodS === 5 && /peaks at about 58/.test(text('#bt-time-verdict')) && /Peak/.test(text('#bt-time table')), JSON.stringify(asked().pulse));
+$('#bt-pulse').value = 'long';
+const asks = window.__calls.length;
+await submit();
+check('a pulse that is no time is not asked for', window.__calls.length === asks && /pulse width/i.test(text('.inst-message')), text('.inst-message'));
+$('#bt-pulse').value = '';
+$('#bt-period').value = '';
+await submit();
 
 await type(root.querySelector('[data-watts="U7"]'), '800m');
 check('heat can be given', asked().watts.U7 === 0.8, JSON.stringify(asked().watts));

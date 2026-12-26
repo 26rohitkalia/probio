@@ -90,7 +90,7 @@ export function parseEngNumber(raw, fallback) {
 
 export const option = (value, label, selected) => `<option value="${escapeHtml(value)}" ${selected ? 'selected' : ''}>${escapeHtml(label)}</option>`;
 export const field = (label, control) => `<label class="inst-field"><span>${label}</span>${control}</label>`;
-export const number = (id, value, title) => `<input id="${id}" class="eng-input" value="${escapeHtml(value)}" title="${title}" />`;
+export const number = (id, value, title, empty = '') => `<input id="${id}" class="eng-input" value="${escapeHtml(value)}" title="${title}"${empty && ` placeholder="${empty}"`} />`;
 export const select = (id, options) => `<select id="${id}" class="pill-select">${options}</select>`;
 export const range = (prefix, from, to) => field('From', number(`${prefix}-f0`, from, 'Start frequency')) + field('To', number(`${prefix}-f1`, to, 'Stop frequency'));
 export const figure = (id, caption) => `<figure id="${id}-fig"><figcaption>${caption}</figcaption><canvas id="${id}" class="inst-canvas"></canvas></figure>`;

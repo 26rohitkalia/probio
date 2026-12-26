@@ -175,6 +175,12 @@ enum SubCmd {
         /// Heat of a part in watts, such as `U3=1.2`, in place of what the simulation gives
         #[arg(long = "watts", value_parser = part_watts)]
         watts: Vec<(String, f64)>,
+        /// Seconds that the load stays on, such as `10` or `500m`. Without it, always
+        #[arg(long, value_parser = engineering)]
+        pulse: Option<f64>,
+        /// Seconds from one pulse to the next. Without it, there is one
+        #[arg(long, requires = "pulse", value_parser = engineering)]
+        period: Option<f64>,
         /// Transient stop time (e.g., `2m`, `500u`)
         #[arg(long, default_value = "2m")]
         stop: String,
@@ -636,6 +642,11 @@ fn build_analysis(flags: &AnalysisFlags<'_>) -> Result<AnalysisConfig, String> {
 }
 
 /// `U3=1.2` or `U3=800m`.
+fn engineering(text: &str) -> Result<f64, String> {
+    let value = parse_engineering_value(text).map_err(|e| e.to_string())?;
+    Ok(value.value)
+}
+
 fn part_watts(text: &str) -> Result<(String, f64), String> {
     let (part, watts) = text.split_once('=').ok_or("write it as U3=1.2")?;
     let watts = parse_engineering_value(watts)
@@ -1642,13 +1653,19 @@ fn run() -> ExitCode {
             air,
             limit,
             watts,
+            pulse,
+            period,
             stop,
             json,
         } => {
             let answer = resolve_sch_path(&project).and_then(|sch| {
                 let doc = load_hierarchical_schematic(&sch).map_err(|e| e.to_string())?;
                 let watts = watts.into_iter().collect();
-                board::heat(&sch, &doc, [air, limit], watts, &stop, true)
+                let pulse = probio_sim::copper::cooling::Pulse {
+                    on_s: pulse,
+                    period_s: period,
+                };
+                board::heat(&sch, &doc, [air, limit], watts, &stop, true, pulse)
             });
             match answer {
                 Ok(found) if json => println!(

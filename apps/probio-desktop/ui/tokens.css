@@ -2127,6 +2127,8 @@ textarea.inst-text { flex: 1; min-height: 190px; resize: vertical; }
 #notes-preview { white-space: pre-wrap; }
 .inst-fill { flex: 1; }
 .inst-card figure { min-width: 0; margin: 0; }
+#bt-time { display: flex; flex-direction: column; gap: 14px; }
+#bt-time:empty { display: none; }
 .inst-card figcaption { margin-bottom: 6px; font-size: var(--fs-xs); color: var(--ink-3); }
 .inst-message { color: var(--ink-2); font-size: var(--fs-sm); line-height: 1.5; max-width: 70ch; }
 .inst-note { color: var(--ink-3); font-size: var(--fs-xs); line-height: 1.5; max-width: 90ch; }

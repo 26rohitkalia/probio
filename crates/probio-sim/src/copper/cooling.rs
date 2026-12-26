@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 
 use probio_kicad::layout::{distance, is_inside, BoardLayout, Fill, Pad, Point, Via};
-use probio_kicad::part_data::{inside_heating, package_heating, stands_free};
+use probio_kicad::part_data::{inside_heating, package_heating, package_stores, stands_free};
 use probio_kicad::schematic::is_ground_name;
 use probio_kicad::SchematicDocument;
 use probio_kicad::{figure, About, Assumption, Assumptions};
@@ -16,6 +16,9 @@ use super::switching::LoopVerdict;
 use super::trial::{is_clear, nearby, FlowMap};
 use super::BoardCopper;
 use crate::checks::BoardFlows;
+
+mod in_time;
+pub use in_time::{HeatInTime, PlaceInTime, Pulse};
 
 /// From the inside of a small package, such as SOT-23, to the board under it, in kelvin per watt.
 const SMALL_PACKAGE_K_W: f64 = 150.0;
@@ -223,7 +226,8 @@ impl<'a> BoardHeat<'a> {
             let known = doc.components.iter().find(|c| c.part == part);
             let footprint = known.and_then(|c| c.prop("Footprint")).unwrap_or_default();
             if !stands_free(footprint) {
-                if let Some(source) = Source::of_part(board, part, watts) {
+                if let Some(mut source) = Source::of_part(board, part, watts) {
+                    source.stores = package_stores(footprint).unwrap_or(0.0);
                     heat.parts.push(source);
                     sources.push(parts.len());
                 }

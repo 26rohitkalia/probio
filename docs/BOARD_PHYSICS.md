@@ -283,6 +283,39 @@ What it leaves out, and what is assumed:
 - Chips whose current is not known are named, and the answer stays open.
 - FR-4 with 105 °C as the limit for the board.
 
+#### Over time
+
+The same squares, with the heat that copper (3.45 J/(K·cm³)), FR-4 (2.05) and the bodies of known packages (2.0 of their
+outline) store, are followed from cold in steps of second order that are stable at any length and grow from 2 ms to
+minutes. One factorisation serves five steps. What air takes and what copper resists are those of a board near its limit,
+so pulses add up exactly. The answer is when a limit is reached under constant load, or how warm one pulse or a train
+of them gets.
+
+| Case | Known answer | Ours |
+|---|---|---|
+| Board heated evenly | 1 − e^(−t/τ) | within 0.0004 of the whole |
+| Strip heated at its end | grows as √t, worked out by hand | within 6 %, growth within 3 % |
+| Trains of pulses on one time constant | exact sum | within 0.1 % |
+| Settled, over the board without time | the same | within 1 % |
+
+Inside to air of a TO-252 on six boards, read from the curves in ROHM's application note
+[64AN140E](https://fscdn.rohm.com/en/products/databook/applinote/ic/power/linear_regulator/to252_thermal_resistance_information_an-e.pdf),
+in °C/W (published / ours):
+
+| Board | 10 s | 100 s | 1000 s | 1 s of every 10 s | 10 s of every 100 s |
+|---|---|---|---|---|---|
+| 1 layer, 49 mm² of copper | 33.8 / 41.5 | 99.1 / 104 | 131.8 / 126.7 | 22.3 / 30.8 | 38.4 / 45.1 |
+| 1 layer, 300 mm² | 16.9 / 21.0 | 43.7 / 48.1 | 61.1 / 62.3 | 13.2 / 16.8 | 19.4 / 23.2 |
+| 1 layer, 600 mm² | 15.3 / 19.0 | 32.5 / 36.6 | 44.9 / 47.7 | 11.5 / 15.5 | 16.9 / 20.6 |
+| 1 layer, 1200 mm² | 14.4 / 18.2 | 26.7 / 29.4 | 35.9 / 37.8 | 10.3 / 14.5 | 15.7 / 19.3 |
+| 2 layers, 36 vias | 14.6 / 20.3 | 22.9 / 27.4 | 30.3 / 32.1 | 9.5 / 14.1 | 15.7 / 20.9 |
+| 4 layers, 36 vias | 11.5 / 16.9 | 16.6 / 21.1 | 23.1 / 25.9 | 8.4 / 13.6 | 12.4 / 17.5 |
+
+Nothing was fitted. Ours is at most 4 % low and up to 9 °C/W high. It is high for short pulses because the inside of a
+part, and what is smaller than a square of the board, are taken to warm at once. Below a few seconds the answer is
+therefore on the safe side, and a pulse may be allowed that is reported as too long. All heat sources are switched
+together. Parts that stand off the board are not followed.
+
 Vias, copper and wider tracks that it suggests are put on a copy of the board, away from other nets, and solved again.
 Only what helps by 5 % of the warming is shown. Nothing is written to KiCad.
 

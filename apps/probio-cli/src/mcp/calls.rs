@@ -665,7 +665,11 @@ pub(super) fn call(workspace_root: &Path, name: &str, args: &Value) -> Result<Va
             let around = [number("air_c"), number("limit_c")];
             let stop = args.get("stop").and_then(Value::as_str).unwrap_or("2m");
             let fixes = args.get("fixes").and_then(Value::as_bool).unwrap_or(true);
-            crate::board::heat(&sch, &doc, around, watts, stop, fixes)
+            let pulse = probio_sim::copper::cooling::Pulse {
+                on_s: number("pulse_s"),
+                period_s: number("period_s"),
+            };
+            crate::board::heat(&sch, &doc, around, watts, stop, fixes, pulse)
         }
         "analyze_crosstalk" => {
             let text = |key: &str| args.get(key).and_then(Value::as_str);

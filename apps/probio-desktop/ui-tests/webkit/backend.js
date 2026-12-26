@@ -434,6 +434,7 @@ window.__TAURI__ = {
           if (window.__heatFails) throw window.__heatFails;
           const [report, fixes] = window.__heat(a);
           window.__listeners['board-heat']?.({ payload: report });
+          window.__listeners['board-heat-time']?.({ payload: window.__heatTime?.(a.pulse) ?? null });
           await new Promise((r) => setTimeout(r, 60));
           return fixes;
         }

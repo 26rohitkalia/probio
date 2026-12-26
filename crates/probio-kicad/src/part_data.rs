@@ -556,6 +556,37 @@ pub fn package_heating(footprint: &str) -> Option<f64> {
         .map(|&(_, heating)| heating)
 }
 
+/// Joules a part takes for each kelvin it warms, from the outline of its body and 2 J/(K·cm³), which
+/// plastic, silicon and alumina all have at least. None if the package is not one of them.
+#[must_use]
+pub fn package_stores(footprint: &str) -> Option<f64> {
+    /// Cubic millimetres.
+    const BODIES: [(&str, f64); 18] = [
+        ("SOT-223", 36.0),
+        ("SOT223", 36.0),
+        ("SOT-23", 3.8),
+        ("SOT23", 3.8),
+        ("SOT-89", 17.0),
+        ("TO-252", 92.0),
+        ("DPAK", 92.0),
+        ("TO-263", 410.0),
+        ("D2PAK", 410.0),
+        ("HSOIC", 29.0),
+        ("ESOIC", 29.0),
+        ("HSOP", 29.0),
+        ("SOIC-8", 29.0),
+        ("SO-8", 29.0),
+        ("R_0402", 0.18),
+        ("R_0603", 0.58),
+        ("R_0805", 1.25),
+        ("R_1206", 2.8),
+    ];
+    let name = footprint.rsplit(':').next()?.to_ascii_uppercase();
+    let of = |known: &&(&str, f64)| name.contains(known.0);
+    let body = BODIES.iter().filter(of).max_by_key(|(p, _)| p.len())?;
+    Some(body.1 * 2.0e-3)
+}
+
 /// How much hotter than the board next to it the inside of a part gets, in °C per watt. For chips,
 /// ψJB from TI's datasheets of LM317 (SOT-223, TO-263), TPS7B81-Q1 (TO-252), TPS54331 (SOIC-8,
 /// `HSOIC`) and TLV755P (SOT-23). For chip resistors, as measured by Vishay, “Thermal Management in

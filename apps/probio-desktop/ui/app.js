@@ -5457,7 +5457,7 @@ const instApi = {
   runAbuse: () => invoke('run_abuse'),
   supplyLoads: () => invoke('supply_loads'),
   runSupplyImpedance: (p) => invoke('run_supply_impedance', p),
-  runBoardHeat: () => invoke('run_board_heat'),
+  runBoardHeat: (pulse) => invoke('run_board_heat', { pulse }),
   given,
   chipLoads: () => invoke('load_chip_loads').catch(() => []),
   setChipLoad: (part, net, was, amps) => changeChipLoad(part, net, was, amps),

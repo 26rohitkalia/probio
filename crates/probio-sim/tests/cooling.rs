@@ -7,7 +7,7 @@ use std::sync::Arc;
 use probio_kicad::layout::read_layout;
 use probio_kicad::{parse_kicad_sch_str, SchematicDocument};
 use probio_sim::checks::{BoardFlows, NetFlow};
-use probio_sim::copper::cooling::{BoardHeat, HeatFix, Surroundings};
+use probio_sim::copper::cooling::{BoardHeat, HeatFix, Pulse, Surroundings};
 use probio_sim::copper::switching::LoopVerdict;
 use probio_sim::copper::BoardCopper;
 
@@ -212,4 +212,74 @@ fn a_hot_track_is_offered_more_width() {
         "{found:?}"
     );
     assert!(found[0].c < 60.0 && found[0].verdict == LoopVerdict::Good);
+}
+
+#[test]
+fn a_short_load_stays_below_a_limit_that_a_long_one_reaches() {
+    let (doc, copper) = (schematic(SOT), board(""));
+    let hot = BoardHeat::new(&doc, &copper, &BoardFlows::default(), given(&[("U1", 1.0)]));
+    let on = |on_s, period_s| {
+        hot.in_time(Pulse { on_s, period_s }.checked().unwrap())
+            .unwrap()
+    };
+    let always = on(None, None);
+    let u1 = &always.places[0];
+    println!("{} | {}", always.headline, always.because);
+    assert_eq!((u1.name.as_str(), always.places.len()), ("U1", 1));
+    assert_eq!(always.verdict, LoopVerdict::Bad);
+    let (early, likely) = (u1.limit_earliest_s.unwrap(), u1.limit_after_s.unwrap());
+    assert!(
+        0.5 < early && early < likely && likely < 300.0,
+        "{early} {likely}"
+    );
+    assert!(always.headline.contains("after about"));
+    // Where it settles is what the view without time says, near the limit.
+    let settled = hot.report.parts[0].inside_c.unwrap();
+    assert!(
+        (u1.settled_c / settled - 1.0).abs() < 0.12,
+        "{} {settled}",
+        u1.settled_c
+    );
+    // The curve crosses the limit then.
+    let k = always.seconds.iter().position(|t| *t >= likely).unwrap();
+    assert!(always.c[k - 1] <= u1.limit_c && always.c[k] >= u1.limit_c - 1e-6);
+
+    let once = on(Some(1.0), None);
+    let often = on(Some(1.0), Some(5.0));
+    println!("{} | {}", once.headline, once.because);
+    println!("{} | {}", often.headline, often.because);
+    assert_eq!(once.verdict, LoopVerdict::Good);
+    let peaks = [&once, &often, &always].map(|t| t.places[0].highest_c);
+    assert!(peaks[0] < peaks[1] && peaks[1] < peaks[2], "{peaks:?}");
+    // More than the mean of the pulses alone.
+    assert!(peaks[1] > 25.0 + 0.2 * (settled - 25.0));
+
+    for wrong in [
+        (None, Some(1.0)),
+        (Some(2.0), Some(1.0)),
+        (Some(0.0), None),
+        (Some(f64::NAN), None),
+    ] {
+        assert!(Pulse {
+            on_s: wrong.0,
+            period_s: wrong.1
+        }
+        .checked()
+        .is_err());
+    }
+}
+
+#[test]
+fn an_overload_is_followed_to_its_limit() {
+    // It would end far beyond what a board survives. How long it takes goes about as the square of
+    // the heat while heat only spreads, and at least in proportion.
+    let (doc, copper) = (schematic(SOT), board(""));
+    let after = |w: f64| {
+        let heat = BoardHeat::new(&doc, &copper, &BoardFlows::default(), given(&[("U1", w)]));
+        let t = heat.in_time(Pulse::default()).unwrap();
+        println!("{w} W: {}", t.headline);
+        t.places[0].limit_after_s.unwrap()
+    };
+    let (two, four) = (after(2.0), after(4.0));
+    assert!(four < two / 2.0, "{two} {four}");
 }
