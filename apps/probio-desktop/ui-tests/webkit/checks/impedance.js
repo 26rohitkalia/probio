@@ -57,7 +57,7 @@ const pairsAsked = asks('judge_pairs').length;
 $('#sg-tab-pair').click();
 await wait(200);
 check('a side that has its answer is not asked again', asks('judge_pairs').length === pairsAsked && /stays open/.test(text('#dp-verdict')) && /Pass/.test(text('#sg-tab-pair')), text('.signal-body'));
-key('ArrowRight', {}, $('#sg-tab-pair'));
+key('ArrowRight', {}, $('#sg-tab-mem'));
 await wait(200);
 check('arrows change the side', $('#sg-tab-line').getAttribute('aria-selected') === 'true' && document.activeElement === $('#sg-tab-line') && !!$('#li-net'));
 

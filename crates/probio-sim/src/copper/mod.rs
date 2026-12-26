@@ -26,6 +26,7 @@ mod grid;
 pub mod heat;
 mod holes;
 pub mod impedance;
+pub mod memory;
 pub mod pairs;
 mod planes;
 pub mod review;

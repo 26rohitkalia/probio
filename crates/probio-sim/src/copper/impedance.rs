@@ -582,6 +582,35 @@ impl<'a> Slicer<'a> {
             .map(|s| s[0])
     }
 
+    /// How fast a signal runs along a track, in mm/ns.
+    pub(super) fn speed(&self, t: &Track, at: Point) -> f64 {
+        // Between two planes the laminate alone decides it.
+        let along = [t.to[0] - t.from[0], t.to[1] - t.from[1]];
+        let long = along[0].hypot(along[1]).max(1e-9);
+        let (d, half) = ([-along[1] / long, along[0] / long], t.width / 2.0);
+        let is_over = |k: &usize| self.covers(*k, at, d, half);
+        let above = (0..t.layer).rev().find(is_over);
+        let below = above.and_then(|_| (t.layer + 1..self.layout.layers.len()).find(is_over));
+        if let (Some(above), Some(below)) = (above, below) {
+            let of = |k: usize| self.material(k).permittivity;
+            let all: Vec<f64> = (above..below).map(of).collect();
+            let (low, high) = all
+                .iter()
+                .fold((f64::MAX, f64::MIN), |m, e| (m.0.min(*e), m.1.max(*e)));
+            if high < 1.1 * low {
+                let sides = [
+                    (of(t.layer - 1), self.between(above, t.layer)),
+                    (of(t.layer), self.between(t.layer, below)),
+                ];
+                let near: f64 = sides.iter().map(|s| 1.0 / s.1).sum();
+                let mean = sides.iter().map(|s| s.0 / s.1).sum::<f64>() / near;
+                return LIGHT_MM_NS / mean.sqrt();
+            }
+        }
+        self.solve(&self.beside(t, at, None, 0.0).0)
+            .map_or(LIGHT_MM_NS / (0.7 * USUAL_PERMITTIVITY).sqrt(), |s| s[1])
+    }
+
     /// Impedance and speed, of the pair if it runs beside its partner.
     fn solve(&self, s: &Shape) -> Option<[f64; 2]> {
         let l = self.lines(s)?;

@@ -115,6 +115,14 @@ pub mod figure {
     pub const CABLE: &str = "cable";
     /// Relative to the project.
     pub const IBIS_FILE: &str = "ibis_file";
+    // Of a memory.
+    pub const MEMORY_KIND: &str = "memory_kind";
+    /// Millions of transfers in a second.
+    pub const MEMORY_RATE: &str = "memory_rate";
+    /// Resistor inside of the memory at the end of a data line.
+    pub const ODT_OHMS: &str = "odt_ohms";
+    /// How far the controller may be off between a strobe and its data, to either side.
+    pub const STROBE_ERROR_SECONDS: &str = "strobe_error_seconds";
     // Of the board.
     pub const AIR_C: &str = "air_c";
     pub const PART_LIMIT_C: &str = "part_limit_c";
@@ -137,6 +145,7 @@ impl Figure {
                 | f::DRIVEN_BY
                 | f::DRIVER_MODEL
                 | f::IBIS_FILE
+                | f::MEMORY_KIND
                 | f::EMISSION_LIMIT
                 | f::NOTE,
                 Self::Text(t),
@@ -149,6 +158,9 @@ impl Figure {
                 | f::RISE_SECONDS
                 | f::OHMS
                 | f::MAY_MOVE_VOLTS
+                | f::MEMORY_RATE
+                | f::ODT_OHMS
+                | f::STROBE_ERROR_SECONDS
                 | f::PART_LIMIT_C
                 | f::NEIGHBOUR_VOLTS
                 | f::NEIGHBOUR_RISE_SECONDS,
@@ -170,6 +182,10 @@ impl Figure {
             f::DRIVEN_BY,
             f::DRIVER_MODEL,
             f::IBIS_FILE,
+            f::MEMORY_KIND,
+            f::MEMORY_RATE,
+            f::ODT_OHMS,
+            f::STROBE_ERROR_SECONDS,
             f::WATTS,
             f::CABLE,
             f::AIR_C,

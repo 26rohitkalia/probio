@@ -213,7 +213,8 @@ fn list() -> Value {
                     "target_ohm": { "type": "number", "exclusiveMinimum": 0, "description": "If not given, what the net class of the project states in its name, else 90 for USB, 100 for other pairs, and none for single nets, which are evaluated for reflections" },
                     "rise_s": { "type": "number", "exclusiveMinimum": 0, "default": 1e-9, "description": "Rise time of the signal in seconds" },
                     "waveform": { "type": "boolean", "default": false, "description": "Also solve the edges at each receiver of a single net in three corners: overshoot, ringback between the thresholds and delay. The driver comes from the IBIS file set for its part in probio.toml (`ibis_file`), with `driven_by` and `driver_model` for the net. Without a file there is no verdict" },
-                    "series_ohm": { "type": "number", "minimum": 0, "maximum": 10000, "description": "Resistor to try next to the driver, for `waveform`" }
+                    "series_ohm": { "type": "number", "minimum": 0, "maximum": 10000, "description": "Resistor to try next to the driver, for `waveform`" },
+                    "memory": { "type": "boolean", "default": false, "description": "Also compare the delays of all nets between a controller and its memory, by lane: data against strobe, strobes and addresses against clock, track to add for a match, and for DDR3 and DDR4 what is left of a bit when data are written. `net` selects the memory, else the first. Set memory_kind, memory_rate (MT/s), odt_ohms and strobe_error_seconds of the memory and ibis_file of both parts in probio.toml. Not validated, so no verdict" }
                 }
             }
         },

@@ -357,6 +357,16 @@ impl Via {
     }
 
     /// The impedance matrix of the ports at a frequency, `s` in 1/ns, in ohm.
+    /// The same with its ports in the other order.
+    #[must_use]
+    pub fn turned(&self) -> Self {
+        let mut out = self.clone();
+        for ports in out.modes.iter_mut().flat_map(|m| &mut m.ports) {
+            ports.reverse();
+        }
+        out
+    }
+
     #[must_use]
     pub fn impedance(&self, s: Complex64) -> Matrix {
         let still = self.weights(s)[0] * self.elastance / s;

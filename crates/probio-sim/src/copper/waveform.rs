@@ -161,16 +161,12 @@ impl Chip {
         }
     }
 
-    fn receiver(&self, corner: Corner, supply: f64) -> Buffer {
+    fn receiver(&self, corner: Corner, supply: f64, usual_farad: f64) -> Buffer {
         let known = self.found.as_ref();
         known
             .and_then(|f| Buffer::new(&f.0, corner).ok())
             .unwrap_or_else(|| {
-                let farad = if self.is_connector {
-                    0.0
-                } else {
-                    USUAL_INPUT_F
-                };
+                let farad = if self.is_connector { 0.0 } else { usual_farad };
                 Buffer::input(supply, farad)
             })
     }
@@ -185,8 +181,8 @@ struct Load {
     farad: f64,
 }
 
-struct Study<'a> {
-    board: Board<'a>,
+pub(super) struct Study<'a> {
+    board: &'a Board<'a>,
     doc: &'a SchematicDocument,
     given: &'a Assumptions,
     nets: Vec<(NetId, String, usize)>,
@@ -195,7 +191,11 @@ struct Study<'a> {
     chips: Vec<Chip>,
     loads: Vec<Load>,
     driver: usize,
-    notes: Vec<String>,
+    /// Ohms and rise time of a driver without a file.
+    usual: [f64; 2],
+    /// Of a receiver without a file.
+    usual_farad: f64,
+    pub(super) notes: Vec<String>,
 }
 
 /// Models of the pins of one part.
@@ -250,7 +250,10 @@ fn pin_model(
     if let Some(all) = ibis.selectors.get(&found.model) {
         out.choices = all.iter().map(|(m, a)| [m.clone(), a.clone()]).collect();
     }
-    let wanted = given.text(About::Net(net), figure::DRIVER_MODEL);
+    // What is said of the part counts for all of its pins.
+    let wanted = given
+        .text(About::Net(net), figure::DRIVER_MODEL)
+        .or_else(|| given.text(About::Part(part), figure::DRIVER_MODEL));
     let chosen = models.iter().find(|m| Some(m.name.as_str()) == wanted);
     out.is_unchosen = models.len() > 1 && chosen.is_none();
     let Some(model) = chosen.or(models.first()) else {
@@ -301,13 +304,15 @@ fn root_of(layout: &BoardLayout, way: &Route, pad: usize) -> Option<Root> {
 }
 
 impl<'a> Study<'a> {
-    fn new(
+    /// `by` drives, or whoever looks most like it.
+    pub(super) fn new(
         doc: &'a SchematicDocument,
-        copper: &'a BoardCopper,
+        board: &'a Board<'a>,
         net: &str,
         given: &'a Assumptions,
+        by: Option<&str>,
     ) -> Result<Self, String> {
-        let board = Board::new(doc, copper);
+        let copper = board.copper;
         let place = |id: NetId| board.places.get(&id.0).copied();
         let id = doc
             .nets
@@ -334,10 +339,12 @@ impl<'a> Study<'a> {
             chips: Vec::new(),
             loads: Vec::new(),
             driver: 0,
+            usual: [USUAL_OHM, USUAL_RISE_S],
+            usual_farad: USUAL_INPUT_F,
             notes: Vec::new(),
         };
         out.collect();
-        out.choose()?;
+        out.choose(by)?;
         out.leave_out_unreached()?;
         Ok(out)
     }
@@ -424,7 +431,7 @@ impl<'a> Study<'a> {
                         .find(|p| p.net == Some(*id) && p.component == comp.id && p.number == pin)
                         .map_or(PinKind::Passive, |p| p.kind);
                     let (model, found) =
-                        pin_model(&self.board, self.given, &self.nets[0].1, &comp.part, &pin);
+                        pin_model(self.board, self.given, &self.nets[0].1, &comp.part, &pin);
                     self.chips.push(Chip {
                         pad,
                         leg,
@@ -439,10 +446,9 @@ impl<'a> Study<'a> {
     }
 
     /// Which of the chips drives.
-    fn choose(&mut self) -> Result<(), String> {
-        let said = self
-            .given
-            .text(About::Net(&self.nets[0].1), figure::DRIVEN_BY);
+    fn choose(&mut self, by: Option<&str>) -> Result<(), String> {
+        let own = About::Net(&self.nets[0].1);
+        let said = by.or_else(|| self.given.text(own, figure::DRIVEN_BY));
         let rank = |c: &Chip| {
             let by_file = match (c.drives(), &c.found) {
                 (Some(true), Some((m, _))) if !m.is_input_too => 3,
@@ -656,6 +662,16 @@ fn look(
     seen
 }
 
+/// A net with its ends, ready to be solved in time.
+struct Stage {
+    driver: Buffer,
+    receivers: Vec<Buffer>,
+    channel: Channel,
+    ports: usize,
+    edge_ns: f64,
+    settles_ns: f64,
+}
+
 /// Everything that was solved for one value of the resistor at the driver.
 struct Solved {
     /// `[receiver]`, each in its worst corner.
@@ -674,67 +690,106 @@ impl Study<'_> {
             .and_then(|f| Buffer::new(&f.0, corner).ok())
             .unwrap_or_else(|| {
                 let rise = self.given.number(net, figure::RISE_SECONDS);
-                Buffer::plain(supply, USUAL_OHM, rise.unwrap_or(USUAL_RISE_S))
+                Buffer::plain(supply, self.usual[0], rise.unwrap_or(self.usual[1]))
             })
     }
 
-    fn solve(&self, trial: Option<f64>, supply: f64, is_clock: bool) -> Option<Solved> {
+    /// The net between its ends in one corner, with a resistor to try next to the driver.
+    fn stage(&self, corner: Corner, supply: f64, trial: Option<f64>) -> Option<Stage> {
         let layout = &self.board.copper.layout;
         let legs = self.legs()?;
         let long: f64 = legs.iter().map(|l| l.1.mm()).sum();
         let flight = legs.iter().map(|l| l.1.mm() + l.1.aside_mm).sum::<f64>() / SLOWEST_MM_NS;
-        let receivers: Vec<usize> = (0..self.chips.len())
-            .filter(|&i| i != self.driver)
-            .collect();
         // Where each is: driver, receivers, loads.
         let place = |net: usize, pad: usize| -> Option<(usize, Root)> {
             let leg = legs.iter().position(|l| l.0 == net)?;
             Some((leg, root_of(layout, &legs[leg].1, pad)?))
         };
         let mut taps = vec![(0, Root::Way(0.0))];
-        for &i in &receivers {
+        for i in self.receivers() {
             taps.push(place(self.chips[i].leg, self.chips[i].pad)?);
         }
         for l in &self.loads {
             taps.push(place(l.leg, l.pad)?);
         }
+        let driver = self.driver_in(corner, supply);
+        let edge_ns = driver.rise() / 0.6 * 1e9;
+        let pitch = (edge_ns * 5.0)
+            .min(long / 8.0)
+            .min(1.0)
+            .max(long / 500.0)
+            .max(0.05);
+        let mut lane = self.lane(&legs, pitch)?;
+        lane.taps = taps;
+        let mut channel = Channel::new(&self.board.slicer, layout, &[lane, Lane::NONE], pitch)?;
+        let receivers: Vec<Buffer> = self
+            .receivers()
+            .map(|i| self.chips[i].receiver(corner, driver.supply, self.usual_farad))
+            .collect();
+        let mut ports = vec![self.chips[self.driver].port(corner, &driver)];
+        ports[0].lead.ohm += trial.unwrap_or(0.0);
+        ports.extend(
+            self.receivers()
+                .zip(&receivers)
+                .map(|(i, b)| self.chips[i].port(corner, b)),
+        );
+        ports.extend(self.loads.iter().map(|l| Port {
+            lead: Lead::default(),
+            farad: l.farad,
+        }));
+        channel.connect(&ports);
+        // Until the last echo is gone and every capacitor is charged.
+        let nf: f64 = ports.iter().map(|p| (p.farad + p.lead.farad) * 1e9).sum();
+        let settles = 12.0f64.mul_add(flight, 400.0 * nf) + 2.0 * edge_ns;
+        Some(Stage {
+            driver,
+            receivers,
+            channel,
+            ports: ports.len(),
+            edge_ns,
+            settles_ns: settles,
+        })
+    }
+
+    fn receivers(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.chips.len()).filter(|&i| i != self.driver)
+    }
+
+    /// Voltages at driver, receivers and loads, for edges at these times in seconds.
+    fn run(
+        &self,
+        stage: &Stage,
+        step: f64,
+        edges: Vec<f64>,
+        steps: usize,
+    ) -> Option<Vec<Vec<f64>>> {
+        let edge = Edge {
+            ramp_ns: step,
+            until_ns: stage.settles_ns,
+        };
+        let (dt, rows) = stage.channel.seen_from_ports(&edge)?;
+        let lines = Lines::new(step, dt, &rows, stage.ports)?;
+        let mut ends = vec![End::Driver(&stage.driver, edges, false)];
+        ends.extend(stage.receivers.iter().map(End::Receiver));
+        ends.extend(
+            self.loads
+                .iter()
+                .map(|l| End::Resistor(l.ohm.unwrap_or(1e9), l.volts)),
+        );
+        lines.solve(&ends, steps)
+    }
+
+    fn solve(&self, trial: Option<f64>, supply: f64, is_clock: bool) -> Option<Solved> {
+        let count_of = self.receivers().count();
         let hertz = self
             .given
             .number(About::Net(&self.nets[0].1), figure::HERTZ);
         let mut waves = Vec::new();
         let mut steps_ns = [0.0; 3];
-        let mut seen: Vec<Option<(Seen, Corner)>> = vec![None; receivers.len()];
+        let mut seen: Vec<Option<(Seen, Corner)>> = vec![None; count_of];
         for corner in Corner::ALL {
-            let driver = self.driver_in(corner, supply);
-            let edge_ns = driver.rise() / 0.6 * 1e9;
-            let pitch = (edge_ns * 5.0)
-                .min(long / 8.0)
-                .min(1.0)
-                .max(long / 500.0)
-                .max(0.05);
-            let mut lane = self.lane(&legs, pitch)?;
-            lane.taps.clone_from(&taps);
-            let mut channel = Channel::new(&self.board.slicer, layout, &[lane, Lane::NONE], pitch)?;
-            let buffers: Vec<Buffer> = receivers
-                .iter()
-                .map(|&i| self.chips[i].receiver(corner, driver.supply))
-                .collect();
-            let mut ports = vec![self.chips[self.driver].port(corner, &driver)];
-            ports[0].lead.ohm += trial.unwrap_or(0.0);
-            ports.extend(
-                receivers
-                    .iter()
-                    .zip(&buffers)
-                    .map(|(&i, b)| self.chips[i].port(corner, b)),
-            );
-            ports.extend(self.loads.iter().map(|l| Port {
-                lead: Lead::default(),
-                farad: l.farad,
-            }));
-            channel.connect(&ports);
-            // Until the last echo is gone and every capacitor is charged.
-            let nf: f64 = ports.iter().map(|p| (p.farad + p.lead.farad) * 1e9).sum();
-            let settles = 12.0f64.mul_add(flight, 400.0 * nf) + 2.0 * edge_ns;
+            let stage = self.stage(corner, supply, trial)?;
+            let (driver, edge_ns, settles) = (&stage.driver, stage.edge_ns, stage.settles_ns);
             let half = hertz.map_or_else(|| driver.lasts().mul_add(1e9, settles), |h| 0.5e9 / h);
             let count = if hertz.is_some() { 6 } else { 2 };
             #[allow(clippy::cast_precision_loss)]
@@ -742,25 +797,12 @@ impl Study<'_> {
                 .max(settles / ANSWER_STEPS)
                 .max(half * f64::from(count) / MOST_STEPS)
                 .max(0.001);
-            let edge = Edge {
-                ramp_ns: step,
-                until_ns: settles,
-            };
-            let (dt, rows) = channel.seen_from_ports(&edge)?;
-            let lines = Lines::new(step, dt, &rows, ports.len())?;
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let per_half = (half / step).round().max(4.0) as usize;
             let edges: Vec<f64> = (0..count).map(|k| f64::from(k) * half * 1e-9).collect();
-            let mut ends = vec![End::Driver(&driver, edges, false)];
-            ends.extend(buffers.iter().map(End::Receiver));
-            ends.extend(
-                self.loads
-                    .iter()
-                    .map(|l| End::Resistor(l.ohm.unwrap_or(1e9), l.volts)),
-            );
             #[allow(clippy::cast_sign_loss)]
             let count = count as usize;
-            let mut got = lines.solve(&ends, per_half * count)?;
+            let mut got = self.run(&stage, step, edges, per_half * count)?;
             // The last period, seen from the edge at the driver.
             let middle = |v: &[f64], from: usize| -> f64 {
                 let at = v[from..]
@@ -773,7 +815,7 @@ impl Study<'_> {
             };
             let from = per_half * (count - 2);
             let leaves = driver.middle() * 1e9;
-            for (k, b) in buffers.iter().enumerate() {
+            for (k, b) in stage.receivers.iter().enumerate() {
                 let v = &got[k + 1];
                 let delay = (middle(v, from) - leaves).max(0.0);
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -805,7 +847,7 @@ impl Study<'_> {
             }
             steps_ns[corner as usize] = step;
             waves.push(
-                got.drain(1..=receivers.len())
+                got.drain(1..=count_of)
                     .map(|v| v[from..].to_vec())
                     .collect(),
             );
@@ -815,6 +857,97 @@ impl Study<'_> {
             waves,
             step_ns: steps_ns,
         })
+    }
+}
+
+/// A row of bits into a memory.
+pub(super) struct Bits<'a> {
+    pub pattern: &'a [bool],
+    pub ui_ns: f64,
+    pub supply: f64,
+    /// Ohms and rise time of the driver if no file has it.
+    pub usual: [f64; 2],
+    /// Capacitance of a pin of the receiver if no file has it.
+    pub farad: f64,
+    /// Resistor in the receiver, and what it pulls to as a share of the supply.
+    pub ends: [f64; 2],
+}
+
+/// Voltage at a receiver.
+pub(super) struct Wave {
+    pub step_ns: f64,
+    pub volts: Vec<f64>,
+    pub supply: f64,
+}
+
+impl Wave {
+    /// Between two steps on the line between them.
+    pub(super) fn at(&self, ns: f64) -> f64 {
+        let x = (ns / self.step_ns).max(0.0);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let k = (x as usize).min(self.volts.len() - 2);
+        #[allow(clippy::cast_precision_loss)]
+        let part = (x - k as f64).min(1.0);
+        (self.volts[k + 1] - self.volts[k]).mul_add(part, self.volts[k])
+    }
+}
+
+/// Steps in an edge from end to end, and the least of them in a bit.
+const EDGE_STEPS: f64 = 9.0;
+const BIT_STEPS: f64 = 12.0;
+
+impl Study<'_> {
+    /// What a part on the net sees of a row of bits that follows a low level.
+    pub(super) fn bits(&mut self, of: &Bits, at: &str, corner: Corner) -> Option<Wave> {
+        self.usual = of.usual;
+        self.usual_farad = of.farad;
+        let index = self
+            .receivers()
+            .position(|i| self.chips[i].model.part == at)?;
+        let chip = self.receivers().nth(index)?;
+        let end = Load {
+            pad: self.chips[chip].pad,
+            leg: self.chips[chip].leg,
+            ohm: Some(of.ends[0]),
+            volts: 0.0,
+            farad: 0.0,
+        };
+        self.loads.push(end);
+        let found = (|| {
+            // The slow and the fast corner have a supply of their own.
+            let supply = self.driver_in(corner, of.supply).supply;
+            self.loads.last_mut()?.volts = of.ends[1] * supply;
+            let stage = self.stage(corner, of.supply, None)?;
+            let each = (of.ui_ns / stage.edge_ns * EDGE_STEPS)
+                .ceil()
+                .max(BIT_STEPS);
+            let step = of.ui_ns / each;
+            let mut edges = Vec::new();
+            let mut last = false;
+            for (k, &bit) in of.pattern.iter().enumerate() {
+                if bit != last {
+                    #[allow(clippy::cast_precision_loss)]
+                    edges.push(k as f64 * of.ui_ns * 1e-9);
+                }
+                last = bit;
+            }
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let steps = (of.pattern.len() + 4) * each as usize;
+            let mut all = self.run(&stage, step, edges, steps)?;
+            Some(Wave {
+                step_ns: step,
+                volts: all.swap_remove(index + 1),
+                supply,
+            })
+        })();
+        self.loads.pop();
+        found
+    }
+
+    /// The models of driver and receiver as far as files have them.
+    pub(super) fn models(&self, at: &str) -> [Option<&PinModel>; 2] {
+        let to = self.chips.iter().find(|c| c.model.part == at);
+        [Some(&self.chips[self.driver].model), to.map(|c| &c.model)]
     }
 }
 
@@ -845,7 +978,8 @@ pub fn judge(
             "{net} is half of a pair. Differential Pairs evaluates the waveform of both"
         ));
     }
-    let study = Study::new(doc, copper, &net, &question.given)?;
+    let board = Board::new(doc, copper);
+    let study = Study::new(doc, &board, &net, &question.given, None)?;
     if study.chips.len() + study.loads.len() > MOST_PORTS {
         return Err(format!(
             "{net} has {} connections. Up to {MOST_PORTS} can be solved",
@@ -896,7 +1030,9 @@ pub fn judge(
             .filter(|c| c.0 != study.driver)
             .zip(&solved.seen)
             .map(|((_, c), (s, corner))| {
-                let own = c.receiver(Corner::Typical, driver.supply).thresholds;
+                let own = c
+                    .receiver(Corner::Typical, driver.supply, USUAL_INPUT_F)
+                    .thresholds;
                 Receiver {
                     at: c.model.clone(),
                     verdict: s.verdict,

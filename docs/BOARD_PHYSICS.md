@@ -523,6 +523,27 @@ are stepped in time against the linear answer of its tracks.
 - Only single nets are solved. Differential pairs have their own tool.
 - Not compared with a measured board.
 
+### Memory (`crates/probio-sim/src/copper/memory.rs`)
+
+A controller and its memory are found by the nets they share, such as `DQ0` to `DQ7` and `DQS0`. Each net is timed from
+pad to pad: its tracks by their own cross-section, its vias by their depth, and the length inside of the packages if the
+footprints have it. Data are compared with their strobe, strobes and addresses with their clock.
+
+For DDR3 up to 1600 MT/s and DDR4 up to 2666 MT/s, a pattern with every row of seven bits is written to each data pin,
+from the IBIS file of the controller or a usual driver, into the termination of the memory. What is left before and after
+the strobe is the margin, less what the data sheet asks for.
+
+| Case | Known answer | Ours |
+|---|---|---|
+| Microstrip 10 mm longer than its strobe | Hammerstad's formula, 59.5 ps | within 1.8 ps |
+| Matched line, bit of 1250 ps | half of the bit less 250 ps: 375 ps | 372 ps |
+| The same margin with the net 10 mm longer | less by its delay | within 4 ps |
+
+- Not compared with a measured board, so no verdict is given.
+- Writing only. Reading depends on the timing of the controller.
+- Crosstalk, noise on the supply and jitter of the strobe are not counted. The error of the controller is, once it is entered.
+- DDR5 and LPDDR are compared by delay only.
+
 ### Differential pairs (`crates/probio-sim/src/copper/pairs.rs`)
 
 Two nets are a pair if their names say so, and their parts say what it carries or they run side by side for more than

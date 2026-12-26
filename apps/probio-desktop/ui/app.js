@@ -5476,6 +5476,7 @@ const instApi = {
   judgePairs: (question) => invoke('judge_pairs', { question }),
   pickCableFile: () => invoke('pick_cable_file'),
   judgeWaveform: (question) => invoke('judge_waveform', { question }),
+  judgeMemory: (question) => invoke('judge_memory', { question }),
   pickIbisFile: () => invoke('pick_ibis_file'),
   judgeCrosstalk: (question) => invoke('judge_crosstalk', { question }),
   judgeImpedance: (question) => invoke('judge_impedance', { question }),

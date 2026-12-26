@@ -531,6 +531,9 @@ window.__TAURI__ = {
         case 'judge_waveform':
           if (!window.__waveform) throw 'CLK connects no two chips';
           return window.__waveform(a.question);
+        case 'judge_memory':
+          if (!window.__memory) throw 'CLK belongs to no memory';
+          return window.__memory(a.question);
         case 'pick_ibis_file':
           return window.__ibisFile ?? null;
         case 'pick_cable_file':

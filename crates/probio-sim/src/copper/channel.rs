@@ -426,16 +426,21 @@ impl Channel {
     fn circuit(&self, s: Complex64) -> Option<Circuit> {
         let real = |v: f64| Complex64::new(v, 0.0);
         let mut circuit = Circuit::new(self.nodes);
-        // The same lines come back many times along the way.
+        // The same lines come back many times along the way, and mostly with the same length.
         let mut known: Vec<(*const Waves, _)> = Vec::new();
+        let mut last: Option<(usize, f64, _)> = None;
         for p in &self.pieces {
             let key = Arc::as_ptr(&p.waves);
             let i = known.iter().position(|k| k.0 == key).unwrap_or_else(|| {
                 known.push((key, p.waves.at(s)));
                 known.len() - 1
             });
-            let (z, y) = &known[i].1;
-            circuit.add(&probio_field::ports::line(z, y, p.mm)?, &p.nodes);
+            let is_last = |l: &(usize, f64, _)| l.0 == i && l.1.to_bits() == p.mm.to_bits();
+            if !last.as_ref().is_some_and(is_last) {
+                let (z, y) = &known[i].1;
+                last = Some((i, p.mm, probio_field::ports::line(z, y, p.mm)?));
+            }
+            circuit.add(&last.as_ref()?.2, &p.nodes);
         }
         for &(a, b, ohm) in &self.ohms {
             circuit.join(a, Some(b), real(1.0 / ohm));

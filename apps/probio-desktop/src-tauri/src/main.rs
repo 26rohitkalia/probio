@@ -378,6 +378,7 @@ fn main() {
             emission::study_emissions,
             impedance::judge_impedance,
             impedance::judge_waveform,
+            impedance::judge_memory,
             impedance::pick_ibis_file,
             crosstalk::judge_crosstalk,
             pairs::judge_pairs,

@@ -3,12 +3,13 @@
 use probio_sim::copper::impedance::{
     choices, edge_on, judge, ImpedanceQuestion, ImpedanceReport, NetChoice,
 };
+use probio_sim::copper::memory::{self, MemoryQuestion, MemoryReport};
 use probio_sim::copper::waveform::{self, WaveQuestion, WaveReport};
 use tauri::{AppHandle, State};
 
 use super::assumptions;
 use super::kicad::{pick_file, stored_path};
-use crate::state::{board_facts, AppRuntimeState};
+use crate::state::{begin, board_facts, with_progress, AppRuntimeState};
 
 /// Judge a net of the open board with the widths being tried, and list the nets there are.
 #[tauri::command]
@@ -83,4 +84,32 @@ pub async fn judge_waveform(
     tauri::async_runtime::spawn_blocking(move || waveform::judge(&doc, &copper, &question))
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// The nets between a controller and its memory.
+#[tauri::command]
+pub async fn judge_memory(
+    app: AppHandle,
+    mut question: MemoryQuestion,
+    state: State<'_, AppRuntimeState>,
+) -> Result<MemoryReport, String> {
+    let copper = board_facts(&state.rt)
+        .copper
+        .ok_or("The project has no board")?;
+    let doc = {
+        let rt = state
+            .rt
+            .lock()
+            .map_err(|_| "state lock poisoned".to_string())?;
+        question.given = assumptions::read(&rt)?;
+        rt.doc.clone().ok_or("no schematic loaded")?
+    };
+    let cancel = begin(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        with_progress(&app, "Memory", &cancel, |go_on| {
+            memory::judge_while(&doc, &copper, &question, go_on)
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }

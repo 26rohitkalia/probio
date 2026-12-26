@@ -13,6 +13,10 @@ export const PAIR_KINDS = [
 export const EMISSION_LIMITS = [['cispr_b', 'CISPR 32 B, homes'], ['cispr_a', 'CISPR 32 A, industry'], ['fcc_b', 'FCC B, homes'], ['fcc_a', 'FCC A, industry']];
 
 /** Every figure by its key in the file: what it is of, its unit or choices, the instruments that use it, and what counts without it. */
+export const MEMORY_KINDS = [['ddr3', 'DDR3'], ['ddr3l', 'DDR3L'], ['ddr4', 'DDR4'], ['other', 'Another, delays only']];
+const RATES = [800, 1066, 1333, 1600, 1866, 2133, 2400, 2666].map((r) => [r, `${r} MT/s`]);
+const ODT_OHMS = [34, 40, 48, 60, 80, 120, 240].map((r) => [r, `${r} Ω`]);
+
 export const FIGURES = {
   hertz: { of: 'net', name: 'Frequency', unit: 'Hz', used: ['emc', 'wave'] },
   volts: { of: 'net', name: 'Swing', unit: 'V', used: ['emc', 'xtalk', 'wave'] },
@@ -22,8 +26,12 @@ export const FIGURES = {
   carries: { of: 'net', name: 'Carries', choices: PAIR_KINDS, used: ['pair'] },
   cable_file: { of: 'net', name: 'Cable at its far end', file: 'pickCableFile', used: ['pair'] },
   driven_by: { of: 'net', name: 'Driven by', words: true, used: ['wave'] },
-  driver_model: { of: 'net', name: 'Model of its driver', words: true, used: ['wave'] },
-  ibis_file: { of: 'part', name: 'IBIS file', file: 'pickIbisFile', used: ['wave'] },
+  driver_model: { of: 'net', name: 'Model of its driver', words: true, used: ['wave', 'mem'] },
+  ibis_file: { of: 'part', name: 'IBIS file', file: 'pickIbisFile', used: ['wave', 'mem'] },
+  memory_kind: { of: 'part', name: 'Kind of memory', choices: MEMORY_KINDS, used: ['mem'] },
+  memory_rate: { of: 'part', name: 'Rate of the memory', choices: RATES, used: ['mem'] },
+  odt_ohms: { of: 'part', name: 'Termination in the memory', choices: ODT_OHMS, used: ['mem'] },
+  strobe_error_seconds: { of: 'part', name: 'Timing error between strobe and data', unit: 's', used: ['mem'] },
   watts: { of: 'part', name: 'Heat', unit: 'W', least: 0, used: ['heat'] },
   cable: { of: 'part', name: 'Has a cable', choices: [[true, 'Yes'], [false, 'No']], used: ['emc'] },
   air_c: { of: 'board', name: 'Air around the board', unit: '°C', least: -60, usual: 25, used: ['heat'] },

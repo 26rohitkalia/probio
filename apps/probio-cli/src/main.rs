@@ -32,6 +32,7 @@ use probio_kicad::{
 use probio_sim::copper::crosstalk::CrosstalkQuestion;
 use probio_sim::copper::emission::EmissionQuestion;
 use probio_sim::copper::impedance::ImpedanceQuestion;
+use probio_sim::copper::memory::MemoryQuestion;
 use probio_sim::copper::pairs::PairQuestion;
 use probio_sim::copper::switching::{Given, LoopVerdict};
 use probio_sim::copper::waveform::WaveQuestion;
@@ -257,6 +258,22 @@ enum SubCmd {
         /// Try a resistor next to the driver, in ohms
         #[arg(long)]
         series: Option<f64>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Compare the delays between a controller and its memory, lane by lane, and solve what is left of a bit
+    /// when data are written to DDR3 or DDR4.
+    /// Kind, rate, termination and files are read from probio.toml: `memory_kind`, `memory_rate` (MT/s),
+    /// `odt_ohms` and `strobe_error_seconds` of the memory, `ibis_file` and `driver_model` of either part
+    Memory {
+        /// Path to `.kicad_pro`, `.kicad_sch`, or project directory
+        project: PathBuf,
+        /// The memory, such as U7. The first on the board if not given
+        #[arg(long)]
+        part: Option<String>,
+        /// A net of the memory
+        #[arg(long)]
+        net: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -1420,6 +1437,33 @@ fn run() -> ExitCode {
                     serde_json::to_string_pretty(&found).unwrap_or_else(|_| "{}".to_string())
                 ),
                 Ok(found) => board::print_waveform(&found),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(2);
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        SubCmd::Memory {
+            project,
+            part,
+            net,
+            json,
+        } => {
+            let answer = resolve_sch_path(&project).and_then(|sch| {
+                let question = MemoryQuestion {
+                    part,
+                    net,
+                    ..MemoryQuestion::default()
+                };
+                board::memory(&sch, &question)
+            });
+            match answer {
+                Ok(found) if json => println!(
+                    "{}",
+                    serde_json::to_string_pretty(&found).unwrap_or_else(|_| "{}".to_string())
+                ),
+                Ok(found) => board::print_memory(&found),
                 Err(e) => {
                     eprintln!("error: {e}");
                     return ExitCode::from(2);

@@ -101,6 +101,14 @@ fn about(mm: f64) -> f64 {
     (mm * 20.0).round() / 20.0
 }
 
+/// Give planes the opening of the first of them.
+fn alike<'a>(sheets: impl Iterator<Item = &'a mut Sheet>) {
+    let mut first = None;
+    for opening in sheets.filter_map(|s| s.opening.as_mut()) {
+        *opening = *first.get_or_insert(*opening);
+    }
+}
+
 /// A via as the field solver wants it. `partner` is the via of the other half of a pair. `is_drilled`
 /// leaves out what a drill from the far side can take away. None without planes around it.
 pub(super) fn shape_of(
@@ -152,7 +160,7 @@ pub(super) fn shape_of(
             barrel[0] = depth(used[0]) - half(used[0]) - left;
         }
     }
-    let sheets: Vec<Sheet> = (0..layout.layers.len())
+    let mut sheets: Vec<Sheet> = (0..layout.layers.len())
         .map(|l| {
             let has_pad = (via.layers.0..=via.layers.1).contains(&l)
                 && depth(l) > barrel[0] - 1e-6
@@ -165,6 +173,9 @@ pub(super) fn shape_of(
             }
         })
         .collect();
+    // Behind the first plane past its end a via has no field. Taken alike, more vias are the same.
+    alike(sheets.iter_mut().filter(|s| s.depth > barrel[1]));
+    alike(sheets.iter_mut().rev().filter(|s| s.depth < barrel[0]));
     // Vias and plated holes of the planes bring the current back.
     let mut away: Vec<(f64, f64)> = layout
         .vias
@@ -195,7 +206,8 @@ pub(super) fn shape_of(
     Some(ViaShape {
         radius,
         barrel,
-        ring: about(ring),
+        // Only its logarithm counts, so steps of 10 % are fine enough.
+        ring: 1.1_f64.powf((ring.max(0.05).ln() / 1.1_f64.ln()).round()),
         ports: vec![index(c.layers[0])?, index(c.layers[1])?],
         laminate: laminate(layout),
         sheets,
@@ -227,6 +239,16 @@ pub(super) fn laminate(layout: &BoardLayout) -> Laminate {
 impl Slicer<'_> {
     /// A via, solved once for all that are like it.
     pub(super) fn via(&self, shape: &ViaShape) -> Option<Arc<Via>> {
+        if let [first, last] = shape.ports[..] {
+            if first > last {
+                let ports = vec![last, first];
+                let same = self.via(&ViaShape {
+                    ports,
+                    ..shape.clone()
+                })?;
+                return Some(Arc::new(same.turned()));
+            }
+        }
         #[allow(clippy::cast_possible_truncation)]
         let um = |mm: f64| (mm * 1e3).round() as i64;
         let mut key = vec![um(shape.radius), um(shape.ring)];

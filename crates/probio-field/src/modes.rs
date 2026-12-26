@@ -51,7 +51,21 @@ impl Form {
 }
 
 pub(crate) fn dot(a: &[f64], b: &[f64]) -> f64 {
-    a.iter().zip(b).map(|(a, b)| a * b).sum()
+    // In eight sums side by side, which a processor adds at once.
+    let (long, short) = (a.chunks_exact(8), b.chunks_exact(8));
+    let left: f64 = long
+        .remainder()
+        .iter()
+        .zip(short.remainder())
+        .map(|(a, b)| a * b)
+        .sum();
+    let mut sums = [0.0; 8];
+    for (a, b) in long.zip(short) {
+        for i in 0..8 {
+            sums[i] += a[i] * b[i];
+        }
+    }
+    left + sums.iter().sum::<f64>()
 }
 
 /// Solutions for currents in the ports, and for the charge that those move, and so on, made

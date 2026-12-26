@@ -15,6 +15,7 @@ use probio_sim::copper::emission::{
 use probio_sim::copper::impedance::{
     choices, judge, ImpedanceQuestion, ImpedanceReport, NetChoice,
 };
+use probio_sim::copper::memory::{MemoryQuestion, MemoryReport};
 use probio_sim::copper::pairs::{PairKind, PairQuestion, PairReport};
 use probio_sim::copper::review::{rank, review_all, Area, AreaReview, Judged, Reviewed, Tried};
 use probio_sim::copper::signal_path::{Element, ElementKind};
@@ -760,6 +761,61 @@ pub fn print_waveform(r: &WaveReport) {
     }
     if let Some(f) = &r.fix {
         println!("  → {}: {:.2} V above the supply", f.text, f.over_v);
+    }
+    for n in &r.notes {
+        println!("  {n}");
+    }
+}
+
+pub fn memory(sch: &Path, question: &MemoryQuestion) -> Result<MemoryReport, String> {
+    let doc = load_hierarchical_schematic(sch).map_err(|e| e.to_string())?;
+    let (_, copper) = crate::board_facts(sch)?;
+    let copper = copper.ok_or("there is no board next to this schematic")?;
+    let question = MemoryQuestion {
+        given: crate::assumptions(sch)?,
+        ..question.clone()
+    };
+    probio_sim::copper::memory::judge(&doc, &copper, &question)
+}
+
+pub fn print_memory(r: &MemoryReport) {
+    println!("{} on {}: {}", r.memory, r.controller, r.headline);
+    for line in [&r.because, &r.todo] {
+        if !line.is_empty() {
+            println!("  {line}");
+        }
+    }
+    let mark = |is_guess: bool| if is_guess { "?" } else { "" };
+    println!(
+        "  {}{} at {} MT/s{}, {} Ω{} in the memory",
+        r.kind_name,
+        mark(r.is_kind_guess),
+        r.rate,
+        mark(r.is_rate_guess),
+        r.odt_ohm,
+        mark(r.is_odt_guess)
+    );
+    let ps = |v: Option<f64>| v.map_or_else(|| "-".to_string(), |v| format!("{v:.0}"));
+    for l in r.lanes.iter().chain(&r.address) {
+        println!(
+            "  {}: strobe or clock {} ps, halves {} ps apart, nets spread over {} ps",
+            l.name,
+            ps(l.strobe_ps),
+            ps(l.strobe_skew_ps),
+            ps(l.spread_ps)
+        );
+        for b in &l.bits {
+            let margin = b.margin_ps.map_or_else(String::new, |m| {
+                format!(", margins {:.0} and {:.0} ps", m[0], m[1])
+            });
+            println!(
+                "    {:<8} {:>6.1} mm, {} vias, {:>5} ps after{margin}",
+                b.name,
+                b.mm,
+                b.vias,
+                ps(b.late_ps)
+            );
+        }
     }
     for n in &r.notes {
         println!("  {n}");

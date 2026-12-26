@@ -18,7 +18,42 @@ const ONE: Complex64 = Complex64::new(1.0, 0.0);
 #[derive(Debug, Clone, PartialEq)]
 pub struct Matrix {
     n: usize,
-    v: Vec<Complex64>,
+    v: Values,
+}
+
+/// Up to this size a matrix has its values in itself. Millions of them are made for one waveform.
+const SMALL: usize = 4;
+
+#[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
+enum Values {
+    Small([Complex64; SMALL * SMALL], usize),
+    Large(Vec<Complex64>),
+}
+
+impl std::ops::Deref for Values {
+    type Target = [Complex64];
+    fn deref(&self) -> &[Complex64] {
+        match self {
+            Self::Small(v, count) => &v[..*count],
+            Self::Large(v) => v,
+        }
+    }
+}
+
+impl std::ops::DerefMut for Values {
+    fn deref_mut(&mut self) -> &mut [Complex64] {
+        match self {
+            Self::Small(v, count) => &mut v[..*count],
+            Self::Large(v) => v,
+        }
+    }
+}
+
+impl PartialEq for Values {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
 }
 
 impl std::ops::Index<(usize, usize)> for Matrix {
@@ -39,7 +74,11 @@ impl Matrix {
     pub fn zero(n: usize) -> Self {
         Self {
             n,
-            v: vec![ZERO; n * n],
+            v: if n <= SMALL {
+                Values::Small([ZERO; SMALL * SMALL], n * n)
+            } else {
+                Values::Large(vec![ZERO; n * n])
+            },
         }
     }
 
@@ -152,7 +191,7 @@ impl Matrix {
             }
             log += weight * size.ln();
             weight /= 2.0;
-            for v in &mut square.v {
+            for v in square.v.iter_mut() {
                 *v /= size;
             }
             square = square.times(&square);
@@ -191,6 +230,18 @@ pub fn admittance_of_s(s: &Matrix, ohm: f64) -> Option<Matrix> {
 pub fn line(z: &Matrix, y: &Matrix, mm: f64) -> Option<Matrix> {
     let n = z.size();
     // d/dx [V, I] = −[[0, Z], [Y, 0]]·[V, I]. Its exponential: a series over a short piece, doubled.
+    if n == 1 {
+        // One conductor has it in closed form.
+        let (z, y) = (z[(0, 0)], y[(0, 0)]);
+        let rate = (z * y).sqrt();
+        let turn = (rate * mm).sinh();
+        if !turn.is_finite() || turn.norm_sqr() < 1e-280 {
+            return None;
+        }
+        let own = y / rate / turn;
+        let near = own * (rate * mm).cosh();
+        return Some(Matrix::of(2, |i, j| if i == j { near } else { -own }));
+    }
     let size = |m: &Matrix| -> f64 {
         (0..n)
             .map(|i| (0..n).map(|j| m[(i, j)].norm()).sum::<f64>())
@@ -214,7 +265,7 @@ pub fn line(z: &Matrix, y: &Matrix, mm: f64) -> Option<Matrix> {
     let mut term = chain.clone();
     for k in 1..=12 {
         term = term.times(&step);
-        for v in &mut term.v {
+        for v in term.v.iter_mut() {
             *v /= f64::from(k);
         }
         chain = chain.plus(&term, 1.0);
@@ -439,6 +490,13 @@ mod tests {
             let s = Complex64::new(0.0, TAU * ghz);
             let (z, y) = plain(s, 0.05);
             let m = line(&z, &y, mm).unwrap();
+            // Two beside each other are solved another way. Without coupling they are the same line twice.
+            let both = |m: &Matrix| Matrix::of(2, |i, j| if i == j { m[(0, 0)] } else { ZERO });
+            let two = line(&both(&z), &both(&y), mm).unwrap();
+            for (i, j) in [(0, 0), (0, 2), (2, 0), (2, 2)] {
+                let off = (two[(i, j)] - m[(i / 2, j / 2)]).norm() / m[(0, 0)].norm();
+                assert!(off < 1e-9, "{ghz} GHz, {mm} mm: {off}");
+            }
             let gamma = (z[(0, 0)] * y[(0, 0)]).sqrt();
             let own = (y[(0, 0)] / z[(0, 0)]).sqrt();
             let start = own / (gamma * mm).tanh();

@@ -20,6 +20,7 @@ use probio_kicad::{
 use probio_sim::copper::crosstalk::CrosstalkQuestion;
 use probio_sim::copper::emission::EmissionQuestion;
 use probio_sim::copper::impedance::ImpedanceQuestion;
+use probio_sim::copper::memory::MemoryQuestion;
 use probio_sim::copper::pairs::PairQuestion;
 use probio_sim::copper::supply::{UP_TO_HZ, USUAL_SHARE, USUAL_STEP_A};
 use probio_sim::copper::switching::Given;
@@ -725,6 +726,16 @@ pub(super) fn call(workspace_root: &Path, name: &str, args: &Value) -> Result<Va
                 let mut wave = serde_json::to_value(report).map_err(|e| e.to_string())?;
                 wave["traces"].take();
                 found["waveform"] = wave;
+            }
+            if args.get("memory").and_then(Value::as_bool) == Some(true) {
+                let question = MemoryQuestion {
+                    net: args.get("net").and_then(Value::as_str).map(String::from),
+                    ..MemoryQuestion::default()
+                };
+                let report = crate::board::memory(&sch, &question)?;
+                let mut memory = serde_json::to_value(report).map_err(|e| e.to_string())?;
+                memory["eye"]["traces"].take();
+                found["memory"] = memory;
             }
             Ok(found)
         }

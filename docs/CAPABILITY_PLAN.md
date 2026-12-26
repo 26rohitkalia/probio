@@ -528,6 +528,15 @@ Result of step 4.1:
   pin, it gives no verdict.
 - Not covered: pairs, ground bounce, and outputs that switch together.
 
+Result of step 4.2:
+
+- Lanes, delays and margins are a tab of Signals, `probio memory`, and an option of `analyze_impedance`. Tried on open boards
+  with DDR3 (18 data nets in about 1 s on an Apple A18 Pro), LPDDR4 and DDR5 (130 nets, delays only, about 3 s).
+- The DDR5 board showed that nets over hierarchical buses were split. They are joined now, and the nets of 98 projects agree with
+  the netlist of KiCad.
+- Single lines are solved in closed form, and vias that differ only where they have no field are solved once. That halved the time.
+- V5 is still open: no verdict until there is a measured board.
+
 ### Step 5: Power design (independent)
 
 | Part | Code | Done when |

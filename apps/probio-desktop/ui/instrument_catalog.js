@@ -55,6 +55,7 @@ export const ASPECTS = [
   { kind: 'wave', name: 'Waveform', tag: 'IBIS', desc: 'Edges at each receiver, with the driver from its IBIS file' },
   { kind: 'xtalk', name: 'Crosstalk', tag: 'mV', desc: 'Voltage coupled into a net by its neighbours, and fixes' },
   { kind: 'pair', name: 'Differential Pairs', tag: 'USB', desc: 'Impedance, skew and eye of USB, Ethernet and other pairs' },
+  { kind: 'mem', name: 'Memory', tag: 'DDR', desc: 'Delays and margins of the lanes between a controller and its DDR3 or DDR4 memory' },
 ];
 
 export const INSTRUMENT_CATALOG = INSTRUMENT_GROUPS.flatMap((g) => g.items);

@@ -2900,6 +2900,9 @@ body.reduced-motion .refused { animation-name: probioValFlash; }
 .inst-table.mode-table { width: auto; }
 .mode-table th { text-align: left; font-weight: 400; color: var(--ink-3); white-space: nowrap; }
 .mode-table .eng-input { width: 104px; }
+.link-btn[aria-pressed="true"] { color: var(--accent); }
+.late-bar { position: relative; display: block; min-width: 90px; height: 10px; background: linear-gradient(var(--rule-strong), var(--rule-strong)) center / 1px 100% no-repeat, linear-gradient(var(--rule), var(--rule)) center / 100% 1px no-repeat; }
+.late-bar i { position: absolute; top: 1px; width: 8px; height: 8px; margin-left: -4px; border-radius: 50%; background: var(--ramp-2); }
 .share-bar { display: block; min-width: 120px; }
 .inst-table .eng-input { width: 110px; }
 .inst-table .eng-input.as-note { width: 100%; min-width: 150px; font-family: inherit; border-color: transparent; background: transparent; text-overflow: ellipsis; }

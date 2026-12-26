@@ -61,6 +61,8 @@ pub struct Pad {
     round: bool,
     /// Widest size of its hole, 0 without one.
     pub hole: f64,
+    /// From the pad to the die, as the footprint states it. 0 if it does not.
+    pub die_mm: f64,
     /// Extra copper of a pad with a custom shape, around its position and before its rotation.
     outlines: Vec<Vec<Point>>,
 }
@@ -214,6 +216,7 @@ impl Pad {
             half,
             round: false,
             hole: 0.0,
+            die_mm: 0.0,
             outlines: Vec::new(),
         }
     }
@@ -614,6 +617,7 @@ fn read_pad(
             .flatten()
             .filter_map(|d| d.as_atom()?.parse::<f64>().ok())
             .fold(0.0, f64::max),
+        die_mm: child_number(pad, "die_length").unwrap_or(0.0).max(0.0),
         outlines: pad
             .find_child("primitives")
             .into_iter()
