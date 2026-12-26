@@ -12,6 +12,15 @@ const ROWS_SHOWN = 8;
 const mm = (v) => (v == null ? '—' : `${+v.toFixed(2)} mm`);
 const ohms = ([low, high]) => (high - low < 1.5 ? `${Math.round(low)} Ω` : `${Math.round(low)} to ${Math.round(high)} Ω`);
 /** Both halves of a pair in one name. */
+/** The foil is not in the board file, so loss is a range where it matters. */
+const loss = (r) => {
+  if (r.loss_db == null) return '';
+  const [low, high] = r.loss_range_db ?? [r.loss_db, r.loss_db];
+  const digits = r.loss_db < 1 ? 2 : 1;
+  const [a, b] = [low, high].map((v) => v.toFixed(digits));
+  return a === b ? `${a} dB` : `${a} to ${b} dB, by roughness of the foil`;
+};
+
 export const lineName = (n) => (n.partner ? `${n.net} and ${n.partner}` : n.net);
 
 export async function renderImpedance(root, state, api, { title, net }) {
@@ -83,7 +92,7 @@ export async function renderImpedance(root, state, api, { title, net }) {
       ['Length', mm(r.length_mm)],
       ['Delay', `${Math.round(r.picoseconds)} ps`],
       ['Critical from', mm(Math.round(r.short_mm))],
-      ['Loss at its edge', r.loss_db == null ? '' : `${r.loss_db.toFixed(r.loss_db < 1 ? 2 : 1)} dB`],
+      ['Loss at its edge', loss(r)],
     ]);
     $('li-show').innerHTML = r.map ? '<button type="button" class="btn-ghost" data-show>Show on Board</button>' : '';
     root.querySelector('[data-show]')?.addEventListener('click', () => api.showLoop(views(r), 0));

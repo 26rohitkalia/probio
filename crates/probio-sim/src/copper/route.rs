@@ -20,6 +20,21 @@ impl Step {
     }
 }
 
+/// What a branch grows from: a place on the way, by its distance from the start in mm, or the end
+/// of another branch, by index.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Root {
+    Way(f64),
+    Branch(usize),
+}
+
+/// Part of a track that is not on the way, but joined to it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Branch {
+    pub root: Root,
+    pub step: Step,
+}
+
 /// The way between two pads.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Route {
@@ -30,6 +45,9 @@ pub struct Route {
     pub ends: [usize; 2],
     /// Tracks of the net that are not on the way.
     pub aside_mm: f64,
+    /// Those of them that hang on the way, each after what it grows from. What lies inside of a pad is
+    /// left out.
+    pub branches: Vec<Branch>,
 }
 
 impl Route {
@@ -47,6 +65,12 @@ impl Route {
         }
         self.vias.reverse();
         self.ends.reverse();
+        let mm = self.mm();
+        for b in &mut self.branches {
+            if let Root::Way(at) = &mut b.root {
+                *at = mm - *at;
+            }
+        }
         self
     }
 }
@@ -82,11 +106,13 @@ impl Graph {
         self.links[b].push((a, mm, back));
     }
 
-    /// Distance to every node, and the link each was reached by.
-    fn from(&self, start: usize) -> Vec<(f64, Option<(usize, Link)>)> {
+    /// Distance to every node from the nearest of these, and the link each was reached by.
+    fn from(&self, starts: &[usize]) -> Vec<(f64, Option<(usize, Link)>)> {
         let mut best = vec![(f64::INFINITY, None); self.links.len()];
         let mut done = vec![false; self.links.len()];
-        best[start].0 = 0.0;
+        for &s in starts {
+            best[s].0 = 0.0;
+        }
         // Nets have few nodes, and a queue would cost more than it saves.
         while let Some(at) = (0..best.len())
             .filter(|&i| !done[i] && best[i].0.is_finite())
@@ -102,6 +128,45 @@ impl Graph {
         }
         best
     }
+}
+
+/// Everything that hangs on a way through these nodes, each with its distance from the start.
+fn branches(
+    layout: &BoardLayout,
+    pads: &[usize],
+    graph: &Graph,
+    way: &[(usize, f64)],
+) -> Vec<Branch> {
+    let nodes: Vec<usize> = way.iter().map(|n| n.0).collect();
+    let reach = graph.from(&nodes);
+    let mut roots: Vec<Option<Root>> = vec![None; graph.links.len()];
+    for &(node, mm) in way {
+        roots[node] = Some(Root::Way(mm));
+    }
+    let mut order: Vec<usize> = (0..reach.len())
+        .filter(|&n| reach[n].0.is_finite() && roots[n].is_none())
+        .collect();
+    order.sort_by(|&a, &b| reach[a].0.total_cmp(&reach[b].0));
+    let in_pad = |s: &Step| {
+        pads.iter().map(|&p| &layout.pads[p]).any(|p| {
+            p.layers.contains(&s.layer) && p.contains(s.from, 0.0) && p.contains(s.to, 0.0)
+        })
+    };
+    let mut out = Vec::new();
+    for n in order {
+        let Some((before, link)) = reach[n].1 else {
+            continue;
+        };
+        let Some(root) = roots[before] else { continue };
+        roots[n] = Some(match link {
+            Link::Step(step) if step.mm() > 1e-3 && !in_pad(&step) => {
+                out.push(Branch { root, step });
+                Root::Branch(out.len() - 1)
+            }
+            _ => root,
+        });
+    }
+    out
 }
 
 /// How far along a line a point is, from 0 to 1, and how far off it.
@@ -258,7 +323,7 @@ pub fn route_to(
     };
     let mut best: Option<(f64, Route)> = None;
     for a in starts {
-        let reach = graph.from(pad_nodes[a]);
+        let reach = graph.from(&[pad_nodes[a]]);
         let can = |b: &usize| *b != a && reach[pad_nodes[*b]].0.is_finite();
         let is_named = |b: &usize| last.contains(&pads[*b]);
         let has_named = (0..pads.len()).any(|b| can(&b) && is_named(&b));
@@ -272,7 +337,13 @@ pub fn route_to(
         }
         let (mut steps, mut through) = (Vec::new(), Vec::new());
         let mut at = pad_nodes[b];
+        let mut nodes = vec![(at, 0.0)];
         while let Some((last, link)) = reach[at].1 {
+            let mm = match link {
+                Link::Step(s) => s.mm(),
+                _ => 0.0,
+            };
+            nodes.push((last, nodes[nodes.len() - 1].1 + mm));
             match link {
                 Link::Step(s) => steps.push(s),
                 Link::Via(v) if through.last() != Some(&v) => through.push(v),
@@ -286,6 +357,10 @@ pub fn route_to(
             continue;
         }
         let on_way: f64 = steps.iter().map(Step::mm).sum();
+        // They were gone through from the end.
+        for n in &mut nodes {
+            n.1 = on_way - n.1;
+        }
         best = Some((
             mm,
             Route {
@@ -293,6 +368,7 @@ pub fn route_to(
                 vias: through,
                 ends: [pads[a], pads[b]],
                 aside_mm: (whole - on_way).max(0.0),
+                branches: branches(layout, &pads, &graph, &nodes),
             },
         ));
     }

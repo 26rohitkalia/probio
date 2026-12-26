@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use super::coupled::{Cell, CoupledLines, Ends, Mate};
 use super::emission::{nets_on_board, read_wave, supplies};
-use super::impedance::{partner_name, Slicer, USUAL_EDGE_S};
+use super::impedance::{partner_name, Shape, Slicer, USUAL_EDGE_S};
 use super::route::{route, Route};
 use super::switching::LoopVerdict;
 use super::trial::FlowMap;
@@ -43,7 +43,7 @@ const NETS: usize = 20;
 /// Of them, if it is another net that was asked about.
 const NETS_BESIDE: usize = 4;
 /// Without a plane there is no cross-section to solve. Two tracks then share about this much.
-const LOOSE: Cell = Cell { c: 0.04, l: 0.9 };
+pub(super) const LOOSE: Cell = Cell { c: 0.04, l: 0.9 };
 const LOOSE_SHARE: f64 = 0.4;
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -703,6 +703,8 @@ pub(super) struct Joined {
     pub quiet: Vec<Cell>,
     pub loud: Vec<Cell>,
     pub mates: Vec<Option<Mate>>,
+    /// The cross-section that a cell of the quiet line shares with its mate, itself first.
+    pub kinds: Vec<Option<Shape>>,
     /// Cell of the quiet line, gap in mm, and the share of its field that the other takes.
     pub beside: Vec<(usize, f64, f64)>,
     /// Somewhere nothing returns the current, and the lines are a guess.
@@ -724,7 +726,7 @@ pub(super) fn join(
             .iter()
             .map(|&(track, at)| {
                 let t = &layout.tracks[track];
-                slicer.beside(t, at, None, 0.0).map_or_else(
+                slicer.beside(t, at, None, 0.0).1.map_or_else(
                     || {
                         has_loose = true;
                         LOOSE
@@ -743,6 +745,7 @@ pub(super) fn join(
     }
     let mut taken = vec![false; loud.len()];
     let mut mates = vec![None; quiet.len()];
+    let mut kinds = vec![None; quiet.len()];
     let mut beside = Vec::new();
     for (j, &(track, at)) in on_q.iter().enumerate() {
         let t = &layout.tracks[track];
@@ -761,7 +764,9 @@ pub(super) fn join(
             continue;
         }
         let gap = gap.max(at_least);
-        let share = if let Some(both) = slicer.beside(t, at, Some(other), at_least) {
+        let (shape, both) = slicer.beside(t, at, Some(other), at_least);
+        let share = if let Some(both) = both {
+            kinds[j] = Some(shape);
             quiet[j] = Cell {
                 c: both.c[0][0],
                 l: both.l[0][0],
@@ -794,6 +799,7 @@ pub(super) fn join(
         quiet,
         loud,
         mates,
+        kinds,
         beside,
         has_loose,
     })

@@ -2,7 +2,6 @@
 //! against what their makers ask for, and solved in time for the eye that the far end sees.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::f64::consts::{PI, TAU};
 
 use probio_core::NetId;
 use probio_kicad::layout::{BoardLayout, Point};
@@ -11,8 +10,9 @@ use probio_kicad::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::coupled::{CoupledLines, Disturbance, Ends, Mate};
-use super::crosstalk::{cells_of, farads_of, join, Joined};
+use super::channel::{Answer, Channel, Lane};
+use super::coupled::Ends;
+use super::crosstalk::{cells_of, farads_of};
 use super::emission::{nets_on_board, supplies};
 use super::impedance::{self, partner_name, ImpedanceQuestion, ImpedanceReport, Slicer, WidthFix};
 use super::route::{route_to, Route};
@@ -607,76 +607,46 @@ impl<'a> Board<'a> {
             .min(1.0)
             .max(longest / 500.0)
             .max(0.05);
-        let mut cells: [Vec<(usize, Point)>; 2] = [Vec::new(), Vec::new()];
-        let mut series: [Vec<(usize, f64)>; 2] = [Vec::new(), Vec::new()];
-        for (i, leg) in way.legs.iter().enumerate() {
-            for half in 0..2 {
+        let lane = |half: usize| -> Option<Lane> {
+            let mut lane = Lane {
+                cells: Vec::new(),
+                nets: way.legs.iter().map(|l| l.on_board[half]).collect(),
+                series: Vec::new(),
+                branches: Vec::new(),
+            };
+            for (i, leg) in way.legs.iter().enumerate() {
                 if i > 0 {
-                    let last = cells[half].len().checked_sub(1)?;
-                    series[half].push((last, way.series[i - 1][half]));
+                    let last = lane.cells.len().checked_sub(1)?;
+                    lane.series.push((last, way.series[i - 1][half]));
                 }
-                cells[half].extend(cells_of(&leg.ways[half], pitch));
+                let route = &leg.ways[half];
+                lane.branches
+                    .push((lane.cells.len(), route.branches.clone()));
+                lane.cells.extend(cells_of(route, pitch));
             }
-        }
-        let nets =
-            |half: usize| -> Vec<usize> { way.legs.iter().map(|l| l.on_board[half]).collect() };
-        // The first half is loud, then quiet.
-        let one = join(
-            &self.slicer,
-            layout,
-            [&cells[1], &cells[0]],
-            &nets(0),
-            pitch,
-            0.0,
-        )?;
-        let has_loose = one.has_loose;
-        #[allow(clippy::cast_precision_loss)]
-        let together = one.beside.len() as f64 / one.quiet.len() as f64;
+            Some(lane)
+        };
+        let channel = Channel::new(&self.slicer, layout, &[lane(0)?, lane(1)?], pitch)?;
         let ends = Ends {
             source_ohm: rules.source_ohm,
             load_pf: rules.load_pf,
             load_ohm: rules.load_ohm,
         };
-        let lines = |j: Joined, quiet: usize| CoupledLines {
-            pitch,
-            loud: j.loud,
-            quiet: j.quiet,
-            mates: j.mates,
-            loud_ends: ends,
-            quiet_ends: ends,
-            loud_series: series[1 - quiet].clone(),
-            quiet_series: series[quiet].clone(),
-        };
-        let first = lines(one, 1);
-        // The same lines with their places taken.
-        let mut mates = vec![None; first.loud.len()];
-        for (j, m) in first.mates.iter().enumerate() {
-            if let Some(m) = m {
-                mates[m.index] = Some(Mate { index: j, ..*m });
-            }
-        }
-        let second = CoupledLines {
-            loud: first.quiet.clone(),
-            quiet: first.loud.clone(),
-            mates,
-            loud_series: first.quiet_series.clone(),
-            quiet_series: first.loud_series.clone(),
-            ..first.clone()
-        };
-        #[allow(clippy::cast_precision_loss)]
-        let (until, kept) = (f64::from(BITS + 3) * rules.bit_ns, 17 * POINTS);
-        let run = |l: &CoupledLines| l.edge_for(rules.edge_ns, until, kept.max(600));
+        // Until the last echo is gone, there and back a few times.
+        let flight = longest / 150.0;
+        let until = (f64::from(BITS + 3) * rules.bit_ns).max(6.0 * flight + 3.0 * rules.edge_ns);
+        let answer = channel.answer(ends, rules.edge_ns, until)?;
         Some(Solved {
-            edges: [run(&first), run(&second)],
-            has_loose,
-            together,
+            step: Step::of(&answer),
+            has_loose: channel.has_loose,
+            together: channel.together,
         })
     }
 }
 
 /// What an edge on each half does to both.
 struct Solved {
-    edges: [Disturbance; 2],
+    step: Option<Step>,
     /// Somewhere nothing returns the current, and the lines are a guess.
     has_loose: bool,
     /// Share of the way on which both run side by side.
@@ -693,72 +663,25 @@ struct Step {
 }
 
 impl Step {
-    fn of([a, b]: &[Disturbance; 2]) -> Option<Self> {
-        let dt = a.wave.get(1)?[0] - a.wave.first()?[0];
-        let both = || a.wave.iter().zip(&b.wave);
-        // Each wave has the end of the loud line and that of the quiet one.
-        let apart: Vec<f64> = both()
-            .map(|(a, b)| (a[1] - a[2] + b[1] - b[2]) / 2.0)
+    fn of(answer: &Answer) -> Option<Self> {
+        let [[aa, ab], [ba, bb]] = &answer.waves;
+        let each = || aa.iter().zip(ab).zip(ba.iter().zip(bb));
+        // Opposite edges on the halves, and what then is between them and what they have in common.
+        let apart: Vec<f64> = each()
+            .map(|((aa, ab), (ba, bb))| (aa - ab - ba + bb) / 2.0)
             .collect();
         let end = *apart.last()?;
-        if dt.total_cmp(&0.0).is_le() || end.total_cmp(&0.05).is_lt() {
+        if answer.dt.total_cmp(&0.0).is_le() || end.total_cmp(&0.05).is_lt() {
             return None;
         }
-        let common = both()
-            .map(|(a, b)| ((a[1] + a[2] - b[1] - b[2]) / 2.0).abs())
+        let common = each()
+            .map(|((aa, ab), (ba, bb))| ((aa - ab + ba - bb) / 2.0).abs())
             .fold(0.0, f64::max);
         Some(Self {
-            dt,
+            dt: answer.dt,
             level: apart.iter().map(|v| v / end).collect(),
             common: common / end,
         })
-    }
-
-    /// What copper and laminate take on the way, in dB at one frequency in GHz.
-    ///
-    /// The loss of copper rises with the square root of frequency, and its answer to a step is an
-    /// error function. That of the laminate rises with frequency itself, which smears a step by an
-    /// arc tangent.
-    #[allow(clippy::cast_precision_loss)]
-    fn with_loss(mut self, [copper, laminate]: [f64; 2], gigahertz: f64) -> Self {
-        const DB_PER_NEPER: f64 = 8.685_889_638;
-        let skin = copper / DB_PER_NEPER / (PI * gigahertz).sqrt();
-        let smear = laminate / DB_PER_NEPER / gigahertz;
-        if skin + smear < 1e-6 {
-            return self;
-        }
-        let n = self.level.len();
-        let dt = self.dt;
-        // Weights of the steps before, from the difference of the answer over one of them.
-        let up_to = |f: &dyn Fn(f64) -> f64, from: f64, len: usize| -> Vec<f64> {
-            (0..len)
-                .map(|k| {
-                    let t = from + k as f64 * dt;
-                    f(t + dt / 2.0) - f(t - dt / 2.0)
-                })
-                .collect()
-        };
-        let slow = |t: f64| {
-            if t <= 0.0 {
-                0.0
-            } else {
-                erfc(skin / (2.0 * t.sqrt()))
-            }
-        };
-        let wide = |t: f64| (TAU * t / smear.max(1e-9)).atan() / PI + 0.5;
-        // Before it begins there is nothing, and at its end it stays.
-        let run = |v: &[f64], weights: &[f64], before: usize| -> Vec<f64> {
-            (0..n)
-                .map(|i| {
-                    let at =
-                        |k: usize| (i + before).checked_sub(k).map_or(0.0, |i| v[i.min(n - 1)]);
-                    weights.iter().enumerate().map(|(k, w)| w * at(k)).sum()
-                })
-                .collect()
-        };
-        let once = run(&self.level, &up_to(&slow, 0.0, n), 0);
-        self.level = run(&once, &up_to(&wide, -(n as f64) * dt, 2 * n + 1), n);
-        self
     }
 
     fn at(&self, ns: f64) -> f64 {
@@ -818,21 +741,6 @@ impl Step {
             })
             .collect()
     }
-}
-
-/// Abramowitz and Stegun 7.1.26, for `x` from 0. Off by 1.5e-7 at most.
-fn erfc(x: f64) -> f64 {
-    let t = 1.0 / (1.0 + 0.327_591_1 * x);
-    let sum = [
-        1.061_405_429,
-        -1.453_152_027,
-        1.421_413_741,
-        -0.284_496_736,
-        0.254_829_592,
-    ]
-    .iter()
-    .fold(0.0, |s, a| (s + a) * t);
-    sum * (-x * x).exp()
 }
 
 /// How open an eye of the worst pattern has to be to pass, and to be trusted.
@@ -912,17 +820,10 @@ fn judge_one(board: &Board, pair: &Pair, said: Option<PairKind>) -> PairReport {
             impedance::judge(board.doc, board.copper, &question).ok()
         })
         .collect();
-    let loss_db = judged
-        .iter()
-        .filter_map(|r| r.loss_parts_db)
-        .fold([0.0; 2], |sum, l| [sum[0] + l[0], sum[1] + l[1]]);
-    let step = solved
-        .as_ref()
-        .and_then(|s| Step::of(&s.edges))
-        .map(|s| s.with_loss(loss_db, 0.35 / rules.edge_ns));
+    let step = solved.as_ref().and_then(|s| s.step.as_ref());
 
     // The eye says what it all amounts to.
-    if let Some(step) = &step {
+    if let Some(step) = step {
         let open = step.eye(rules.bit_ns).1.clamp(0.0, 1.0);
         report.row.eye = Some(open);
         report.common = Some(step.common);
@@ -1205,7 +1106,7 @@ fn judge_one(board: &Board, pair: &Pair, said: Option<PairKind>) -> PairReport {
     if !layout.has_stackup && layout.layers.len() > 2 {
         report.notes.push("The board file has no stackup of its own, so equal layer spacing is assumed. Enter it in KiCad (Board Setup, Physical Stackup).".into());
     }
-    report.notes.push("The eye covers the tracks with typical drivers and loads, including copper and laminate loss. Vias, branches, cables, connectors, transformers, ESD parts and jitter are not included and reduce it further. It is not a compliance test.".into());
+    report.notes.push("The eye covers the tracks with typical drivers and loads, including branches, and the loss of laminate and of copper with reverse-treated foil. Vias, cables, connectors, transformers, ESD parts and jitter are not included and reduce it further. It is not a compliance test.".into());
     report
 }
 
@@ -1312,41 +1213,6 @@ pub fn judge_while(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Strength of a sine after a step of this shape, against before.
-    #[allow(clippy::cast_precision_loss)]
-    fn strength(step: &Step, gigahertz: f64) -> f64 {
-        let (mut re, mut im, mut last) = (0.0, 0.0, 0.0);
-        for (k, v) in step.level.iter().enumerate() {
-            let phase = TAU * gigahertz * k as f64 * step.dt;
-            re += (v - last) * phase.cos();
-            im += (v - last) * phase.sin();
-            last = *v;
-        }
-        f64::hypot(re, im)
-    }
-
-    #[test]
-    fn loss_weakens_each_frequency_as_it_should() {
-        let edge = |n: usize| Step {
-            dt: 0.002,
-            level: (0..n).map(|k| if k < n / 2 { 0.0 } else { 1.0 }).collect(),
-            common: 0.0,
-        };
-        let db = |step: &Step, f: f64| -20.0 * strength(step, f).log10();
-        // Copper: with the root of the frequency. Laminate: with the frequency.
-        for (loss, at_five) in [([2.0, 0.0], 2.0 * 2.0_f64.sqrt()), ([0.0, 2.0], 4.0)] {
-            let step = edge(4000).with_loss(loss, 2.5);
-            assert!((db(&step, 2.5) - 2.0).abs() < 0.15, "{}", db(&step, 2.5));
-            assert!((db(&step, 5.0) - at_five).abs() < 0.3, "{}", db(&step, 5.0));
-        }
-        let same = edge(400).with_loss([0.0; 2], 2.5);
-        assert!((db(&same, 2.5)).abs() < 1e-9);
-        // More loss, less eye.
-        let eye = |db: f64| edge(2000).with_loss([db, db], 2.5).eye(0.2).1;
-        assert!(eye(0.5) > eye(1.5) && eye(1.5) > eye(4.0), "{}", eye(1.5));
-        assert!((erfc(0.5) - 0.479_500_1).abs() < 1e-6 && (erfc(0.0) - 1.0).abs() < 1e-6);
-    }
 
     #[test]
     fn names_give_fast_pairs_away() {

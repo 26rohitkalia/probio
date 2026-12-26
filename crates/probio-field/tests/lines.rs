@@ -3,6 +3,7 @@
 use std::f64::consts::PI;
 
 use probio_field::lines::{Bar, CrossSection, Material, AIR};
+use probio_field::waves::{Foil, Waves};
 
 const FR4: Material = Material {
     permittivity: 4.3,
@@ -241,12 +242,16 @@ fn without_a_plane_the_copper_beside_it_returns_the_current() {
     assert!((got / want - 1.0).abs() < 0.01, "{got} {want}");
 }
 
+fn loss(s: &CrossSection, ghz: f64) -> [f64; 2] {
+    Waves::new(s, 1.0, 1.0, Foil::SMOOTH).unwrap().loss(ghz)
+}
+
 #[test]
 fn loss_agrees_with_wide_plates_and_solid_laminate() {
     // A wide strip close to its plane is two plates: Rs·2/(w) against Z, and tan δ of all its field.
     let (w, h, f) = (40.0, 0.5, 1.0);
     let s = microstrip(FR4, h, vec![bar(1, 0.0, w, h, 0.035)]);
-    let [copper, laminate] = s.loss(&[1.0], f).unwrap();
+    let [copper, laminate] = loss(&s, f);
     let z = s.solve().unwrap().single(0)[0];
     let rs = 1.75e-5 / 2.1e-3;
     let plates = 8.686 * (2.0 * rs / w) / (2.0 * z);
@@ -254,14 +259,14 @@ fn loss_agrees_with_wide_plates_and_solid_laminate() {
     assert!((copper / plates - 1.0).abs() < 0.15);
     let t = stripline(FR4, 1.0, vec![bar(1, 0.0, 0.3, 0.48, 0.035)]);
     let solid = 8.686 * PI * f * 4.3_f64.sqrt() / 299.792 * 0.02;
-    let got = t.loss(&[1.0], f).unwrap()[1];
+    let got = loss(&t, f)[1];
     println!("laminate {got:.4e} for {solid:.4e}, {laminate:.3e}");
     assert!((got / solid - 1.0).abs() < 0.01 && laminate < solid);
     // Four times the frequency: twice in copper, four times in laminate.
-    let faster = t.loss(&[1.0], 4.0 * f).unwrap();
-    let slower = t.loss(&[1.0], f).unwrap();
-    assert!((faster[0] / slower[0] - 2.0).abs() < 1e-6);
-    assert!((faster[1] / slower[1] - 4.0).abs() < 1e-6);
+    let faster = loss(&t, 4.0 * f);
+    let slower = loss(&t, f);
+    assert!((faster[0] / slower[0] - 2.0).abs() < 0.02);
+    assert!((faster[1] / slower[1] - 4.0).abs() < 0.1);
 }
 
 #[test]

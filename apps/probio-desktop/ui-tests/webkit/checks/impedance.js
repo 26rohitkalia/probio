@@ -22,7 +22,7 @@ window.__impedance = (q) => {
   return [{
     net: isPair ? 'USB_DP' : q.net, partner: isPair ? 'USB_DM' : null, verdict: isFixed ? 'good' : 'bad', headline: isFixed ? 'USB_DP and USB_DM have 90 Ω' : `They have 109 Ω, not ${target} Ω`,
     because: 'With edges of 1.0 ns, tracks longer than about 28 mm send them back where the impedance changes. This is 52 mm.', todo: isFixed ? '' : 'Make both 0.31 mm wide on F.Cu for 90 Ω.',
-    target_ohm: target, ohm: [z, z + 0.4], length_mm: 52.34, picoseconds: 312, short_mm: 27.9, edge_s: q.edgeS ?? 1e-9, is_edge_assumed: !q.edgeS, loss_db: 0.31, series_ohm: null,
+    target_ohm: target, ohm: [z, z + 0.4], length_mm: 52.34, picoseconds: 312, short_mm: 27.9, edge_s: q.edgeS ?? 1e-9, is_edge_assumed: !q.edgeS, loss_db: 0.31, loss_range_db: [0.29, 0.36], series_ohm: null,
     sections: [section(0, 46, z, isPair ? 0.15 : null), section(1, 6.3, null, null)],
     fixes: isFixed || !target ? [] : [{ text: `Make both 0.31 mm wide on F.Cu for ${target} Ω`, width: 0.31, layer: 0, sources: [0, 1], blocked_by: null }, { text: `Make both 0.40 mm wide on B.Cu for ${target} Ω`, width: 0.4, layer: 1, sources: [2], blocked_by: 'a via of GND' }],
     map: { origin: [0, 0], pitch: 1, columns: 60, layers: [[0, cells]] }, notes: ['Solved from the cross-section.'],

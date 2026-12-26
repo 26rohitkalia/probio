@@ -14,8 +14,8 @@ const EPS0: f64 = 8.854_187_8e-3;
 const MU0: f64 = 0.4 * PI;
 /// Speed of light in mm/ns.
 pub const LIGHT_MM_NS: f64 = 299.792_458;
-/// Of copper in µm·√GHz: how deep current goes at 1 GHz.
-const SKIN_MM_AT_1_GHZ: f64 = 2.1e-3;
+/// Places on a plane at which its charge is added up.
+const PLANE_STEPS: u32 = 400;
 
 /// Copper seen end-on. `net` 0 is ground, others are counted from 1.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -583,51 +583,27 @@ impl CrossSection {
         is_good.then_some(Lines { c, l })
     }
 
-    /// Loss in dB per millimetre at a frequency, of copper and of laminate, with these voltages on
-    /// the nets. The copper is smooth.
-    #[must_use]
-    pub fn loss(&self, volts: &[f64], gigahertz: f64) -> Option<[f64; 2]> {
-        let nets = self.nets();
-        if !self.is_sound() || volts.len() != nets {
-            return None;
-        }
-        let energy = |c: &[Vec<f64>]| -> f64 {
-            (0..nets)
-                .flat_map(|i| (0..nets).map(move |j| (i, j)))
-                .map(|(i, j)| volts[i] * c[i][j] * volts[j])
-                .sum()
+    /// Permittivity and loss tangent of the laminate, by its height.
+    pub(crate) fn mean_laminate(&self) -> (f64, f64) {
+        let Some(last) = self.sheets.last().filter(|s| s.0 > 0.0) else {
+            return (1.0, 0.0);
         };
-        // Current runs in air as charge would sit there.
-        let elements = self.elements(true, 1.0);
-        let charges = self.charges(&elements, nets)?;
-        let charge: Vec<f64> = (0..elements.len())
-            .map(|i| charges.iter().zip(volts).map(|(q, v)| q[i] * v).sum())
-            .collect();
-        let mut squares: f64 = elements
-            .iter()
-            .zip(&charge)
-            .map(|(e, q)| q * q * 2.0 * e.half)
-            .sum();
-        for y in self
-            .has_floor
-            .then_some(0.0)
-            .into_iter()
-            .chain(self.ceiling)
-        {
-            squares += self.on_plane(y, &elements, &charge);
+        let mut from = 0.0;
+        let mut sum = (0.0, 0.0);
+        for (to, m) in &self.sheets {
+            let share = (to - from) / last.0;
+            sum.0 += share * m.permittivity;
+            sum.1 += share * m.loss_tangent;
+            from = *to;
         }
-        let air = energy(&self.capacitance(nets, true, 1.0)?);
-        let c = energy(&self.capacitance(nets, false, 1.0)?);
-        let depth = SKIN_MM_AT_1_GHZ / gigahertz.sqrt();
-        let ohm = crate::COPPER_OHM_MM / depth;
-        // P = Rs ∮K² with K = c·q, against the power V²·√(C/L) that goes through.
-        // The laminate makes the line take more current for the same voltage.
-        let watts = ohm * squares * (EPS0 * LIGHT_MM_NS * 1e-3).powi(2) * c / air;
-        let through = (c * air).sqrt() * LIGHT_MM_NS * 1e-3;
-        let copper = watts / (2.0 * through);
-        // How much of the field is in the laminate, from what a little more permittivity does.
+        sum
+    }
+
+    /// How much capacitance grows with the permittivity of all laminate, as if by its own size.
+    pub(crate) fn growth(&self, lines: &Lines, fineness: f64) -> Option<Vec<Vec<f64>>> {
+        const LITTLE: f64 = 0.05;
         let grown = |m: Material| Material {
-            permittivity: m.permittivity * 1.02,
+            permittivity: m.permittivity * (1.0 + LITTLE),
             ..m
         };
         let more = Self {
@@ -635,38 +611,104 @@ impl CrossSection {
             coat: self.coat.map(|(t, m)| (t, grown(m))),
             ..self.clone()
         };
-        let share = (energy(&more.capacitance(nets, false, 1.0)?) / c - 1.0) / 0.02;
-        let thick: f64 = self.sheets.last().map_or(1.0, |s| s.0.max(1e-9));
-        let mut from = 0.0;
-        let mut tangent = 0.0;
-        for s in &self.sheets {
-            tangent += (s.0 - from) / thick * s.1.loss_tangent;
-            from = s.0;
-        }
-        let per_mm = 2.0 * PI * gigahertz * (c / air).sqrt() / LIGHT_MM_NS;
-        let laminate = 0.5 * per_mm * share * tangent;
-        let db = 20.0 / std::f64::consts::LN_10;
-        Some([copper * db, laminate * db])
+        let nets = self.nets();
+        let more = more.capacitance(nets, false, fineness)?;
+        Some(
+            (0..nets)
+                .map(|i| {
+                    (0..nets)
+                        .map(|j| (more[i][j] - lines.c[i][j]) / LITTLE)
+                        .collect()
+                })
+                .collect(),
+        )
     }
 
-    /// ∫ of the squared charge on a plane.
-    fn on_plane(&self, y: f64, elements: &[Element], charge: &[f64]) -> f64 {
+    /// ∮ of the product of two currents over all copper, planes included, for one ampere on each of
+    /// the two lines, in 1/mm. Current at high frequencies runs where charge would sit in air.
+    pub(crate) fn crowding(&self, fineness: f64) -> Option<Vec<Vec<f64>>> {
+        let nets = self.nets();
+        let elements = self.elements(true, fineness);
+        let volts = self.charges(&elements, nets)?;
+        // Charge for one ampere on each line, by way of the voltages it needs.
+        let mut m: Vec<f64> = self.capacitance(nets, true, fineness)?.concat();
+        let mut unit = vec![vec![0.0; nets]; nets];
+        for (i, u) in unit.iter_mut().enumerate() {
+            u[i] = EPS0;
+        }
+        solve(&mut m, nets, &mut unit)?;
+        let charge: Vec<Vec<f64>> = unit
+            .iter()
+            .map(|u| {
+                (0..elements.len())
+                    .map(|k| volts.iter().zip(u).map(|(q, v)| q[k] * v).sum())
+                    .collect()
+            })
+            .collect();
+        let planes: Vec<Vec<Vec<f64>>> = self
+            .has_floor
+            .then_some(0.0)
+            .into_iter()
+            .chain(self.ceiling)
+            .map(|y| {
+                charge
+                    .iter()
+                    .map(|q| self.on_plane(y, &elements, q))
+                    .collect()
+            })
+            .collect();
+        let step = self.plane_step();
+        Some(
+            (0..nets)
+                .map(|i| {
+                    (0..nets)
+                        .map(|j| {
+                            let bars: f64 = elements
+                                .iter()
+                                .zip(charge[i].iter().zip(&charge[j]))
+                                .map(|(e, (a, b))| a * b * 2.0 * e.half)
+                                .sum();
+                            let below: f64 = planes
+                                .iter()
+                                .flat_map(|p| p[i].iter().zip(&p[j]))
+                                .map(|(a, b)| a * b * step)
+                                .sum();
+                            bars + below
+                        })
+                        .collect()
+                })
+                .collect(),
+        )
+    }
+
+    /// From where on, and how far apart, the charge on a plane is looked at.
+    fn plane_start(&self) -> (f64, f64) {
         let low = self.bars.iter().map(|b| b.left).fold(f64::MAX, f64::min);
         let high = self.bars.iter().map(|b| b.right).fold(f64::MIN, f64::max);
         let reach = 8.0 * self.scale();
-        let steps = 400_u32;
-        let dx = (high - low + 2.0 * reach) / f64::from(steps);
-        (0..steps)
+        (
+            low - reach,
+            (high - low + 2.0 * reach) / f64::from(PLANE_STEPS),
+        )
+    }
+
+    fn plane_step(&self) -> f64 {
+        self.plane_start().1
+    }
+
+    /// Charge along a plane.
+    fn on_plane(&self, y: f64, elements: &[Element], charge: &[f64]) -> Vec<f64> {
+        let (from, step) = self.plane_start();
+        (0..PLANE_STEPS)
             .map(|i| {
-                let x = low - reach + (f64::from(i) + 0.5) * dx;
-                let e: f64 = elements
+                let x = from + (f64::from(i) + 0.5) * step;
+                elements
                     .iter()
                     .zip(charge)
                     .map(|(e, q)| q * self.field([x, y], e, true))
-                    .sum();
-                e * e * dx
+                    .sum()
             })
-            .sum()
+            .collect()
     }
 }
 

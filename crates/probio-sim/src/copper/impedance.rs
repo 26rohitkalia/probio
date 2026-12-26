@@ -5,10 +5,12 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use probio_core::signal::PlotData;
 use probio_core::Unit;
 use probio_field::lines::{Bar, CrossSection, Lines, Material, LIGHT_MM_NS};
+use probio_field::waves::{Foil, Waves};
 use probio_kicad::layout::{distance, BoardLayout, Point, Track};
 use probio_kicad::SchematicDocument;
 use probio_kicad::{figure, About, Assumptions};
@@ -32,6 +34,21 @@ const MASK: (f64, Material) = (
     },
 );
 const USUAL_LOSS: f64 = 0.02;
+/// Board files give permittivity and loss without a frequency.
+const KNOWN_AT_GHZ: f64 = 1.0;
+/// Reverse-treated foil, about in the middle of what is common.
+const USUAL_FOIL: Foil = Foil {
+    rz_mm: [4.4e-3, 3.2e-3],
+};
+/// Very low profile, and standard foil with its teeth.
+const FOILS: [Foil; 2] = [
+    Foil {
+        rz_mm: [2.0e-3, 1.5e-3],
+    },
+    Foil {
+        rz_mm: [8.0e-3, 3.5e-3],
+    },
+];
 /// Tracks are looked at every so far.
 const STEP_MM: f64 = 1.0;
 /// Ground beside a track counts up to this far, and a partner of a pair.
@@ -115,9 +132,8 @@ pub struct ImpedanceReport {
     pub is_edge_assumed: bool,
     /// Loss at the frequency that the edge reaches, in dB over its length.
     pub loss_db: Option<f64>,
-    /// Of it, what copper and laminate take.
-    #[serde(skip)]
-    pub loss_parts_db: Option<[f64; 2]>,
+    /// The same with very smooth and with standard foil. Board files don't say which it is.
+    pub loss_range_db: Option<[f64; 2]>,
     /// In series at the driver, if nothing else ends the line.
     pub series_ohm: Option<f64>,
     pub sections: Vec<Section>,
@@ -128,7 +144,7 @@ pub struct ImpedanceReport {
 
 /// What a cross-section looks like, in hundredths of a millimetre where it was measured.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct Shape {
+pub(super) struct Shape {
     layer: usize,
     above: Option<usize>,
     below: Option<usize>,
@@ -175,6 +191,7 @@ pub struct Slicer<'a> {
     /// By layer: outlines of ground and supply zones with the box around each.
     quiet: Vec<Vec<(&'a [Point], [Point; 2])>>,
     solved: RefCell<HashMap<Shape, Option<Rc<Lines>>>>,
+    waves: RefCell<HashMap<Shape, Option<Arc<Waves>>>>,
 }
 
 impl std::fmt::Debug for Slicer<'_> {
@@ -227,6 +244,7 @@ impl<'a> Slicer<'a> {
             fineness: 1.0,
             quiet,
             solved: RefCell::default(),
+            waves: RefCell::default(),
         }
     }
 
@@ -506,7 +524,7 @@ impl<'a> Slicer<'a> {
         at: Point,
         other: Option<usize>,
         at_least: f64,
-    ) -> Option<Rc<Lines>> {
+    ) -> (Shape, Option<Rc<Lines>>) {
         let mut s = self.shape(t, at, other);
         if let Some((gap, width)) = s.partner {
             let gap = back(gap, FINE).max(at_least);
@@ -515,17 +533,27 @@ impl<'a> Slicer<'a> {
             let gap = ((gap / 0.05).ln() / step).round() * step;
             s.partner = Some((round(0.05 * gap.exp(), FINE), width));
         }
-        self.lines(&s)
+        let lines = self.lines(&s);
+        (s, lines)
     }
 
-    /// Loss at a frequency in dB/mm.
-    fn loss(&self, s: &Shape, gigahertz: f64) -> Option<[f64; 2]> {
-        let volts: &[f64] = if s.partner.is_some() {
-            &[1.0, -1.0]
-        } else {
-            &[1.0]
-        };
-        self.cross_section(s).loss(volts, gigahertz)
+    /// The same lines over frequency, with reverse-treated foil.
+    pub(super) fn waves(&self, s: &Shape) -> Option<Arc<Waves>> {
+        if let Some(known) = self.waves.borrow().get(s) {
+            return known.clone();
+        }
+        let section = self.cross_section(s);
+        // What laminate and skin change is far less than what the shape does.
+        let found = Waves::new(&section, 0.5 * self.fineness, KNOWN_AT_GHZ, USUAL_FOIL);
+        let found = found.zip(self.lines(s)).map(|(w, exact)| {
+            Arc::new(Waves {
+                c: exact.c.clone(),
+                l: exact.l.clone(),
+                ..w
+            })
+        });
+        self.waves.borrow_mut().insert(*s, found.clone());
+        found
     }
 
     /// The width that has an impedance, everything around it staying as far away as it is.
@@ -867,12 +895,21 @@ pub fn judge(
         }
         _ => Vec::new(),
     };
-    let loss_parts_db = looks
+    let waves = looks
         .iter()
         .max_by(|a, b| a.mm.total_cmp(&b.mm))
-        .and_then(|l| slicer.loss(&l.shape, 0.35 / (edge_s * 1e9)))
-        .map(|db| db.map(|db| db * length_mm));
-    let loss_db = loss_parts_db.map(|l| l[0] + l[1]);
+        .and_then(|l| slicer.waves(&l.shape));
+    let loss_of = |foil: Foil| {
+        let waves = Waves {
+            foil,
+            ..waves.as_deref()?.clone()
+        };
+        Some(waves.wave(0.35 / (edge_s * 1e9))[0] * length_mm)
+    };
+    let loss_db = loss_of(USUAL_FOIL);
+    let loss_range_db = loss_of(FOILS[0])
+        .zip(loss_of(FOILS[1]))
+        .map(|(a, b)| [a, b]);
     let series_ohm = ohm
         .filter(|_| !is_pair && !is_short)
         .map(|z| (z[0] + z[1]) / 2.0 - DRIVER_OHM)
@@ -985,7 +1022,7 @@ pub fn judge(
         edge_s,
         is_edge_assumed: known_edge.is_none(),
         loss_db,
-        loss_parts_db,
+        loss_range_db,
         series_ohm,
         fixes,
         map: (!places.is_empty()).then(|| FlowMap::of_places(layout, &places)),

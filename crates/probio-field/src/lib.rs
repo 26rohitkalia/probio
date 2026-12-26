@@ -13,7 +13,9 @@ pub mod kernel;
 pub mod lines;
 pub mod network;
 pub mod peec;
+pub mod ports;
 pub mod raster;
+pub mod waves;
 
 pub use rustfft::num_complex::Complex64;
 

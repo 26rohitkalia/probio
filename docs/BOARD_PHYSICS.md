@@ -374,8 +374,31 @@ What it leaves out, and what is assumed:
 - Without a stackup in the board file, or with the one KiCad starts with (all laminate equally thick), laminate of 4.4, copper of 35 µm and even heights are assumed. With more than two layers that is a guess, and it says so.
 - 20 µm of solder mask with a permittivity of 3.5. Track walls are upright. Etching and laminate move a real board by up to 10 %.
 - Vias, pads, bends and connectors are not solved. They are short, but matter for edges well below 100 ps.
-- Loss leaves out the roughness of the copper, which adds to it above a few gigahertz.
+- Loss is given for foils from very low profile (Rz 2 µm) to standard (8 µm), since no board file names its foil. Permittivity and tangent of a board file are taken to be those at 1 GHz.
 - 1 ns is assumed for an edge that no run shows and nobody gives.
+
+### Lines over frequency (`crates/probio-field/src/waves.rs`, `ports.rs`)
+
+Loss and delay of a cross-section over frequency. The laminate has the causal permittivity of Djordjević [40], known from one value
+and one tangent. The current follows the skin effect and fills the copper at low frequencies. Rough copper is a stack of balls [41]:
+a loss factor `K = 1 + C/(1 + δ/r + δ²/2r²)`. The impedance of a face with `1 + C/(1 + 1/(r√(sμσ)))` has exactly this
+real part, and it is an analytic function, so the inductance that belongs to the loss comes with it and nothing arrives too early.
+
+Lines, resistors, loads and branches are admittances between nodes. The answer to an edge follows by a numerical inverse
+Laplace transform.
+
+| Case | Known answer | Ours |
+|---|---|---|
+| A stripline of 152 mm in FR408HR [41], loss at 5, 10, 20, 30 and 40 GHz | 2.4, 4.5, 8.8, 13.0 and 17.2 dB measured | 1 to 7 % less. With smooth copper 17 to 30 % less |
+| Its effective permittivity | 3.79 to 3.71 measured | 1.6 % more |
+| FR-4 from 100 kHz to 10 GHz [40], given at 1 GHz | measured | within 3 %. The measurements scatter by 2 % |
+| A line with a branch of 8.7 mm, and of 21.4 mm [42], frequency of its resonance | 4.95 and 1.90 GHz measured | 4.76 and 1.94 GHz |
+| The most that is reflected there | 0.87 and 0.86 measured | 0.91 and 0.93 |
+| A line, lossy or not, from 1 MHz to 20 GHz | closed form | within 1e-9 |
+| Echoes on an open line with a driver of 25 Ω | the lattice diagram | within 0.4 % |
+| Coupled lines | reciprocal, and never more power out than in | so |
+
+Nothing was fitted to these measurements. The figures were read off, with an error of 0.1 dB and 0.005 in permittivity.
 
 ### Crosstalk (`crates/probio-sim/src/copper/coupled.rs`, `crosstalk.rs`, `route.rs`)
 
@@ -416,8 +439,7 @@ the coupled lines above: once with an edge on each half. The sum is the differen
 common to both. From the step comes the worst eye by peak distortion analysis [35]: one bit at its best moment, less
 the size of every echo of the bits around it.
 
-Copper and laminate then take their share of the step. The loss of copper rises with the root of frequency, which spreads
-a step as an error function. That of the laminate rises with frequency, which smears it as an arc tangent.
+Loss, coupling, resistors and branches are all solved together, see lines over frequency above.
 
 The limits for USB, PCI Express, SATA, HDMI and MIPI are those of TI [33], for Ethernet those of [34]. A pair outside of them whose eye stays
 open is called outside the guidelines, not broken.
@@ -427,7 +449,7 @@ open is called outside the guidelines, not broken.
 | A straight pair near 90 Ω with matched ends | an open eye, no common noise | over 99 % open, below 0.1 % |
 | One half 12 mm longer | about 6.4 % common noise, by the slope of the edge | 5.9 % |
 | A resistor of 22 Ω in each half | the length of both parts together | within 0.05 mm |
-| A loss of 2 dB at 2.5 GHz, of copper alone and of laminate alone | 2 dB there, and 2.8 and 4 dB at 5 GHz | within 0.15 and 0.3 dB |
+| Eyes of 18 pairs of three open boards | the former solver in time, without branches | within 0.025 |
 | A width that is offered, once tried | the target impedance | within 10 % |
 
 What it leaves out, and what is assumed:
@@ -436,9 +458,12 @@ What it leaves out, and what is assumed:
 - The speed is what is usual for the name: 5 Gbit/s for USB SuperSpeed and PCI Express, 6 for SATA, 5.4 for DisplayPort, 3.4 for HDMI, 2.5 for MIPI. A faster link needs a tool that knows its receiver. For DisplayPort no published limits are used.
 - Where tables of [33] differ between chips, the larger number of vias counts.
 - Drivers and loads are typical ones: 45 Ω at both ends for USB high speed, 36 Ω and an open input for full speed, 50 Ω for Ethernet and LVDS.
-- Vias, branches, connectors, transformers, ESD parts, cables and jitter are not in the eye. Vias and branches are checked on their own.
+- Vias, connectors, transformers, ESD parts, cables and jitter are not in the eye. Vias are checked on their own. A branch counts as open at its end.
 - USB on a microcontroller or a serial bridge is taken to be full speed, all other USB high speed, until told otherwise.
 36. Antmicro, *Jetson Orin Baseboard*, KiCad files with stackup and net classes. https://github.com/antmicro/jetson-orin-baseboard
 37. Antmicro, *SO-DIMM DDR5 Tester*, KiCad files of twelve layers with stackup and net classes. https://github.com/antmicro/sodimm-ddr5-tester
 38. NXP, *UM10204 I²C-bus specification and user manual*: fall time in fast mode, at least 20 ns · VDD / 5.5 V. https://www.nxp.com/docs/en/user-guide/UM10204.pdf
 39. Antmicro, KiCad files of the *LPDDR4 Test Board*, *Artix DC-SCM*, *Kria K26 Devboard* and *Jetson Nano Baseboard*. https://github.com/antmicro
+40. A. Djordjević, D. Tošić, *Causality of circuit and electromagnetic-field models*, 2010, figure 2. https://mtt.etf.bg.ac.rs/Mikrotalasna.Tehnika/Clanci/CAUSAL_ECCSC%202010.pdf
+41. L. Simonovich, *Practical method for modeling conductor surface roughness using the cannonball stack principle*, 2015, table 1, figures 10 and 11. https://www.polarinstruments.com/support/si/AP8203.pdf
+42. Antmicro, *Signal Integrity Test Board*, Gerber files and network analyser data in gerber2ems. https://github.com/antmicro/gerber2ems

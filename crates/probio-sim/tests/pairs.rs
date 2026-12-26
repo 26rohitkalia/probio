@@ -217,6 +217,32 @@ fn a_hole_in_the_plane_and_a_branch_are_found() {
     );
 }
 
+#[test]
+fn a_branch_closes_the_eye_of_a_fast_link_and_not_that_of_a_slow_one() {
+    let names = USB;
+    let doc = schematic(names, None, "Chip:Hub");
+    let eye = |branch: f64, kind| {
+        let mut copper = straight(names, 80.0, W, APART);
+        if branch > 0.0 {
+            for (k, name) in names.iter().enumerate() {
+                #[allow(clippy::cast_precision_loss)]
+                let (y, way) = (30.0 + APART * k as f64, [-1.0, 1.0][k]);
+                copper += &line(name, W, &[[50.0, y], [50.0, y + way * branch]]);
+            }
+        }
+        ask(&doc, &board(&copper, SOLID), kind).row.eye.unwrap()
+    };
+    // There and back on the long one takes one bit.
+    let fast = [0.0, 3.0, 16.0].map(|mm| eye(mm, PairKind::Pcie));
+    println!("{fast:?}");
+    assert!(
+        fast[0] > fast[1] + 0.01 && fast[1] > fast[2] + 0.1,
+        "{fast:?}"
+    );
+    let slow = [0.0, 16.0].map(|mm| eye(mm, PairKind::UsbHigh));
+    assert!(slow[0] - slow[1] < 0.05, "{slow:?}");
+}
+
 /// From the chip over 10 mm to a small part, and from there to the plug, `long` mm in all but its 1.
 fn through_parts(names: [&str; 2], kind: &str, long: f64) -> BoardCopper {
     let mut copper = String::new();
