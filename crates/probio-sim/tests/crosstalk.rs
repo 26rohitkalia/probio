@@ -9,12 +9,13 @@ use probio_core::{TraceId, Unit};
 use probio_kicad::layout::read_layout;
 use probio_kicad::{figure, parse_kicad_sch_str, About, Assumptions, Figure, SchematicDocument};
 use probio_sim::copper::crosstalk::{
-    judge, Change, ChangeKind, CrosstalkQuestion, CrosstalkReport,
+    judge, judge_while, Change, ChangeKind, CrosstalkQuestion, CrosstalkReport,
 };
 use probio_sim::copper::review::{review, Area, Reviewed};
 use probio_sim::copper::route::route;
 use probio_sim::copper::switching::LoopVerdict;
 use probio_sim::copper::BoardCopper;
+use probio_sim::copper::STOPPED;
 
 /// Each net goes from an output of `U1` to an input of `U2`, or is held by a resistor to ground instead.
 /// A bus has both.
@@ -157,6 +158,14 @@ fn a_net_whose_chip_was_not_simulated_is_not_quiet() {
         (with.volts, &with.headline),
         (without.volts, &without.headline)
     );
+    // It can be stopped, and says how far it is until then.
+    let mut heard = Vec::new();
+    let stopped = judge_while(&doc, &copper, None, &q, &mut |share| {
+        heard.push(share);
+        false
+    });
+    assert_eq!(stopped.unwrap_err(), STOPPED);
+    assert_eq!(heard, [0.0]);
     // What did move counts with its own swing.
     let moved = judge(&doc, &copper, Some(&run([0.0, 1.0])), &about("CLK")).unwrap();
     assert!((moved.neighbours[0].swing_v - 1.0).abs() < 1e-9);

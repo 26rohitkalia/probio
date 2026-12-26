@@ -53,6 +53,13 @@ pub async fn review_layout(
     .map_err(|e| e.to_string())?
 }
 
+/// End the work of the tool in view.
+#[tauri::command]
+pub fn stop_tool(state: State<'_, AppRuntimeState>) {
+    state.cancel_flag.store(true, Ordering::SeqCst);
+    ASKED.fetch_add(1, Ordering::SeqCst);
+}
+
 fn accepted(rt: &DesktopRuntime) -> Result<Vec<Accepted>, String> {
     match limits_file(rt) {
         Some(file) if file.is_file() => ProbioConfig::load(&file)

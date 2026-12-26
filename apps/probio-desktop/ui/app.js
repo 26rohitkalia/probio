@@ -29,6 +29,7 @@ import { createKicadLink } from './kicad_link.js';
 import { createCircuitAnswers, effects } from './circuit_answers.js';
 import { createMarks } from './circuit_marks.js';
 import { asFinding, createFindings } from './findings.js';
+import { closePickList, installPickLists } from './pick_list.js';
 import { reviewIsCurrent } from './review_view.js';
 import { powerTreeHtml } from './power_tree.js';
 
@@ -2537,6 +2538,9 @@ const boardView = createBoardView(invoke, {
     if (state.selectedNet) renderNetInspector();
   },
 });
+
+installPickLists();
+document.addEventListener('stop-tool', () => invoke('stop_tool').catch(() => {}));
 
 /** Finding pins and their card over whichever canvas is in view. */
 findings = createFindings({ layer: document.getElementById('pin-layer'), cardEl: document.getElementById('finding-card'), button: document.getElementById('tool-findings') }, {
@@ -6211,6 +6215,7 @@ function handleEscape() {
   if (boardView.canvas?.cancelDrag() || schCanvas.cancelDrag() || scopeCanvas.cancelDrag()) return;
   if (_cancelPanelDrag) { _cancelPanelDrag(); return; }
   const isOpen = (el) => el && !el.classList.contains('hidden') && !el.classList.contains('closing');
+  if (closePickList()) return;
   if (isOpen(elCtxMenu)) { hideContextMenu(); return; }
   if (!elInlineEditor.classList.contains('hidden')) { closeInlineValueEditor(); return; }
   if (isOpen(elScopeMoreMenu)) { closeTopMenus(); restoreCanvasFocus(); return; }

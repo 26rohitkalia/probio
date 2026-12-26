@@ -1218,6 +1218,19 @@ pub fn judge(
     copper: &BoardCopper,
     question: &PairQuestion,
 ) -> Result<PairReport, String> {
+    judge_while(doc, copper, question, &mut |_| true)
+}
+
+/// Like [`judge`]. `go_on` hears the share that is done, and stops the work by saying no.
+///
+/// # Errors
+/// As for [`judge`], or [`super::STOPPED`].
+pub fn judge_while(
+    doc: &SchematicDocument,
+    copper: &BoardCopper,
+    question: &PairQuestion,
+    go_on: &mut dyn FnMut(f64) -> bool,
+) -> Result<PairReport, String> {
     let board = Board::new(doc, copper);
     let pairs = board.pairs();
     if pairs.is_empty() {
@@ -1235,6 +1248,10 @@ pub fn judge(
     let mut all: Vec<(usize, PairReport)> = Vec::new();
     let mut seen: BTreeSet<u32> = BTreeSet::new();
     for (i, pair) in pairs.iter().enumerate() {
+        #[allow(clippy::cast_precision_loss)]
+        if !go_on(i as f64 / pairs.len() as f64) {
+            return Err(super::STOPPED.into());
+        }
         // Both sides of the same resistors are one pair.
         if asked != Some(i) && pair.nets.iter().any(|n| seen.contains(&n.0)) {
             continue;

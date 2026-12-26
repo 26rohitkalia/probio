@@ -98,7 +98,7 @@ export const figure = (id, caption) => `<figure id="${id}-fig"><figcaption>${cap
 export const card = (title, controls, body) => `
   <div class="inst-card">
     <h3><span>${title}</span></h3>
-    <form class="inst-form">${controls}<button class="btn-run">Run</button></form>
+    <form class="inst-form">${controls}<button class="btn-run">Run</button><span class="inst-left" aria-live="off"></span></form>
     <p class="inst-message hidden" role="status"></p>
     <div class="inst-result hidden">${body}</div>
   </div>`;
@@ -138,41 +138,79 @@ export function readRange(root, prefix) {
   return { fStartHz: f0, fStopHz: f1 };
 }
 
+/** Time that is left, in words. Coarse, because it is an estimate. */
+export function timeLeft(seconds) {
+  if (!(seconds >= 1)) return '';
+  if (seconds >= 90) return `About ${Math.round(seconds / 60)} min left`;
+  return `About ${seconds > 10 ? Math.ceil(seconds / 5) * 5 : Math.ceil(seconds)} s left`;
+}
+
+/** Seconds left of work that began `ms` ago and is at `share` of the whole. NaN while it is too early to tell. */
+export const estimateLeft = (ms, share) => (ms > 1500 && share > 0.05 ? (ms / 1000) * (1 / share - 1) : NaN);
+
 /**
  * Run now and whenever the form is submitted. A result that arrives after the view was replaced is dropped.
- * With `hint`, wait for the first click and show the hint until then.
+ * With `hint`, wait for the first click and show the hint until then. While it runs, the button stops it: that
+ * sends the event `stop-tool`, and `work` can ask `isStopped()`. `left(seconds)` shows the time that is left.
  */
 export async function wire(root, work, show, { hint } = {}) {
   const form = root.querySelector('.inst-form');
   const message = root.querySelector('.inst-message');
   const result = root.querySelector('.inst-result');
   const button = form.querySelector('.btn-run');
+  const remaining = form.querySelector('.inst-left');
   let again = false; // the form changed while a run was in progress
+  let running = false;
+  let stopped = false;
+  const left = (seconds) => { remaining.textContent = stopped ? '' : timeLeft(seconds); };
   const say = (text) => {
     message.textContent = text;
     message.classList.toggle('hidden', !text);
   };
   const execute = async () => {
-    if (button.disabled) { again = true; return; }
-    button.disabled = true;
-    button.textContent = 'Running…';
+    if (running) { again = true; return; }
+    running = true;
+    stopped = false;
+    button.textContent = 'Stop';
+    button.classList.add('stop');
+    const began = performance.now();
+    const was = result.innerHTML;
+    const unlisten = await window.__TAURI__?.event?.listen('sim-progress', ({ payload: p }) => {
+      if (p?.total > 2 && !p.done && !/^Simulation$/i.test(p.task)) left(estimateLeft(performance.now() - began, p.current / p.total));
+    }).catch(() => null);
     try {
-      const answer = await work({ say, result });
+      const answer = await work({ say, result, left, isStopped: () => stopped });
       if (!form.isConnected) return;
+      if (stopped && !answer?.isStopped) throw 'Stopped.';
       say('');
       result.classList.remove('hidden', 'partial');
       show(answer);
     } catch (err) {
-      say(String(err?.message || err));
-      result.classList.add('hidden');
+      say(stopped ? 'Stopped.' : String(err?.message || err));
+      // What this run had already found stays. An older answer does not belong to the question any more.
+      if (!stopped || result.innerHTML === was) result.classList.add('hidden');
       result.classList.remove('partial');
     } finally {
+      unlisten?.();
+      running = false;
+      remaining.textContent = '';
       button.disabled = false;
+      button.classList.remove('stop');
       button.textContent = 'Run';
       if (again && form.isConnected) { again = false; execute(); }
     }
   };
   form.addEventListener('submit', (e) => { e.preventDefault(); execute(); });
+  button.addEventListener('click', (e) => {
+    if (!running) return;
+    e.preventDefault();
+    stopped = true;
+    again = false;
+    remaining.textContent = '';
+    button.disabled = true;
+    button.textContent = 'Stopping…';
+    root.dispatchEvent(new CustomEvent('stop-tool', { bubbles: true }));
+  });
   if (hint) say(hint);
   else await execute();
 }

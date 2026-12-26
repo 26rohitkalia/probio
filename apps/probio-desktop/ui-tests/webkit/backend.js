@@ -101,7 +101,12 @@ const fillIn = (c, a) => {
 };
 
 window.__TAURI__ = {
-  event: { listen: async (name, fn) => { (window.__listeners ??= {})[name] = fn; return () => { delete window.__listeners[name]; }; } },
+  event: { listen: async (name, fn) => {
+    const all = ((window.__listening ??= {})[name] ??= new Set());
+    all.add(fn);
+    (window.__listeners ??= {})[name] = (e) => { for (const f of [...all]) f(e); };
+    return () => all.delete(fn);
+  } },
   core: {
     invoke: async (c, a = {}) => {
       fillIn(c, a);
@@ -448,6 +453,9 @@ window.__TAURI__ = {
         case 'accept_finding':
           window.__accepted = (window.__accepted ??= []).filter((x) => x.finding.headline !== a.finding.headline);
           if (a.reason) window.__accepted.push(structuredClone(a));
+          return null;
+        case 'stop_tool':
+          window.__stopped = (window.__stopped || 0) + 1;
           return null;
         case 'review_layout':
           return window.__review(a.area);

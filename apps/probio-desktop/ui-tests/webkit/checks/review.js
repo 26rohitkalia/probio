@@ -87,6 +87,19 @@ await wait(500);
 check('the same result again keeps the comparison', /1 new, 1 resolved/.test($('#rv-change').innerText), $('#rv-change').innerText);
 await screenshot('review-changes');
 
+const real = window.__review;
+let go;
+window.__review = (area) => (area === 'heat' ? new Promise((_, fail) => { go = fail; }) : real(area));
+root.querySelector('.inst-form').requestSubmit();
+await wait(300);
+root.querySelector('.btn-run').click();
+go('Stopped');
+await wait(200);
+check('a stopped review keeps what it has, and says how far it got', /3 of 6 layout areas/.test($('#rv-verdict').innerText) && rows().length > 0 && $('#rv-done').classList.contains('hidden'), $('#rv-verdict').innerText);
+window.__review = real;
+root.querySelector('.inst-form').requestSubmit();
+await wait(500);
+
 $('[data-view="bench"]').click();
 $('#view-schematic').click();
 await wait(300);

@@ -58,6 +58,18 @@ const rowHtml = (r, { n = null, tags = [], actions = '' } = {}) => {
 const button = (name, text) => `<button type="button" class="btn-ghost btn-small" data-do="${name}">${text}</button>`;
 const actions = (...list) => `<div class="finding-actions">${list.join('')}</div>`;
 
+/** Seconds that each area took the last time, for the time that is left. */
+const TIMES_KEY = 'probio.reviewTimes';
+function readTimes(project) {
+  try {
+    const known = JSON.parse(localStorage.getItem(TIMES_KEY));
+    return known?.project === project ? known.seconds : {};
+  } catch (_) { return {}; }
+}
+function writeTimes(project, seconds) {
+  try { localStorage.setItem(TIMES_KEY, JSON.stringify({ project, seconds })); } catch (_) {}
+}
+
 /** Whether the review that is shown is of the last run and the board as it is. */
 export const reviewIsCurrent = (state, api) => !kept || (kept.run === state.simSummary && kept.board === api.boardHash());
 
@@ -78,7 +90,7 @@ export async function renderReview(root, state, api, { title }) {
   const told = () => JSON.stringify(api.given.rows());
   let latest = 0;
 
-  const paint = async (areas, isDone, change = null) => {
+  const paint = async (areas, isDone, change = null, isStopped = false) => {
     const mine = ++latest;
     const all = reviewRows({ findings: run?.lint_findings, limits: run ? api.limits() : [], areas });
     const stands = await api.findingStandings(all.map(asFinding)).catch(() => []);
@@ -88,7 +100,7 @@ export async function renderReview(root, state, api, { title }) {
     const accepted = rows.filter((r) => r.verdict !== 'good' && r.reason && !r.changed);
     const fine = rows.filter((r) => r.verdict === 'good');
     const leftOut = areas.flatMap((a) => a.left_out.map((t) => `${TOOL[a.area].name}: ${t}`));
-    $('rv-verdict').innerHTML = isDone ? verdict(...reviewVerdict(shown, { simulated: !!run, hasBoard: api.hasBoard() })) : `${badge('', 'Evaluating')}<span>${countToAct(run?.lint_findings) ? 'The simulation has findings. Evaluating the layout.' : 'Evaluating the layout.'}</span>`;
+    $('rv-verdict').innerHTML = isDone ? verdict(...reviewVerdict(shown, { simulated: !!run, hasBoard: api.hasBoard() })) : isStopped ? verdict('', 'Stopped', `${areas.length} of ${AREAS.length} layout areas evaluated.`) : `${badge('', 'Evaluating')}<span>${countToAct(run?.lint_findings) ? 'The simulation has findings. Evaluating the layout.' : 'Evaluating the layout.'}</span>`;
     const tags = (r) => [change?.fresh.has(findingKey(r)) && 'New', change?.worse.has(findingKey(r)) && 'Worse', r.changed && 'Changed'].filter(Boolean);
     $('rv-rows').innerHTML = shown.map((r, i) => rowHtml(r, { n: isDone && i + 1, tags: tags(r), actions: isDone ? actions(button('show', 'Show'), button('accept', 'Accept…')) : '' })).join('');
     const fold = (id, list, head, html) => {
@@ -128,7 +140,7 @@ export async function renderReview(root, state, api, { title }) {
   };
 
   let first = true;
-  await wire(root, async ({ say, result }) => {
+  await wire(root, async ({ say, result, left, isStopped }) => {
     const known = first && kept && kept.run === run && kept.board === api.boardHash() && kept.project === state.projectPath && kept.told === told() ? kept : null;
     first = false;
     if (known) return known;
@@ -136,17 +148,24 @@ export async function renderReview(root, state, api, { title }) {
     const board = api.boardHash();
     paint(areas, false);
     result.classList.remove('hidden');
+    const took = readTimes(state.projectPath);
+    const spent = {};
     for (const [i, [area, name]] of (api.hasBoard() ? AREAS : []).entries()) {
       say(`${name}, ${i + 1} of ${AREAS.length}…`);
+      left(AREAS.slice(i).reduce((sum, [a]) => sum + (took[a] ?? NaN), 0));
+      const began = performance.now();
       const answer = await api.reviewLayout(area).catch((err) => ({ area, name, judged: [], left_out: [String(err)], failed: true }));
       if (!form.isConnected) return { areas }; // left: the rest is not worth the work
+      if (isStopped()) return { areas, isStopped: true };
+      spent[area] = (performance.now() - began) / 1000;
       areas.push(answer);
       paint(areas, false);
     }
+    if (api.hasBoard()) writeTimes(state.projectPath, spent);
     const rows = reviewRows({ findings: run?.lint_findings, limits: run ? api.limits() : [], areas });
     const sources = [...(run ? ['Checks', 'Limits'] : []), ...areas.filter((a) => !a.failed).map((a) => TOOL[a.area].name)];
     const change = keepReview(localStorage, state.projectPath || state.projectTitle, { rows, sources });
     kept = { run, board, project: state.projectPath, told: told(), areas, change };
     return kept;
-  }, ({ areas, change }) => paint(areas, true, change));
+  }, ({ areas, change, isStopped }) => paint(areas, !isStopped, change, isStopped));
 }

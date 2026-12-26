@@ -11,6 +11,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use probio_kicad::layout::read_layout;
 
+/// What a study answers when it was told to stop.
+pub const STOPPED: &str = "Stopped";
+
 pub mod classes;
 pub mod cooling;
 pub mod coupled;

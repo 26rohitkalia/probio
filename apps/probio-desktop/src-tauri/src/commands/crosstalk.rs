@@ -1,14 +1,15 @@
 //! What neighbouring tracks do to a net of the open board.
 
-use probio_sim::copper::crosstalk::{judge, CrosstalkQuestion, CrosstalkReport};
-use tauri::State;
+use probio_sim::copper::crosstalk::{judge_while, CrosstalkQuestion, CrosstalkReport};
+use tauri::{AppHandle, State};
 
 use super::assumptions;
-use crate::state::{board_facts, AppRuntimeState};
+use crate::state::{begin, board_facts, with_progress, AppRuntimeState};
 
 /// Judge a net, or find the one that suffers most, with the swings and edges of the last run.
 #[tauri::command]
 pub async fn judge_crosstalk(
+    app: AppHandle,
     mut question: CrosstalkQuestion,
     state: State<'_, AppRuntimeState>,
 ) -> Result<CrosstalkReport, String> {
@@ -24,7 +25,12 @@ pub async fn judge_crosstalk(
         let doc = rt.doc.clone().ok_or("no schematic loaded")?;
         (doc, rt.last_plot.clone())
     };
-    tauri::async_runtime::spawn_blocking(move || judge(&doc, &copper, plot.as_ref(), &question))
-        .await
-        .map_err(|e| e.to_string())?
+    let cancel = begin(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        with_progress(&app, "Crosstalk", &cancel, |go_on| {
+            judge_while(&doc, &copper, plot.as_ref(), &question, go_on)
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }

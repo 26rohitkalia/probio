@@ -372,7 +372,7 @@ pub struct CursorReadoutPayload {
 }
 
 /// What a job says when the user stops it.
-pub const STOPPED: &str = "Stopped";
+pub const STOPPED: &str = probio_sim::copper::STOPPED;
 
 pub fn emit_progress(
     app: &AppHandle,
@@ -397,6 +397,30 @@ pub fn emit_progress(
             done,
         },
     );
+}
+
+/// Begin a job that `stop_tool` can end.
+pub fn begin(state: &AppRuntimeState) -> Arc<AtomicBool> {
+    state.cancel_flag.store(false, Ordering::SeqCst);
+    Arc::clone(&state.cancel_flag)
+}
+
+/// Do a job that hears whether to go on and says how far it is, from 0 to 1.
+pub fn with_progress<T>(
+    app: &AppHandle,
+    task: &str,
+    cancel: &AtomicBool,
+    work: impl FnOnce(&mut dyn FnMut(f64) -> bool) -> Result<T, String>,
+) -> Result<T, String> {
+    let done = work(&mut |share| {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let step = (share.clamp(0.0, 1.0) * 100.0) as usize;
+        emit_progress(app, task, step.clamp(1, 99), 100, "", false);
+        !cancel.load(Ordering::SeqCst)
+    });
+    let end = if done.is_ok() { "Done" } else { STOPPED };
+    emit_progress(app, task, 100, 100, end, true);
+    done
 }
 
 /// How long to simulate: what the schematic asks for, else a few periods of its slowest source.

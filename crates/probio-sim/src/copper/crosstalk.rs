@@ -4,7 +4,7 @@
 //! edge sent down one of them in time, with what drives, holds and loads each.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use probio_core::signal::PlotData;
 use probio_core::value::parse_kicad_component_value;
@@ -612,16 +612,28 @@ impl<'a> Study<'a> {
     }
 
     /// Quiet lines, each with its loud ones, on two threads. The other one needs a slicer of its own.
+    /// `go_on` hears the share that is done. None if it said to stop.
     fn solve_all(
         &self,
         nets: &[(usize, Vec<usize>)],
         slicer: impl FnOnce() -> Slicer<'a> + Send,
-    ) -> BTreeMap<(usize, usize), Option<Found>> {
+        go_on: &mut dyn FnMut(f64) -> bool,
+    ) -> Option<BTreeMap<(usize, usize), Option<Found>>> {
         let next = AtomicUsize::new(0);
-        let work = |study: &Study| -> Vec<_> {
+        let is_stopped = AtomicBool::new(false);
+        let work = |study: &Study, go_on: &mut dyn FnMut(f64) -> bool| -> Vec<_> {
             let mut out = Vec::new();
-            while let Some((q, beside)) = nets.get(next.fetch_add(1, Ordering::Relaxed)) {
+            loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                let Some((q, beside)) = nets.get(i) else {
+                    break;
+                };
                 for &l in beside {
+                    #[allow(clippy::cast_precision_loss)]
+                    if is_stopped.load(Ordering::Relaxed) || !go_on(i as f64 / nets.len() as f64) {
+                        is_stopped.store(true, Ordering::Relaxed);
+                        return out;
+                    }
                     out.push(((*q, l), study.solve(*q, l, &study.question.tried)));
                 }
             }
@@ -636,15 +648,15 @@ impl<'a> Study<'a> {
                     lines,
                     question,
                 };
-                work(&study)
+                work(&study, &mut |_| true)
             });
-            let mut all = work(self);
+            let mut all = work(self, go_on);
             all.extend(
                 other
                     .join()
                     .unwrap_or_else(|e| std::panic::resume_unwind(e)),
             );
-            all.into_iter().collect()
+            (!is_stopped.load(Ordering::Relaxed)).then(|| all.into_iter().collect())
         })
     }
 
@@ -836,12 +848,26 @@ fn say_volts(v: f64) -> String {
 ///
 /// # Errors
 /// If there is no such net with tracks, or a figure makes no sense.
-#[allow(clippy::too_many_lines)]
 pub fn judge(
     doc: &SchematicDocument,
     copper: &BoardCopper,
     plot: Option<&PlotData>,
     question: &CrosstalkQuestion,
+) -> Result<CrosstalkReport, String> {
+    judge_while(doc, copper, plot, question, &mut |_| true)
+}
+
+/// Like [`judge`]. `go_on` hears the share that is done, and stops the work by saying no.
+///
+/// # Errors
+/// As for [`judge`], or [`super::STOPPED`].
+#[allow(clippy::too_many_lines)]
+pub fn judge_while(
+    doc: &SchematicDocument,
+    copper: &BoardCopper,
+    plot: Option<&PlotData>,
+    question: &CrosstalkQuestion,
+    go_on: &mut dyn FnMut(f64) -> bool,
 ) -> Result<CrosstalkReport, String> {
     let given = [question.edge_s, question.swing_v, question.limit_v];
     let tried = question.tried.iter().map(|c| Some(c.value));
@@ -944,7 +970,9 @@ pub fn judge(
         .take(if asked.is_some() { NETS_BESIDE } else { NETS })
         .map(|(q, (_, beside))| (q, beside))
         .collect();
-    let mut solved = study.solve_all(&worth, slicer);
+    let mut solved = study
+        .solve_all(&worth, slicer, go_on)
+        .ok_or(super::STOPPED)?;
     // Each net with its worst neighbour, and what all of them give at once, as it is judged by.
     let mut others: Vec<(usize, usize, f64)> = Vec::new();
     let mut most = 0.0;

@@ -351,6 +351,7 @@ fn main() {
             assumptions::set_assumption,
             review::finding_standings,
             review::accept_finding,
+            review::stop_tool,
             analyses::set_chip_load,
             board::get_board,
             board::get_board_flow,

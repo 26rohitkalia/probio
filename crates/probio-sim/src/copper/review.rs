@@ -113,8 +113,8 @@ pub fn review(area: Area, of: Reviewed, go_on: &mut dyn FnMut() -> bool) -> Opti
         Area::Switching => switching(of, &mut out, go_on)?,
         Area::Supplies => supplies(of, &mut out, go_on)?,
         Area::Heat => heat(of, &mut out),
-        Area::Pairs => pairs_of(of, &mut out),
-        Area::Crosstalk => crosstalk_of(of, &mut out),
+        Area::Pairs => pairs_of(of, &mut out, go_on)?,
+        Area::Crosstalk => crosstalk_of(of, &mut out, go_on)?,
         Area::Emissions => emissions(of, &mut out),
     }
     out.judged.sort_by_key(|j| rank(j.verdict));
@@ -267,14 +267,14 @@ fn heat(of: Reviewed, out: &mut AreaReview) {
     });
 }
 
-fn pairs_of(of: Reviewed, out: &mut AreaReview) {
-    let ask = |net: Option<String>| {
+fn pairs_of(of: Reviewed, out: &mut AreaReview, go_on: &mut dyn FnMut() -> bool) -> Option<()> {
+    let mut ask = |net: Option<String>| {
         let question = PairQuestion {
             net,
             given: of.given.clone(),
             ..PairQuestion::default()
         };
-        pairs::judge(of.doc, of.copper, &question)
+        pairs::judge_while(of.doc, of.copper, &question, &mut |_| go_on())
     };
     let said = |row: pairs::PairRow, because: String, todo: String| Judged {
         area: Area::Pairs,
@@ -301,17 +301,18 @@ fn pairs_of(of: Reviewed, out: &mut AreaReview) {
         }
         Err(e) => out.left_out.push(e),
     }
+    go_on().then_some(())
 }
 
 /// Nets that get a line of their own besides the worst.
 const MOST_NETS: usize = 3;
 
-fn crosstalk_of(of: Reviewed, out: &mut AreaReview) {
+fn crosstalk_of(of: Reviewed, out: &mut AreaReview, go_on: &mut dyn FnMut() -> bool) -> Option<()> {
     let question = CrosstalkQuestion {
         given: of.given.clone(),
         ..CrosstalkQuestion::default()
     };
-    match crosstalk::judge(of.doc, of.copper, of.plot, &question) {
+    match crosstalk::judge_while(of.doc, of.copper, of.plot, &question, &mut |_| go_on()) {
         Ok(r) => {
             let others = r.others.into_iter().filter(|o| {
                 o.net != r.net && matches!(o.verdict, LoopVerdict::Bad | LoopVerdict::Risky)
@@ -368,6 +369,7 @@ fn crosstalk_of(of: Reviewed, out: &mut AreaReview) {
         }
         Err(e) => out.left_out.push(e),
     }
+    go_on().then_some(())
 }
 
 fn emissions(of: Reviewed, out: &mut AreaReview) {
