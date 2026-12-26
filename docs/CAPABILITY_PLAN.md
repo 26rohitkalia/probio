@@ -606,6 +606,13 @@ No new tools are added. Each part extends a view, command and MCP tool that exis
 
 7.3 comes first, because every later part proposes fixes.
 
+**Result of 7.3**
+
+- Six kinds of change have a constructed case that breaks or costs something elsewhere, with one beside it that does not. A fix made for an older state of the board is refused.
+- Checked again: clearance, track width, temperature and voltage drop, return path, impedance, crosstalk, supply impedance, switching loops, rise time, loop gain, and all findings and limits after a change of value. Impedance and crosstalk cover the four nearest nets; others are named as not checked.
+- 0.1 to 9 s for a whole command on open boards on the development machine, the fix itself included. The budget machine is not measured.
+- Open: losses of a switch whose edges are slowed. They are named as not checked.
+
 ### Step 8: N-ports in ngspice (needs 2 and 3)
 
 | Part | Code | Done when |

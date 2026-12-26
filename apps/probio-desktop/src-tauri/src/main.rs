@@ -24,8 +24,8 @@ use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_window_state::StateFlags;
 
 use crate::commands::{
-    analyses, assumptions, blocks, board, crosstalk, emission, heat, impedance, kicad, live,
-    magnetics, mcu, pairs, review, share, sim, supplies, supply, sweeps, switching,
+    analyses, assumptions, blocks, board, crosstalk, effects, emission, heat, impedance, kicad,
+    live, magnetics, mcu, pairs, review, share, sim, supplies, supply, sweeps, switching,
 };
 use crate::state::AppRuntimeState;
 
@@ -381,6 +381,7 @@ fn main() {
             impedance::judge_memory,
             impedance::pick_ibis_file,
             crosstalk::judge_crosstalk,
+            effects::fix_effects,
             pairs::judge_pairs,
             pairs::pick_cable_file,
             switching::switching_stages,

@@ -18,6 +18,7 @@ use probio_kicad::{figure, About, Assumptions};
 use serde::{Deserialize, Serialize};
 
 use super::emission::{nets_on_board, read_wave, sounds_like_a_clock, supplies};
+use super::patch::Patch;
 use super::planes::whole;
 use super::room::room_for;
 use super::route::route;
@@ -26,6 +27,7 @@ use super::switching::LoopVerdict;
 use super::trial::FlowMap;
 use super::wiring::USUAL_PERMITTIVITY;
 use super::BoardCopper;
+use crate::checks::effects::Proposal;
 
 /// Solder mask, where the board has some.
 const MASK: (f64, Material) = (
@@ -100,6 +102,7 @@ pub struct Section {
 #[derive(Debug, Clone, Serialize)]
 pub struct WidthFix {
     pub text: String,
+    pub proposal: Proposal,
     pub width: f64,
     pub layer: usize,
     /// Tracks as counted in the file.
@@ -1284,6 +1287,10 @@ fn widths(
         out.push((
             whole,
             WidthFix {
+                proposal: Proposal::Copper {
+                    patch: Patch::widths(layout, &tracks, width),
+                    adds: Vec::new(),
+                },
                 text: format!(
                     "Make {} {width:.2} mm wide on {} for {target:.0} Ω",
                     if partner.is_some() { "both" } else { "it" },

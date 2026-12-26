@@ -5,6 +5,7 @@
 #![recursion_limit = "256"]
 
 mod board;
+mod effects;
 mod library;
 mod loops;
 mod mcp;
@@ -940,6 +941,25 @@ fn run_sim_for_doc(
     })
 }
 
+/// An answer about the layout with what its best fix does elsewhere, as text or as JSON.
+fn shown<T: serde::Serialize>(
+    sch: &Path,
+    found: &T,
+    json: bool,
+    print: impl Fn(&T),
+) -> Result<(), String> {
+    let mut answer = serde_json::to_value(found).map_err(|e| e.to_string())?;
+    effects::settle(sch, &mut answer)?;
+    if json {
+        let text = serde_json::to_string_pretty(&answer).map_err(|e| e.to_string())?;
+        println!("{text}");
+    } else {
+        print(found);
+        effects::print(&mut answer);
+    }
+    Ok(())
+}
+
 type Runs = Vec<(CliAnalysis, SimRun)>;
 
 /// Check every spec. Each analysis they need is run once and kept in `runs`.
@@ -1331,18 +1351,12 @@ fn run() -> ExitCode {
                     fixes: true,
                     most: usize::MAX,
                 };
-                board::supply(&doc, copper.as_ref(), &ask)
+                let found = board::supply(&doc, copper.as_ref(), &ask)?;
+                shown(&sch, &found, json, board::print_supply)
             });
-            match answer {
-                Ok(found) if json => println!(
-                    "{}",
-                    serde_json::to_string_pretty(&found).unwrap_or_else(|_| "{}".to_string())
-                ),
-                Ok(found) => board::print_supply(&found),
-                Err(e) => {
-                    eprintln!("error: {e}");
-                    return ExitCode::from(2);
-                }
+            if let Err(e) = answer {
+                eprintln!("error: {e}");
+                return ExitCode::from(2);
             }
             ExitCode::SUCCESS
         }
@@ -1446,18 +1460,14 @@ fn run() -> ExitCode {
                     edge_s,
                     ..ImpedanceQuestion::default()
                 };
-                board::impedance(&sch, &question)
+                let (found, nets) = board::impedance(&sch, &question)?;
+                shown(&sch, &found, json, |_| {
+                    board::print_impedance(&found, &nets);
+                })
             });
-            match answer {
-                Ok((found, _)) if json => println!(
-                    "{}",
-                    serde_json::to_string_pretty(&found).unwrap_or_else(|_| "{}".to_string())
-                ),
-                Ok((found, nets)) => board::print_impedance(&found, &nets),
-                Err(e) => {
-                    eprintln!("error: {e}");
-                    return ExitCode::from(2);
-                }
+            if let Err(e) = answer {
+                eprintln!("error: {e}");
+                return ExitCode::from(2);
             }
             ExitCode::SUCCESS
         }
@@ -1568,18 +1578,12 @@ fn run() -> ExitCode {
                     limit_v: number(limit)?,
                     ..CrosstalkQuestion::default()
                 };
-                board::crosstalk(&sch, &question)
+                let found = board::crosstalk(&sch, &question)?;
+                shown(&sch, &found, json, board::print_crosstalk)
             });
-            match answer {
-                Ok(found) if json => println!(
-                    "{}",
-                    serde_json::to_string_pretty(&found).unwrap_or_else(|_| "{}".to_string())
-                ),
-                Ok(found) => board::print_crosstalk(&found),
-                Err(e) => {
-                    eprintln!("error: {e}");
-                    return ExitCode::from(2);
-                }
+            if let Err(e) = answer {
+                eprintln!("error: {e}");
+                return ExitCode::from(2);
             }
             ExitCode::SUCCESS
         }
@@ -1607,18 +1611,12 @@ fn run() -> ExitCode {
                     in_3d,
                     ..PairQuestion::default()
                 };
-                board::pairs(&sch, &question)
+                let found = board::pairs(&sch, &question)?;
+                shown(&sch, &found, json, board::print_pairs)
             });
-            match answer {
-                Ok(found) if json => println!(
-                    "{}",
-                    serde_json::to_string_pretty(&found).unwrap_or_else(|_| "{}".to_string())
-                ),
-                Ok(found) => board::print_pairs(&found),
-                Err(e) => {
-                    eprintln!("error: {e}");
-                    return ExitCode::from(2);
-                }
+            if let Err(e) = answer {
+                eprintln!("error: {e}");
+                return ExitCode::from(2);
             }
             ExitCode::SUCCESS
         }
@@ -1645,18 +1643,12 @@ fn run() -> ExitCode {
                         .collect::<Result<_, _>>()?,
                     tried: Vec::new(),
                 };
-                board::emissions(&sch, &question, stop.as_deref())
+                let found = board::emissions(&sch, &question, stop.as_deref())?;
+                shown(&sch, &found, json, board::print_emissions)
             });
-            match answer {
-                Ok(found) if json => println!(
-                    "{}",
-                    serde_json::to_string_pretty(&found).unwrap_or_else(|_| "{}".to_string())
-                ),
-                Ok(found) => board::print_emissions(&found),
-                Err(e) => {
-                    eprintln!("error: {e}");
-                    return ExitCode::from(2);
-                }
+            if let Err(e) = answer {
+                eprintln!("error: {e}");
+                return ExitCode::from(2);
             }
             ExitCode::SUCCESS
         }
@@ -1677,18 +1669,12 @@ fn run() -> ExitCode {
                     on_s: pulse,
                     period_s: period,
                 };
-                board::heat(&sch, &doc, [air, limit], watts, &stop, true, pulse)
+                let found = board::heat(&sch, &doc, [air, limit], watts, &stop, true, pulse)?;
+                shown(&sch, &found, json, board::print_heat)
             });
-            match answer {
-                Ok(found) if json => println!(
-                    "{}",
-                    serde_json::to_string_pretty(&found).unwrap_or_else(|_| "{}".to_string())
-                ),
-                Ok(found) => board::print_heat(&found),
-                Err(e) => {
-                    eprintln!("error: {e}");
-                    return ExitCode::from(2);
-                }
+            if let Err(e) = answer {
+                eprintln!("error: {e}");
+                return ExitCode::from(2);
             }
             ExitCode::SUCCESS
         }
@@ -1709,18 +1695,13 @@ fn run() -> ExitCode {
                     node_pf,
                 }
                 .checked()?;
-                board::switching(&doc, copper.as_ref(), stage.as_deref(), &given, true)
+                let found =
+                    board::switching(&doc, copper.as_ref(), stage.as_deref(), &given, true)?;
+                shown(&sch, &found, json, |l: &Vec<_>| board::print_switching(l))
             });
-            match answer {
-                Ok(loops) if json => println!(
-                    "{}",
-                    serde_json::to_string_pretty(&loops).unwrap_or_else(|_| "[]".to_string())
-                ),
-                Ok(loops) => board::print_switching(&loops),
-                Err(e) => {
-                    eprintln!("error: {e}");
-                    return ExitCode::from(2);
-                }
+            if let Err(e) = answer {
+                eprintln!("error: {e}");
+                return ExitCode::from(2);
             }
             ExitCode::SUCCESS
         }

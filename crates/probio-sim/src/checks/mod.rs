@@ -5,6 +5,7 @@
 
 mod abuse;
 mod copper;
+pub mod effects;
 mod firmware;
 mod layout;
 mod parts;

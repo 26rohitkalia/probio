@@ -71,7 +71,7 @@ export async function renderSwitchingLoop(root, state, api, { title, part }) {
 
     const before = copper ? 1 : 0;
     const options = fixes?.length ? loops(fixes).options : [];
-    const offered = (fixes ?? []).map((f, i) => ({ kind: 'switching', from: 'Switching Loop', text: f.text, was: copper ? nh(copper.nanohenries) : '—', will: nh(f.nanohenries), place: options[i + before] && { at: options[i + before].at, layer: options[i + before].layer } }));
+    const offered = (fixes ?? []).map((f, i) => ({ kind: 'switching', from: 'Switching Loop', proposal: f.proposal, text: f.text, was: copper ? nh(copper.nanohenries) : '—', will: nh(f.nanohenries), place: options[i + before] && { at: options[i + before].at, layer: options[i + before].layer } }));
     $('sw-fixes').innerHTML = !fixes ? (api.hasBoard() ? '<p class="inst-note">Evaluating layout changes…</p>' : '')
       : fixes.length ? table(['Change', 'Loop', 'Highest voltage', '', ''], fixes.map((f, i) => [
         `<span class="t-ink">${escapeHtml(f.text)}</span>`,

@@ -29,7 +29,7 @@ window.__impedance = (q) => {
     map: { origin: [0, 0], pitch: 1, columns: 60, layers: [[0, cells]] }, notes: ['Solved from the cross-section.'],
   }, [{ net: 'USB_DP', partner: 'USB_DM', length_mm: 52.34 }, { net: 'SCK', partner: null, length_mm: 80 }]];
 };
-window.__pairs = (q) => ({ net: 'USB_DP', partner: 'USB_DM', kind: 'usb_high', kind_name: 'USB high speed', verdict: 'good', headline: 'It stays open', eye: 0.95, is_kind_guess: true, because: '', todo: '', length_mm: [52, 52], skew_ps: 0, together: 1, common: 0, cable_file: null, checks: [], fixes: [], traces: [], pairs: [], notes: [], q });
+window.__pairs = (q) => ({ net: 'USB_DP', partner: 'USB_DM', kind: 'usb_high', kind_name: 'USB high speed', verdict: 'good', headline: 'It stays open', eye: 0.95, is_kind_guess: true, because: '', todo: '', length_mm: [52, 52], skew_ps: 0, together: 1, common: 0, cable_file: null, checks: [], vias: [], fixes: [], traces: [], pairs: [], notes: [], q });
 await open();
 check('without a board it says what it needs', /works from the layout/.test(text('.inst-message')) && !asked(), text('.inst-message'));
 const square = ([x, y], s) => [[x - s, y - s], [x + s, y - s], [x + s, y + s], [x - s, y + s]];

@@ -91,7 +91,7 @@ export async function renderEmissions(root, state, api, { title, net }) {
     $('em-show').innerHTML = worst && r.map ? '<button type="button" class="btn-ghost" data-show>Show on Board</button>' : '';
     root.querySelector('[data-show]')?.addEventListener('click', () => api.showLoop(views(r), 0));
 
-    const offered = r.fixes.map((f) => ({ kind: 'emc', from: 'Radiated Emissions', area: 'emissions', change: f.change, net: worst.net, text: f.text, was: against(worst.level_db, worst.limit_db), will: against(f.level_db, f.limit_db) }));
+    const offered = r.fixes.map((f) => ({ kind: 'emc', from: 'Radiated Emissions', area: 'emissions', change: f.change, proposal: f.proposal, net: worst.net, text: f.text, was: against(worst.level_db, worst.limit_db), will: against(f.level_db, f.limit_db) }));
     $('em-fixes').innerHTML = r.fixes.length ? table(['Change', 'At most', '', '', ''], r.fixes.map((f, i) => [
       `<span class="t-ink">${escapeHtml(f.text)}</span>`,
       `${escapeHtml(against(worst.level_db, worst.limit_db))} → <span class="t-ink">${escapeHtml(against(f.level_db, f.limit_db))}</span>`,

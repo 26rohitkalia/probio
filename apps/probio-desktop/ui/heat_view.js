@@ -74,7 +74,7 @@ export async function renderBoardHeat(root, state, api, { title, part }) {
 
     const isHot = r.verdict === 'risky' || r.verdict === 'bad';
     const options = fixes?.length ? views(fixes).options : [];
-    const offered = (fixes ?? []).map((f, i) => ({ kind: 'heat', from: 'Board Temperature', text: f.text, was: c(hottest()), will: c(f.c), place: options[i + 1] && { at: options[i + 1].at, layer: options[i + 1].layer } }));
+    const offered = (fixes ?? []).map((f, i) => ({ kind: 'heat', from: 'Board Temperature', proposal: f.proposal, text: f.text, was: c(hottest()), will: c(f.c), place: options[i + 1] && { at: options[i + 1].at, layer: options[i + 1].layer } }));
     $('bt-fixes').innerHTML = !isHot ? ''
       : !fixes ? '<p class="inst-note">Evaluating cooling options…</p>'
         : fixes.length ? table(['Change', 'Hottest', '', ''], fixes.map((f, i) => [

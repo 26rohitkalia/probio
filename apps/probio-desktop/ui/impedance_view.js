@@ -1,6 +1,7 @@
 /** Track Impedance: what a net or pair is along its tracks, whether that matters, and the width it needs. */
 
 import { readFigure } from './assumptions.js';
+import { effectsButton, wireEffects } from './fix_effects.js';
 import {
   badge, card, emptyCard, escapeHtml, facts, field, option, select, seeded, table, verdict, wire,
 } from './instrument_kit.js';
@@ -100,8 +101,9 @@ export async function renderImpedance(root, state, api, { title, net, seed, onSt
     $('li-fixes').innerHTML = r.fixes.length ? table(['Change', '', ''], r.fixes.map((f, i) => [
       `<span class="t-ink">${escapeHtml(f.text)}</span>`,
       f.blocked_by ? `${escapeHtml(f.blocked_by.replace(/^./, (c) => c.toUpperCase()))} is in the way` : 'It fits',
-      f.blocked_by ? '' : `<button type="button" class="btn-ghost btn-small" data-try="${i}" title="Applies it in Probio only. ⌥↵ writes it to KiCad, ⌘Z reverts it">Try</button>`,
+      f.blocked_by ? '' : `<span class="fix-buttons"><button type="button" class="btn-ghost btn-small" data-try="${i}" title="Applies it in Probio only. ⌥↵ writes it to KiCad, ⌘Z reverts it">Try</button>${effectsButton(f, i)}</span>`,
     ])) : '';
+    wireEffects(root, api, r.fixes);
     root.querySelectorAll('[data-try]').forEach((b) => b.addEventListener('click', async () => {
       const f = r.fixes[b.dataset.try];
       b.disabled = true;

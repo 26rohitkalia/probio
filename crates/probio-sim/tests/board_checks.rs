@@ -2,94 +2,28 @@
 //! them on real boards, where a false alarm costs more than a missed risk.
 
 use std::collections::HashMap;
-use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+mod common;
+
+use common::{sheet, worker_files};
 use probio_kicad::{
-    layout::read_layout, load_hierarchical_schematic, parse_kicad_sch_str, ChipLoad, PowerMode,
-    SchematicDocument, SpecAssertion,
+    layout::read_layout, load_hierarchical_schematic, ChipLoad, PowerMode, SchematicDocument,
+    SpecAssertion,
 };
 use probio_sim::copper::switching::LoopVerdict;
 use probio_sim::yield_bench::{Measure, YieldQuestion, YieldReport, YieldStep};
 use probio_sim::{
-    build_spice_deck, check_board, discover_environment, explain_net, sanitize_node_name,
-    stress_reports, Abuse, AbuseOutcome, AbuseResult, AcSweepKind, AnalysisConfig, Basis, Bench,
-    BoardCopper, BoardReport, CheckInput, CircuitLintFinding, DeckOptions, FindValues, FoundValues,
-    LimitedBy, VerdictLevel, VirtualBenchElement, WarmWorkerClient, WarmWorkerPool, Why,
+    build_spice_deck, check_board, explain_net, sanitize_node_name, stress_reports, Abuse,
+    AbuseOutcome, AbuseResult, AcSweepKind, AnalysisConfig, Basis, Bench, BoardCopper, BoardReport,
+    CheckInput, CircuitLintFinding, DeckOptions, FindValues, FoundValues, LimitedBy, VerdictLevel,
+    VirtualBenchElement, WarmWorkerClient, WarmWorkerPool, Why,
 };
-
-fn worker_files() -> Option<(PathBuf, PathBuf)> {
-    let lib = discover_environment().libngspice_path?;
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent()?.parent()?;
-    let bin = ["debug", "release"]
-        .iter()
-        .map(|p| {
-            root.join("target")
-                .join(p)
-                .join(format!("probio-sim-worker{}", std::env::consts::EXE_SUFFIX))
-        })
-        .find(|p| p.is_file())?;
-    Some((bin, lib))
-}
 
 fn worker() -> Option<WarmWorkerClient> {
     let (bin, lib) = worker_files()?;
     WarmWorkerClient::spawn(bin, Some(lib)).ok()
-}
-
-/// A sheet from one line per part: reference, library symbol, value, then `pin=net`, where a pin
-/// may carry its type (`VDD:power_in=+5V`). `field:Name=Value` adds a field, `x` a no-connect.
-fn sheet(lines: &str) -> SchematicDocument {
-    let (mut symbols, mut placed, mut labels) = (String::new(), String::new(), String::new());
-    for (k, line) in lines
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .enumerate()
-    {
-        let mut words = line.split_whitespace();
-        let (reference, lib, value) = (
-            words.next().unwrap(),
-            words.next().unwrap(),
-            words.next().unwrap().replace('_', " "),
-        );
-        let x = 100 * (k + 1);
-        let (mut pins, mut fields) = (String::new(), String::new());
-        for (i, word) in words.enumerate() {
-            let (left, right) = word.split_once('=').unwrap();
-            if let Some(name) = left.strip_prefix("field:") {
-                let _ = write!(fields, "(property \"{name}\" \"{right}\")");
-                continue;
-            }
-            let (name, kind) = left.split_once(':').unwrap_or((left, "passive"));
-            let y = 5 * i;
-            let _ = write!(
-                pins,
-                "(pin {kind} line (at 0 -{y} 0) (length 0) (name \"{name}\") (number \"{}\"))",
-                i + 1
-            );
-            if right == "x" {
-                let _ = write!(labels, "(no_connect (at {x} {y}))");
-            } else if !right.is_empty() {
-                let _ = write!(labels, "(global_label \"{right}\" (at {x} {y} 0))");
-            }
-        }
-        let symbol = lib.to_string();
-        let local = symbol.rsplit(':').next().unwrap();
-        let _ = write!(
-            symbols,
-            "(symbol \"{symbol}_{k}\" (symbol \"{local}_{k}_1_1\" {pins}))"
-        );
-        let _ = write!(
-            placed,
-            "(symbol (lib_id \"{symbol}_{k}\") (at {x} 0 0) (unit 1) (uuid \"{k}\") (property \"Reference\" \"{reference}\") (property \"Value\" \"{value}\") {fields})"
-        );
-    }
-    let src = format!(
-        "(kicad_sch (version 20231120) (generator \"eeschema\") (lib_symbols {symbols}) {placed} {labels})"
-    );
-    parse_kicad_sch_str(&src, Path::new("t.kicad_sch")).unwrap()
 }
 
 /// None if ngspice is not installed, where only what needs no simulation can be tested.

@@ -413,6 +413,15 @@ fn apply_supply_case(body: &str, case: &SupplyCase, net_map: &HashMap<String, St
     out
 }
 
+/// A capacitor from a net to ground that is not on the schematic.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AddedCapacitor {
+    pub net: String,
+    pub farads: f64,
+    /// Its series resistance.
+    pub ohm: f64,
+}
+
 /// Deck generation options (value overrides, virtual bench, parasitics, temperature, rescue options).
 #[derive(Debug, Clone, Default)]
 pub struct DeckOptions {
@@ -459,6 +468,8 @@ pub struct DeckOptions {
     pub switch_states: HashMap<ComponentId, bool>,
     /// How the supplies behave, when they are not simply there all the time.
     pub supply_case: SupplyCase,
+    /// Capacitors to ground that a proposed change adds.
+    pub added_capacitors: Vec<AddedCapacitor>,
     /// Opens a feedback loop at one pin for small-signal analysis (see `small_signal`).
     pub loop_probe: Option<LoopProbe>,
     /// A converter that is averaged instead of ideal, for its loop gain.
@@ -1742,6 +1753,14 @@ pub fn build_spice_deck(
         .collect();
     let passed_on = supply_names::fed_by_another(doc, &known, &driven);
     let mut rails: Vec<Rail> = Vec::new();
+    for (i, c) in opts.added_capacitors.iter().enumerate() {
+        let is_sound = c.farads.is_finite() && c.farads > 0.0 && c.ohm.is_finite();
+        if let Some(node) = net_map.get(&c.net).filter(|n| *n != "0" && is_sound) {
+            let ohm = c.ohm.max(1e-4);
+            let _ = writeln!(body_lines, "R_ADDED_{i} {node} int_added_{i} {ohm:e}");
+            let _ = writeln!(body_lines, "C_ADDED_{i} int_added_{i} 0 {:e}", c.farads);
+        }
+    }
     for (net, volts, part) in outside {
         let net = &doc.nets[net.0 as usize].name;
         let Some(node) = net_map.get(net) else {

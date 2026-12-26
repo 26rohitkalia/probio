@@ -80,7 +80,7 @@ export async function renderSupplyImpedance(root, state, api, { title, net, part
     const before = r.map ? 1 : 0;
     const lacks = r.verdict !== 'good';
     const options = fixes?.length ? loops(fixes).options : [];
-    const offered = (fixes ?? []).map((f, i) => ({ kind: 'pdn', from: 'Supply Impedance', part: r.part, net: r.net, text: f.text, was: has ? ohm(r.weakest.ohms) : '—', will: ohm(f.weakest.ohms), place: options[i + before] && { at: options[i + before].at, layer: options[i + before].layer } }));
+    const offered = (fixes ?? []).map((f, i) => ({ kind: 'pdn', from: 'Supply Impedance', proposal: f.proposal, part: r.part, net: r.net, text: f.text, was: has ? ohm(r.weakest.ohms) : '—', will: ohm(f.weakest.ohms), place: options[i + before] && { at: options[i + before].at, layer: options[i + before].layer } }));
     $('pdn-fixes').innerHTML = !fixes ? (lacks && api.hasBoard() ? '<p class="inst-note">Trying more capacitors…</p>' : '')
       : fixes.length ? table(['Change', 'Highest', '', ''], fixes.map((f, i) => [
         `<span class="t-ink">${escapeHtml(f.text)}</span>`,

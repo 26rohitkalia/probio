@@ -23,6 +23,7 @@ use super::route::{route, Route};
 use super::switching::LoopVerdict;
 use super::trial::FlowMap;
 use super::BoardCopper;
+use crate::checks::effects::Proposal;
 use crate::regulators::ohms;
 
 /// Inside the output of a chip, and what an input adds.
@@ -83,6 +84,24 @@ pub struct Change {
 }
 
 impl Change {
+    fn proposal(&self, quiet: &str, held_ohm: f64) -> Proposal {
+        let net = self.net.clone();
+        match self.kind {
+            ChangeKind::Apart => Proposal::Open {
+                what: format!("Where {net} goes instead"),
+            },
+            ChangeKind::Slow => Proposal::Edge {
+                net,
+                seconds: self.value,
+            },
+            ChangeKind::Capacitor => Proposal::Load {
+                net: quiet.to_string(),
+                farads: self.value,
+                ohm: (held_ohm < 1e7).then_some(held_ohm),
+            },
+        }
+    }
+
     fn text(&self, quiet: &str) -> String {
         let v = self.value;
         match self.kind {
@@ -127,6 +146,7 @@ pub struct Neighbour {
 #[derive(Debug, Clone, Serialize)]
 pub struct CrosstalkFix {
     pub text: String,
+    pub proposal: Proposal,
     pub change: Change,
     pub volts: f64,
     pub verdict: LoopVerdict,
@@ -1234,6 +1254,7 @@ fn fixes(study: &Study, net: usize, found: &[(usize, Found)], limit: f64) -> Vec
         let volts = study.solve(net, *loud, &tried)?.volts.abs() + rest;
         Some(CrosstalkFix {
             text: change.text(&line.name),
+            proposal: change.proposal(&line.name, line.drive_ohm),
             change,
             volts,
             verdict: verdict_of(volts, limit),

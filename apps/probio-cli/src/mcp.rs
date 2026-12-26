@@ -242,7 +242,9 @@ const MOST_BYTES: usize = 48_000;
 fn call(workspace_root: &Path, tool: &Value, name: &str, arguments: &Value) -> Value {
     let found = schema::checked(&tool["inputSchema"], arguments).and_then(|args| {
         catch_unwind(AssertUnwindSafe(|| {
-            calls::call(workspace_root, name, &args)
+            let mut found = calls::call(workspace_root, name, &args)?;
+            calls::side_effects(workspace_root, name, &args, &mut found)?;
+            Ok(found)
         }))
         .unwrap_or_else(|_| {
             Err(format!(

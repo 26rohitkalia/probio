@@ -114,7 +114,7 @@ fn list() -> Value {
         },
         {
             "name": "analyze_switching",
-            "description": "Solve the switching loop of every regulator and half bridge on the .kicad_pcb: inductance of its copper by net, how the capacitors share the current, a verdict with its reason, a target to stay under, and changes to the layout that were solved again to see how much they help. The inductance is computed; ringing is an estimate, given as a range. Without a layout it still gives the target.",
+            "description": "Solve the switching loop of every regulator and half bridge on the .kicad_pcb: inductance of its copper by net, how the capacitors share the current, a verdict with its reason, a target to stay under, and changes to the layout that were solved again to see how much they help. The inductance is computed; ringing is an estimate, given as a range. Without a layout it still gives the target. The first fix comes with `side_effects`: what it makes worse elsewhere.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -129,7 +129,7 @@ fn list() -> Value {
         },
         {
             "name": "analyze_supply",
-            "description": "Evaluate the supply impedance at each chip: from 100 kHz up against a target from ripple and current step, with every capacitor at the end of its solved route on the .kicad_pcb and at its effective value under DC bias. Gives a verdict with its reason, the capacitors with their inductance and share of the current, which are spare, and the fewest to add with the result of each. Solves up to 3 chips a call; name part and net for others.",
+            "description": "Evaluate the supply impedance at each chip: from 100 kHz up against a target from ripple and current step, with every capacitor at the end of its solved route on the .kicad_pcb and at its effective value under DC bias. Gives a verdict with its reason, the capacitors with their inductance and share of the current, which are spare, and the fewest to add with the result of each. Solves up to 3 chips a call; name part and net for others. The first fix comes with `side_effects`: what it makes worse elsewhere.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -146,7 +146,7 @@ fn list() -> Value {
         },
         {
             "name": "analyze_heat",
-            "description": "Solve how warm the .kicad_pcb gets: heat of the parts from a simulation (or given in watts) and of the current in tracks, zones and vias, through every copper layer, into still air. Gives a verdict with its reason, each part's board and inside temperature, the warmest tracks, chips whose heat is not known, and what would cool the hottest place (thermal vias, more copper, a wider track), each solved. `over_time` has when limits are reached from cold and, with `pulse_s` and `period_s`, how warm a pulsed load gets. Off by about 15 % of the warming.",
+            "description": "Solve how warm the .kicad_pcb gets: heat of the parts from a simulation (or given in watts) and of the current in tracks, zones and vias, through every copper layer, into still air. Gives a verdict with its reason, each part's board and inside temperature, the warmest tracks, chips whose heat is not known, and what would cool the hottest place (thermal vias, more copper, a wider track), each solved. `over_time` has when limits are reached from cold and, with `pulse_s` and `period_s`, how warm a pulsed load gets. Off by about 15 % of the warming. The first fix comes with `side_effects`: what it makes worse elsewhere.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -163,7 +163,7 @@ fn list() -> Value {
         },
         {
             "name": "analyze_crosstalk",
-            "description": "Solve the voltage that edges on neighbouring tracks couple into a net at its receiving end, solved in time as coupled lines from the real cross-section and route in the .kicad_pcb, with what drives or holds the net (a chip output, or only a resistor). Names the dominant neighbour and the location, and gives changes (more distance, slower edges, a capacitor) with what each would leave. Without `net` it finds the worst net; `others` lists the runners-up.",
+            "description": "Solve the voltage that edges on neighbouring tracks couple into a net at its receiving end, solved in time as coupled lines from the real cross-section and route in the .kicad_pcb, with what drives or holds the net (a chip output, or only a resistor). Names the dominant neighbour and the location, and gives changes (more distance, slower edges, a capacitor) with what each would leave. Without `net` it finds the worst net; `others` lists the runners-up. The first fix comes with `side_effects`: what it makes worse elsewhere.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -177,7 +177,7 @@ fn list() -> Value {
         },
         {
             "name": "analyze_pairs",
-            "description": "Evaluate the differential pairs of a board (USB, Ethernet, CAN, LVDS), followed through series resistors: impedance, length match, length, vias, branches and planes against the limits that chip makers publish, and the worst-case eye at the far end solved from the real copper. A verdict of `risky` means outside the guidelines with an open eye. Without `net` it details the most critical pair; `pairs` lists all.",
+            "description": "Evaluate the differential pairs of a board (USB, Ethernet, CAN, LVDS), followed through series resistors: impedance, length match, length, vias, branches and planes against the limits that chip makers publish, and the worst-case eye at the far end solved from the real copper. A verdict of `risky` means outside the guidelines with an open eye. Without `net` it details the most critical pair; `pairs` lists all. The first fix comes with `side_effects`: what it makes worse elsewhere.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -190,7 +190,7 @@ fn list() -> Value {
         },
         {
             "name": "analyze_emissions",
-            "description": "Bound the radiation of the repeating signals of a .kicad_pcb at 3 m with cables on its connectors, against CISPR 32 or FCC part 15, and the tracks that cause it: gaps in its plane, no plane, the edge of the board, or layer changes without a way for the return current. Gives fixes with what each would do; try them together by passing `tried`. An upper bound for the ways it counts, and no test: it never shows that a board passes. Switching nodes and crystals are found on the schematic. For other nets give `signals`, or `stop` to simulate first; `unknown` lists nets that sound like clocks.",
+            "description": "Bound the radiation of the repeating signals of a .kicad_pcb at 3 m with cables on its connectors, against CISPR 32 or FCC part 15, and the tracks that cause it: gaps in its plane, no plane, the edge of the board, or layer changes without a way for the return current. Gives fixes with what each would do; try them together by passing `tried`. An upper bound for the ways it counts, and no test: it never shows that a board passes. Switching nodes and crystals are found on the schematic. For other nets give `signals`, or `stop` to simulate first; `unknown` lists nets that sound like clocks. The first fix comes with `side_effects`: what it makes worse elsewhere.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -209,7 +209,7 @@ fn list() -> Value {
         },
         {
             "name": "analyze_impedance",
-            "description": "Solve the characteristic impedance of a net along its tracks from the real cross-section of the .kicad_pcb (or the differential impedance of a pair such as USB_DP and USB_DM), on any layer. Says whether it matters at that length and rise time, where it is off target or has no plane, its delay and loss, and the track width that would be right on each layer. Without `net` it takes the longest pair or net; `nets` lists all that can be asked about.",
+            "description": "Solve the characteristic impedance of a net along its tracks from the real cross-section of the .kicad_pcb (or the differential impedance of a pair such as USB_DP and USB_DM), on any layer. Says whether it matters at that length and rise time, where it is off target or has no plane, its delay and loss, and the track width that would be right on each layer. Without `net` it takes the longest pair or net; `nets` lists all that can be asked about. The first fix comes with `side_effects`: what it makes worse elsewhere.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

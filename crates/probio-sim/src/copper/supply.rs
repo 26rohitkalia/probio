@@ -19,10 +19,13 @@ use probio_kicad::{is_fitted, ComponentClass, PinKind, SchematicComponent, Schem
 use serde::Serialize;
 
 use super::cavities::{PlaneWays, PLANES_TO_HZ};
+use super::patch::Patch;
 use super::trial::{add_vias, fit, flow_map, nearby, nearest, nodes_of, FlowMap};
 use super::wiring::{around, capacitance_to_ground, places, Effort, ACCURACY, EDGE_HZ, MARGIN_MM};
 use super::BoardCopper;
 use crate::capacitors::{CapacitorKind, CapacitorModel};
+use crate::checks::effects::Proposal;
+use crate::deck::AddedCapacitor;
 use crate::regulators::{is_ground, pins_of};
 use crate::supply_names::named_supplies;
 
@@ -185,6 +188,7 @@ pub struct SupplyReport {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SupplyFix {
     pub text: String,
+    pub proposal: Proposal,
     pub farads: Vec<f64>,
     pub outline: Vec<Vec<Point>>,
     pub layer: usize,
@@ -1158,7 +1162,7 @@ impl SupplyCopper {
         let Some(seat) = self.seat.as_ref().filter(|_| now.times > 1.0) else {
             return Some(Vec::new());
         };
-        let Some((changed, ways, outlines, layer)) = add_beside(layout, seat) else {
+        let Some((changed, ways, outlines, layer, starts)) = add_beside(layout, seat) else {
             return Some(Vec::new());
         };
         let mut all = self.ways.clone();
@@ -1245,7 +1249,20 @@ impl SupplyCopper {
                 .filter_map(|a| places.iter().find(|p| p.0 == a.0))
                 .flat_map(|p| outlines[p.1].clone())
                 .collect();
+            let chosen: Vec<usize> = added
+                .iter()
+                .filter_map(|a| Some(places.iter().find(|p| p.0 == a.0)?.1))
+                .collect();
+            let adds = added.iter().map(|&(_, farads)| AddedCapacitor {
+                net: self.load.net.clone(),
+                farads,
+                ohm: CapacitorModel::to_add(farads, need.volts).ohm,
+            });
             best = Some(SupplyFix {
+                proposal: Proposal::Copper {
+                    adds: adds.collect(),
+                    patch: Patch::some_of(layout, &changed, &starts, &chosen),
+                },
                 text: format!("Add {} next to {}", in_words(&added), self.load.part),
                 farads: added.iter().map(|a| a.1).collect(),
                 outline,
@@ -1287,12 +1304,18 @@ fn in_words(added: &[(usize, f64)]) -> String {
 }
 
 /// Room for capacitors next to a chip, with tracks and vias: the board with them, where their pads
-/// are, their outlines, and the layer they are on.
+/// are, their outlines, the layer they are on, and how much there was before each.
 #[allow(clippy::type_complexity)]
 fn add_beside(
     layout: &BoardLayout,
     seat: &Seat,
-) -> Option<(BoardLayout, Vec<Way>, Vec<Vec<Vec<Point>>>, usize)> {
+) -> Option<(
+    BoardLayout,
+    Vec<Way>,
+    Vec<Vec<Vec<Point>>>,
+    usize,
+    Vec<[usize; 3]>,
+)> {
     let mut pairs: Vec<[&Pad; 2]> = seat
         .rail
         .iter()
@@ -1323,7 +1346,7 @@ fn add_beside(
     let mut local = nearby(&changed, first[0].at, reach);
     let new = [(-0.8, rail), (0.8, back)]
         .map(|(x, net)| Pad::rectangle("+C", net, [x, 0.0], side, [0.4, 0.45]));
-    let (mut ways, mut outlines) = (Vec::new(), Vec::new());
+    let (mut ways, mut outlines, mut starts) = (Vec::new(), Vec::new(), Vec::new());
     let mut turn = 0;
     for _ in 0..MOST_ADDED {
         // Each at another pin, as long as there are any with room.
@@ -1342,6 +1365,7 @@ fn add_beside(
             break;
         };
         turn = at + 1;
+        starts.push([changed.tracks.len(), changed.vias.len(), changed.pads.len()]);
         changed.tracks.extend(tracks.clone());
         local.tracks.extend(tracks);
         let k = changed.pads.len();
@@ -1356,7 +1380,7 @@ fn add_beside(
             back: vec![k + 1],
         });
     }
-    (!ways.is_empty()).then_some((changed, ways, outlines, side))
+    (!ways.is_empty()).then_some((changed, ways, outlines, side, starts))
 }
 
 impl SupplyReport {

@@ -25,6 +25,7 @@ use super::switching::{rail_volts, stages, LoopVerdict};
 use super::trial::FlowMap;
 use super::wiring::places;
 use super::BoardCopper;
+use crate::checks::effects::Proposal;
 
 const LIGHT: f64 = 299_792_458.0;
 /// Per millimetre.
@@ -251,6 +252,25 @@ pub struct Change {
     pub edge_s: Option<f64>,
 }
 
+impl Change {
+    fn proposal(&self) -> Option<Proposal> {
+        let net = self.net.clone();
+        match (self.kind, self.edge_s) {
+            (ChangeKind::Edge, Some(seconds)) => Some(Proposal::Edge { net, seconds }),
+            (ChangeKind::Ferrite, _) => None,
+            (ChangeKind::Plane, _) => Some(Proposal::Open {
+                what: format!("What the plane below {net} displaces"),
+            }),
+            (ChangeKind::Bridge, _) => Some(Proposal::Open {
+                what: format!("What the return path of {net} displaces"),
+            }),
+            _ => Some(Proposal::Open {
+                what: format!("Where {net} goes instead"),
+            }),
+        }
+    }
+}
+
 /// One place on the track of a net.
 #[derive(Debug, Clone)]
 struct Sample {
@@ -365,6 +385,8 @@ pub struct Cable {
 #[derive(Debug, Clone, Serialize)]
 pub struct EmissionFix {
     pub text: String,
+    /// None for ferrites on cables, which reach nothing on the board.
+    pub proposal: Option<Proposal>,
     pub change: Change,
     /// What becomes of the net it is for.
     pub level_db: f64,
@@ -1123,6 +1145,7 @@ impl EmissionStudy {
                 let (outline, layer, at) = self.place_of(&change, i, tried);
                 Some(EmissionFix {
                     text: self.describe(&change),
+                    proposal: change.proposal(),
                     change,
                     level_db,
                     limit_db,
@@ -1328,7 +1351,7 @@ fn verdict_of(over_db: f64, layout_db: f64) -> LoopVerdict {
 }
 
 /// Which net on the board each net of the schematic is.
-pub(super) fn nets_on_board(doc: &SchematicDocument, layout: &BoardLayout) -> BTreeMap<u32, usize> {
+pub(crate) fn nets_on_board(doc: &SchematicDocument, layout: &BoardLayout) -> BTreeMap<u32, usize> {
     let mut out: BTreeMap<u32, usize> = BTreeMap::new();
     for (id, terminals) in places(doc, layout) {
         let mut votes: BTreeMap<usize, usize> = BTreeMap::new();

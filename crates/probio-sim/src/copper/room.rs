@@ -28,6 +28,15 @@ pub fn clearance_beside(board: &Path) -> f64 {
     read().filter(|mm| *mm > 0.0).unwrap_or(USUAL_CLEARANCE_MM)
 }
 
+/// The least width of a track that the project of a board allows, if it says.
+#[must_use]
+pub fn narrowest_beside(board: &Path) -> Option<f64> {
+    let text = std::fs::read_to_string(board.with_extension("kicad_pro")).ok()?;
+    let project: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let least = project["board"]["design_settings"]["rules"]["min_track_width"].as_f64();
+    least.filter(|mm| *mm > 0.0)
+}
+
 /// The narrowest width, in steps of 0.05 mm, that keeps the warming of a track that is alone on its
 /// board within `limit_c`. See [`super::warming_c`].
 #[must_use]
@@ -40,11 +49,13 @@ pub fn width_for(amps: f64, limit_c: f64, thickness_mm: f64) -> f64 {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Room {
     pub width: f64,
+    /// From the middle of the tracks to what is nearest.
+    pub from_middle: f64,
     pub beside: String,
 }
 
 /// Least distance between a point and a line.
-pub(super) fn off_line(p: Point, a: Point, b: Point) -> f64 {
+pub(crate) fn off_line(p: Point, a: Point, b: Point) -> f64 {
     let d = [b[0] - a[0], b[1] - a[1]];
     let len2 = d[0] * d[0] + d[1] * d[1];
     let k = if len2 < 1e-18 {
@@ -158,6 +169,7 @@ pub fn room_for(board: &BoardLayout, tracks: &[usize], clearance: f64) -> Option
     let width = (2.0 * (gap - clearance) * STEPS_PER_MM + 1e-6).floor() / STEPS_PER_MM;
     Some(Room {
         width: width.max(0.0),
+        from_middle: gap,
         beside,
     })
 }

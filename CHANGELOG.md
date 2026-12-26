@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed: a track that crosses the opening around its own via counted as a track without a plane. Impedance, eyes and the plane check next to vias are correct now.
 - Fixed: the length of a track left out some of its short arcs.
 - Fixed: loop gain at a pin that draws no current at all was far too low.
+- **Side Effects** of a proposed fix: before you accept it, Probio runs every check that the change can reach and shows what fails or loses margin elsewhere, with the figures before and after. What can't be checked is named. The fix list shows the same for each entry. The command line and MCP include it for the best fix of each answer.
 - **Memory** in Signals: every net between a controller and its memory, lane by lane, with its delay against the strobe or clock and the track to add for a match. For DDR3 and DDR4 it also solves what is left of a bit when data are written. Kind, rate and termination are read from the names or entered. No verdict is given, because it is not validated against a measured board. Also `probio memory` and `analyze_impedance` over MCP.
 - Crosstalk counts tracks that run along each other on two layers with no plane between.
 - **Findings on the board**: Design Review numbers its findings and pins them on the board and the schematic. A pin opens the finding with its reason, its fix and its tool. `Findings` in the canvas toolbar hides the pins.

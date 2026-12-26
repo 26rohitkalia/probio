@@ -3,6 +3,7 @@
  * can be reviewed together before anything is written.
  */
 
+import { effectsBadge, effectsButton, wireEffects } from './fix_effects.js';
 import { badge, escapeHtml, table } from './instrument_kit.js';
 
 const KEY = 'probio.fixes';
@@ -12,24 +13,29 @@ const idOf = (f) => `${f.kind}|${f.text}`;
 
 /**
  * Buttons of a row that offers a fix. `fix` is `{ kind, from, text, was, will, net, part, place: { at, layer }, area, change }`.
- * `area` and `change` belong to a fix that Design Review can solve together with others.
+ * `area` and `change` belong to a fix that Design Review can solve together with others, and `proposal` to one whose side
+ * effects can be checked.
  */
 export const fixButtons = (api, fix, i, tryIt = '') => {
   const isListed = api.fixes.has(fix);
-  return `<span class="fix-buttons">${tryIt}<button type="button" class="btn-ghost btn-small" data-keep="${i}" aria-pressed="${isListed}" title="${isListed ? 'Remove from Fixes' : 'Collect it in Fixes, to review it together with others'}">${isListed ? 'Added' : 'Add'}</button></span>`;
+  return `<span class="fix-buttons">${tryIt}${effectsButton(fix, i)}<button type="button" class="btn-ghost btn-small" data-keep="${i}" aria-pressed="${isListed}" title="${isListed ? 'Remove from Fixes' : 'Collect it in Fixes, to review it together with others'}">${isListed ? 'Added' : 'Add'}</button></span>`;
 };
 
 export function wireFixButtons(root, api, fixes) {
   root.querySelectorAll('[data-keep]').forEach((b) => b.addEventListener('click', () => {
-    const on = api.fixes.toggle(fixes[b.dataset.keep]);
+    const fix = fixes[b.dataset.keep];
+    const on = api.fixes.toggle(fix);
     b.textContent = on ? 'Added' : 'Add';
     b.setAttribute('aria-pressed', String(on));
+    // What is collected says what it costs elsewhere.
+    if (on && fix.proposal && !fix.effects) api.fixEffects(fix.proposal).then((e) => { fix.effects = e; api.fixes.note(fix, e); }, () => {});
   }));
+  wireEffects(root, api, fixes, (fix, e) => api.fixes.note(fix, e));
 }
 
 /** The list as text, for a ticket or an email. */
 export function fixText(title, edits, fixes) {
-  const line = (f) => `- [${f.done ? 'x' : ' '}] ${f.text}${f.will ? ` (${f.was} → ${f.will}, ${f.from})` : ` (${f.from})`}`;
+  const line = (f) => `- [${f.done ? 'x' : ' '}] ${f.text}${f.will ? ` (${f.was} → ${f.will}, ${f.from})` : ` (${f.from})`}${f.effects && f.effects.verdict !== 'clear' ? `. ${f.effects.headline}` : ''}`;
   return [
     `# Fixes: ${title}`,
     edits.length ? `Written by Probio:\n${edits.map((e) => `- ${e.name}: ${e.was} → ${e.will}`).join('\n')}` : '',
@@ -78,9 +84,10 @@ export function createFixList({ panel, tab, countEl }, storage, hooks) {
       ${edits.length ? table(['Written by Probio', 'Now', 'New', ''], edits.map((e, i) => [
         `<span class="t-ink">${escapeHtml(e.name)}</span>`, escapeHtml(e.was), `<span class="t-ink">${escapeHtml(e.will)}</span>`,
         `<button type="button" class="btn-ghost btn-small" data-drop-edit="${i}">Revert</button>`])) : ''}
-      ${fixes.length ? table(['To do in KiCad', 'Effect', 'From', '', ''], fixes.map((f, i) => [
+      ${fixes.length ? table(['To do in KiCad', 'Effect', 'Elsewhere', 'From', '', ''], fixes.map((f, i) => [
         `<label class="fix-done${f.done ? ' is-done' : ''}"><input type="checkbox" data-done="${i}" ${f.done ? 'checked' : ''} /><span>${escapeHtml(f.text)}</span></label>`,
         f.will ? `${escapeHtml(f.was)} → <span class="t-ink">${escapeHtml(f.will)}</span>` : '',
+        effectsBadge(f.effects),
         `<button type="button" class="link-btn" data-open="${i}">${escapeHtml(f.from)}</button>${f.change ? '' : ` ${badge('', 'Alone')}`}`,
         f.place || f.net || f.part ? `<button type="button" class="btn-ghost btn-small" data-show="${i}">Show</button>` : '',
         `<button type="button" class="btn-ghost btn-small" data-drop="${i}">Remove</button>`])) : ''}
@@ -99,11 +106,18 @@ export function createFixList({ panel, tab, countEl }, storage, hooks) {
     load, render,
     has: (fix) => fixes.some((f) => idOf(f) === idOf(fix)),
     /** Add it, or take it away. Says whether it is in the list now. */
-    toggle(fix) {
+    toggle({ proposal: _, ...fix }) {
       const at = fixes.findIndex((f) => idOf(f) === idOf(fix));
       if (at >= 0) fixes.splice(at, 1); else fixes.push({ ...fix, done: false });
       save();
       return at < 0;
+    },
+    /** What is known of the side effects of one, if it is in the list. */
+    note(fix, { verdict, headline }) {
+      const kept = fixes.find((f) => idOf(f) === idOf(fix));
+      if (!kept) return;
+      kept.effects = { verdict, headline };
+      save();
     },
     /** What Design Review can take as made: `{ crosstalk: [...], emissions: [...] }`, and how many. */
     tried() {

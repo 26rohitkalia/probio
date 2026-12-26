@@ -14,11 +14,14 @@ use probio_kicad::layout::{distance, is_inside, BoardLayout, Fill, Pad, Point, T
 use probio_kicad::{harvest_ratings, ComponentClass, SchematicComponent, SchematicDocument};
 use serde::Serialize;
 
+use super::patch::Patch;
 use super::room::off_line;
 use super::trial::{add_vias, fit, flow_map, invert, nearby, nearest, nodes_of, FlowMap};
 use super::wiring::{around, places, Effort, ACCURACY, EDGE_HZ, MARGIN_MM};
 use super::BoardCopper;
+use crate::checks::effects::Proposal;
 use crate::deck::resolve_ordered_pin_ids;
+use crate::deck::AddedCapacitor;
 use crate::regulators::{
     is_ground, neighbours, net_of_pin, ohms, pins_of, switch_net, GROUND, INPUT, OUTPUT,
 };
@@ -988,6 +991,7 @@ pub struct Fix {
     pub nanohenries: f64,
     pub ringing: Option<Ringing>,
     pub verdict: LoopVerdict,
+    pub proposal: Proposal,
     /// Where it goes: pads of the capacitor, or the outline of the plane.
     pub outline: Vec<Vec<Point>>,
     pub layer: usize,
@@ -1199,6 +1203,15 @@ pub fn improve(
         }
         let nanohenries = solved.nanohenries;
         let map = solved.map.clone();
+        let adds = (kind == FixKind::AddCapacitor).then(|| AddedCapacitor {
+            net: doc.nets[report.stage.rail.0 as usize].name.clone(),
+            farads: 1e-7,
+            ohm: 0.02,
+        });
+        let proposal = Proposal::Copper {
+            patch: Patch::between(layout, &changed),
+            adds: adds.into_iter().collect(),
+        };
         let then = judge(doc, &report.stage, given, then.bodies_nh, Ok(solved));
         fixes.push(Fix {
             kind,
@@ -1207,6 +1220,7 @@ pub fn improve(
             nanohenries,
             ringing: then.ringing,
             verdict: then.verdict,
+            proposal,
             outline,
             layer,
             map,

@@ -5,6 +5,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+
 use crate::sexpr::{content_hash_fnv64, parse_sexpr, save_with_backup, CstError, SexP};
 
 pub type Point = [f64; 2];
@@ -28,7 +30,11 @@ pub struct Dielectric {
     pub loss_tangent: f64,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+fn not_in_file() -> usize {
+    usize::MAX
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Track {
     pub net: usize,
     pub layer: usize,
@@ -36,10 +42,12 @@ pub struct Track {
     pub to: Point,
     pub width: f64,
     /// Which `segment` or `arc` of the file it is, counted from the top. An arc becomes several.
+    /// One that is not in the file has [`usize::MAX`], and neither is one that is sent somewhere.
+    #[serde(skip, default = "not_in_file")]
     pub source: usize,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Via {
     pub net: usize,
     pub at: Point,
@@ -49,7 +57,7 @@ pub struct Via {
     pub layers: (usize, usize),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Pad {
     pub reference: String,
     pub number: String,
@@ -68,7 +76,7 @@ pub struct Pad {
 }
 
 /// One island of a filled zone. Holes are cut in with slits, as KiCad saves them.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Fill {
     pub net: usize,
     pub layer: usize,

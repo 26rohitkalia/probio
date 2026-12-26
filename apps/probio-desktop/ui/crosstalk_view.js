@@ -89,7 +89,7 @@ export async function renderCrosstalk(root, state, api, { title, net, seed, onSt
     $('xt-show').innerHTML = worst && r.map ? '<button type="button" class="btn-ghost" data-show>Show on Board</button>' : '';
     root.querySelector('[data-show]')?.addEventListener('click', () => api.showLoop(views(r), 0));
 
-    const offered = r.fixes.map((f) => ({ kind: 'xtalk', from: 'Crosstalk', area: 'crosstalk', change: f.change, net: r.net, text: f.text, was: volts(r.volts), will: volts(f.volts) }));
+    const offered = r.fixes.map((f) => ({ kind: 'xtalk', from: 'Crosstalk', area: 'crosstalk', change: f.change, proposal: f.proposal, net: r.net, text: f.text, was: volts(r.volts), will: volts(f.volts) }));
     $('xt-fixes').innerHTML = r.fixes.length ? table(['Change', 'Coupling', '', ''], r.fixes.map((f, i) => [
       `<span class="t-ink">${escapeHtml(f.text)}</span>`,
       `${volts(r.volts)} → <span class="t-ink">${volts(f.volts)}</span>`,

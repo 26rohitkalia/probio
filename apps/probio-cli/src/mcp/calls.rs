@@ -1100,3 +1100,17 @@ pub(super) fn call(workspace_root: &Path, name: &str, args: &Value) -> Result<Va
         other => Err(format!("unknown MCP tool `{other}`")),
     }
 }
+
+/// Tools of the layout say what their best fix does elsewhere.
+pub fn side_effects(
+    workspace_root: &Path,
+    name: &str,
+    args: &Value,
+    found: &mut Value,
+) -> Result<(), String> {
+    if !name.starts_with("analyze_") {
+        return Ok(());
+    }
+    // One that needs no project has no fixes either.
+    project(workspace_root, args).map_or(Ok(()), |sch| crate::effects::settle(&sch, found))
+}

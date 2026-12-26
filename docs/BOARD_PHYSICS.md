@@ -516,6 +516,24 @@ What it leaves out, and what is assumed:
 - Where there is no plane at all, a fixed rough guess of the coupling, on the large side. It says so.
 - A symbol that names no outputs gives no hint of what switches. Any pin of such a chip is taken to be one, and the result is then never called more than risky.
 
+### Side effects of fixes (`crates/probio-sim/src/checks/effects.rs`, `crates/probio-sim/src/copper/patch.rs`)
+
+A fix is applied to a copy of the design, and each check that the change can reach runs before and after it. Only what
+got worse is listed: as failing where a limit is passed, and as less margin otherwise. The solvers are those of the
+sections above, so their limits hold here as well.
+
+| Change | Breaks or costs | The same without harm |
+|---|---|---|
+| A wider pair | clearance to its neighbour | the neighbour further away |
+| A zone of a supply | the ground under a clock | no clock there |
+| A capacitor moved to another chip | the supply impedance where it was | no other chip on that supply |
+| Slower edges | the half period of a fast clock | a slow clock |
+| A capacitor on the output of an amplifier | its phase margin | 1 pF instead of 1 µF |
+| Another value | the voltage limit of a capacitor | a value close to the old one |
+
+What it leaves out: losses in a switch with slower edges, and neighbours beyond the four nearest. Both are named in the
+answer, which then says that nothing was found *in what was checked*.
+
 ### Vias (`crates/probio-field/src/vias.rs`)
 
 A via is solved as a round body in the board: barrel, pads, and planes with an opening around it. The unknown is the

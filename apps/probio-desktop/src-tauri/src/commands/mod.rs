@@ -5,6 +5,7 @@ pub mod assumptions;
 pub mod blocks;
 pub mod board;
 pub mod crosstalk;
+pub mod effects;
 pub mod emission;
 pub mod heat;
 pub mod impedance;

@@ -2683,6 +2683,7 @@ function renderBoardChecks() {
   const sum = state.simSummary;
   if (!sum?.verdict) return;
   renderChecks(document.getElementById('dock-body-linter'), sum, limitTally, {
+    api: instApi,
     find: partNamed,
     point: (id) => schCanvas.setExternalHighlight(id === null ? null : { compId: id }),
     go: (id, place) => {
@@ -5478,6 +5479,7 @@ const instApi = {
   judgeWaveform: (question) => invoke('judge_waveform', { question }),
   judgeMemory: (question) => invoke('judge_memory', { question }),
   pickIbisFile: () => invoke('pick_ibis_file'),
+  fixEffects: (proposal) => invoke('fix_effects', { proposal }),
   judgeCrosstalk: (question) => invoke('judge_crosstalk', { question }),
   judgeImpedance: (question) => invoke('judge_impedance', { question }),
   /** Make tracks another width without writing to KiCad. It can be undone, and written later. */

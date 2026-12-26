@@ -128,7 +128,7 @@ pub fn switching(
             .map(|f| {
                 json!({
                     "do": f.describe(), "nanohenries": f.nanohenries,
-                    "ringing": f.ringing, "verdict": f.verdict,
+                    "ringing": f.ringing, "verdict": f.verdict, "proposal": f.proposal,
                 })
             })
             .collect();
@@ -239,7 +239,7 @@ pub fn supply(
             .map(|f| {
                 json!({
                     "do": f.text, "farads": f.farads, "verdict": f.verdict,
-                    "highest": f.weakest, "pads_mm": f.outline,
+                    "highest": f.weakest, "pads_mm": f.outline, "proposal": f.proposal,
                 })
             })
             .collect();
@@ -572,7 +572,7 @@ pub fn heat(
     };
     let fixes: Vec<Value> = found
         .iter()
-        .map(|f| json!({ "do": f.text, "hottest_c": f.c, "verdict": f.verdict }))
+        .map(|f| json!({ "do": f.text, "hottest_c": f.c, "verdict": f.verdict, "proposal": f.proposal }))
         .collect();
     Ok(json!({
         "verdict": r.verdict, "headline": r.headline, "because": r.because, "todo": r.todo,

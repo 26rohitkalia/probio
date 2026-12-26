@@ -28,6 +28,7 @@ mod holes;
 pub mod impedance;
 pub mod memory;
 pub mod pairs;
+pub mod patch;
 mod planes;
 pub mod review;
 pub mod room;
@@ -97,6 +98,17 @@ impl BoardCopper {
             asked: self.asked.clone(),
             nets: Mutex::new(nets),
             windows: Mutex::default(),
+        }
+    }
+
+    /// The same project with another layout, of which nothing is solved yet.
+    #[must_use]
+    pub fn with_layout(&self, layout: BoardLayout) -> Self {
+        Self {
+            file: self.file.clone(),
+            clearance_mm: self.clearance_mm,
+            asked: self.asked.clone(),
+            ..Self::new(layout)
         }
     }
 

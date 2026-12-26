@@ -467,6 +467,8 @@ window.__TAURI__ = {
         case 'judge_pairs':
           if (window.__pairsFail) throw window.__pairsFail;
           return window.__pairs(a.question);
+        case 'fix_effects':
+          return window.__effects?.(a.proposal) ?? { verdict: 'clear', headline: 'No side effects found', effects: [], checked: ['Clearance'], not_checked: [] };
         case 'judge_crosstalk':
           if (window.__crosstalkFails) throw window.__crosstalkFails;
           return window.__crosstalk(a.question);

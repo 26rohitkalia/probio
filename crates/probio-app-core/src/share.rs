@@ -21,6 +21,7 @@ const MODULES: &[(&str, &str)] = ui_files![
     "canvas_type.js",
     "checks.js",
     "design_map.js",
+    "fix_effects.js",
     "frame.js",
     "instrument_kit.js",
     "interaction.js",

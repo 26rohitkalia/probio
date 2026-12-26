@@ -1,6 +1,7 @@
 /** Differential Pairs: whether USB, Ethernet and the like are routed as they should be, and the eye at the far end. */
 
 import { PAIR_KINDS } from './assumptions.js';
+import { effectsButton, wireEffects } from './fix_effects.js';
 import { badge, card, drawPlot, emptyCard, escapeHtml, facts, field, figure, option, seeded, select, table, verdict, VIAS, wire } from './instrument_kit.js';
 import { lineName } from './impedance_view.js';
 
@@ -99,8 +100,9 @@ export async function renderPairs(root, state, api, { title, net, seed, onStart,
     root.querySelectorAll('[data-place]').forEach((b) => b.addEventListener('click', () => api.showPlace(...r.checks[b.dataset.place].at)));
     $('dp-fixes').innerHTML = r.fixes.length ? table(['Change', ''], r.fixes.map((f, i) => [
       `<span class="t-ink">${escapeHtml(f.text)}</span>`,
-      `<button type="button" class="btn-ghost btn-small" data-try="${i}" title="Applies it in Probio only. ⌥↵ writes it to KiCad, ⌘Z reverts it">Try</button>`,
+      `<span class="fix-buttons"><button type="button" class="btn-ghost btn-small" data-try="${i}" title="Applies it in Probio only. ⌥↵ writes it to KiCad, ⌘Z reverts it">Try</button>${effectsButton(f, i)}</span>`,
     ])) : '';
+    wireEffects(root, api, r.fixes);
     root.querySelectorAll('[data-try]').forEach((b) => b.addEventListener('click', async () => {
       const f = r.fixes[b.dataset.try];
       b.disabled = true;

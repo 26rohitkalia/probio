@@ -2957,6 +2957,12 @@ body.reduced-motion .refused { animation-name: probioValFlash; }
 .start-steps .now { color: var(--ink-1); }
 .start-steps .now::before { border-color: var(--accent); }
 .fix-buttons { display: inline-flex; gap: 6px; }
+.fix-effects > td { white-space: normal; padding: 4px 8px 12px; font-family: var(--font-ui); }
+.fix-effects-body { display: flex; flex-direction: column; gap: 8px; max-width: 80ch; color: var(--ink-2); }
+.fix-effects-body p { margin: 0; }
+.fix-effects-body ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.fix-effects-body li { display: grid; grid-template-columns: 14ch 1fr; gap: 10px; align-items: start; }
+.fix-effects-body li > .step-badge { justify-self: start; white-space: nowrap; }
 .fix-buttons [aria-pressed="true"] { color: var(--accent-text); }
 .fix-done { display: flex; gap: 8px; align-items: baseline; color: var(--ink-1); font-family: var(--font-ui); }
 .fix-done input, .inst-check input { accent-color: var(--accent); }

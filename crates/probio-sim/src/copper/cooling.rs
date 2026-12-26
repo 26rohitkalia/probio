@@ -11,10 +11,12 @@ use probio_kicad::{figure, About, Assumption, Assumptions};
 use serde::Serialize;
 
 use super::heat::{warm, Air, Heat, HeatMap, Source, Warmth};
+use super::patch::Patch;
 use super::room::{room_for, stretch};
 use super::switching::LoopVerdict;
 use super::trial::{is_clear, nearby, FlowMap};
 use super::BoardCopper;
+use crate::checks::effects::Proposal;
 use crate::checks::BoardFlows;
 
 mod in_time;
@@ -152,6 +154,7 @@ pub struct HeatReport {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct HeatFix {
     pub text: String,
+    pub proposal: Proposal,
     /// The same place as in the report, with the change.
     pub c: f64,
     pub verdict: LoopVerdict,
@@ -585,6 +588,10 @@ impl<'a> BoardHeat<'a> {
                 LoopVerdict::Bad
             };
             found.push(HeatFix {
+                proposal: Proposal::Copper {
+                    patch: Patch::between(&self.copper.layout, &trial.board),
+                    adds: Vec::new(),
+                },
                 text: trial.text,
                 c,
                 verdict,

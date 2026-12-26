@@ -3,6 +3,7 @@
  * checked. The findings come from the simulation, see `probio-sim/src/checks`.
  */
 
+import { effectsButton, wireEffects } from './fix_effects.js';
 import { escapeHtml } from './instrument_kit.js';
 
 const SEVERITY = { ERROR: ['err', 'Problem'], WARN: ['warn', 'Risk'], INFO: ['', 'Note'] };
@@ -37,7 +38,9 @@ export function describeChanges(changes) {
   return changes.map((c) => `${c.part} at ${c.value}`).join(', ');
 }
 
-function findingHtml(f, index, comp, hasBoard) {
+const asFix = (f) => ({ proposal: f.remedy?.length ? { kind: 'values', changes: f.remedy } : null });
+
+function findingHtml(f, index, comp, hasBoard, canCheck) {
   const [tone, word] = SEVERITY[f.severity] || SEVERITY.INFO;
   const [basis, meaning] = BASIS[f.basis] || BASIS.simulated;
   return `<div class="linter-row" ${comp ? `data-linter-cid="${comp.id}" ${f.place && hasBoard ? `data-place="${f.place}"` : ''} tabindex="0" role="button"` : ''}>
@@ -50,7 +53,7 @@ function findingHtml(f, index, comp, hasBoard) {
     </div>
     <div class="linter-row-body">${escapeHtml(f.explanation)}</div>
     ${f.fix ? `<div class="linter-row-body linter-fix">${escapeHtml(f.fix)}</div>` : ''}
-    ${f.remedy?.length ? `<div><button type="button" class="btn-flat btn-small" data-try="${index}" title="Set it here and simulate again. Your KiCad files stay as they are">Try ${escapeHtml(describeChanges(f.remedy))}</button></div>` : ''}
+    ${f.remedy?.length ? `<div class="fix-buttons"><button type="button" class="btn-flat btn-small" data-try="${index}" title="Set it here and simulate again. Your KiCad files stay as they are">Try ${escapeHtml(describeChanges(f.remedy))}</button>${canCheck ? effectsButton(asFix(f), index) : ''}</div>` : ''}
   </div>`;
 }
 
@@ -63,15 +66,15 @@ function coverageHtml(coverage) {
   </details>`;
 }
 
-/** `find` gives the part on the schematic a finding is about; `point` and `go` show it there; `fix` tries what it proposes. */
-export function renderChecks(host, summary, limits, { find, point, go, fix, hasBoard }) {
+/** `find` gives the part on the schematic a finding is about; `point` and `go` show it there; `fix` tries what it proposes, and `api` says what that does elsewhere. */
+export function renderChecks(host, summary, limits, { find, point, go, fix, hasBoard, api }) {
   const verdict = boardVerdict(summary.verdict, limits);
   const findings = summary.lint_findings || [];
   const wasOpen = host.querySelector('.check-coverage')?.open;
   host.innerHTML = `<div class="linter-list" id="linter-pre">
     ${verdict ? `<div class="check-verdict ${verdict.tone}" role="status"><strong>${escapeHtml(verdict.headline)}</strong>${
     verdict.detail ? `<span>${escapeHtml(verdict.detail)}</span>` : ''}</div>` : ''}
-    ${findings.map((f, i) => findingHtml(f, i, find(f.reference), hasBoard)).join('')}
+    ${findings.map((f, i) => findingHtml(f, i, find(f.reference), hasBoard, !!api?.fixEffects)).join('')}
     ${summary.coverage?.length ? coverageHtml(summary.coverage) : ''}
   </div>`;
   if (wasOpen) host.querySelector('.check-coverage')?.setAttribute('open', '');
@@ -87,6 +90,7 @@ export function renderChecks(host, summary, limits, { find, point, go, fix, hasB
       go(id, place);
     });
   });
+  if (api) wireEffects(host, api, findings.map(asFix));
   host.querySelectorAll('[data-try]').forEach((b) => b.addEventListener('click', (ev) => {
     ev.stopPropagation();
     fix(findings[Number(b.dataset.try)]);
