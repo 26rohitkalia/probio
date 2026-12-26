@@ -619,6 +619,10 @@ impl<'a> Study<'a> {
         slicer: impl FnOnce() -> Slicer<'a> + Send,
         go_on: &mut dyn FnMut(f64) -> bool,
     ) -> Option<BTreeMap<(usize, usize), Option<Found>>> {
+        // Asked before the other thread starts, which could take every net before this one gets any.
+        if !go_on(0.0) {
+            return None;
+        }
         let next = AtomicUsize::new(0);
         let is_stopped = AtomicBool::new(false);
         let work = |study: &Study, go_on: &mut dyn FnMut(f64) -> bool| -> Vec<_> {
