@@ -2909,6 +2909,20 @@ body.reduced-motion .refused { animation-name: probioValFlash; }
 .accept-form { display: flex; flex: 1; gap: 6px; align-items: center; }
 .accept-form .btn-small { margin-top: 0; }
 .accept-form .eng-input { flex: 1; min-width: 0; font-family: inherit; text-align: left; }
+.start-card {
+  position: absolute; left: 50%; top: 42%; transform: translate(-50%, -50%); z-index: 16;
+  width: min(400px, calc(100% - 32px)); padding: 18px 20px;
+  display: flex; flex-direction: column; gap: 12px;
+  background: var(--surface); border: 1px solid var(--rule-strong); border-radius: var(--r-md); box-shadow: var(--shadow-float);
+  font-size: var(--fs-sm); line-height: 1.5; color: var(--ink-2);
+}
+.start-card.hidden { display: none; }
+.start-card strong { font-size: var(--fs-lg, 15px); font-weight: 600; color: var(--ink-1); }
+.start-steps { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; color: var(--ink-3); }
+.start-steps li::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 10px; border-radius: 50%; border: 1px solid var(--ink-3); vertical-align: middle; }
+.start-steps .done::before { background: var(--accent); border-color: var(--accent); }
+.start-steps .now { color: var(--ink-1); }
+.start-steps .now::before { border-color: var(--accent); }
 .fix-buttons { display: inline-flex; gap: 6px; }
 .fix-buttons [aria-pressed="true"] { color: var(--accent-text); }
 .fix-done { display: flex; gap: 8px; align-items: baseline; color: var(--ink-1); font-family: var(--font-ui); }

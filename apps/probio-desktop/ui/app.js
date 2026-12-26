@@ -30,6 +30,7 @@ import { createCircuitAnswers, effects } from './circuit_answers.js';
 import { createMarks } from './circuit_marks.js';
 import { asFinding, createFindings } from './findings.js';
 import { createFixList } from './fix_list.js';
+import { createStart, isFirstLaunch } from './start.js';
 import { closePickList, installPickLists } from './pick_list.js';
 import { reviewIsCurrent } from './review_view.js';
 import { powerTreeHtml } from './power_tree.js';
@@ -622,6 +623,7 @@ function queueValueScrub(job) {
   return _valueScrubQueue;
 }
 
+let start = null; // the card of the first launch
 let fixes = null; // the collected fixes, see `fix_list.js`
 let findings = null; // the pins of the design review, once there is a board view to draw them on
 
@@ -1382,6 +1384,7 @@ function populateProjectSelector() {
 }
 
 async function loadDemoById(demoId) {
+  if (start?.isOpen) start.close();
   await stopActiveSimOrLive();
   const token = state.runToken;
   setStatus(`Loading ${demoId}…`);
@@ -1395,7 +1398,7 @@ async function loadDemoById(demoId) {
 }
 
 /** Open a KiCad project with the probes, sheet and edits it was left with. Returns false if it can't be read. */
-async function loadLocalProject(path) {
+async function loadLocalProject(path, onRead = null) {
   await stopActiveSimOrLive();
   setStatus(`Opening ${path}…`);
   const token = state.runToken;
@@ -1418,6 +1421,8 @@ async function loadLocalProject(path) {
   const key = payload.path || path;
   const saved = loadSession(localStorage).recents.find((r) => r.path === key)?.view;
   if (!isPopout) markOpened(localStorage, { path: key, title: payload.title });
+  if (!onRead && start?.isOpen) start.close();
+  onRead?.();
   applyLoadedProject(payload, saved && Object.keys(saved).length ? restoreView(saved, payload.schematic) : null);
   await Promise.all([limitsPanel.load(), loadChipLoads(), openBoard(saved?.widths)]);
   for (const entry of saved ? restoreView(saved, payload.schematic).added : []) {
@@ -2544,6 +2549,21 @@ const boardView = createBoardView(invoke, {
   },
 });
 
+start = createStart(document.getElementById('start-card'), localStorage, {
+  pick: () => invoke('pick_kicad_file').catch((err) => { setStatus(`File picker error: ${err}`); return null; }),
+  load: loadLocalProject,
+  review: async () => {
+    findings.set([]);
+    const project = state.projectPath;
+    const done = openInstrument('review');
+    setViewMode('split'); // the card and the board stay in view beside the progress
+    await done;
+    return state.projectPath === project ? findings.rows : null;
+  },
+  show: () => { if (boardView.available) boardView.show(true); findings.select(1); },
+  version: () => state.hasSimulator !== false,
+});
+
 installPickLists();
 
 /** Values and properties that differ from the schematic file, once per chip. */
@@ -2591,7 +2611,7 @@ findings = createFindings({ layer: document.getElementById('pin-layer'), cardEl:
 function showFinding(r) {
   if (state.viewMode === 'analysis') setViewMode('bench');
   const place = boardView.on ? (r.place ? { at: r.place, layer: null } : boardView.canvas.placeOf(r)) : null;
-  if (place) { boardView.showPlace(place.at, place.layer); return; }
+  if (place) { boardView.showPlace(place.at, place.layer, 40); return; }
   const comp = r.part && (partNamed(r.part) ?? state.schematic?.components.find((c) => c.part === r.part));
   if (comp) spotlightComponent(comp); else if (r.net) revealNet(r.net); else openFinding(r);
 }
@@ -5507,13 +5527,13 @@ function openInstrument(kind, focus = {}) {
   tabEl.textContent = instrumentName(kind);
   setDockTab('instrument');
   setViewMode('analysis');
-  renderInstrumentView(kind, document.getElementById('instrument-root'), state, instApi, focus);
+  return renderInstrumentView(kind, document.getElementById('instrument-root'), state, instApi, focus);
 }
 
 async function pickAndOpenKicad() {
   try {
     const chosen = await invoke('pick_kicad_file');
-    if (chosen) await loadLocalProject(chosen);
+    if (chosen) await (start?.isOpen ? start.run(chosen) : loadLocalProject(chosen));
   } catch (err) {
     setStatus(`File picker error: ${err}`);
   }
@@ -5905,7 +5925,7 @@ listenEvent('tauri://drag-drop', (ev) => {
   const kicad = paths.find((p) => /\.(kicad_sch|kicad_pro)$/i.test(p));
   const lib = paths.find((p) => /\.(lib|mod|cir|sub|sp)$/i.test(p));
   const hex = paths.find((p) => /\.(hex|ihex|elf|uf2)$/i.test(p));
-  if (kicad) loadLocalProject(kicad);
+  if (kicad) { if (start.isOpen) start.run(kicad); else loadLocalProject(kicad); }
   else if (lib) importVendorLibPath(lib);
   else if (hex) {
     const targetMcu = (state.selectedComp && isMcuComponent(state.selectedComp))
@@ -6512,6 +6532,7 @@ window.addEventListener('resize', () => {
     ]);
     state.demos = demos;
     const rawVer = env.engine_version || (env.libngspice_path ? 'ngspice' : 'no simulator');
+    state.hasSimulator = !!(env.engine_version || env.libngspice_path);
     document.getElementById('status-engine').textContent = rawVer.replace(/^\*+\s*/, '').trim();
   } catch (_) {}
 
@@ -6547,8 +6568,11 @@ window.addEventListener('resize', () => {
   };
   if (!isPopout) listenEvent('open-file', openAsked);
   if (await openAsked()) return;
-  const { last } = loadSession(localStorage);
+  const session = loadSession(localStorage);
+  const { last } = session;
+  const isFirst = !isPopout && isFirstLaunch(localStorage, session);
   if (last?.path && await loadLocalProject(last.path)) return;
   const firstDemo = state.demos.find((d) => d.id === last?.demo)?.id || state.demos[0]?.id || 'rc-mosfet';
   await loadDemoById(firstDemo);
+  if (isFirst) start.open();
 })();

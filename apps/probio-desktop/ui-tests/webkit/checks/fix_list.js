@@ -57,4 +57,4 @@ await wait(400);
 check('a value goes back to what the file says', !state.valueOverrides.size && !panel.querySelector('[data-drop-edit]'));
 panel.querySelector('[data-drop]').click();
 check('an empty list says how to fill it', /No fixes collected/.test(panel.innerText));
-check('no script errors', !window.__errors?.length, window.__errors);
+check('no script errors', !window.__errs?.length, window.__errs);

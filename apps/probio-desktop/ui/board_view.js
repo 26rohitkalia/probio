@@ -309,11 +309,11 @@ export function createBoardView(invoke, hooks) {
   }
 
   /** Go to a place that a finding is about. */
-  function showPlace(place, layer = null) {
+  function showPlace(place, layer = null, span = undefined) {
     show(true);
     if (!on) return false;
     if (layer != null) setLayer(layer);
-    canvas.showPlace(place);
+    canvas.showPlace(place, span);
     canvas.mark = place;
     return true;
   }

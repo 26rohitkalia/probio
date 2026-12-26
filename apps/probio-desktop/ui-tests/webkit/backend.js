@@ -1,6 +1,7 @@
 Element.prototype.setPointerCapture = function () {};
 Element.prototype.releasePointerCapture = function () {};
 window.__errs = [];
+try { localStorage.setItem('probio.started', '1'); } catch (_) {} // checks/start.js opens the card of the first launch itself
 addEventListener('error', (e) => __errs.push(String(e.message) + ' ' + e.filename + ':' + e.lineno));
 addEventListener('unhandledrejection', (e) => __errs.push('rej ' + ((e.reason && e.reason.stack) || e.reason)));
 window.__calls = [];
@@ -140,6 +141,8 @@ window.__TAURI__ = {
           return a.path === 'probio:example'
             ? { filename: 'Example program', stored: a.path, byte_count: 0, symbol_count: 0 }
             : { filename: a.path.split('/').pop(), stored: '${KIPRJMOD}/' + a.path.split('/').pop(), byte_count: 924, symbol_count: 3 };
+        case 'pick_kicad_file':
+          return window.__picked ?? null;
         case 'load_project': {
           const k = a.path.split('/').pop();
           if (k === 'gone.kicad_sch') throw 'failed to read: No such file';

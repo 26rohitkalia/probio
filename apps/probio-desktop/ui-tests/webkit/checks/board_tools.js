@@ -60,4 +60,4 @@ $('#btn-run').click();
 await wait(500);
 $('#board-layer').click();
 check('a stackup that is only assumed says so', /no stackup of its own/.test(card.innerText), card.innerText);
-check('no script errors', !window.__errors?.length, window.__errors);
+check('no script errors', !window.__errs?.length, window.__errs);

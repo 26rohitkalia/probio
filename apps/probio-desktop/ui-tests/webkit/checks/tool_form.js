@@ -62,4 +62,4 @@ const short = document.createElement('select');
 short.innerHTML = '<option>a</option><option>b</option>';
 root.append(short);
 check('a short list stays the system’s', short.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 })) && !menu());
-check('no script errors', !window.__errors?.length, window.__errors);
+check('no script errors', !window.__errs?.length, window.__errs);
