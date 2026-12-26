@@ -35,7 +35,10 @@ pub async fn judge_impedance(
         if let (Some(plot), Some(net)) = (&plot, net) {
             question.measured_edge_s = edge_on(plot, net);
         }
-        Ok((judge(&doc, &copper, &question)?, nets))
+        Ok((
+            judge(&doc, &copper, &question)?.with_path(&doc, &copper),
+            nets,
+        ))
     })
     .await
     .map_err(|e| e.to_string())?

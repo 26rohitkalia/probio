@@ -17,6 +17,7 @@ use probio_sim::copper::impedance::{
 };
 use probio_sim::copper::pairs::{PairKind, PairQuestion, PairReport};
 use probio_sim::copper::review::{rank, review_all, Area, AreaReview, Judged, Reviewed, Tried};
+use probio_sim::copper::signal_path::{Element, ElementKind};
 use probio_sim::copper::supply::{loads, Load, Need, SupplyCopper};
 use probio_sim::copper::switching::{improve, inspect, rail_volts, stages, Given, LoopVerdict};
 use probio_sim::copper::wiring::{Effort, NetReport, Wiring, WiringReport};
@@ -799,8 +800,23 @@ pub fn impedance(
         given: crate::assumptions(sch)?,
         ..question.clone()
     };
-    let report = judge(&doc, &copper, &question)?;
+    let report = judge(&doc, &copper, &question)?.with_path(&doc, &copper);
     Ok((report, choices(&doc, &copper)))
+}
+
+/// One thing on the way of a signal in a few words.
+fn element(e: &Element) -> String {
+    match e.kind {
+        ElementKind::Pad | ElementKind::Series => e.name.clone(),
+        ElementKind::Track => e.ohm.map_or_else(
+            || format!("{} {:.1} mm without plane", e.name, e.mm),
+            |z| format!("{} {:.1} mm {z:.0} Ω", e.name, e.mm),
+        ),
+        ElementKind::Via => match e.stub_mm.filter(|s| *s >= 0.05) {
+            Some(stub) => format!("via {}, stub {stub:.1} mm", e.name),
+            None => format!("via {}", e.name),
+        },
+    }
 }
 
 pub fn print_impedance(r: &ImpedanceReport, nets: &[NetChoice]) {
@@ -820,6 +836,10 @@ pub fn print_impedance(r: &ImpedanceReport, nets: &[NetChoice]) {
     let some = |v: Option<f64>, digits: usize| {
         v.map_or_else(|| "-".to_string(), |v| format!("{v:.digits$}"))
     };
+    if !r.path.is_empty() {
+        let way: Vec<String> = r.path.iter().map(element).collect();
+        println!("  {}", way.join(" → "));
+    }
     for s in r.sections.iter().take(10) {
         println!(
             "  {:<8} {:>5.2} mm wide  {:>6.1} mm long  {:>6} Ω  plane {:>5} mm away  gap {:>5}",

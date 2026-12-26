@@ -2035,6 +2035,29 @@ input[type="range"].studio-range:active::-webkit-slider-thumb {
 /* One per open instrument; its cards are laid out by the view. */
 .inst-place { display: contents; }
 
+/* Signals: a net from pad to pad, and the tabs of its verdicts, above the view of each */
+.signal-head { display: flex; flex-direction: column; gap: 12px; padding: 16px 18px 0; background: var(--surface); border: 1px solid var(--rule); border-bottom: 0; border-radius: var(--r-md) var(--r-md) 0 0; }
+.signal-head h3 { display: flex; align-items: baseline; gap: 12px; margin: 0; font-size: var(--fs-md); font-weight: 600; color: var(--ink-1); }
+.signal-head h3 .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-sm); font-weight: 400; color: var(--ink-2); }
+.signal-path { display: flex; align-items: stretch; min-height: 38px; overflow-x: auto; }
+.signal-path button { display: flex; flex: 0 0 auto; flex-direction: column; justify-content: center; gap: 1px; padding: 3px 9px; border: 1px solid var(--rule); border-left-width: 0; background: var(--raised); color: var(--ink-3); font-size: var(--fs-xs); text-align: left; white-space: nowrap; }
+.signal-path button:first-child { border-left-width: 1px; border-radius: var(--r-sm) 0 0 var(--r-sm); }
+.signal-path button:last-child { border-radius: 0 var(--r-sm) var(--r-sm) 0; }
+.signal-path button:hover { background: var(--hover); }
+.signal-path b { font-family: var(--font-mono); font-weight: 500; color: var(--ink-1); }
+.signal-path span:empty { display: none; }
+.signal-path .path-track { flex: 1 0 auto; background: var(--surface); }
+.signal-path .path-track.off b { color: var(--amber); }
+.signal-tabs { display: flex; gap: 2px; margin: 0 -18px; padding: 0 12px; border-bottom: 1px solid var(--rule); }
+.signal-tabs button { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--ink-3); font-size: var(--fs-sm); }
+.signal-tabs button:hover { color: var(--ink-1); }
+.signal-tabs button[aria-selected="true"] { border-bottom-color: var(--accent); color: var(--ink-1); }
+.signal-tabs i { font-style: normal; }
+.signal-tabs i:empty { display: none; }
+.signal-tabs .none i { padding: 0; border: 0; background: none; color: var(--ink-3); }
+.signal-body .inst-card { border-top: 0; border-radius: 0 0 var(--r-md) var(--r-md); }
+.signal-body .inst-card h3 { display: none; }
+
 .inst-card {
   background: var(--surface);
   border: 1px solid var(--rule);

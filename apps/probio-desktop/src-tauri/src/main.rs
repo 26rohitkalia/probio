@@ -60,14 +60,7 @@ const INSTRUMENTS: &[(&str, &[(&str, &str)])] = &[
             ("bh", "Magnetic Core"),
         ],
     ),
-    (
-        "Signal Integrity",
-        &[
-            ("line", "Track Impedance"),
-            ("xtalk", "Crosstalk"),
-            ("pair", "Differential Pairs"),
-        ],
-    ),
+    ("Signal Integrity", &[("signals", "Signals")]),
     ("EMC", &[("emc", "Radiated Emissions")]),
     (
         "Reliability",

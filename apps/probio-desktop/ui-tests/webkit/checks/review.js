@@ -53,7 +53,7 @@ let opened = null;
 window.__crosstalk = (q) => { opened = q.net; throw 'enough'; };
 [...root.querySelectorAll('.linter-row')].find((r) => r.innerText.includes('vin disturbs')).click();
 await wait(300);
-check('a line leads to its tool, for the same net', state.activeInstrument === 'xtalk' && opened === 'vout', opened);
+check('a line leads to its tool, for the same net', state.activeInstrument === 'signals' && state.signals.aspect === 'xtalk' && opened === 'vout', opened);
 
 window.__reviewFails = 'heat';
 await open();

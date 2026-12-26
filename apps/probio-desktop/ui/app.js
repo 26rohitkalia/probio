@@ -15,7 +15,7 @@ import { isUnnamedNet, loadPrefs, savePrefs, shortcutFor } from './interaction.j
 import { forgetProject, loadSession, markOpened, restoreView, saveView } from './session.js';
 import { isOtherUnit, marksInside, netPlaces, partAfter, partToward } from './design_map.js';
 import { compareRuns, keepRun, stretches, thumbnail } from './run_compare.js';
-import { INSTRUMENT_GROUPS, instrumentName } from './instrument_catalog.js';
+import { ASPECTS, INSTRUMENT_GROUPS, instrumentName, placeOf } from './instrument_catalog.js';
 import { renderInstrumentView, withReadings } from './instruments.js';
 import { escapeHtml, getSchematicNets, parseEngNumber, repaintPlots, table } from './instrument_kit.js';
 import { boardVerdict, countToAct, describeChanges, renderChecks } from './checks.js';
@@ -5274,6 +5274,7 @@ function openCommandPalette({ partsOnly = false } = {}) {
     { label: 'Open Project…', hint: '⌘O', run: () => pickAndOpenKicad() },
     { label: 'Write Changes to KiCad…', hint: '⌥↵', run: () => openDiffGate() },
     ...INSTRUMENT_GROUPS.flatMap((g) => g.items.map((it) => ({ ...it, group: g.name }))).map((it) => ({ label: `Instrument: ${it.name}`, hint: it.tag, words: `${it.desc} ${it.group}`, run: () => openInstrument(it.kind) })),
+    ...ASPECTS.map((a) => ({ label: `Signals: ${a.name}`, hint: a.tag, words: `${a.desc} Signal Integrity`, run: () => openInstrument(a.kind) })),
     ...(boardView.available ? [
       { label: 'Simulate With the Board’s Copper', hint: 'Wires', run: () => boardWires.use(true) },
       { label: 'Simulate With Ideal Wires', hint: 'Wires', run: () => boardWires.use(false) },
@@ -5520,7 +5521,8 @@ const instApi = {
 };
 
 /** Open an instrument, starting from a net or part when it was opened for one. */
-function openInstrument(kind, focus = {}) {
+function openInstrument(wanted, focus = {}) {
+  const { kind, ...side } = placeOf(wanted);
   stopPlayback();
   closeTopMenus();
   state.activeInstrument = kind;
@@ -5529,7 +5531,7 @@ function openInstrument(kind, focus = {}) {
   tabEl.textContent = instrumentName(kind);
   setDockTab('instrument');
   setViewMode('analysis');
-  return renderInstrumentView(kind, document.getElementById('instrument-root'), state, instApi, focus);
+  return renderInstrumentView(kind, document.getElementById('instrument-root'), state, instApi, { ...side, ...focus });
 }
 
 async function pickAndOpenKicad() {

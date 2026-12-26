@@ -3,13 +3,11 @@
 import { renderAssumptions } from './assumption_view.js';
 import { renderCurveTracer, renderStress } from './device_views.js';
 import { renderFrequencyResponse, renderSpectrum } from './frequency_views.js';
-import { renderCrosstalk } from './crosstalk_view.js';
 import { renderEmissions } from './emission_view.js';
-import { renderImpedance } from './impedance_view.js';
-import { renderPairs } from './pair_view.js';
 import { renderBoardHeat } from './heat_view.js';
 import { renderMagneticCore } from './magnetics_view.js';
 import { renderReview } from './review_view.js';
+import { renderSignals } from './signals_view.js';
 import { renderFindValues } from './find_values.js';
 import { instrumentName } from './instrument_catalog.js';
 import { emptyCard, escapeHtml } from './instrument_kit.js';
@@ -40,9 +38,7 @@ const VIEWS = {
   fmea: renderFaultSweep,
   abuse: renderAbuse,
   heat: renderBoardHeat,
-  line: renderImpedance,
-  xtalk: renderCrosstalk,
-  pair: renderPairs,
+  signals: renderSignals,
   emc: renderEmissions,
   soa: renderStress,
   curve: renderCurveTracer,

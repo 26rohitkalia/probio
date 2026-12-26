@@ -7,6 +7,13 @@ const $ = (selector) => document.querySelector(selector);
 const check = (name, passed, detail) => results.push({ name, passed: !!passed, detail });
 const screenshot = (name) => webkit.messageHandlers.screenshot.postMessage(name);
 
+/** Open an instrument by its tile, or a side of Signals by its tab. */
+const openTile = (kind) => {
+  const isSide = ['line', 'xtalk', 'pair'].includes(kind);
+  $(`[data-inst="${isSide ? 'signals' : kind}"]`).click();
+  const tab = isSide && $(`#sg-tab-${kind}`);
+  if (tab && tab.getAttribute('aria-selected') !== 'true') tab.click();
+};
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 /** Wait at least `ms`, then until the schematic camera has stopped moving, so slow machines don't fail checks. */
 const wait = async (ms) => {

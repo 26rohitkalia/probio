@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Lines over frequency.** Loss counts rough copper and a laminate whose permittivity falls with frequency. It agrees with a measured stripline within 7 % up to 40 GHz, where smooth copper is 30 % off. Track Impedance gives it as a range over common foils.
 - **Supply Impedance up to 1 GHz** on supplies with planes: their capacitance and resonances are solved as cavities, with holes, splits and stitching vias. Resonances agree with published ones within 0.03 %.
 - The eye of a differential pair includes branches along the route, and vias with their pads, planes and stubs. Where a stub closes the eye, Differential Pairs says how far drilling it out would open it.
+- **Signals** takes the place of Track Impedance, Crosstalk and Differential Pairs. It shows a net from pad to pad, with the impedance of each stretch, its vias and their stubs, and gives all three verdicts for it. `probio impedance` lists the path as well.
 - **Cables and connectors from Touchstone files** (`.s2p`, `.s4p`, versions 1 and 2) at the far end of a pair, included in its eye. Files that gain power, answer too early or are damaged are refused with the reason. Also `probio pairs --cable`.
 - Crosstalk counts tracks that run along each other on two layers with no plane between.
 - **Findings on the board**: Design Review numbers its findings and pins them on the board and the schematic. A pin opens the finding with its reason, its fix and its tool. `Findings` in the canvas toolbar hides the pins.

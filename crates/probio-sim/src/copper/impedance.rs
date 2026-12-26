@@ -21,6 +21,7 @@ use super::emission::{nets_on_board, read_wave, sounds_like_a_clock, supplies};
 use super::planes::whole;
 use super::room::room_for;
 use super::route::route;
+use super::signal_path::{path_of, Element};
 use super::switching::LoopVerdict;
 use super::trial::FlowMap;
 use super::wiring::USUAL_PERMITTIVITY;
@@ -138,9 +139,20 @@ pub struct ImpedanceReport {
     /// In series at the driver, if nothing else ends the line.
     pub series_ohm: Option<f64>,
     pub sections: Vec<Section>,
+    /// Everything on the way, in order. Whoever asks for the report adds it with [`Self::with_path`].
+    pub path: Vec<Element>,
     pub fixes: Vec<WidthFix>,
     pub map: Option<FlowMap>,
     pub notes: Vec<String>,
+}
+
+impl ImpedanceReport {
+    /// With what the net passes from pad to pad. It stays empty where the tracks join no two pads.
+    #[must_use]
+    pub fn with_path(mut self, doc: &SchematicDocument, copper: &BoardCopper) -> Self {
+        self.path = path_of(doc, copper, &self.net).unwrap_or_default();
+        self
+    }
 }
 
 /// Another track, seen from one that it runs along.
@@ -564,10 +576,16 @@ impl<'a> Slicer<'a> {
         self.section(s, &tracks, &grounds)
     }
 
+    /// Impedance of a track, or of the pair where it runs beside its partner.
+    pub(super) fn ohm(&self, t: &Track, at: Point, partner: Option<usize>) -> Option<f64> {
+        self.solve(&self.beside(t, at, partner, 0.0).0)
+            .map(|s| s[0])
+    }
+
     /// Impedance and speed, of the pair if it runs beside its partner.
     fn solve(&self, s: &Shape) -> Option<[f64; 2]> {
         let l = self.lines(s)?;
-        Some(if s.partner.is_some() {
+        Some(if s.partner.is_some() || s.across.is_some() {
             l.differential(0, 1)
         } else {
             l.single(0)
@@ -1126,6 +1144,7 @@ pub fn judge(
         map: (!places.is_empty()).then(|| FlowMap::of_places(layout, &places)),
         notes,
         sections,
+        path: Vec::new(),
     })
 }
 

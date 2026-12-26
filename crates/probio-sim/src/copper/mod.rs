@@ -31,6 +31,7 @@ mod planes;
 pub mod review;
 pub mod room;
 pub mod route;
+pub mod signal_path;
 pub mod supply;
 pub mod switching;
 pub mod trial;

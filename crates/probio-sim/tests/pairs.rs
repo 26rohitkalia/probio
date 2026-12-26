@@ -502,3 +502,29 @@ fn a_cable_from_a_file_closes_the_eye_by_its_loss() {
         .iter()
         .any(|c| c.text.contains("not a Touchstone file")));
 }
+
+#[test]
+fn the_path_of_a_pair_lists_everything_on_its_way() {
+    use probio_sim::copper::signal_path::path_of;
+    use probio_sim::copper::signal_path::ElementKind::{self, Pad, Track, Via};
+    let names = ["PCIE_TX_P", "PCIE_TX_N"];
+    let doc = schematic(names, None, "Chip:Hub");
+    let path = path_of(&doc, &thick_board(names, 1.6), names[0]).unwrap();
+    for e in &path {
+        println!("{e:?}");
+    }
+    let kinds: Vec<ElementKind> = path.iter().map(|e| e.kind).collect();
+    assert_eq!(kinds, [Pad, Track, Via, Track, Via, Track, Pad]);
+    assert!(path[0].name == "U1.1" && path[6].name == "J1.1");
+    assert!(path[2].name == "F.Cu to In2.Cu" && path[4].name == "In2.Cu to F.Cu");
+    assert!((path[2].stub_mm.unwrap() - 1.305).abs() < 1e-6);
+    assert!((path[3].mm - 70.0).abs() < 1.0 && path[3].ohm.is_some());
+    // Through what is in its way.
+    let names = ["PCIE_TX_P", "PCIE_TX_N"];
+    let doc = schematic(names, Some("100n"), "Chip:Hub");
+    let path = path_of(&doc, &through_parts(names, "C", 40.0), names[1]).unwrap();
+    let kinds: Vec<ElementKind> = path.iter().map(|e| e.kind).collect();
+    assert_eq!(kinds, [Pad, Track, ElementKind::Series, Track, Pad]);
+    assert_eq!(path[2].name, "C1");
+    assert!(path_of(&doc, &through_parts(names, "C", 40.0), "GND").is_err());
+}

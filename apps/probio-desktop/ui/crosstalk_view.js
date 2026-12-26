@@ -3,7 +3,7 @@
 import { readFigure, sayFigure } from './assumptions.js';
 import { fixButtons, wireFixButtons } from './fix_list.js';
 import {
-  badge, card, drawPlot, emptyCard, escapeHtml, facts, field, figure, getSchematicNets, option, select, table, verdict, wire,
+  badge, card, drawPlot, emptyCard, escapeHtml, facts, field, figure, getSchematicNets, option, seeded, select, table, verdict, wire,
 } from './instrument_kit.js';
 import { formatEngUnit } from './scope_canvas.js';
 
@@ -14,7 +14,7 @@ const mm = (v) => `${+v.toFixed(2)} mm`;
 /** What the user can say: input, key among the assumptions, what it is without a word. */
 const SHOWN = [['xt-limit', 'may_move_volts', '400 mV?'], ['xt-edge', 'neighbour_rise_seconds', '1 ns?'], ['xt-swing', 'neighbour_volts', '3.3 V?']];
 
-export async function renderCrosstalk(root, state, api, { title, net }) {
+export async function renderCrosstalk(root, state, api, { title, net, seed, onStart, onAnswer }) {
   if (!api.hasBoard()) {
     root.innerHTML = emptyCard(title, 'This works from the layout. Save a board with tracks next to the schematic, and it is read by itself.');
     return;
@@ -132,5 +132,5 @@ export async function renderCrosstalk(root, state, api, { title, net }) {
       .filter(Boolean).map((t) => `<p>${escapeHtml(t)}</p>`).join('');
   };
 
-  await wire(root, () => api.judgeCrosstalk({ net: mine.net, tried: mine.tried }), paint);
+  await wire(root, seeded({ seed: mine.tried.length ? null : seed, onStart, onAnswer }, () => api.judgeCrosstalk({ net: mine.net, tried: mine.tried })), paint);
 }

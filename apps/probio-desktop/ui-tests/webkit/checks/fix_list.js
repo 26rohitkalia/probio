@@ -3,7 +3,7 @@ const root = $('#instrument-root');
 const open = async (kind) => {
   if ($('#dock-left').classList.contains('collapsed') || state.activeRail !== 'instruments') $('[data-rail="instruments"]').click();
   await pause(30);
-  $(`[data-inst="${kind}"]`).click();
+  openTile(kind);
   await wait(300);
 };
 window.__board = { file: '/p/t.kicad_pcb', hash: '7', has_stackup: true, stackup: [], layers: ['F.Cu', 'B.Cu'], nets: ['/vout'], schematic_nets: ['vout'], edges: [[[0, 0], [60, 0]], [[60, 30], [60, 0]], [[60, 30], [0, 30]], [[0, 0], [0, 30]]], tracks: [{ net: 0, layer: 0, from: [10, 12], to: [30, 12], width: 0.4, source: 0 }], pads: [], vias: [], fills: [], parts: [] };

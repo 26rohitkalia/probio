@@ -1,14 +1,14 @@
 /** Differential Pairs: whether USB, Ethernet and the like are routed as they should be, and the eye at the far end. */
 
 import { PAIR_KINDS } from './assumptions.js';
-import { badge, card, drawPlot, emptyCard, escapeHtml, facts, field, figure, option, select, table, verdict, wire } from './instrument_kit.js';
+import { badge, card, drawPlot, emptyCard, escapeHtml, facts, field, figure, option, seeded, select, table, verdict, wire } from './instrument_kit.js';
 import { lineName } from './impedance_view.js';
 
 const TONE = { good: 'ok', risky: 'warn', bad: 'err', open: '' };
 const LEVEL = { good: 'Pass', risky: 'Outside', bad: 'Fail', open: 'Undetermined' };
 const percent = (v) => `${Math.round(v * 100)} %`;
 
-export async function renderPairs(root, state, api, { title, net }) {
+export async function renderPairs(root, state, api, { title, net, seed, onStart, onAnswer }) {
   if (!api.hasBoard()) {
     root.innerHTML = emptyCard(title, 'This works from the layout. Save a board with tracks next to the schematic, and it is read by itself.');
     return;
@@ -113,7 +113,7 @@ export async function renderPairs(root, state, api, { title, net }) {
   };
 
   const ask = (of) => api.judgePairs({ net: of });
-  await wire(root, async () => {
+  await wire(root, seeded({ seed, onStart, onAnswer }, async () => {
     const of = mine.net || null;
     try {
       return await ask(of);
@@ -124,5 +124,5 @@ export async function renderPairs(root, state, api, { title, net }) {
       report.notes.unshift(`${err}. This is ${lineName(report)} instead.`);
       return report;
     }
-  }, paint);
+  }), paint);
 }

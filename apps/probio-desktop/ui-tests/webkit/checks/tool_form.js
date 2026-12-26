@@ -3,7 +3,7 @@ const root = $('#instrument-root');
 const open = async (kind) => {
   if ($('#dock-left').classList.contains('collapsed') || state.activeRail !== 'instruments') $('[data-rail="instruments"]').click();
   await pause(30);
-  $(`[data-inst="${kind}"]`).click();
+  openTile(kind);
   await wait(300);
 };
 const names = Array.from({ length: 799 }, (_, i) => (i === 640 ? '/I2C1_SDA' : i === 700 ? 'SDA' : `/DDR/NET${i}`));
@@ -54,7 +54,7 @@ select.focus();
 key('v', {}, select);
 check('a letter on the list starts the search', menu()?.querySelector('input').value === 'v' && rows().includes('vout'), rows().slice(0, 4));
 key('Escape', {}, menu().querySelector('input'));
-check('Escape closes only the list', !menu() && state.activeInstrument === 'xtalk' && document.activeElement === select);
+check('Escape closes only the list', !menu() && state.activeInstrument === 'signals' && document.activeElement === select);
 press();
 document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
 check('a click elsewhere closes it', !menu());

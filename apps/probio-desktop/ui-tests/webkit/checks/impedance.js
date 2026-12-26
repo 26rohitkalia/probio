@@ -6,7 +6,7 @@ const asked = () => calls().at(-1)?.[1].question;
 const open = async () => {
   if ($('#dock-left').classList.contains('collapsed') || state.activeRail !== 'instruments') $('[data-rail="instruments"]').click();
   await pause(30);
-  $('[data-inst="line"]').click();
+  openTile('line');
   await wait(300);
 };
 const type = async (input, value) => { input.value = value; input.dispatchEvent(new Event('change', { bubbles: true })); await wait(300); };
@@ -25,9 +25,11 @@ window.__impedance = (q) => {
     target_ohm: target, ohm: [z, z + 0.4], length_mm: 52.34, picoseconds: 312, short_mm: 27.9, edge_s: q.edgeS ?? 1e-9, is_edge_assumed: !q.edgeS, loss_db: 0.31, loss_range_db: [0.29, 0.36], series_ohm: null,
     sections: [section(0, 46, z, isPair ? 0.15 : null), section(1, 6.3, null, null)],
     fixes: isFixed || !target ? [] : [{ text: `Make both 0.31 mm wide on F.Cu for ${target} Ω`, width: 0.31, layer: 0, sources: [0, 1], blocked_by: null }, { text: `Make both 0.40 mm wide on B.Cu for ${target} Ω`, width: 0.4, layer: 1, sources: [2], blocked_by: 'a via of GND' }],
+    path: [{ kind: 'pad', name: 'U1.5', mm: 0, ohm: null, stub_mm: null, at: [10, 12], layer: 0 }, { kind: 'track', name: 'F.Cu', mm: 46, ohm: z, stub_mm: null, at: [20, 12], layer: 0 }, { kind: 'via', name: 'F.Cu to B.Cu', mm: 1.5, ohm: null, stub_mm: 0.4, at: [30, 12], layer: 0 }, { kind: 'track', name: 'B.Cu', mm: 6.3, ohm: null, stub_mm: null, at: [30, 12], layer: 1 }, { kind: 'pad', name: 'J1.2', mm: 0, ohm: null, stub_mm: null, at: [30, 12], layer: 0 }],
     map: { origin: [0, 0], pitch: 1, columns: 60, layers: [[0, cells]] }, notes: ['Solved from the cross-section.'],
   }, [{ net: 'USB_DP', partner: 'USB_DM', length_mm: 52.34 }, { net: 'SCK', partner: null, length_mm: 80 }]];
 };
+window.__pairs = (q) => ({ net: 'USB_DP', partner: 'USB_DM', kind: 'usb_high', kind_name: 'USB high speed', verdict: 'good', headline: 'It stays open', eye: 0.95, is_kind_guess: true, because: '', todo: '', length_mm: [52, 52], skew_ps: 0, together: 1, common: 0, cable_file: null, checks: [], fixes: [], traces: [], pairs: [], notes: [], q });
 await open();
 check('without a board it says what it needs', /works from the layout/.test(text('.inst-message')) && !asked(), text('.inst-message'));
 const square = ([x, y], s) => [[x - s, y - s], [x + s, y - s], [x + s, y + s], [x - s, y + s]];
@@ -47,6 +49,17 @@ check('stretches with their cross-section', /F\.Cu/.test(text('#li-sections')) &
 check('a width that does not fit says why, and can’t be tried', /A via of GND is in the way/.test(text('#li-fixes')) && root.querySelectorAll('[data-try]').length === 1, text('#li-fixes'));
 check('nothing is cut off', [...root.querySelectorAll('.inst-card *')].every((e) => e.scrollWidth <= e.clientWidth + 1 || !e.clientWidth || e.tagName === 'INPUT' || e.tagName === 'SELECT' || getComputedStyle(e).display === 'inline'));
 await screenshot('impedance');
+check('the path is shown from pad to pad', [...root.querySelectorAll('[data-step] b')].map((e) => e.textContent).join() === 'U1.5,109 Ω,Via,No plane,J1.2' && /Stub 0\.4 mm/.test(text('#sg-path')), text('#sg-path'));
+check('the pair is named once for all sides', text('#sg-name') === 'USB_DP and USB_DM', text('#sg-name'));
+const asks = (c) => window.__calls.filter(([k]) => k === c);
+check('the other sides are evaluated for the same net', asks('judge_crosstalk').at(-1)[1].question.net === 'USB_DP' && asks('judge_pairs').at(-1)[1].question.net === 'USB_DP', JSON.stringify(asks('judge_pairs').at(-1)));
+const pairsAsked = asks('judge_pairs').length;
+$('#sg-tab-pair').click();
+await wait(200);
+check('a side that has its answer is not asked again', asks('judge_pairs').length === pairsAsked && /stays open/.test(text('#dp-verdict')) && /Pass/.test(text('#sg-tab-pair')), text('.signal-body'));
+key('ArrowRight', {}, $('#sg-tab-pair'));
+await wait(200);
+check('arrows change the side', $('#sg-tab-line').getAttribute('aria-selected') === 'true' && document.activeElement === $('#sg-tab-line') && !!$('#li-net'));
 
 await type($('#li-target'), '100 ohm');
 check('a target of one’s own', asked().targetOhm === 100 && $('#li-target').value === '100 Ω', JSON.stringify(asked()));
@@ -82,7 +95,7 @@ document.activeElement.blur();
 key('z', { metaKey: true });
 await wait(600);
 check('and undo takes it back', !Object.keys(window.__widths).length, JSON.stringify(window.__widths));
-state.impedance.net = 'nc';
+state.signals.net = 'nc';
 await open();
 check('a net without tracks leaves the others', /nc can’t be evaluated/.test(text('#li-notes')) && /109 Ω/.test(text('#li-verdict')) && $('#li-net').options.length === 2, text('#li-notes'));
 window.__impedanceFails = 'The board has no tracks';

@@ -332,6 +332,12 @@ Result of step 3.3:
   same answer within 2 %. Six open boards give the same worst net as before.
 - Vias side by side and tracks that cross stay out, and the result says so.
 
+Result of step 3.4:
+
+- Signals shows a net from pad to pad and evaluates its impedance, its crosstalk and its eye for the same net. The three tools are its
+  tabs, with everything they had. Search and other tools still lead to each by its name.
+- The path is also in `probio impedance` and in `analyze_impedance`.
+
 ### Step 4: Chips and memory (needs 3)
 
 | Part | Code | Done when |

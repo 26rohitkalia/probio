@@ -357,31 +357,31 @@ pub struct PairReport {
 }
 
 /// A pair and its names in the schematic.
-struct Pair {
+pub(super) struct Pair {
     nets: [NetId; 2],
-    names: [String; 2],
+    pub names: [String; 2],
 }
 
 /// Both halves between two parts, or between a part and the resistors in the way.
-struct Leg {
+pub(super) struct Leg {
     nets: [NetId; 2],
-    on_board: [usize; 2],
-    ways: [Route; 2],
+    pub on_board: [usize; 2],
+    pub ways: [Route; 2],
 }
 
 /// The whole way of a pair.
-struct Way {
-    legs: Vec<Leg>,
+pub(super) struct Way {
+    pub legs: Vec<Leg>,
     /// Between the legs, for each half.
     series: Vec<[f64; 2]>,
 }
 
-struct Board<'a> {
+pub(super) struct Board<'a> {
     doc: &'a SchematicDocument,
-    copper: &'a BoardCopper,
-    slicer: Slicer<'a>,
+    pub copper: &'a BoardCopper,
+    pub slicer: Slicer<'a>,
     /// Net of the layout by net of the schematic.
-    places: BTreeMap<u32, usize>,
+    pub places: BTreeMap<u32, usize>,
     quiet: BTreeSet<u32>,
 }
 
@@ -411,7 +411,7 @@ fn partners(layout: &BoardLayout, leg: &Leg, half: usize) -> Vec<(Crossing, Opti
 }
 
 impl<'a> Board<'a> {
-    fn new(doc: &'a SchematicDocument, copper: &'a BoardCopper) -> Self {
+    pub fn new(doc: &'a SchematicDocument, copper: &'a BoardCopper) -> Self {
         let places = nets_on_board(doc, &copper.layout);
         let quiet = supplies(doc);
         let still: Vec<usize> = quiet
@@ -427,7 +427,7 @@ impl<'a> Board<'a> {
         }
     }
 
-    fn pairs(&self) -> Vec<Pair> {
+    pub fn pairs(&self) -> Vec<Pair> {
         let by_name: HashMap<&str, NetId> = self
             .doc
             .nets
@@ -561,7 +561,7 @@ impl<'a> Board<'a> {
     }
 
     /// Follow both halves of a pair over all of its legs.
-    fn way(&self, pair: &Pair) -> Option<Way> {
+    pub fn way(&self, pair: &Pair) -> Option<Way> {
         // Nets in order, and the resistors between them.
         let mut nets = vec![pair.nets];
         let mut between: Vec<([String; 2], [f64; 2])> = Vec::new();

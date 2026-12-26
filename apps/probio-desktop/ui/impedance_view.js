@@ -2,7 +2,7 @@
 
 import { readFigure } from './assumptions.js';
 import {
-  badge, card, emptyCard, escapeHtml, facts, field, option, select, table, verdict, wire,
+  badge, card, emptyCard, escapeHtml, facts, field, option, select, seeded, table, verdict, wire,
 } from './instrument_kit.js';
 import { formatEngUnit } from './scope_canvas.js';
 
@@ -11,7 +11,6 @@ const ROWS_SHOWN = 8;
 
 const mm = (v) => (v == null ? '—' : `${+v.toFixed(2)} mm`);
 const ohms = ([low, high]) => (high - low < 1.5 ? `${Math.round(low)} Ω` : `${Math.round(low)} to ${Math.round(high)} Ω`);
-/** Both halves of a pair in one name. */
 /** The foil is not in the board file, so loss is a range where it matters. */
 const loss = (r) => {
   if (r.loss_db == null) return '';
@@ -21,9 +20,10 @@ const loss = (r) => {
   return a === b ? `${a} dB` : `${a} to ${b} dB, by roughness of the foil`;
 };
 
+/** Both halves of a pair in one name. */
 export const lineName = (n) => (n.partner ? `${n.net} and ${n.partner}` : n.net);
 
-export async function renderImpedance(root, state, api, { title, net }) {
+export async function renderImpedance(root, state, api, { title, net, seed, onStart, onAnswer }) {
   if (!api.hasBoard()) {
     root.innerHTML = emptyCard(title, 'This works from the layout. Save a board with tracks next to the schematic, and it is read by itself.');
     return;
@@ -124,7 +124,7 @@ export async function renderImpedance(root, state, api, { title, net }) {
   };
 
   const ask = (of) => api.judgeImpedance({ net: of });
-  await wire(root, async () => {
+  await wire(root, seeded({ seed, onStart, onAnswer }, async () => {
     const of = mine.net || null;
     try {
       return await ask(of);
@@ -135,5 +135,5 @@ export async function renderImpedance(root, state, api, { title, net }) {
       report.notes.unshift(`${of} can’t be evaluated: ${err}. This is ${lineName(report)} instead.`);
       return [report, nets];
     }
-  }, paint);
+  }), paint);
 }

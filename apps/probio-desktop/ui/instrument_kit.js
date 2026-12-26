@@ -215,6 +215,19 @@ export async function wire(root, work, show, { hint } = {}) {
   else await execute();
 }
 
+/** Work for [`wire`] that starts from an answer that is already there, and tells of every new one. */
+export function seeded({ seed, onStart, onAnswer }, ask) {
+  let first = seed;
+  return async (...args) => {
+    const known = first;
+    first = null;
+    if (!known) onStart?.();
+    const answer = known ?? await ask(...args);
+    onAnswer?.(answer);
+    return answer;
+  };
+}
+
 /** Listen to a progress event while `work` runs. Nothing arrives once the view is gone. */
 export async function withProgress(root, event, onProgress, work) {
   const form = root.querySelector('.inst-form');

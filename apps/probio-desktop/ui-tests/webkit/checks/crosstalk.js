@@ -6,7 +6,7 @@ const asked = () => calls().at(-1)?.[1].question;
 const open = async () => {
   if ($('#dock-left').classList.contains('collapsed') || state.activeRail !== 'instruments') $('[data-rail="instruments"]').click();
   await pause(30);
-  $('[data-inst="xtalk"]').click();
+  openTile('xtalk');
   await wait(300);
 };
 const type = async (input, value) => { input.value = value; input.dispatchEvent(new Event('change', { bubbles: true })); await wait(300); };
