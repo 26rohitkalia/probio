@@ -5,15 +5,25 @@ Celsius, Clarity or AWR. IC design is out of scope. This document lists what is 
 gap, the order of work and the data each step will be validated against.
 
 The rules in [BOARD_PHYSICS.md](BOARD_PHYSICS.md) apply: no number is shown unless its method is tested, and a
-2015 MacBook Air is the slowest supported machine. Validation runs after implementation (see "Validation"). Until a step
-has passed, its results are labelled "not validated" and give no Pass or Over limit verdict.
+2015 MacBook Air is the slowest supported machine. Until a step has passed its validation, its results are labelled
+"not validated" and give no Pass or Over limit verdict.
+
+Design principles:
+
+- **One engine.** Tracks, vias, connectors, planes and 3D windows are all blocks with ports, joined in the frequency
+  domain. Eye, crosstalk and memory margins are read from the same result.
+- **One plane solver.** Plane resonance, supply impedance and the return path of a via need the same quantity: the
+  impedance between two planes. The 3D solver reuses its mesh and its frequency sweep.
+- **Stop when the verdict is settled.** Bound first, then formula, then full solver. The next stage runs only if the
+  remaining error could change the verdict.
+- **Few tools.** New analyses join existing views. No tool is added for a method.
 
 ## 1. Position today
 
 | Cadence tool | Purpose | Probio today | Gap |
 |---|---|---|---|
 | OrCAD X Capture, Allegro X | Schematic, layout | KiCad | Constraints do not carry from analysis to layout |
-| PSpice | Circuit simulation | ngspice, yield, corners, stress, loop gain | Model coverage; loop gain of switching converters |
+| PSpice | Circuit simulation | ngspice, yield, corners, stress, loop gain | PSpice libraries; model coverage; loop gain of switching converters |
 | Sigrity (power) | DC drop, supply impedance | Copper resistance, supply impedance, decoupling | Plane resonance; speed |
 | Sigrity (signal) | Reflection, crosstalk, eye, DDR | Impedance, crosstalk, eye of a pair | Vias, branches and connectors in the eye; roughness; IBIS; S-parameters; DDR |
 | Celsius | Heat | Steady state in still air | Airflow, enclosure, heating over time |
@@ -62,8 +72,20 @@ has passed, its results are labelled "not validated" and give no Pass or Over li
 
 ### Models and workflow
 
-17. **Model coverage limits everything else.** On one board of the corpus 33 parts are left out or approximated. Encrypted
-    PSpice models cannot be used, by design of their encryption.
+17. **Model coverage limits everything else.** On one board of the corpus 33 parts are left out or approximated.
+    Plain-text PSpice libraries are part of the cause. Probio never enables the PSpice mode of ngspice (`ngbehavior`).
+    Tested with small circuits on ngspice 47:
+
+    | Construct | Today | PSpice mode |
+    |---|---|---|
+    | `IF(a & b, …)` | fails | works |
+    | `VSWITCH` | fails | works |
+    | `LIMIT(8, 0, 6)` | **4, without an error** | 6 |
+    | `TABLE` | works | works |
+    | Subcircuit of digital `U` parts only | fails | works |
+    | Subcircuit with `U` parts and analog parts | fails | fails |
+
+    The `LIMIT` result is a defect: ngspice has a function of the same name with another meaning.
 18. **Constraints stop at the report.** Impedance, length and clearance limits found by analysis are not written to KiCad
     net classes and custom rules.
 
@@ -108,9 +130,10 @@ They are not to be implemented from until the full text has been read.
   This replaces the erfc and arc tangent steps, and branches need no special treatment.
 - Touchstone import, versions 1 and 2, with checks for passivity, reciprocity and causality before use. Non-passive data is
   refused with the first offending frequency.
-- Vector fitting [S9] turns an N-port into poles and residues, and these into a subcircuit for ngspice. A fit can violate
-  passivity although its data does not, so passivity is tested and enforced. A fit that fails is not used.
-- PRIMA [S10] reduces large RLC networks from the board to a passive model. It shortens the "Board" simulation.
+- The channel is linear, its ends are not. Drivers and receivers are solved in time against the step response of the
+  channel. No equivalent circuit is needed for that.
+- Later: vector fitting [S9] turns an N-port into a subcircuit for ngspice, for S-parameter parts in the circuit
+  simulation. PRIMA [S10] reduces large board networks. Neither is required by the steps below.
 
 ### Drivers and DDR (gaps 6, 7)
 
@@ -126,12 +149,13 @@ They are not to be implemented from until the full text has been read.
 
 ### Power (gaps 9 to 11)
 
-- Plane resonance: the multilayer finite difference method [S13] is the reference formulation, O(N^1.5) with nested dissection. The
-  plane finite element variant in the same source needed 1,439 unknowns instead of 250,000 for one structure, and 0.25 instead of 10 s
-  per frequency. It uses large triangles away from detail.
-- Below resonance: boundary integration [S14] solves arbitrary plane shapes in under 1 s against 15 minutes full-wave.
-  It is quasi-static, so it ends where resonance begins. It replaces the search for the fewest capacitors first, because that
-  search repeats the same solve most often.
+- One finite element solver on a triangulated plane pair, with large triangles away from detail. In [S13] this variant needed
+  1,439 unknowns instead of 250,000 for one structure, and 0.25 instead of 10 s per frequency. Couplings between plane
+  pairs, through antipads and splits, follow the multilayer formulation of the same source.
+- Reduced basis [S19] for the frequency sweep. It was published for 3D fields. Its use for planes is to be
+  confirmed in step 2.
+- Boundary integration [S14] solves arbitrary shapes in under 1 s against 15 minutes full-wave, below resonance. It serves
+  as the second method for comparison, and replaces the finite elements for the capacitor search if it proves faster.
 - Switching converters: the averaged switch [S15, S16]. Active and passive switch become a controlled current source and a
   controlled voltage source. The method applies to any converter with a switch pair and keeps nonlinear behaviour. [S15] covers continuous
   conduction only. [S16] adds discontinuous conduction and current mode with subharmonic oscillation.
@@ -171,53 +195,97 @@ They are not to be implemented from until the full text has been read.
 
 ### Models and constraints (gaps 17, 18)
 
+- PSpice libraries: the dialect of each library is detected. PSpice mode is a setting of the whole simulator and
+  changes how `.lib` is read, which breaks HSPICE libraries [S22]. A design that mixes dialects therefore needs its PSpice
+  libraries translated before the run, so translation is the main path and the mode is the reference for testing it.
+- ngspice converts gates, flip-flops, latches, `LOGICEXP` and `PINDLY` if a subcircuit contains nothing else [S22]. Mixed
+  subcircuits are split into a digital and an analog part. RAM, ROM, PLA and stimulus parts are not supported. Thresholds
+  and drive strengths of digital parts are ignored by ngspice and are to be added at the boundary.
+- An untranslatable line stops the import and is named. A part is never simulated with a line left out.
+- Encrypted libraries are recognised and refused with a clear message.
 - Behavioural models from datasheet values the user confirms, extending the present regulators: op-amps, MOSFETs, gate drivers,
   transceivers, controllers. Every generated model states its source and what it leaves out.
 - Limits are written to KiCad as net class widths, clearances and custom rules, through the existing preview and backup.
 
 ## 4. Steps
 
-Each step is merged on its own. Steps in one stage do not depend on each other unless stated.
+Each step is merged in parts, each with its tests. A step begins when the one it needs has passed.
 
-| # | Step | Code | Shown in | Done when |
-|---|---|---|---|---|
-| **A** | **Accurate lines** | | | |
-| A1 | N-port type: S, Y, Z, connection, passivity, step response | new `probio-field/src/ports.rs` | – | closed forms of a line, reciprocity, energy |
-| A2 | Causal laminate, roughness | `lines.rs`, `impedance.rs` | Impedance: loss over frequency | V1, V2 |
-| A3 | Channel in the frequency domain, branches (needs A1, A2) | `pairs.rs`, `route.rs` | Pairs: eye and loss with contribution of each element | present eye tests, V3 |
-| **B** | **Vias and imported parts** | | | |
-| B1 | Via model with stitching (needs A1) | new `probio-field/src/vias.rs` | Pairs: each via, stub resonance, fix "back-drill" or "change layer" | V4 |
-| B2 | Touchstone import and check (needs A1) | new `probio-kicad/src/touchstone.rs` | Part model picker; plot of the file | V3 files, damaged files are refused |
-| B3 | Vector fitting to a subcircuit (needs B2) | new `probio-sim/src/fitting.rs` | Simulation with S-parameter parts | same response in ngspice AC as in the file |
-| B4 | Coupling between adjacent layers | `coupled.rs`, `crosstalk.rs` | Crosstalk | reciprocity, second solver |
-| **C** | **Drivers and memory** | | | |
-| C1 | IBIS drivers and receivers in time domain | `analyses.rs`, moved to new `ibis.rs` | Part model picker; driver used in Pairs and Crosstalk | waveforms in the IBIS file itself are reproduced on their test loads |
-| C2 | DDR3 and DDR4 (needs A3, B1, C1) | new `copper/memory.rs` | New tool "Memory" | V5 |
-| **D** | **Power and speed** | | | |
-| D1 | Boundary integration for capacitor search | `supply.rs`, new `probio-field/src/planes.rs` | Supply: same view, faster | agrees with the present solver |
-| D2 | Plane resonance above 50 MHz | as D1 | Supply: extended frequency range | V6 |
-| D3 | Averaged switching converters | `regulators.rs`, `small_signal.rs` | Loop gain | V7, and agreement with a switched simulation |
-| D4 | Review time budget: 10 s on a 2015 MacBook Air for the largest board of the corpus | all of `copper` | Progress | measured in CI by operation count |
-| **E** | **Heat** | | | |
-| E1 | Heating over time | `heat.rs`, `cooling.rs` | Temperature: time axis, time to limit | closed forms, steady state reached |
-| E2 | Enclosure | `cooling.rs` | Temperature: enclosure settings | energy balance, V8 |
-| E3 | Airflow (blocked until measured data is found) | `cooling.rs` | Temperature: air speed and direction | open |
-| **F** | **Workflow** | | | |
-| F1 | Limits to KiCad net classes and rules | `pcb_and_config.rs`, `project_patch.rs` | Fixes | round trip, KiCad's own rule check |
-| F2 | More behavioural models | `parts/` | Coverage list | each model against its datasheet curves |
-| F3 | Small-signal RF | `small_signal.rs` | New tool "S-parameters" | textbook amplifiers and filters, V3 filter |
-| **G** | **Full-wave solver** | | | |
-| G1 | Prototype: unknowns, time and memory within the budget | separate branch | – | go or no-go, recorded here |
-| G2 | Solver for a window (needs A1, G1) | new crate `probio-wave` | Pairs: "Solve in 3D" for one via or launch | rectangular cavity and waveguide, V3, V4, openEMS |
+### Step 0: PSpice libraries
 
-Order: A, B, D1, D3, C, E1, D2, F, E2, G. A comes first because every signal result depends on it. D3 is early
-because it needs none of the others and is a daily task in converter design. G is last because B1 decides how often it is needed.
+| Part | Code | Done when |
+|---|---|---|
+| 0.1 Fix `LIMIT` and look for other functions with the same name and another meaning | `deck.rs` | each function of the PSpice reference has a test with a known value |
+| 0.2 Corpus: a few dozen public plain-text vendor models; count what loads and converges | test tool, models not stored in the repository | rate before and after is recorded |
+| 0.3 Dialect detection and translation | new `probio-kicad/src/dialect.rs` | same results as PSpice mode on the corpus |
+| 0.4 Mixed digital and analog subcircuits | as 0.3 | truth tables and delays of the library |
+| 0.5 Import: drop a file, match pins to the symbol, self-test, clear refusal | `model_match.rs`, part model picker | a wrong pin order is noticed |
 
-The command line and the MCP server get each result in the same step as the UI.
+### Step 1: Engine and accurate lines
+
+| Part | Code | Done when |
+|---|---|---|
+| 1.1 Profile of a full review: which solver takes the time | – | recorded in PERFORMANCE.md |
+| 1.2 Blocks with ports: S, Y, Z, connection, passivity, step response | new `probio-field/src/ports.rs` | closed forms of a line, reciprocity, energy |
+| 1.3 Causal laminate, roughness | `lines.rs`, `impedance.rs` | V1, V2 |
+| 1.4 Eye from the engine, branches included | `pairs.rs`, `route.rs` | present eye tests, V3 |
+
+### Step 2: Planes (needs 1)
+
+| Part | Code | Done when |
+|---|---|---|
+| 2.1 Triangulation of planes with holes and splits | new `probio-field/src/mesh.rs` | every board of the corpus |
+| 2.2 Plane solver with frequency sweep | new `probio-field/src/planes.rs` | V6, rectangular planes with known resonance |
+| 2.3 Supply impedance above 50 MHz, faster capacitor search | `supply.rs` | agrees with the present solver below 50 MHz |
+
+### Step 3: The whole path (needs 2)
+
+| Part | Code | Done when |
+|---|---|---|
+| 3.1 Vias with stitching, stub resonance, fixes "back-drill" and "change layer" | new `probio-field/src/vias.rs` | V4 |
+| 3.2 Touchstone import for connectors and cables | new `probio-kicad/src/touchstone.rs` | V3 files; damaged files are refused |
+| 3.3 Coupling between adjacent layers | `coupled.rs`, `crosstalk.rs` | reciprocity, second solver |
+| 3.4 One **Signals** view in place of Track Impedance, Crosstalk and Differential Pairs: a net, its path element by element, its verdict | UI | nothing the three tools show is lost |
+
+### Step 4: Chips and memory (needs 3)
+
+| Part | Code | Done when |
+|---|---|---|
+| 4.1 IBIS drivers and receivers | new `ibis.rs`, from `analyses.rs` | waveforms in the file are reproduced on their test loads |
+| 4.2 DDR3 and DDR4, as a group in Signals | new `copper/memory.rs` | V5; until then "not validated" |
+
+### Step 5: Power design (independent)
+
+| Part | Code | Done when |
+|---|---|---|
+| 5.1 Averaged switching converters in loop gain | `regulators.rs`, `small_signal.rs` | V7, agreement with a switched simulation |
+| 5.2 Board temperature over time, time to limit | `heat.rs`, `cooling.rs` | closed forms, steady state reached |
+
+### Step 6: 3D window (needs 3)
+
+| Part | Code | Done when |
+|---|---|---|
+| 6.1 Prototype: unknowns, time and memory on the budget machine | separate branch | go or no-go, recorded here |
+| 6.2 Solver for one via group, launch or connector; "Solve in 3D" in Signals | new crate `probio-wave` | cavity and waveguide, V3, V4, openEMS |
+
+### Alongside
+
+| Part | Code | Done when |
+|---|---|---|
+| Limits written to KiCad net classes and rules | `pcb_and_config.rs`, `project_patch.rs` | round trip, KiCad's own rule check |
+| More behavioural models | `parts/` | each against its datasheet curves |
+| Review of the largest corpus board in 10 s on a 2015 MacBook Air | all of `copper` | operation count in CI |
+
+Order: 0, 1, 2, 3, 4, 5, 6. Step 5 can move forward at any time. The command line and the MCP server get each result together
+with the UI.
+
+Postponed until these are done: enclosure and airflow, small-signal RF, S-parameter parts in ngspice, network reduction. Their
+methods stay in section 3.
 
 ## 5. Validation
 
-Performed after implementation, all together, with results added to BOARD_PHYSICS.md. Curves are read from figures where no
+Steps 1 to 3 are checked as they are finished, because every later signal result is built on them and most of their data is at
+hand. The rest is validated together at the end. Results are added to BOARD_PHYSICS.md. Curves are read from figures where no
 data file exists. The reading error is recorded with each curve and added to the tolerance. Only numbers read from a
 figure and their source are stored in this repository, never the figure or the paper.
 
@@ -238,16 +306,20 @@ Known problems with this data:
   2.2 and 2.7 GHz upward, which a passive board cannot produce. They are not used above those frequencies. The filter violates
   power balance at 99 of its 1,001 points, with the largest error near 6 GHz, and those points are excluded.
 - V4: the text gives nominal stub lengths. Actual lengths are in figure 29. Figures are of low resolution.
-- V5: no public DDR measurement with full geometry has been found. C2 stays "not validated" until there is one.
+- V5: no public DDR measurement with full geometry has been found. Part 4.2 stays "not validated" until there is one.
 - V8 is another simulation, not a measurement.
 
 ## 6. Not planned
 
-- IC and package design, IBIS-AMI, DDR5 and faster, PCI Express beyond 5 Gbit/s as a compliance result.
+- IC and package design, IBIS-AMI, DDR5 and faster, PCI Express beyond 5 Gbit/s, compliance reports.
 - An autorouter or a second layout editor. KiCad is the editor.
 - Computational fluid dynamics.
 - Encrypted vendor models.
 - Library, lifecycle and team data management.
+
+What Cadence still offers after all steps: whole-board and package 3D on clusters, very fast links with vendor equaliser models,
+airflow, RF power design, a large vendor model library, live constraints while routing, team design, and decades of comparison
+with measurements. The target is converters, microcontroller boards, links up to about 5 Gbit/s and DDR3 and DDR4.
 
 Scope changed by this plan: DDR3, DDR4 and a local full-wave solver were excluded before and are now included.
 
@@ -257,9 +329,10 @@ Scope changed by this plan: DDR3, DDR4 and a local full-wave solver were exclude
 |---|---|---|
 | Laminate and foil data missing from KiCad files | Loss off by a factor of 2 in copper | Give a range over typical foils, not one value |
 | Via formula used outside its limits | Wrong eye | Detect the listed cases and state "not solved" |
-| Vector fit not passive | Simulation diverges | Enforce, test again, refuse |
-| Full-wave solver exceeds the memory of a 2015 MacBook Air | Step G not usable there | G1 decides before the solver is written |
-| Too few models | Results cover part of the board only | F2 runs alongside all stages; coverage is always shown |
+| A PSpice construct is translated wrongly | Wrong result without an error | Compare with PSpice mode, known values per function, refuse unknown lines |
+| Large switching models are slow or do not converge | Part unusable | Measure in 0.2, offer the averaged model of 5.1 |
+| Full-wave solver exceeds the memory of a 2015 MacBook Air | Step 6 not usable there | 6.1 decides before the solver is written |
+| Too few models | Results cover part of the board only | Step 0 first, further models alongside; coverage is always shown |
 | Validation fails after implementation | Tool stays "not validated" | It gives no verdict until corrected |
 
 ## Sources
@@ -287,6 +360,7 @@ Scope changed by this plan: DDR3, DDR4 and a local full-wave solver were exclude
 | S19 | V. de la Rubia et al., [*Fast a posteriori state error estimation for reliable frequency sweeping in microwave circuits via the reduced-basis method*](https://arxiv.org/abs/2110.05925), 2021 | introduction and results |
 | S20 | Antmicro, [Signal Integrity Test Board](https://github.com/antmicro/signal-integrity-test-board) and measurements in [gerber2ems](https://github.com/antmicro/gerber2ems), Apache-2.0 | data checked |
 | S21 | Rohde & Schwarz and Würth Elektronik, [*Loop compensation: buck converter design and measurements*](https://scdn.rohde-schwarz.com/ur/pws/dl_downloads/dl_common_library/dl_brochures_and_datasheets/pdf_1/Oscilloscope_Days_2024_Part_1b_Loop_compensation__Buck_converter_design_and_measurements.pdf), 2024 | in part (slides) |
+| S22 | [ngspice manual, version 46](https://ngspice.sourceforge.io/docs/ngspice-46-manual.pdf), chapters 10 and 12, and its [page on PSpice mode](https://nmg.gitlab.io/ngspice-manual/startingngspice/compatibility/pspicecompatibilitymode.html) | the sections named |
 
-Full texts still to be obtained before their step begins: S5 and S8 (B1), the original of S9 (B3), a measured airflow
-source (E3), a measured DDR source (C2).
+Full texts still to be obtained before their step begins: S5 and S8 (3.1), a measured DDR source (4.2), a measured airflow
+source (airflow), the original of S9 (vector fitting).
