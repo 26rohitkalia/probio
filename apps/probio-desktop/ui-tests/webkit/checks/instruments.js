@@ -79,7 +79,7 @@ await open('fmea');
 check('faults without a solution say so', text('#fmea-verdict').includes('2 critical') && text('#fmea-faults').includes('No solution'), text('#fmea-verdict'));
 
 await open('opt');
-check('finding values waits for a goal', !calls('find_values').length && message().textContent.includes('Say what a net should be'));
+check('finding values waits for a goal', !calls('find_values').length && message().textContent.includes('Set the target of a net'));
 await run();
 check('and asks for what is missing', message().textContent.includes('such as 3.3 V') && !calls('find_values').length, message().textContent);
 const pick = (sel, value) => { const el = root.querySelector(sel); el.value = value; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); };
@@ -140,7 +140,7 @@ check('one that is not up says so', text('#up-verdict').includes('Still rising')
 await open('abuse');
 check('abuse waits to be asked', !calls('run_abuse').length);
 await run();
-check('abuse says who is hurt and what it can not know', text('#ab-verdict').includes('1 of 4 hurt') && text('#ab-tests').includes('No solution') && text('#ab-notes').includes('estimates'), text('#ab-verdict'));
+check('abuse says who is hurt and what it can not know', text('#ab-verdict').includes('1 of 4 fail') && text('#ab-tests').includes('No solution') && text('#ab-notes').includes('estimates'), text('#ab-verdict'));
 await screenshot('abuse');
 
 await open('swap');
@@ -167,7 +167,7 @@ await wait(400);
 $('[data-view="split"]')?.click(); await wait(300); canvas.fitToView(false); await wait(300); click(...partAt('M1'));
 await wait(100);
 const watch = () => $('#mcu-watch');
-check('a chip can be looked at when a net does something', watch().innerText.includes('Look at it when') && $('#mcu-watch-level').value === '2.50', watch().innerText);
+check('a chip can be looked at when a net does something', watch().innerText.includes('Trigger when') && $('#mcu-watch-level').value === '2.50', watch().innerText);
 $('#mcu-watch-net').value = 'vout';
 $('#mcu-watch-way').value = 'down';
 $('#mcu-watch-level').value = '6';

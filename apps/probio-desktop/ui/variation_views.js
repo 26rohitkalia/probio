@@ -17,14 +17,14 @@ const SILICON = { TT: 'Typical', FF: 'Fast', SS: 'Slow' };
 const CORNER_HEADS = ['Silicon', 'Supply', 'Temperature', 'Result', 'Verdict'];
 const cornerCells = (c) => [
   escapeHtml(SILICON[c.process] || c.process), `${c.supply_v.toFixed(0)}%`, `${c.temp_c.toFixed(0)} °C`, volts(c.metric),
-  `${badge(c.pass ? 'ok' : 'err', c.pass ? 'Pass' : 'Fail')}${c.is_worst ? ' Furthest off' : ''}`,
+  `${badge(c.pass ? 'ok' : 'err', c.pass ? 'Pass' : 'Fail')}${c.is_worst ? ' Worst corner' : ''}`,
 ];
 
 export async function renderCorners(root, state, api, { title, net }) {
   root.innerHTML = card(title,
     output('pvt-net-sel', state, net)
       + field('Measure', select('pvt-metric-sel', metricOptions()))
-      + field('Allow ±%', number('pvt-tol-pct', '15', 'How far from the nominal result still passes')),
+      + field('Allow ±%', number('pvt-tol-pct', '15', 'Permitted deviation from the nominal result')),
     '<div class="inst-verdict" id="pvt-verdict" data-final></div><div id="pvt-corners"></div>');
 
   await wire(root, ({ say, result }) => {
@@ -47,7 +47,7 @@ export async function renderCorners(root, state, api, { title, net }) {
     const what = describeMetric(r.metric_label);
     const limit = `±${+r.spec_tol_pct.toFixed(1)}%`;
     root.querySelector('#pvt-verdict').innerHTML = failed
-      ? verdict('err', `${failed} of ${r.corners.length} fail`, `${what} strays more than ${limit} there`)
+      ? verdict('err', `${failed} of ${r.corners.length} fail`, `${what} deviates by more than ${limit} there`)
       : verdict('ok', 'All pass', `${what} stays within ${limit} at all ${r.corners.length} corners`);
     root.querySelector('#pvt-corners').innerHTML = table(CORNER_HEADS, r.corners.map(cornerCells));
   }, waits(state, net, 16, 'This solves the circuit 27 times: fast, typical and slow silicon, each at three supply voltages and three temperatures. Press Run to start.'));
@@ -70,12 +70,12 @@ export async function renderFaultSweep(root, state, api, { title, net }) {
   }, (r) => {
     const critical = r.rows.filter((f) => f.severity === 'CRITICAL').length;
     root.querySelector('#fmea-verdict').innerHTML = verdict(critical ? 'err' : 'ok', critical ? `${critical} critical` : 'None critical',
-      `${r.rows.length} single faults, judged by ${midSentence(describeMetric(r.metric_label))}. Critical is a change of half or more, or no solution.`);
+      `${r.rows.length} single faults, evaluated by ${midSentence(describeMetric(r.metric_label))}. Critical is a change of half or more, or no solution.`);
     const host = root.querySelector('#fmea-faults');
     host.innerHTML = table(['Part', 'Fails', 'Normally', 'With the fault', 'Change', 'Severity', ''], r.rows.map((f) => [
       partLink(f.reference), f.fault === 'OPEN' ? 'Open' : 'Short', volts(f.nominal_metric), f.converged ? volts(f.faulted_metric) : 'No solution',
       f.converged ? `${f.delta_pct.toFixed(1)}%` : '—', badge(...(SEVERITY[f.severity] || ['', f.severity])),
-      `<button type="button" class="link-btn" data-inject="${f.component_id}" data-fault="${escapeHtml(f.fault)}">Try it</button>`,
+      `<button type="button" class="link-btn" data-inject="${f.component_id}" data-fault="${escapeHtml(f.fault)}">Try</button>`,
     ]));
     linkParts(host, api);
     host.querySelectorAll('[data-inject]').forEach((b) => b.addEventListener('click', () => api.injectFaultAndView(Number(b.dataset.inject), b.dataset.fault)));

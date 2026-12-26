@@ -160,7 +160,7 @@ impl Figure {
             f::NOTE,
         ];
         Err(if known.contains(&name) {
-            format!("That is no value for `{name}`")
+            format!("Invalid value for `{name}`")
         } else {
             format!("`{name}` is not known. Known are {}", known.join(", "))
         })

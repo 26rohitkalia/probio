@@ -883,13 +883,13 @@ pub fn study(
         LoopVerdict::Good
     };
     let headline = if !limits.holds(nominal) {
-        "It misses the limits even with perfect parts".to_string()
+        "Outside the limits at nominal values".to_string()
     } else if odds.likely <= 0.0 && sides.is_empty() && odds.is_searched {
         "No board fails".to_string()
     } else if (verdict == LoopVerdict::Open || !is_spread || is_noise) && k == 0 {
         format!("All {counted_all} runs pass")
     } else if odds.likely < 1e-7 {
-        "Next to no board fails".to_string()
+        "Almost no board fails".to_string()
     } else {
         let many = if odds.likely >= OFTEN_WORDS {
             "fail"
@@ -903,8 +903,7 @@ pub fn study(
     } else if is_noise {
         "The results are the same to within the accuracy of the simulation, and far from the limits.".to_string()
     } else if odds.is_searched && sides.is_empty() {
-        "Even with every part at the bad end of its tolerance it stays within the limits."
-            .to_string()
+        "It stays within the limits in the worst case.".to_string()
     } else if odds.is_searched {
         format!(
             "At most {}, with 95 % confidence, from runs with the parts that bring it closest to the limits.",
@@ -936,11 +935,11 @@ pub fn study(
             .collect()
     };
     let who = if !is_spread {
-        "The parts make no difference to this result.".to_string()
+        "The part tolerances do not affect this result.".to_string()
     } else if is_noise {
         String::new()
     } else if top.is_empty() || model.explained < 0.5 {
-        "No single part is to blame for the spread.".to_string()
+        "No single part dominates the spread.".to_string()
     } else {
         let sum: f64 = blame.iter().take(top.len()).map(|b| b.share).sum();
         format!(
@@ -950,7 +949,7 @@ pub fn study(
         )
     };
     let todo = match verdict {
-        LoopVerdict::Open => "Take more runs to be surer.".to_string(),
+        LoopVerdict::Open => "More runs narrow the interval.".to_string(),
         LoopVerdict::Good => String::new(),
         _ if !limits.holds(nominal) => "Change the values first. Tolerances come after that.".to_string(),
         _ => fixes.iter().find(|f| f.verdict == LoopVerdict::Good).map_or_else(
@@ -958,7 +957,7 @@ pub fn study(
                 if model.explained < 0.5 {
                     String::new()
                 } else {
-                    "Tighter parts alone are not enough. Move the value away from the limit, or widen the limits.".to_string()
+                    "Tighter tolerances alone are not sufficient. Move the value away from the limit, or widen the limits.".to_string()
                 }
             },
             |f| format!("{} would do.", f.text),

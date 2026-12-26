@@ -28,7 +28,7 @@ const COUPLING_OHM: f64 = 0.05;
 const SERIES_OHM: f64 = 60.0;
 /// Track off the way that is no more than the inside of a pad.
 const STUB_MM: f64 = 1.0;
-const NONE: &str = "No pair is routed on the board. Two nets are one if they run together and their names end in + and −, P and N, or DP and DM";
+const NONE: &str = "No pair is routed on the board. A pair is two nets that run together and end in + and −, P and N, or DP and DM";
 /// Pairs that are solved to find the worst.
 const PAIRS: usize = 8;
 /// Points of a bit in the eye.
@@ -272,7 +272,7 @@ pub(super) fn usual_signal(net: &str) -> Option<(f64, f64)> {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PairQuestion {
-    /// One half of a pair. The worst on the board if none is named.
+    /// One half of a pair. Most critical on the board if none is named.
     pub net: Option<String>,
     /// If the user says what it carries.
     pub kind: Option<PairKind>,
@@ -878,11 +878,11 @@ fn judge_one(board: &Board, pair: &Pair, said: Option<PairKind>) -> PairReport {
             kind,
             kind_name: rules.name,
             verdict: LoopVerdict::Open,
-            headline: format!("{net} and {partner} can’t be followed"),
+            headline: format!("{net} and {partner} cannot be traced"),
             eye: None,
         },
         is_kind_guess: said.is_none(),
-        because: "Its tracks don’t join two parts, so a zone does or it isn’t finished.".into(),
+        because: "Its tracks do not join two parts. It is routed by a zone or incomplete.".into(),
         todo: String::new(),
         length_mm: [0.0; 2],
         skew_ps: 0.0,
@@ -932,7 +932,7 @@ fn judge_one(board: &Board, pair: &Pair, said: Option<PairKind>) -> PairReport {
             value: format!("{:.0} % open", open * 100.0),
             limit: format!("{:.0} %", rules.open[0] * 100.0),
             verdict: verdict_of_eye(open, &rules),
-            text: "Of the full swing, for the worst pattern of bits at the far end".into(),
+            text: "Share of the full swing at the far end, for the worst bit pattern".into(),
             at: None,
         });
     }
@@ -1001,7 +1001,7 @@ fn judge_one(board: &Board, pair: &Pair, said: Option<PairKind>) -> PairReport {
             limit: format!("{target:.0} Ω ± 10 %"),
             verdict: meets(ok || longest < short_mm),
             text: if longest < short_mm && !ok {
-                format!("Off, but at {longest:.0} mm too short to matter")
+                format!("Off target, not critical at {longest:.0} mm")
             } else {
                 "Between the two halves".into()
             },
@@ -1057,9 +1057,9 @@ fn judge_one(board: &Board, pair: &Pair, said: Option<PairKind>) -> PairReport {
         limit: rules.vias.map_or_else(String::new, |v| format!("{v} each")),
         verdict: meets(vias(0) == vias(1) && rules.vias.map_or(true, |v| most <= v)),
         text: if vias(0) == vias(1) {
-            "As many in each half".into()
+            "Equal in both halves".into()
         } else {
-            "Not as many in each half".into()
+            "Different in each half".into()
         },
         at: first_via,
     });
@@ -1090,7 +1090,7 @@ fn judge_one(board: &Board, pair: &Pair, said: Option<PairKind>) -> PairReport {
                 },
         ),
         text: if aside > STUB_MM {
-            "Track that leads off the way, and sends an echo".into()
+            "Side track that causes a reflection".into()
         } else {
             "It goes from part to part".into()
         },
@@ -1106,7 +1106,7 @@ fn judge_one(board: &Board, pair: &Pair, said: Option<PairKind>) -> PairReport {
         limit: "All the way".into(),
         verdict: meets(without <= short_mm / 3.0),
         text: if without > 0.5 {
-            "There nothing beneath returns what both have in common".into()
+            "No plane beneath to return the common-mode current".into()
         } else {
             "Ground or a supply beneath it".into()
         },
@@ -1133,7 +1133,7 @@ fn judge_one(board: &Board, pair: &Pair, said: Option<PairKind>) -> PairReport {
         LoopVerdict::Good => format!("{net} and {partner} do for {}", rules.name),
         LoopVerdict::Open => format!("{net} and {partner} can’t be solved"),
         LoopVerdict::Risky => format!("{net} and {partner} are outside the guidelines"),
-        LoopVerdict::Bad => format!("{net} and {partner} won’t do for {}", rules.name),
+        LoopVerdict::Bad => format!("{net} and {partner} fail for {}", rules.name),
     };
     let eye = report.row.eye.map_or_else(String::new, |e| {
         format!(
@@ -1144,7 +1144,7 @@ fn judge_one(board: &Board, pair: &Pair, said: Option<PairKind>) -> PairReport {
     report.because = match (verdict, faults.as_slice()) {
         (_, []) => eye,
         (LoopVerdict::Risky, f) => format!(
-            "{eye} So it is likely to work, but what the makers of such chips ask for isn’t met: {}.",
+            "{eye} Operation is likely, but these published guidelines are not met: {}.",
             f.join(", ")
         ),
         (_, f) => format!("{eye} Not met: {}.", f.join(", ")),
@@ -1156,12 +1156,12 @@ fn judge_one(board: &Board, pair: &Pair, said: Option<PairKind>) -> PairReport {
             .any(|c| c.name == name && rank(c.verdict) >= 2)
     };
     report.todo = if is_off("Plane") {
-        "Put ground under it all the way.".into()
+        "Add ground beneath the entire route.".into()
     } else if is_off("Impedance") && !report.fixes.is_empty() {
         format!("{}.", report.fixes[0].text)
     } else if is_off("Length match") {
         let other = &pair.names[usize::from(report.length_mm[1] <= report.length_mm[0])];
-        format!("Make {other} {skew_mm:.1} mm longer, close to where they part.")
+        format!("Make {other} {skew_mm:.1} mm longer, close to where they separate.")
     } else if is_off("Branches") {
         "Route it from part to part without a side track.".into()
     } else if is_off("Vias") {
@@ -1182,30 +1182,30 @@ fn judge_one(board: &Board, pair: &Pair, said: Option<PairKind>) -> PairReport {
         report.notes.push(note);
     } else if rules.target_ohm.is_none() {
         report.notes.push(format!(
-            "At the speed of {} the eye decides. Length and match are only told.",
+            "At the data rate of {} the eye determines the verdict. Length and match are informative.",
             rules.name
         ));
     }
     if report.is_kind_guess {
         report.notes.push(format!(
-            "{} is {}. Choose another if it isn’t.",
+            "{} is {}. Select another if incorrect.",
             rules.name,
             if board.guess(pair).is_some() {
-                "a guess from its names and parts"
+                "inferred from its names and parts"
             } else {
-                "only assumed, as neither names nor parts say what it carries"
+                "assumed, neither names nor parts identify it"
             }
         ));
     }
     if solved.as_ref().is_some_and(|s| s.has_loose) {
         report.notes.push(
-            "Part of the way has no plane beneath it, and is a rough guess in the eye.".into(),
+            "Part of the route has no plane beneath it and is a coarse estimate in the eye.".into(),
         );
     }
     if !layout.has_stackup && layout.layers.len() > 2 {
-        report.notes.push("The board file has no stackup of its own, so its layers are taken to be at equal distances. Enter it in KiCad (Board Setup, Physical Stackup).".into());
+        report.notes.push("The board file has no stackup of its own, so equal layer spacing is assumed. Enter it in KiCad (Board Setup, Physical Stackup).".into());
     }
-    report.notes.push("The eye is that of the tracks alone, with usual drivers and loads. The loss of copper and laminate is in it, vias and branches aren’t. Cables, connectors, transformers, ESD parts and jitter close it further, and it is no compliance test.".into());
+    report.notes.push("The eye covers the tracks with typical drivers and loads, including copper and laminate loss. Vias, branches, cables, connectors, transformers, ESD parts and jitter are not included and reduce it further. It is not a compliance test.".into());
     report
 }
 
@@ -1302,7 +1302,7 @@ pub fn judge_while(
     report.pairs = rows;
     if pairs.len() > PAIRS {
         report.notes.push(format!(
-            "{} more pairs were not looked at. Ask for one by its net.",
+            "{} more pairs were not evaluated. Select one by its net.",
             pairs.len() - PAIRS
         ));
     }

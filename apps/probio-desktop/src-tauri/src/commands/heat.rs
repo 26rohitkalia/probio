@@ -38,7 +38,7 @@ pub async fn run_board_heat(
         None => (
             board_facts(&state.rt)
                 .copper
-                .ok_or("There is no board yet")?,
+                .ok_or("The project has no board")?,
             Arc::new(BoardFlows::default()),
         ),
     };
@@ -60,7 +60,7 @@ pub async fn run_board_heat(
         app.emit("board-heat", &solved.report)
             .map_err(|e| e.to_string())?;
         let found = solved
-            .improve(&mut |share| tell(0.3 + 0.7 * share, "Trying what would cool it…"))
+            .improve(&mut |share| tell(0.3 + 0.7 * share, "Evaluating cooling options…"))
             .ok_or_else(|| STOPPED.to_string());
         let end = if found.is_ok() { "Done" } else { STOPPED };
         emit_progress(&app, JOB, 100, 100, end, true);

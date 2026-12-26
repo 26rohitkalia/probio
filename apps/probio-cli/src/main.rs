@@ -100,14 +100,14 @@ enum SubCmd {
         /// the parts, instead of ideal wires
         #[arg(long)]
         board: bool,
-        /// Also have every layout tool judge the board: pairs, crosstalk, emissions, temperature,
+        /// Also evaluate the board with every layout tool: pairs, crosstalk, emissions, temperature,
         /// switching loops and supplies. Only a certain problem fails the review.
         #[arg(long)]
         layout: bool,
         #[arg(long)]
         json: bool,
     },
-    /// Work out what the copper of the board adds between the parts: resistance, inductance and
+    /// Solve the copper of the board between the parts: resistance, inductance and
     /// capacitance, from its tracks, zones, vias and layers.
     Copper {
         /// Path to `.kicad_pro`, `.kicad_sch`, or project directory
@@ -118,8 +118,8 @@ enum SubCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Judge what each chip sees when it looks into its supply: its capacitors with what is left of
-    /// them at their voltage, each at the end of its own way over the board, and which are missing.
+    /// Evaluate the supply impedance at each chip: its capacitors at their effective
+    /// value under DC bias, each at the end of its real route, and the ones it lacks.
     Supply {
         /// Path to `.kicad_pro`, `.kicad_sch`, or project directory
         project: PathBuf,
@@ -129,31 +129,31 @@ enum SubCmd {
         /// Only this supply, such as `+3V3`
         #[arg(long)]
         net: Option<String>,
-        /// Its voltage, if its name doesn't say
+        /// Its voltage, if not in its name
         #[arg(long)]
         volts: Option<f64>,
-        /// How far the supply may move, in percent
+        /// Permitted deviation of the supply, in percent
         #[arg(long, default_value_t = 5.0)]
         ripple: f64,
         /// Largest sudden change in the current of the chip, in milliamperes
         #[arg(long, default_value_t = 250.0)]
         step_ma: f64,
-        /// Highest frequency to judge, in megahertz
+        /// Highest frequency to evaluate, in megahertz
         #[arg(long, default_value_t = 50.0)]
         up_to_mhz: f64,
         /// Output full structured JSON
         #[arg(long)]
         json: bool,
     },
-    /// Solve how warm the board, its tracks and its parts get, name the hottest, and try what would
-    /// cool it: vias, more copper, wider tracks.
+    /// Solve the temperature of the board, its tracks and its parts, and the effect of cooling
+    /// options: vias, more copper, wider tracks.
     Heat {
         /// Path to `.kicad_pro`, `.kicad_sch`, or project directory
         project: PathBuf,
-        /// Temperature of the air around the board, in °C. 25 if nothing says so
+        /// Temperature of the air around the board, in °C. Default 25, or the value in the project
         #[arg(long, allow_negative_numbers = true)]
         air: Option<f64>,
-        /// What the inside of the parts may reach, in °C. 125 if nothing says so
+        /// Highest permitted junction temperature, in °C. Default 125, or the value in the project
         #[arg(long)]
         limit: Option<f64>,
         /// Heat of a part in watts, such as `U3=1.2`, in place of what the simulation gives
@@ -165,7 +165,7 @@ enum SubCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Say whether an inductor saturates, what it loses in core and winding, and which cores would do.
+    /// Evaluate the saturation and losses of an inductor, and list suitable cores.
     Inductor {
         /// Path to `.kicad_pro`, `.kicad_sch`, or project directory
         project: PathBuf,
@@ -190,7 +190,7 @@ enum SubCmd {
         /// Temperature of the air, in °C
         #[arg(long, default_value_t = 25.0, allow_negative_numbers = true)]
         air: f64,
-        /// How warm the core may get, in °C
+        /// Highest permitted core temperature, in °C
         #[arg(long, default_value_t = 100.0)]
         limit: f64,
         /// Transient stop time (e.g., `2m`, `500u`)
@@ -199,18 +199,18 @@ enum SubCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Say how many boards miss a limit when their parts vary, which parts are to blame, and which
-    /// are worth buying with a tighter tolerance.
+    /// Compute how many boards miss a limit when their parts vary, which parts dominate, and
+    /// which tighter tolerances suffice.
     Yield {
         /// Path to `.kicad_pro`, `.kicad_sch`, or project directory
         project: PathBuf,
-        /// Net that is judged
+        /// Net that is evaluated
         #[arg(long)]
         net: String,
         /// What is measured on it: rms, avg, vpp, max or min
         #[arg(long, default_value = "rms")]
         measure: String,
-        /// How far from the nominal result still passes, in percent. 10 without any limit
+        /// Permitted deviation from the nominal result, in percent. 10 without any limit
         #[arg(long)]
         allow: Option<f64>,
         /// Lowest result that passes, in volts
@@ -239,7 +239,7 @@ enum SubCmd {
         /// Net, or one half of a pair. The longest pair or net if not given
         #[arg(long)]
         net: Option<String>,
-        /// Impedance it should have, in ohms. If not given, that in the name of its net class, or for a pair what its kind asks for
+        /// Target impedance, in ohms. If not given, that of its net class, or for a pair that of its interface
         #[arg(long)]
         target: Option<f64>,
         /// Rise time of the signal, such as `2n`. 1 ns if not given
@@ -248,14 +248,14 @@ enum SubCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Say how far the edges of neighbouring tracks move a net, and what would keep them away.
+    /// Solve the voltage that neighbouring tracks couple into a net, and the effect of fixes.
     Crosstalk {
         /// Path to `.kicad_pro`, `.kicad_sch`, or project directory
         project: PathBuf,
-        /// Net that is disturbed. The worst on the board if not given
+        /// Net that is disturbed. Most critical on the board if not given
         #[arg(long)]
         net: Option<String>,
-        /// How much it may take, such as `50m`. 400 mV if not given
+        /// Permitted disturbance, such as `50m`. 400 mV if not given
         #[arg(long)]
         limit: Option<String>,
         /// Rise time of its neighbours, such as `2n`. 1 ns if not given
@@ -267,33 +267,33 @@ enum SubCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Judge the pairs of a board that carry USB, Ethernet and the like: impedance, match, vias,
+    /// Evaluate the differential pairs of a board: impedance, match, vias,
     /// planes, and the eye at the far end
     Pairs {
         /// Path to `.kicad_pro`, `.kicad_sch`, or project directory
         project: PathBuf,
-        /// One half of the pair to look at. The one that is worst off if not given
+        /// One half of the pair. The most critical pair if not given
         #[arg(long)]
         net: Option<String>,
-        /// What it carries, if the guess is wrong: usb-high, usb-full, ethernet-1000, ethernet-100, can, lvds, usb-super, pcie, sata, hdmi, display-port, mipi
+        /// Its interface, if detected incorrectly: usb-high, usb-full, ethernet-1000, ethernet-100, can, lvds, usb-super, pcie, sata, hdmi, display-port, mipi
         #[arg(long)]
         kind: Option<String>,
         #[arg(long)]
         json: bool,
     },
-    /// Say the most that the signals of a board can radiate with its cables, against the limits, and
-    /// which track is to blame. An upper bound for what it counts, and no test.
+    /// Solve an upper bound for the radiation of a board with its cables, against the limits, and
+    /// the tracks that cause it. It does not replace a chamber test.
     Emissions {
         /// Path to `.kicad_pro`, `.kicad_sch`, or project directory
         project: PathBuf,
-        /// Limits to compare with: cispr-b, cispr-a, fcc-b or fcc-a. cispr-b if nothing says so
+        /// Limits to compare with: cispr-b, cispr-a, fcc-b or fcc-a. Default cispr-b, or the value in the project
         #[arg(long)]
         standard: Option<String>,
         /// A repeating signal as net=frequency[,volts[,edge]], such as `SCK=8M,3.3,2n`. Can be given
         /// more than once
         #[arg(long = "signal", value_name = "NET=HERTZ")]
         signals: Vec<String>,
-        /// Connectors with a cable, such as `J1,J2`, or `none`. All that look like it if not given
+        /// Connectors with a cable, such as `J1,J2`, or `none`. Detected if not given
         #[arg(long)]
         cables: Option<String>,
         /// Simulate for so long first, to find the signals (e.g., `2m`, `500u`)
@@ -302,18 +302,18 @@ enum SubCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Solve the switching loop of every regulator and half bridge on the board: its inductance, how
-    /// far it may ring, and what would make it smaller.
+    /// Solve the switching loop of every regulator and half bridge on the board: its inductance,
+    /// an estimate of the ringing, and layout changes with their effect.
     Switching {
         /// Path to `.kicad_pro`, `.kicad_sch`, or project directory
         project: PathBuf,
         /// Only this stage, such as `U1`
         #[arg(long)]
         stage: Option<String>,
-        /// Voltage it switches, if the name of its supply doesn't say
+        /// Voltage it switches, if not in the name of its supply
         #[arg(long)]
         volts: Option<f64>,
-        /// Time its switch takes, in nanoseconds
+        /// Switching time, in nanoseconds
         #[arg(long)]
         edge_ns: Option<f64>,
         /// Capacitance of its switch node, in picofarads
@@ -322,7 +322,7 @@ enum SubCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Say why a net is at the voltage it is, part by part back to where it comes from.
+    /// Explain the voltage of a net, part by part back to its source.
     Why {
         /// Path to `.kicad_pro`, `.kicad_sch`, or project directory
         project: PathBuf,
@@ -414,7 +414,7 @@ enum SubCmd {
         #[arg(long)]
         require_models: bool,
     },
-    /// Say what changed since a git revision: parts, wiring, voltages, findings and limits.
+    /// List the changes since a git revision: parts, wiring, voltages, findings and limits.
     /// Fails if there is a new problem or a limit is no longer met.
     Changes {
         #[arg(default_value = ".")]
@@ -649,7 +649,7 @@ fn print_power(supplies: &[Supply]) {
                 ", which can give {}{}",
                 format_engineering(most, Unit::Ampere),
                 if by == LimitedBy::Heat {
-                    " before it gets too hot"
+                    " before the thermal limit"
                 } else {
                     ""
                 }
@@ -950,9 +950,11 @@ fn what_changed(
             "Neither version could be simulated, so only the circuits are compared: {e}"
         )),
         (Ok(_), Err(e)) => Some(format!(
-            "It could be simulated before, and can't be any more: {e}"
+            "The earlier version simulates, this one does not: {e}"
         )),
-        (Err(e), Ok(_)) => Some(format!("It can be simulated now. Before, it couldn't: {e}")),
+        (Err(e), Ok(_)) => Some(format!(
+            "This version simulates, the earlier one does not: {e}"
+        )),
     };
     let mut changes = Changes::between(before.version(), after.version());
     changes.broke = before.run.is_ok() && after.run.is_err();
@@ -1959,10 +1961,7 @@ fn run() -> ExitCode {
                 eprintln!("error writing `{}`: {e}", out.display());
                 return ExitCode::from(2);
             }
-            println!(
-                "Wrote {}. It opens in any browser, with nothing to install.",
-                out.display()
-            );
+            println!("Wrote {}. It opens in any browser.", out.display());
             ExitCode::SUCCESS
         }
         SubCmd::Mcp { workspace } => {

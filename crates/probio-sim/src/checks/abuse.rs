@@ -174,7 +174,7 @@ fn protectors<'a>(board: &Board<'a>, net: NetId) -> Vec<&'a str> {
 }
 
 fn trusts(part: &str) -> (Option<String>, String) {
-    let text = "is there to catch it. Its clamping is not simulated";
+    let text = "protects this net. Its clamping is not simulated";
     (Some(part.to_string()), text.to_string())
 }
 
@@ -259,7 +259,7 @@ impl Bench<'_> {
             let mut notes = Vec::new();
             if let Some(peak) = run.as_ref().ok().and_then(|r| peak_from(r, s)) {
                 if peak > 1.0 + 5.0 * s.amps {
-                    let text = "Amps flow backwards through them, so a fuse would blow";
+                    let text = "Reverse current in amperes flows through them. A fuse would open";
                     notes.push((None, text.to_string()));
                 }
             }
@@ -347,7 +347,7 @@ impl Bench<'_> {
                     },
                 ));
                 if let Some(part) = &s.part {
-                    let text = "has no current limit in this simulation. Its datasheet says if it protects itself";
+                    let text = "has no current limit in this simulation. Check the datasheet for internal protection";
                     notes.push((Some(part.clone()), text.to_string()));
                 }
                 let mut hurt = new_findings(&report, &normal_report.findings, &["stress"], false);
@@ -439,11 +439,12 @@ impl Bench<'_> {
             let mut notes: Vec<_> = guards.iter().map(|g| trusts(g)).collect();
             let seen = peak.filter(|_| guards.is_empty()).map(|p| {
                 let text = if p < 0.5 {
-                    "Swallowed: the net hardly moves".to_string()
+                    "Absorbed: no significant voltage change".to_string()
                 } else if p < CAUGHT_V {
                     format!("Held to {}", volts(p))
                 } else {
-                    "Nothing on the net catches it, except what the chips have inside".to_string()
+                    "No protection on the net except the internal structures of the chips"
+                        .to_string()
                 };
                 (None, text)
             });

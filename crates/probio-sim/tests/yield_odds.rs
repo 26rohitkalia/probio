@@ -215,13 +215,13 @@ fn what_is_not_known_is_said() {
     // Nothing moves, and it is wrong to begin with.
     let s = of(&SIX, within(1.5), 60, 2, |_| Some(1.0));
     assert!(
-        s.verdict == LoopVerdict::Good && s.because.contains("no difference"),
+        s.verdict == LoopVerdict::Good && s.because.contains("do not affect"),
         "{} {}",
         s.headline,
         s.because
     );
     let s = of(&SIX, within(1.5), 60, 2, |z| Some(2.0 + z[0]));
-    assert!(s.verdict == LoopVerdict::Bad && s.headline.contains("perfect parts"));
+    assert!(s.verdict == LoopVerdict::Bad && s.headline.contains("nominal values"));
     // The rounding of a simulator, far from any limit, is no spread.
     let s = of(
         &SIX,

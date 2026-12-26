@@ -70,7 +70,7 @@ fn decoupling(board: &mut Board) {
                 "It is the output of a regulator, which needs one to be stable.".to_string()
             } else {
                 format!(
-                    "It supplies {}. Chips draw current in short bursts that the wiring can't deliver.",
+                    "It supplies {}. Chips draw transient current that the wiring cannot deliver.",
                     list(&parts)
                 )
             },
@@ -165,7 +165,7 @@ fn crystals(board: &mut Board) {
             basis: Basis::Calculated,
             reference: &comp.reference,
             headline: format!(
-                "Loaded with {}, made for {}",
+                "Loaded with {}, specified for {}",
                 farads(series + 3e-12),
                 if (high - low).abs() < 1e-15 {
                     farads(low)
@@ -226,7 +226,7 @@ fn disagreeing_ratings(board: &mut Board) {
                 "The value and the voltage field of {} disagree.",
                 list(&parts)
             ),
-            fix: "Correct whichever is wrong. Until then the lower one counts.".to_string(),
+            fix: "Correct the wrong one. The lower value is used until then.".to_string(),
         });
     }
     board.cover("Ratings that agree", checked, Vec::new());

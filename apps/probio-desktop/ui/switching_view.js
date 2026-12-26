@@ -32,7 +32,7 @@ export async function renderSwitchingLoop(root, state, api, { title, part }) {
   root.innerHTML = card(title,
     field('Stage', select('sw-stage', stages.map((s) => option(s.name, `${s.name} · ${KIND[s.kind]} on ${s.rail}`, s === first)).join('')))
       + field('Voltage', typical('sw-volts', 'not known', 'Voltage that is switched'))
-      + field('Switches in', typical('sw-edge', 'typical', 'Rise time of the switch node, from the datasheet'))
+      + field('Switching time', typical('sw-edge', 'typical', 'Rise time of the switch node, from the datasheet'))
       + field('Node capacitance', typical('sw-node', 'typical', 'Output capacitance of the switches together')),
     `<div class="inst-verdict" id="sw-verdict"></div>
      <div class="inst-facts" id="sw-facts"></div>
@@ -51,7 +51,7 @@ export async function renderSwitchingLoop(root, state, api, { title, part }) {
     title: `Switching loop of ${report.stage.name}`,
     span: 22,
     options: [
-      ...(report.copper ? [{ label: 'As it is', value: nh(report.copper.nanohenries), map: report.copper.map, at: report.copper.middle, layer: report.copper.map.layers[0]?.[0] ?? 0 }] : []),
+      ...(report.copper ? [{ label: 'Present layout', value: nh(report.copper.nanohenries), map: report.copper.map, at: report.copper.middle, layer: report.copper.map.layers[0]?.[0] ?? 0 }] : []),
       ...fixes.map((f) => ({ label: f.text, value: nh(f.nanohenries), map: f.map, outline: f.outline, layer: f.layer, at: report.copper?.middle ?? f.outline[0][0] })),
     ],
   });
@@ -61,10 +61,10 @@ export async function renderSwitchingLoop(root, state, api, { title, part }) {
     $('sw-verdict').innerHTML = verdict(TONE[r.verdict], r.headline, [r.because, r.todo].filter(Boolean).join(' '));
     $('sw-facts').innerHTML = facts([
       ...(copper ? [['Loop in copper', nh(copper.nanohenries)]] : []),
-      ['Stay under', r.target_nh == null ? '' : nh(r.target_nh)],
-      ...(ringing ? [['Highest voltage, estimate', between(ringing.peak_volts, 'V')], ['Rings at, estimate', between(ringing.megahertz, 'MHz')]] : []),
-      ...(r.rating ? [[`${r.rating[1]} is made for`, `${r.rating[0]} V`]] : []),
-      ...(r.snubber && r.verdict !== 'good' ? [['Snubber to start with', `${formatEngUnit(r.snubber[0], 'Ω', 2)} + ${formatEngUnit(r.snubber[1], 'F', 2)}`]] : []),
+      ['Target loop', r.target_nh == null ? '' : nh(r.target_nh)],
+      ...(ringing ? [['Highest voltage, estimate', between(ringing.peak_volts, 'V')], ['Ringing, estimate', between(ringing.megahertz, 'MHz')]] : []),
+      ...(r.rating ? [[`Rating of ${r.rating[1]}`, `${r.rating[0]} V`]] : []),
+      ...(r.snubber && r.verdict !== 'good' ? [['Initial snubber', `${formatEngUnit(r.snubber[0], 'Ω', 2)} + ${formatEngUnit(r.snubber[1], 'F', 2)}`]] : []),
     ]);
     $('sw-show').innerHTML = copper ? '<button type="button" class="btn-ghost" data-show>Show on Board</button>' : '';
     root.querySelector('[data-show]')?.addEventListener('click', () => api.showLoop(loops(fixes ?? []), 0));
@@ -72,28 +72,28 @@ export async function renderSwitchingLoop(root, state, api, { title, part }) {
     const before = copper ? 1 : 0;
     const options = fixes?.length ? loops(fixes).options : [];
     const offered = (fixes ?? []).map((f, i) => ({ kind: 'switching', from: 'Switching Loop', text: f.text, was: copper ? nh(copper.nanohenries) : '—', will: nh(f.nanohenries), place: options[i + before] && { at: options[i + before].at, layer: options[i + before].layer } }));
-    $('sw-fixes').innerHTML = !fixes ? (api.hasBoard() ? '<p class="inst-note">Trying changes to the layout…</p>' : '')
+    $('sw-fixes').innerHTML = !fixes ? (api.hasBoard() ? '<p class="inst-note">Evaluating layout changes…</p>' : '')
       : fixes.length ? table(['Change', 'Loop', 'Highest voltage', '', ''], fixes.map((f, i) => [
         `<span class="t-ink">${escapeHtml(f.text)}</span>`,
         copper ? `${nh(copper.nanohenries)} → <span class="t-ink">${nh(f.nanohenries)}</span>` : nh(f.nanohenries),
         f.ringing ? escapeHtml(between(f.ringing.peak_volts, 'V')) : '—',
-        badge(TONE[f.verdict], f.verdict === 'good' ? 'Good' : f.verdict === 'risky' ? 'Better' : 'Not enough'),
-        fixButtons(api, offered[i], i, `<button type="button" class="btn-ghost btn-small" data-try="${i + before}">Try it</button>`),
+        badge(TONE[f.verdict], f.verdict === 'good' ? 'Pass' : f.verdict === 'risky' ? 'Near limit' : 'Over limit'),
+        fixButtons(api, offered[i], i, `<button type="button" class="btn-ghost btn-small" data-try="${i + before}">Try</button>`),
       ]))
         : copper && r.verdict !== 'good' ? '<p class="inst-note">Moving a capacitor or adding a plane does not help here, or there is no room next to the switches.</p>' : '';
     wireFixButtons($('sw-fixes'), api, offered);
     root.querySelectorAll('[data-try]').forEach((b) => b.addEventListener('click', () => api.showLoop(loops(fixes), Number(b.dataset.try))));
 
     const most = copper ? Math.max(...copper.pieces.map((p) => p.nanohenries)) : 0;
-    $('sw-parts').innerHTML = !copper ? '' : table(['Where it comes from', 'Loop', ''], copper.pieces.map((p) => [`<span class="t-ink">${escapeHtml(p.net)}</span>`, nh(p.nanohenries), shareBar(p.nanohenries / most)]))
+    $('sw-parts').innerHTML = !copper ? '' : table(['Contributions', 'Loop', ''], copper.pieces.map((p) => [`<span class="t-ink">${escapeHtml(p.net)}</span>`, nh(p.nanohenries), shareBar(p.nanohenries / most)]))
       + table(['Capacitor', 'Its own way', 'Part of the current', ''], copper.capacitors.map((c) => [partLink(c.part), nh(c.nanohenries), `${Math.round(c.share * 100)}%`, shareBar(c.share)]));
     linkParts($('sw-parts'), api);
     const guessed = [switches.edge_assumed && `switches in ${between(switches.edge_ns, 'ns')}`, switches.node_assumed && `${between(switches.node_pf, 'pF')} at its node`].filter(Boolean);
     $('sw-notes').innerHTML = [
-      copper && 'The inductance is solved from the copper. Ringing is an estimate, from the calmest case to the wildest, and only a probe on the board can tell.',
-      guessed.length && `Assumed, as the schematic does not say: ${guessed.join(', ')}. Enter the datasheet's figures above for a narrower answer.`,
+      copper && 'The inductance is solved from the copper. The ringing is an estimate, given as a range from minimum to maximum.',
+      guessed.length && `Assumed, not given in the schematic: ${guessed.join(', ')}. Enter the datasheet's figures above for a narrower answer.`,
       `Counted for the leads of the switches: ${between(switches.bodies_nh, 'nH')}.`,
-      !chosen().volts && !ringing && 'Enter the voltage to see how high it may go.',
+      !chosen().volts && !ringing && 'Enter the voltage to estimate the peak.',
     ].filter(Boolean).map((t) => `<p>${escapeHtml(t)}</p>`).join('');
   };
 

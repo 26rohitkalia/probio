@@ -6,7 +6,7 @@ import { formatEngUnit } from './scope_canvas.js';
 
 const TONE = { good: 'ok', risky: 'warn', bad: 'err', open: '' };
 /** The curves, each with its own place in the palette. */
-const LINES = ['As it is', 'With the values printed on the capacitors', 'With the change'];
+const LINES = ['Present layout', 'With the values printed on the capacitors', 'With the change'];
 const SIMULATED = 'simulated';
 const ohm = (v) => formatEngUnit(v, 'Ω', 2);
 const farad = (v) => formatEngUnit(v, 'F', 2);
@@ -28,12 +28,12 @@ export async function renderSupplyImpedance(root, state, api, { title, net, part
     field('Supply of', select('pdn-at', loads.map((l, i) => option(String(i), `${l.part} · ${l.net}`, i === first)).join('') + option(SIMULATED, 'Any net, from the simulation', first === SIMULATED)))
       + `<span class="inst-field-set" data-for="chip">${
         field('Voltage', number('pdn-volts', '', 'Voltage of this supply'))
-        + field('May move by', number('pdn-share', '5 %', 'Ripple the chip accepts, from its datasheet'))
-        + field('Current jumps by', number('pdn-step', '250 mA', 'Largest sudden change in the current of the chip'))
-        + field('Up to', number('pdn-upto', '50 MHz', 'Above about 50 MHz the package of a chip and the capacitance inside it take over'))}</span>`
+        + field('Permitted ripple', number('pdn-share', '5 %', 'Ripple the chip accepts, from its datasheet'))
+        + field('Current step', number('pdn-step', '250 mA', 'Largest sudden change in the current of the chip'))
+        + field('Up to', number('pdn-upto', '50 MHz', 'Above about 50 MHz the package and the on-die capacitance dominate'))}</span>`
       + `<span class="inst-field-set" data-for="net">${
         field('Rail', select('pdn-rail-sel', netSelectOptions(state, defaultRail(state, net))))
-        + field('Stay below', number('pdn-ztarget', '10 Ω', 'Target impedance'))
+        + field('Target', number('pdn-ztarget', '10 Ω', 'Target impedance'))
         + range('pdn', '100', '100Meg')}</span>`,
     `<div class="inst-verdict" id="pdn-verdict"></div>
      <div class="inst-facts" id="pdn-facts"></div>
@@ -59,7 +59,7 @@ export async function renderSupplyImpedance(root, state, api, { title, net, part
     title: `Supply ${report.net} at ${report.part}`,
     span: 22,
     options: [
-      ...(report.map ? [{ label: 'As it is', value: ohm(report.weakest.ohms), map: report.map, at: report.middle, layer: report.map.layers[0]?.[0] ?? 0 }] : []),
+      ...(report.map ? [{ label: 'Present layout', value: ohm(report.weakest.ohms), map: report.map, at: report.middle, layer: report.map.layers[0]?.[0] ?? 0 }] : []),
       ...fixes.map((f) => ({ label: f.text, value: ohm(f.weakest.ohms), map: f.map, outline: f.outline, layer: f.layer, at: report.middle ?? f.outline[0][0] })),
     ],
   });
@@ -84,8 +84,8 @@ export async function renderSupplyImpedance(root, state, api, { title, net, part
       : fixes.length ? table(['Change', 'Highest', '', ''], fixes.map((f, i) => [
         `<span class="t-ink">${escapeHtml(f.text)}</span>`,
         `${has ? `${ohm(r.weakest.ohms)} → ` : ''}<span class="t-ink">${ohm(f.weakest.ohms)}</span>`,
-        badge(TONE[f.verdict], f.verdict === 'good' ? 'Good' : 'Better, not enough'),
-        fixButtons(api, offered[i], i, `<button type="button" class="btn-ghost btn-small" data-try="${i + before}">Try it</button>`),
+        badge(TONE[f.verdict], f.verdict === 'good' ? 'Pass' : 'Over limit'),
+        fixButtons(api, offered[i], i, `<button type="button" class="btn-ghost btn-small" data-try="${i + before}">Try</button>`),
       ]))
         : lacks && r.map ? '<p class="inst-note">More capacitors do not help here, or there is no room next to the chip.</p>' : '';
     wireFixButtons($('pdn-fixes'), api, offered);
@@ -100,9 +100,9 @@ export async function renderSupplyImpedance(root, state, api, { title, net, part
     ]));
     linkParts($('pdn-parts'), api);
     $('pdn-notes').innerHTML = [
-      r.unrouted.length && `Not joined to ${r.part} by copper yet, so left out: ${r.unrouted.join(', ')}.`,
+      r.unrouted.length && `Not routed to ${r.part} and not included: ${r.unrouted.join(', ')}.`,
       r.map && 'The way of each capacitor is solved from the copper, with all of them together. Those marked ≈ are far away and estimated.',
-      has && 'How much a ceramic capacitor keeps at its voltage follows from its value, case and rating. The spread covers different makers.',
+      has && 'Capacitance under DC bias is estimated from value, case and rating. The range covers different manufacturers.',
       r.source && `${r.source} feeds this supply. Assumed for it: 20 mΩ and 100 nH.`,
       'Judged from 100 kHz on. Below that it is up to the regulator.',
     ].filter(Boolean).map((t) => `<p>${escapeHtml(t)}</p>`).join('');
@@ -130,7 +130,7 @@ export async function renderSupplyImpedance(root, state, api, { title, net, part
     $('pdn-plot-fig').classList.remove('hidden');
     const target = formatEngUnit(r.z_target_ohm, 'Ω');
     $('pdn-verdict').innerHTML = r.peak_z_ohm < 1e-6 ? verdict('', 'Ideal supply',
-      `${r.rail_net} is held at its voltage no matter what, so it has no impedance to show. Draw what feeds it, or choose a rail behind a regulator, a ferrite or a trace.`) : verdict(r.pass ? 'ok' : 'err', r.pass ? 'Below target' : 'Above target',
+      `${r.rail_net} is an ideal source and has no impedance. Draw its supply, or choose a rail behind a regulator, a ferrite or a trace.`) : verdict(r.pass ? 'ok' : 'err', r.pass ? 'Below target' : 'Above target',
       `${r.rail_net} peaks at ${formatEngUnit(r.peak_z_ohm, 'Ω')}, at ${formatEngUnit(r.peak_freq_hz, 'Hz')}. The target is ${target}.`);
     const curve = { xs: r.freqs_hz, ys: r.z_mag_ohm };
     wireBaseline(root, 'pdn', state, r.rail_net, { z: curve }, (baseline) => {
@@ -144,7 +144,7 @@ export async function renderSupplyImpedance(root, state, api, { title, net, part
       return { net: await api.runPdnSpice({ railNet: $('pdn-rail-sel').value, zTargetOhm: readNumber(root, 'pdn-ztarget', 'The target', { above: 0 }), ...readRange(root, 'pdn') }) };
     }
     const volts = parseEngNumber($('pdn-volts').value, NaN);
-    if (!(volts > 0)) throw $('pdn-volts').value.trim() ? 'The voltage must be a number above zero.' : `The schematic does not say the voltage of ${load.net}. Enter it above.`;
+    if (!(volts > 0)) throw $('pdn-volts').value.trim() ? 'The voltage must be a number above zero.' : `The voltage of ${load.net} is not known. Enter it above.`;
     const ask = {
       part: load.part, net: load.net, volts,
       share: readNumber(root, 'pdn-share', 'The ripple', { above: 0 }) / 100,

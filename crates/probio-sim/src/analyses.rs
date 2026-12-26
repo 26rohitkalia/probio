@@ -884,7 +884,7 @@ pub fn audit_mcu_pin_stress(
                     severity: "ERROR".to_string(),
                     headline: format!("Pin {pin} over-current: {max_i_ma:.1} mA"),
                     explanation: format!(
-                        "On net {node}. A pin of the {} takes {abs_max_ma:.0} mA at most.",
+                        "On net {node}. Absolute maximum of a pin of the {}: {abs_max_ma:.0} mA.",
                         spec.variant.label()
                     ),
                     rule: "mcu-pin".to_string(),
@@ -937,7 +937,7 @@ pub fn audit_mcu_pin_stress(
                     reference: spec.reference.clone(),
                     severity: "ERROR".to_string(),
                     headline: format!("Port {port_ch} carries {sum_ma:.0} mA in total"),
-                    explanation: "All its pins together take 200 mA at most.".to_string(),
+                    explanation: "Absolute maximum of all pins together: 200 mA.".to_string(),
                     rule: "mcu-pin".to_string(),
                     basis: crate::checks::Basis::Simulated,
                     fix: "Spread the loads over other ports, or drive them with transistors."

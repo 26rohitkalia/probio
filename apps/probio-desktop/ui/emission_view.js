@@ -8,7 +8,7 @@ import {
 import { formatEngUnit } from './scope_canvas.js';
 
 const TONE = { good: 'ok', risky: 'warn', bad: 'err', open: '' };
-const LEVEL = { good: 'Good', risky: 'Close', bad: 'Too much', open: '' };
+const LEVEL = { good: 'Pass', risky: 'Near limit', bad: 'Over limit', open: '' };
 const ORIGIN = { simulated: 'Simulated', converter: 'Converter', crystal: 'Crystal', given: 'Yours' };
 /** What can be said about a net: key among the assumptions, key in the report, unit, name. */
 const SHOWN = [['hertz', 'hertz', 'Hz', 'frequency'], ['volts', 'volts', 'V', 'voltage'], ['rise_seconds', 'edge_s', 's', 'edge']];
@@ -44,7 +44,7 @@ export async function renderEmissions(root, state, api, { title, net }) {
      <div id="em-nets"></div>
      <div class="inst-actions" id="em-more"></div>
      <div id="em-cables"></div>
-     ${figure('em-curve', 'The most any one signal gives 3 m away, in dBµV/m')}
+     ${figure('em-curve', 'Maximum field of any one signal at 3 m, in dBµV/m')}
      <div class="inst-notes" id="em-notes"></div>`);
   const $ = (id) => root.querySelector(`#${id}`);
   const again = () => root.querySelector('.inst-form').requestSubmit();
@@ -70,7 +70,7 @@ export async function renderEmissions(root, state, api, { title, net }) {
       ends: ['Little', 'Most'],
       note: 'Which tracks radiate, each against its limit.',
       options: [
-        { ...base, label: 'As it is', value: against(worst.level_db, worst.limit_db) },
+        { ...base, label: 'Present layout', value: against(worst.level_db, worst.limit_db) },
         ...r.fixes.map((f) => ({ ...base, label: f.text, value: against(f.level_db, f.limit_db), outline: f.outline, layer: f.layer, at: f.at ?? base.at })),
       ],
     };
@@ -78,15 +78,15 @@ export async function renderEmissions(root, state, api, { title, net }) {
 
   const paint = (r) => {
     $('em-verdict').innerHTML = verdict(TONE[r.verdict], r.headline, [r.because, r.todo].filter(Boolean).join(' '));
-    $('em-tried').innerHTML = r.tried.length ? `<span class="inst-note">Trying: ${escapeHtml(r.tried.join('. '))}</span><button type="button" class="btn-ghost btn-small" data-back>Back to the board as it is</button>` : '';
+    $('em-tried').innerHTML = r.tried.length ? `<span class="inst-note">With: ${escapeHtml(r.tried.join('. '))}</span><button type="button" class="btn-ghost btn-small" data-back>Clear</button>` : '';
     root.querySelector('[data-back]')?.addEventListener('click', () => { mine.tried = []; again(); });
     const worst = r.nets[0];
     $('em-facts').innerHTML = worst ? facts([
-      ['Closest to its limit', worst.net],
-      ['At most', `${Math.round(worst.level_db)} dBµV/m`],
-      ['Limit there', `${Math.round(worst.limit_db)} dBµV/m`],
+      ['Most critical net', worst.net],
+      ['Upper bound', `${Math.round(worst.level_db)} dBµV/m`],
+      ['Limit', `${Math.round(worst.limit_db)} dBµV/m`],
       ['At', formatEngUnit(worst.at_hertz, 'Hz', 3)],
-      ['Due to its layout', worst.layout_db < 1 ? 'Nothing much' : `${Math.round(worst.layout_db)} dB`],
+      ['Layout share', worst.layout_db < 1 ? 'Negligible' : `${Math.round(worst.layout_db)} dB`],
     ]) : '';
     $('em-show').innerHTML = worst && r.map ? '<button type="button" class="btn-ghost" data-show>Show on Board</button>' : '';
     root.querySelector('[data-show]')?.addEventListener('click', () => api.showLoop(views(r), 0));
@@ -97,7 +97,7 @@ export async function renderEmissions(root, state, api, { title, net }) {
       `${escapeHtml(against(worst.level_db, worst.limit_db))} → <span class="t-ink">${escapeHtml(against(f.level_db, f.limit_db))}</span>`,
       badge(TONE[f.verdict], LEVEL[f.verdict]),
       f.outline.length ? `<button type="button" class="btn-ghost btn-small" data-place="${i + 1}">Show</button>` : '',
-      fixButtons(api, offered[i], i, `<button type="button" class="btn-ghost btn-small" data-try="${i}">Try it</button>`),
+      fixButtons(api, offered[i], i, `<button type="button" class="btn-ghost btn-small" data-try="${i}">Try</button>`),
     ])) : '';
     wireFixButtons($('em-fixes'), api, offered);
     root.querySelectorAll('[data-place]').forEach((b) => b.addEventListener('click', () => api.showLoop(views(r), Number(b.dataset.place))));
@@ -116,7 +116,7 @@ export async function renderEmissions(root, state, api, { title, net }) {
       const guessed = n.assumed.includes(name);
       const shown = own ?? (guessed ? null : n[from]);
       const hint = guessed ? `${formatEngUnit(n[from], unit, 2)}?` : key === 'hertz' ? 'How fast?' : 'Not known';
-      return `<input class="eng-input" data-net="${escapeHtml(n.net)}" data-figure="${key}" value="${shown == null ? '' : formatEngUnit(shown, unit, 3)}" placeholder="${escapeHtml(hint)}" title="${guessed ? 'Assumed, nothing says it. ' : ''}The ${name} of ${escapeHtml(n.net)}. Clear it to go back to what is known without you" aria-label="${name.charAt(0).toUpperCase()}${name.slice(1)} of ${escapeHtml(n.net)}" />`;
+      return `<input class="eng-input" data-net="${escapeHtml(n.net)}" data-figure="${key}" value="${shown == null ? '' : formatEngUnit(shown, unit, 3)}" placeholder="${escapeHtml(hint)}" title="${guessed ? 'Assumed. ' : ''}The ${name} of ${escapeHtml(n.net)}. Clear for the default" aria-label="${name.charAt(0).toUpperCase()}${name.slice(1)} of ${escapeHtml(n.net)}" />`;
     };
     $('em-nets').innerHTML = known.length || open.length ? table(['Net', 'Frequency', 'Voltage', 'Rise time', 'At most', ''], [...known, ...open].map((n) => [
       `<span class="mono t-ink">${escapeHtml(n.net)}</span>`,

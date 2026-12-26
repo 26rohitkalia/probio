@@ -580,7 +580,7 @@ impl ArmM0Mcu {
         if std::mem::take(&mut self.starting)
             && self.boot0 > self.wires.gnd + 0.5 * (self.wires.vdd - self.wires.gnd)
         {
-            self.fault = Some("it runs the loader of its maker, because BOOT0 is high".to_string());
+            self.fault = Some("it runs the factory bootloader, because BOOT0 is high".to_string());
         }
         while self.cycles < target {
             if self.owed == 0 {
@@ -1521,7 +1521,7 @@ impl ArmM0Mcu {
     /// A function in the ROM of an RP2040, all at once, and the way back.
     fn call_rom(&mut self, pc: u32) -> u32 {
         let Some(call) = rom::call_at(pc) else {
-            self.stop("it jumped to where there is no program");
+            self.stop("it jumped to an address without code");
             return 1;
         };
         let [a, b, c, d] = [
@@ -1602,7 +1602,7 @@ impl ArmM0Mcu {
                 self.cpu.for_event = false;
                 self.cpu.regs[14] = pc | 1;
             }
-            RomCall::IntoLoader => self.stop("it went into the USB loader, to be given a program"),
+            RomCall::IntoLoader => self.stop("it entered the USB bootloader"),
             RomCall::Single(offset) | RomCall::Double(offset) => {
                 cycles = rom::cost(offset);
                 let result = if matches!(call, RomCall::Single(_)) {
@@ -1633,7 +1633,7 @@ impl ArmM0Mcu {
         }
         let pc = self.cpu.regs[15];
         let Some(insn) = self.fetch(pc) else {
-            self.stop("it jumped to where there is no program");
+            self.stop("it jumped to an address without code");
             return 1;
         };
         let is_long = insn >= 0xE800;
@@ -1672,7 +1672,7 @@ impl ArmM0Mcu {
             return self.call_rom(pc);
         }
         let Some(insn) = self.fetch(pc) else {
-            self.stop("it jumped to where there is no program");
+            self.stop("it jumped to an address without code");
             return 1;
         };
         let next_pc = pc.wrapping_add(2);
@@ -1700,9 +1700,7 @@ impl ArmM0Mcu {
             }
             if !self.system_instruction(insn, insn2) {
                 self.cpu.regs[15] = pc;
-                self.stop(&format!(
-                    "it does not know the instruction 0x{insn:04X}{insn2:04X}"
-                ));
+                self.stop(&format!("unsupported instruction 0x{insn:04X}{insn2:04X}"));
             }
             return 4;
         }
@@ -2162,7 +2160,7 @@ impl ArmM0Mcu {
                         }
                         _ => {
                             self.cpu.regs[15] = pc;
-                            self.stop(&format!("it does not know the instruction 0x{insn:04X}"));
+                            self.stop(&format!("unsupported instruction 0x{insn:04X}"));
                             1
                         }
                     }
@@ -2198,7 +2196,7 @@ impl ArmM0Mcu {
                     }
                     if cond == 0xE {
                         self.cpu.regs[15] = pc;
-                        self.stop("it gave up: a panic or failed check");
+                        self.stop("the program aborted: a panic or failed check");
                         return 1;
                     }
                     if cond < 0xE && self.cond_passed(cond) {
@@ -2223,7 +2221,7 @@ impl ArmM0Mcu {
                     3
                 } else {
                     self.cpu.regs[15] = pc;
-                    self.stop(&format!("it does not know the instruction 0x{insn:04X}"));
+                    self.stop(&format!("unsupported instruction 0x{insn:04X}"));
                     1
                 }
             }

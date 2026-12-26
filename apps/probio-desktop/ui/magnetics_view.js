@@ -73,10 +73,10 @@ export async function renderMagneticCore(root, state, api, { title, part }) {
         levels: [{ y: w.limit_t, label: 'Starts to saturate' }],
       });
     }
-    $('mc-choices').innerHTML = r.choices.length ? `<p class="inst-note">The smallest cores that do, each with its best number of turns</p>${table(['Core', 'Turns', 'Gap', 'Flux', 'Loss', 'Gets to', ''], r.choices.map((c) => [
+    $('mc-choices').innerHTML = r.choices.length ? `<p class="inst-note">The smallest suitable cores, each with its optimum number of turns</p>${table(['Core', 'Turns', 'Gap', 'Flux', 'Loss', 'Gets to', ''], r.choices.map((c) => [
       `<span class="t-ink">${escapeHtml(c.core)}</span>`, c.turns, mm(c.gap_mm), `${Math.round(c.peak_t * 1e3)} mT`,
       formatEngUnit(c.core_w + c.winding_w, 'W', 2), `${Math.round(c.temp_c)} °C`,
-      c.core === w?.core && c.turns === w.turns ? badge('', 'Shown') : `<button type="button" class="btn-ghost btn-small" data-core="${escapeHtml(c.core)}">Try it</button>`,
+      c.core === w?.core && c.turns === w.turns ? badge('', 'Shown') : `<button type="button" class="btn-ghost btn-small" data-core="${escapeHtml(c.core)}">Try</button>`,
     ]))}` : '';
     root.querySelectorAll('[data-core]').forEach((b) => b.addEventListener('click', () => {
       $('mc-core').value = b.dataset.core;
@@ -86,7 +86,7 @@ export async function renderMagneticCore(root, state, api, { title, part }) {
     }));
     $('mc-notes').innerHTML = [
       ...r.notes,
-      w && 'Core loss comes from the maker’s measurements, worked out for this waveform. Direct current through the winding raises it, and that is not counted.',
+      w && 'Core loss is computed for this waveform from the manufacturer’s measurements. The increase from DC bias is not included.',
       w && 'The gap is the sum of all gaps in the core. Losses at high frequency in the wire are not counted.',
       !w && 'A finished inductor also has a rated current for its warming. Keep the current over time below that.',
     ].filter(Boolean).map((t) => `<p>${escapeHtml(t)}</p>`).join('');

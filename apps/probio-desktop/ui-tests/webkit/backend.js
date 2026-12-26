@@ -385,13 +385,13 @@ window.__TAURI__ = {
           const good = r1 <= 1;
           return {
             verdict: good ? 'good' : 'bad', headline: good ? 'No board fails' : 'About 1 in 34 fails',
-            because: good ? 'Even with every part at the bad end of its tolerance it stays within the limits. 90 % of the spread comes from R1.' : 'At most 1 in 21, with 95 % confidence, from runs with the parts that bring it closest to the limits. 90 % of the spread comes from R1.',
+            because: good ? 'It stays within the limits in the worst case. 90 % of the spread comes from R1.' : 'At most 1 in 21, with 95 % confidence, from runs with the parts that bring it closest to the limits. 90 % of the spread comes from R1.',
             todo: good ? '' : 'R1 at 1 % would do.', nominal: 5, limits: free ? { low: 5 - 5 * q.allowPct / 100, high: 5 + 5 * q.allowPct / 100 } : { low: q.low, high: q.high },
             mean: 5, sigma: 0.03 * r1, worst: [5 - 0.12 * r1, 5 + 0.12 * r1], odds: { likely: good ? 0 : 0.029, low: 0, high: good ? 0 : 0.047, is_searched: true },
             blame: [{ reference: 'R1', tolerance: r1 / 100, share: 0.9, swing: 0.24 * r1 }, { reference: 'R2', tolerance: (q.tolerances.R2 ?? 1) / 100, share: 0.1, swing: -0.1 }, { reference: 'C1', tolerance: 0.1, share: 0, swing: 0 }],
             explained: 0.99, fixes: good ? [] : [{ text: 'R1 at 1 %', parts: [['R1', 0.01]], fails: 0, sigma: 0.03, verdict: 'good' }], idle: ['C1'],
             samples, runs: q.runs + 3, unsolved: 0, net: q.net, measure: q.measure, waves_x: X, waves: samples.slice(0, 20).map((s) => T.vout.map((v) => v * s / 5)),
-            assumed: ['R2'], notes: ['Resistors, capacitors and inductors vary, independently of each other. Chips, diodes, transistors and supplies stay as they are.'],
+            assumed: ['R2'], notes: ['Resistors, capacitors and inductors vary, independently of each other. Chips, diodes, transistors and supplies are not varied.'],
           };
         }
         case 'run_pvt_suite': {
@@ -484,7 +484,7 @@ window.__TAURI__ = {
           return [
             { test: 'reversed', net: 'vdd', outcome: 'hurt', headline: 'vdd backwards', details: [['M1', 'gets −11.2 V on vdd'], [null, 'The supply gives up to 9 A, so a fuse would blow']] },
             { test: 'plugged_in', net: 'vdd', outcome: 'fine', headline: 'vdd plugged in while on', details: [[null, 'vdd rings up to 14.1 V']] },
-            { test: 'shorted', net: '+3V3', outcome: 'fine', headline: '+3V3 shorted to ground', details: [[null, 'The other supplies stay up'], ['U1', 'has no current limit in this simulation. Its datasheet says if it protects itself']] },
+            { test: 'shorted', net: '+3V3', outcome: 'fine', headline: '+3V3 shorted to ground', details: [[null, 'The other supplies stay up'], ['U1', 'has no current limit in this simulation. Check the datasheet for internal protection']] },
             { test: 'static', net: 'vin', outcome: 'unknown', headline: 'Static on vin: no solution', details: [] },
           ];
         case 'run_electro_thermal_cmd':

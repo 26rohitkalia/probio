@@ -14,7 +14,7 @@ const open = async (name) => {
 };
 window.__inputs = { sources: [], resistors: ['R1'], has_op_amps: false, loop_points: [] };
 await open('Frequency Response');
-check('without a signal there is no response to show', root.textContent.includes('nothing feeds one in') && !root.textContent.includes('dB'), root.textContent);
+check('without a signal there is no response to show', root.textContent.includes('no signal source') && !root.textContent.includes('dB'), root.textContent);
 root.querySelector('[data-add-signal]')?.click();
 await pause(200);
 check('a signal can be added from there', !!$('#vfg-net'));
@@ -42,7 +42,7 @@ $('[data-rail="review"]').click();
 $('#btn-run').click();
 await wait(600);
 const panel = $('#rail-pane-review').textContent;
-check('says which net is zero', panel.includes('PRI0') && panel.includes('Taken as 0 V'), panel);
+check('says which net is zero', panel.includes('PRI0') && panel.includes('Used as 0 V'), panel);
 check('missing ratings are counted, not listed', panel.includes('2 parts without a tolerance') && !panel.includes('Power_Rating') && $('#audit-badge').textContent === 'Ready', panel);
 const add = $('[data-add-supply]');
 check('a circuit without a supply offers one', !!add);

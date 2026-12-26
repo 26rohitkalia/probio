@@ -90,7 +90,7 @@ pub fn match_model(
             Some(side) if is_digital(&up, &hay) => digital_transistor(side, about),
             Some(Polarity::N) => stand_in("2N2222", "generic NPN transistor"),
             Some(Polarity::P) => stand_in("2N3906", "generic PNP transistor"),
-            None => left_out("can't tell whether it is NPN or PNP"),
+            None => left_out("NPN or PNP is not known"),
         },
         ComponentClass::Mosfet => match polarity {
             Some(side) if fet_amps(&up, about).is_some_and(|a| a >= 0.6) => power_fet(
@@ -100,12 +100,12 @@ pub fn match_model(
             ),
             Some(Polarity::N) => stand_in("2N7002", "generic small N-channel MOSFET"),
             Some(Polarity::P) => stand_in("BS250P", "generic small P-channel MOSFET"),
-            None => left_out("can't tell whether it is N- or P-channel"),
+            None => left_out("N- or P-channel is not known"),
         },
         ComponentClass::Jfet => match polarity {
             Some(Polarity::N) => stand_in("2N5457", "generic N-channel JFET"),
             Some(Polarity::P) => left_out("no P-channel JFET model available"),
-            None => left_out("can't tell whether it is N- or P-channel"),
+            None => left_out("N- or P-channel is not known"),
         },
         ComponentClass::Diode => {
             if ["TVS", "SMAJ", "SMBJ", "SMCJ", "ESD", "P6KE", "USBLC"]

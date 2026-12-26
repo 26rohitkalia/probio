@@ -200,7 +200,7 @@ pub fn try_substitute(
 ) -> Result<SubstituteReport, String> {
     let doc = fit(bench.doc, new)?;
     let old =
-        solve(bench, limits).map_err(|e| format!("The circuit as it is can’t be solved: {e}"))?;
+        solve(bench, limits).map_err(|e| format!("The present circuit can’t be solved: {e}"))?;
     let with_new = Bench {
         doc: &doc,
         ..*bench

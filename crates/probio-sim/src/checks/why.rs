@@ -322,11 +322,11 @@ impl<'a> Trail<'_, 'a> {
         let text = match rail.from {
             RailSource::Added => format!("The supply you added holds it at {}.", volts(v)),
             RailSource::Name => format!(
-                "Nothing on the schematic makes this supply, so it is taken to be what its name says: {}.",
+                "The schematic has no source for this supply. The voltage in its name is used: {}.",
                 volts(rail.volts.unwrap_or(v))
             ),
             RailSource::Part => format!(
-                "{} brings it onto the board. It is taken to be plugged in, at {}.",
+                "{} brings it onto the board. It is assumed connected, at {}.",
                 rail.part.as_deref().unwrap_or("A connector"),
                 volts(rail.volts.unwrap_or(v))
             ),
@@ -408,7 +408,7 @@ impl<'a> Trail<'_, 'a> {
                 volts(aim.volts)
             )
         } else {
-            format!("Its part number says {}.", volts(aim.volts))
+            format!("Set by its part number: {}.", volts(aim.volts))
         };
         let short = aim.volts - v > 0.03 * aim.volts;
         let steps_up = aim
@@ -416,7 +416,7 @@ impl<'a> Trail<'_, 'a> {
             .as_ref()
             .is_some_and(|d| d.shape == RegulatorShape::StepUp);
         let result = if short && !steps_up && self.volts(r.input) < aim.volts + aim.dropout {
-            format!(" It only gets {input}, which is too little for that.")
+            format!(" Its input is only {input}, which is too low.")
         } else if short {
             format!(" It falls short of that at {}.", volts(v))
         } else {
@@ -471,7 +471,7 @@ impl<'a> Trail<'_, 'a> {
                 };
                 return Some(told(
                     format!(
-                        "{name} drives it to whatever keeps its two inputs equal, now at {}.",
+                        "{name} drives it to keep its two inputs equal, now at {}.",
                         volts(self.volts(plus))
                     ),
                     &[comp],
@@ -821,7 +821,7 @@ impl<'a> Trail<'_, 'a> {
         {
             "Only capacitors lead here, and they pass no steady current. It keeps the voltage it started with."
         } else {
-            "Nothing in the simulation sets this voltage."
+            "No simulated part sets this voltage."
         };
         told(text.to_string(), &[], Next::Lost)
     }

@@ -752,7 +752,7 @@ pub fn judge(
             .iter()
             .find(|n| is(n, name))
             .ok_or_else(|| format!("{name} has no tracks on the board"))?,
-        None => nets.first().ok_or("There are no tracks on the board yet")?,
+        None => nets.first().ok_or("The board has no tracks")?,
     };
     let partner = net.partner.as_ref().map(|p| p.1);
     let is_pair = partner.is_some();
@@ -921,7 +921,7 @@ pub fn judge(
     let headline = if is_short {
         format!("{name} {} short enough", if is_pair { "are" } else { "is" })
     } else if without > 0.0 {
-        format!("{name} {have} no plane on the way")
+        format!("{name} {have} no plane along the route")
     } else {
         match (verdict, target) {
             (LoopVerdict::Good, _) => format!("{name} {have} {range}"),
@@ -932,34 +932,31 @@ pub fn judge(
     };
     let slow_ns = length_mm / speed.max(1e-9) * 6.0;
     let mut because = if is_short {
-        format!("At {length_mm:.0} mm its impedance hardly matters. With edges of {edge} it does from about {short_mm:.0} mm.")
+        format!("At {length_mm:.0} mm its impedance is not critical. With edges of {edge} it is from about {short_mm:.0} mm.")
     } else {
-        format!("With edges of {edge}, tracks longer than about {short_mm:.0} mm send them back where the impedance changes. This is {length_mm:.0} mm.")
+        format!("With edges of {edge}, tracks longer than about {short_mm:.0} mm reflect at impedance changes. This one is {length_mm:.0} mm.")
     };
     if without > 0.0 && !is_short {
-        let _ = write!(
-            because,
-            " Over {without:.0} mm nothing returns its current close by."
-        );
+        let _ = write!(because, " {without:.0} mm have no nearby return path.");
     } else if target.is_none() && !is_short && !range.is_empty() {
         let _ = write!(because, " It is a line of {range}.");
     }
     if !is_short {
         let _ = write!(
             because,
-            " With edges slower than {slow_ns:.1} ns it doesn’t matter."
+            " It is not critical with edges slower than {slow_ns:.1} ns."
         );
     }
     let todo = if is_short || verdict == LoopVerdict::Good {
         String::new()
     } else if without > 0.0 {
-        "Put ground under it all the way.".into()
+        "Add ground beneath the entire route.".into()
     } else if is_guess && target.is_some() {
-        "Enter the stackup in KiCad first (Board Setup, Physical Stackup): the heights are a guess without it.".into()
+        "Enter the stackup in KiCad first (Board Setup, Physical Stackup): the layer heights are assumed without it.".into()
     } else if let Some(f) = fixes.first().filter(|f| f.blocked_by.is_none()) {
         format!("{}.", f.text)
     } else if let Some(r) = series_ohm {
-        format!("If nothing ends the line yet, put about {r:.0} Ω in series next to its driver.")
+        format!("If the line has no termination, add about {r:.0} Ω in series at its driver.")
     } else {
         String::new()
     };
@@ -967,11 +964,11 @@ pub fn judge(
     if let (None, Some((ohm, class))) = (told, asked) {
         notes.insert(
             0,
-            format!("{ohm:.0} Ω is what its net class {class} asks for."),
+            format!("Target of {ohm:.0} Ω from its net class {class}."),
         );
     }
     if all_mm > length_mm + 1.0 {
-        notes.insert(0, format!("It branches. Its longest way is {length_mm:.0} mm of {all_mm:.0} mm of track, and that is what counts here."));
+        notes.insert(0, format!("It branches. Its longest way is {length_mm:.0} mm of {all_mm:.0} mm of track, and that is evaluated here."));
     }
     Ok(ImpedanceReport {
         net: net.name.clone(),
@@ -1005,20 +1002,20 @@ fn notes(
 ) -> Vec<String> {
     let mut out = Vec::new();
     if is_guess {
-        out.push("The board file has no stackup of its own, so its layers are taken to be at equal distances. On a real board the outer ones are much closer to their planes.".to_string());
+        out.push("The board file has no stackup of its own, so equal layer spacing is assumed. On a real board the outer ones are much closer to their planes.".to_string());
     } else if !layout.has_stackup {
         out.push(format!("The board file has no stackup. Laminate of {USUAL_PERMITTIVITY} and 35 µm copper are assumed."));
     }
     if !layout.unfilled.is_empty() {
-        out.push("Some zones are not filled. Fill them in KiCad with B and save, or their copper is missed.".into());
+        out.push("Some zones are not filled. Fill them in KiCad (B) and save. Unfilled zones are not included.".into());
     }
     if is_edge_assumed {
         out.push("A rise time of 1 ns is assumed, that of a fast logic output.".into());
     }
     if is_pair {
-        out.push("Of a pair, the impedance between its two tracks is given. Where they part, each counts on its own.".into());
+        out.push("For a pair, the differential impedance is given. Where the tracks separate, each is treated as single-ended.".into());
     }
-    out.push("Solved from the cross-section with 20 µm of solder mask on the outer layers. Etching and laminate of a real board move it by up to 10 %.".into());
+    out.push("Solved from the cross-section with 20 µm of solder mask on the outer layers. Etching and laminate tolerances change it by up to 10 %.".into());
     out
 }
 

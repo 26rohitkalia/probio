@@ -1715,8 +1715,7 @@ impl Classic {
             if val != 0 {
                 if let Some(name) = self.name_of(addr) {
                     self.mistakes.insert(format!(
-                        "it sets up {name} without its clock, so nothing of that arrives: switch \
-                         the clock on first (RCC)"
+                        "it sets up {name} without its clock, so the writes are ignored. Enable the clock first (RCC)"
                     ));
                 }
             }
@@ -2054,8 +2053,7 @@ impl Classic {
                         // It would not lock. The program is for a board with another crystal.
                         if known == Crystal::Drawn {
                             self.mistakes.insert(format!(
-                                "its clock is set up for a crystal of {by} MHz, and this one has \
-                                 {} MHz",
+                                "its clock is configured for a crystal of {by} MHz, and this one is {} MHz",
                                 crystal / 1e6
                             ));
                         }

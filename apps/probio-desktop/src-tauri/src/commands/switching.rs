@@ -122,7 +122,7 @@ fn work(
     let Some(copper) = copper else {
         return Ok(Vec::new());
     };
-    let mut trying = tell(40.0, 100.0, "Trying changes to the layout…");
+    let mut trying = tell(40.0, 100.0, "Evaluating layout changes…");
     let fixes = improve(doc, copper, &report, given, &mut trying).ok_or(STOPPED)?;
     let described = |fix: Fix| DescribedFix {
         text: fix.describe(),

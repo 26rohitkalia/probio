@@ -25,8 +25,8 @@ export async function renderImpedance(root, state, api, { title, net }) {
   if (net) mine.net = net;
   root.innerHTML = card(title,
     field('Net', select('li-net', option('', 'The most demanding', true)))
-    + field('Should be', '<input id="li-target" class="eng-input" title="The impedance it should have. Clear it to go back to what its kind asks for" />')
-    + field('Rise time', '<input id="li-edge" class="eng-input" title="How fast its edges are. Clear it to go back to the last run, or 1 ns" />'),
+    + field('Target', '<input id="li-target" class="eng-input" title="Target impedance. Clear for the default of this interface" />')
+    + field('Rise time', '<input id="li-edge" class="eng-input" title="Rise time. Clear for the value of the last run, or 1 ns" />'),
     `<div class="inst-verdict" id="li-verdict"></div>
      <div class="inst-facts" id="li-facts"></div>
      <div class="inst-actions" id="li-show"></div>
@@ -56,10 +56,10 @@ export async function renderImpedance(root, state, api, { title, net }) {
     return {
       title: `Impedance of ${lineName(r)}`,
       span: 30,
-      ends: ['As it should be', 'Furthest off'],
+      ends: ['Target', 'Furthest off'],
       note: 'Where it differs along the way.',
       options: [
-        { ...place(first?.at ?? r.map.origin, first?.layer ?? 0), label: 'As it is', value: r.ohm ? ohms(r.ohm) : 'No plane' },
+        { ...place(first?.at ?? r.map.origin, first?.layer ?? 0), label: 'Present layout', value: r.ohm ? ohms(r.ohm) : 'No plane' },
       ],
     };
   };
@@ -82,7 +82,7 @@ export async function renderImpedance(root, state, api, { title, net }) {
       [r.partner ? 'Between the two' : 'Impedance', r.ohm && ohms(r.ohm)],
       ['Length', mm(r.length_mm)],
       ['Delay', `${Math.round(r.picoseconds)} ps`],
-      ['Matters from', mm(Math.round(r.short_mm))],
+      ['Critical from', mm(Math.round(r.short_mm))],
       ['Loss at its edge', r.loss_db == null ? '' : `${r.loss_db.toFixed(r.loss_db < 1 ? 2 : 1)} dB`],
     ]);
     $('li-show').innerHTML = r.map ? '<button type="button" class="btn-ghost" data-show>Show on Board</button>' : '';
@@ -91,7 +91,7 @@ export async function renderImpedance(root, state, api, { title, net }) {
     $('li-fixes').innerHTML = r.fixes.length ? table(['Change', '', ''], r.fixes.map((f, i) => [
       `<span class="t-ink">${escapeHtml(f.text)}</span>`,
       f.blocked_by ? `${escapeHtml(f.blocked_by.replace(/^./, (c) => c.toUpperCase()))} is in the way` : 'It fits',
-      f.blocked_by ? '' : `<button type="button" class="btn-ghost btn-small" data-try="${i}" title="Tries it here. ⌥↵ writes it to KiCad, ⌘Z takes it back">Try it</button>`,
+      f.blocked_by ? '' : `<button type="button" class="btn-ghost btn-small" data-try="${i}" title="Applies it in Probio only. ⌥↵ writes it to KiCad, ⌘Z reverts it">Try</button>`,
     ])) : '';
     root.querySelectorAll('[data-try]').forEach((b) => b.addEventListener('click', async () => {
       const f = r.fixes[b.dataset.try];
@@ -123,7 +123,7 @@ export async function renderImpedance(root, state, api, { title, net }) {
       // A net without tracks still leaves the others to choose from.
       if (!of || of === asked) throw err;
       const [report, nets] = await ask(null);
-      report.notes.unshift(`${of} can’t be judged: ${err}. This is ${lineName(report)} instead.`);
+      report.notes.unshift(`${of} can’t be evaluated: ${err}. This is ${lineName(report)} instead.`);
       return [report, nets];
     }
   }, paint);

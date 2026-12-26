@@ -587,9 +587,9 @@ fn source_of<'a>(
             Ok(all_of(rippling().map_or("", |p| pushes.part(p))))
         }
         [one] => Ok(all_of(one)),
-        [] => Err(format!("{name}: can't tell where it comes onto the board")),
+        [] => Err(format!("{name}: its source on the board is not known")),
         _ => Err(format!(
-            "{name}: can't tell which of {} feeds it",
+            "{name}: which of {} supplies it is not known",
             list(&entries)
         )),
     }
@@ -734,7 +734,7 @@ pub(super) fn check(board: &mut Board) -> (Vec<PinDrop>, BoardFlows) {
                 continue;
             }
             let Some(at) = solved.at(board, part, false) else {
-                skipped.push(format!("{part}: not joined to {name} on the board yet"));
+                skipped.push(format!("{part}: not routed to {name}"));
                 continue;
             };
             checked += 1;
@@ -949,7 +949,7 @@ fn warmest<'a>(
                 at[0],
                 at[1]
             ),
-            fix: "Make it wider, or share the current between more tracks or vias.".to_string(),
+            fix: "Widen it, or add parallel tracks or vias.".to_string(),
         },
         Some(at),
     ))

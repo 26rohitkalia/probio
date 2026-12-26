@@ -12,7 +12,7 @@ const MODES = {
   copper: { title: '' },
   volts: { title: 'Voltage lost', unit: 'V', none: 'No supply current is known.' },
   amps: { title: 'Current per mm of width', unit: 'A', none: 'No supply current is known.' },
-  heat: { title: 'Warmer than the air', note: 'Estimate, in still air', none: 'Nothing on it gives off heat that is known.' },
+  heat: { title: 'Warmer than the air', note: 'Estimate, in still air', none: 'No known heat source on this board.' },
 };
 const SEEN_VOLTS = 1e-5;
 
@@ -131,7 +131,7 @@ export function createBoardView(invoke, hooks) {
     track = null;
     if (changed && edits.length) {
       edits = [];
-      hooks.warn('The board changed in KiCad, so the widths you tried are gone');
+      hooks.warn('The board changed in KiCad. Unsaved track widths were discarded');
       hooks.edited();
     }
     $('view-board').classList.toggle('hidden', !board);
@@ -303,7 +303,7 @@ export function createBoardView(invoke, hooks) {
     el.innerHTML = `<div class="row-apart"><strong>${escapeHtml(loops.title)}</strong><button type="button" class="icon-btn" data-close title="Close (Esc)" aria-label="Close">×</button></div>
       ${loops.options.map((o, i) => `<button type="button" class="loop-option${i === loops.chosen ? ' on' : ''}" aria-pressed="${i === loops.chosen}" data-loop="${i}"><span>${escapeHtml(o.label)}</span><span class="mono">${escapeHtml(o.value)}</span></button>`).join('')}
       <div class="board-ramp"></div><div class="row-apart"><span>${escapeHtml(loops.ends?.[0] ?? 'Little current')}</span><span>${escapeHtml(loops.ends?.[1] ?? 'Most')}</span></div>
-      <span>${loops.chosen ? 'Dashed: what changes. Nothing is written to KiCad.' : loops.note ?? 'Where the fast current goes.'}</span>`;
+      <span>${loops.chosen ? 'Dashed: proposed change, not written to KiCad.' : loops.note ?? 'Path of the switching current.'}</span>`;
     el.querySelector('[data-close]').addEventListener('click', closeLoops);
     el.querySelectorAll('[data-loop]').forEach((b) => b.addEventListener('click', () => { chooseLoop(Number(b.dataset.loop)); $('board-scale').querySelector('.loop-option.on').focus(); }));
   }
@@ -346,7 +346,7 @@ export function createBoardView(invoke, hooks) {
     const own = advice.tracks.every((i) => board.tracks[i].width === width);
     const [before, after] = [edits, withEdit(edits, advice.sources, own ? null : width)];
     hooks.record({ name: `the width of ${nameOf(board.tracks[index].net)}`, prev: mm(was), next: mm(width), undo: () => apply(before), redo: () => apply(after) });
-    if (advice.room_mm != null && width > advice.room_mm + 1e-6) hooks.warn(`At ${mm(width)} it comes closer than ${mm(advice.clearance_mm)} to ${advice.beside}`);
+    if (advice.room_mm != null && width > advice.room_mm + 1e-6) hooks.warn(`At ${mm(width)} it violates the clearance of ${mm(advice.clearance_mm)} to ${advice.beside}`);
     await apply(after);
   }
 
@@ -397,7 +397,7 @@ export function createBoardView(invoke, hooks) {
       <button class="insp-sec-head" type="button"><span>Track</span><span class="insp-aside">${escapeHtml(board.layers[t.layer])}${advice ? ` · ${advice.length_mm.toFixed(1)} mm` : ''}</span></button>
       <div class="insp-sec-body">
         ${f ? row('Current (RMS)', formatEngUnit(f.rms, 'A')) + row('Warms up by', warmth(f.warming)) + (lost != null ? row('Voltage lost in it', formatEngUnit(lost, 'V')) : '') : ''}
-        <label class="load-row"><span>Width${width !== t.width ? ` <span class="unsynced-dot" title="Not in KiCad yet, where it is ${mm(t.width)}. ⌥↵ writes it"></span>` : ''}</span>
+        <label class="load-row"><span>Width${width !== t.width ? ` <span class="unsynced-dot" title="In KiCad: ${mm(t.width)}. ⌥↵ writes the new width"></span>` : ''}</span>
           <input class="eng-input" id="track-width" spellcheck="false" value="${mm(width)}" ${advice ? '' : 'disabled'} /></label>
         ${tip}
         ${advice?.room_mm != null ? `<div class="t-xs ${tight ? 't-warn' : 't-dim'}">${tight ? `Too wide: ` : ''}Up to ${mm(advice.room_mm)} fits. ${escapeHtml(advice.beside.replace(/^./, (c) => c.toUpperCase()))} is next to it.</div>` : ''}
@@ -409,7 +409,7 @@ export function createBoardView(invoke, hooks) {
     const field = root.querySelector('#track-width');
     field?.addEventListener('change', () => {
       const width = parseWidth(field.value);
-      if (Number.isNaN(width)) { hooks.say('A width looks like 0.6 mm or 24 mil'); hooks.redraw(); } else setWidth(width);
+      if (Number.isNaN(width)) { hooks.say('Enter a width such as 0.6 mm or 24 mil'); hooks.redraw(); } else setWidth(width);
     });
     field?.addEventListener('keydown', (e) => { if (e.key === 'Enter') field.blur(); });
     root.querySelector('#track-enough')?.addEventListener('click', () => setWidth(track.advice.enough_mm));
@@ -431,7 +431,7 @@ export function createBoardView(invoke, hooks) {
     /** The board has changes that are not saved in KiCad yet. */
     markUnsaved(unsaved) {
       $('view-board').classList.toggle('unsaved', unsaved);
-      $('view-board').title = unsaved ? 'The board as it is open in KiCad, where it is not saved yet (G)' : 'Show the board (G)';
+      $('view-board').title = unsaved ? 'Show the unsaved board open in KiCad (G)' : 'Show the board (G)';
     },
     get edits() { return edits; },
     listEdits,

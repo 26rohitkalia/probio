@@ -10,7 +10,7 @@ export function createScopeFind({ bar, button, scope, goTo }) {
   const el = (id) => bar.querySelector(`[data-find="${id}"]`);
   bar.innerHTML = `<span class="eyebrow">Find</span>
     <select data-find="signal" class="ctl t-sm select-flat mono" aria-label="Channel"></select>
-    <select data-find="kind" class="ctl t-sm select-flat" aria-label="What to find">${EVENT_KINDS.map((k) => `<option value="${k.id}" title="${escapeHtml(k.hint || '')}">${k.name}</option>`).join('')}</select>
+    <select data-find="kind" class="ctl t-sm select-flat" aria-label="Condition">${EVENT_KINDS.map((k) => `<option value="${k.id}" title="${escapeHtml(k.hint || '')}">${k.name}</option>`).join('')}</select>
     <input data-find="value" class="mono" spellcheck="false" aria-label="Limit" />
     <button data-find="prev" class="ctl sc-btn" title="Previous (⇧↩)" aria-label="Previous">‹</button>
     <span data-find="count" class="t-sm t-dim mono" role="status"></span>

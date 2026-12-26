@@ -68,7 +68,7 @@ check('Esc closes the net', !canvas.selectedNetName && $('#dock-right').classLis
 await loadFixture('rc');
 $('[data-dock="changes"]').click();
 await wait(200);
-check('an untouched circuit has no changes', $('#changes-panel').innerText.includes('Nothing has moved') && $('#changes-count').classList.contains('hidden'), $('#changes-panel').innerText);
+check('an untouched circuit has no changes', $('#changes-panel').innerText.includes('No significant change') && $('#changes-count').classList.contains('hidden'), $('#changes-panel').innerText);
 window.__gain = { vout: 0.4 };
 window.__soa = [{ reference: 'M1', max_stress_pct: 130, status: 'OVER-STRESS', peak_v: 1, peak_i: 1, peak_p_w: 1 }];
 click(...partAt('R1'));

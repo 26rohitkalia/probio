@@ -19,7 +19,7 @@ test('sliders move in round steps', () => {
 const chip = { reference: 'U2', part: 'LM75B', facts: [], senses: [], screen: null, color: null, address: 0x48, calls: 0, other_addresses: [0x49], powered: true };
 
 test('it says who was called instead', () => {
-  assert.match(deviceHtml(chip), /Nobody called 0x48, its address\. The program called 0x49/);
+  assert.match(deviceHtml(chip), /Not addressed: 0x48\. The firmware addressed 0x49/);
   assert.match(deviceHtml({ ...chip, calls: 1 }), /Called once at 0x48/);
   assert.match(deviceHtml({ ...chip, powered: false }), /no supply/);
   assert.equal(deviceHtml(null), '');

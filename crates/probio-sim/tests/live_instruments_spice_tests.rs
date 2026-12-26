@@ -133,7 +133,7 @@ fn electro_thermal_foster_rc_solves_in_live_libngspice() {
         tj_sot.peak_tj_c
     );
 
-    // Without power it stays at the temperature of the air, from the first moment on.
+    // Without power it stays at ambient temperature, from the first moment on.
     let (idle, _, _) = run_electro_thermal_spice(
         &mut worker,
         &t_vec,

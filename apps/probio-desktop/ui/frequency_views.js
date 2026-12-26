@@ -8,7 +8,7 @@ import { formatEngUnit } from './scope_canvas.js';
 
 export async function renderFrequencyResponse(root, state, api, { title, net }) {
   if (!(await api.analysisInputs()).sources.length) {
-    needsSignal(root, api, title, 'This follows a signal through the circuit, and nothing feeds one in.');
+    needsSignal(root, api, title, 'This circuit has no signal source.');
     return;
   }
   root.innerHTML = card(title,
@@ -63,7 +63,7 @@ export async function renderSpectrum(root, state, api, { title, net }) {
     settlingFrac: 0.1,
   }), (r) => {
     const f = r.fft;
-    if (Math.max(...f.mag_db.slice(1)) < STEADY_DB) throw `V(${r.trace_name}) stays steady, so it has no spectrum. Choose a net that carries a signal.`;
+    if (Math.max(...f.mag_db.slice(1)) < STEADY_DB) throw `V(${r.trace_name}) is constant and has no spectrum. Choose a net that carries a signal.`;
     root.querySelector('#fft-facts').innerHTML = facts([
       ['Fundamental', formatEngUnit(f.fundamental_hz, 'Hz')],
       ['Distortion, THD', `${f.thd_pct.toFixed(2)} %`],

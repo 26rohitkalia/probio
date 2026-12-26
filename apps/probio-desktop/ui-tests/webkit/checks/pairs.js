@@ -22,7 +22,7 @@ window.__pairs = (q) => {
   return {
     ...r, is_kind_guess: !q.kind, because: 'At the far end the eye stays 91 % open in the worst case.', todo: off ? 'Make both 0.36 mm wide on F.Cu for 90 Ω.' : '',
     length_mm: [42.1, 42.5], skew_ps: 2.3, together: 0.93, common: 0.012,
-    checks: [{ name: 'Impedance', value: '118 to 131 Ω', limit: '90 Ω ± 10 %', verdict: r.verdict, text: 'Between the two halves', at: [[20, 12], 0] }, { name: 'Eye', value: '91 % open', limit: '75 %', verdict: 'good', text: 'Of the full swing, for the worst pattern of bits at the far end', at: null }, { name: 'Length match', value: '0.40 mm', limit: '', verdict: 'good', text: 'USB_DM is longer, by 2 ps', at: null }],
+    checks: [{ name: 'Impedance', value: '118 to 131 Ω', limit: '90 Ω ± 10 %', verdict: r.verdict, text: 'Between the two halves', at: [[20, 12], 0] }, { name: 'Eye', value: '91 % open', limit: '75 %', verdict: 'good', text: 'Share of the full swing at the far end, for the worst bit pattern', at: null }, { name: 'Length match', value: '0.40 mm', limit: '', verdict: 'good', text: 'USB_DM is longer, by 2 ps', at: null }],
     fixes: off ? [{ text: 'Make both 0.36 mm wide on F.Cu for 90 Ω', sources: [0], width: 0.36, blocked_by: null }] : [],
     traces, pairs: [usb, can], notes: ['The limits are those of TI SPRAAR7.'],
   };

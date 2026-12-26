@@ -776,7 +776,7 @@ impl EmissionStudy {
             }
         }
         let layout = &copper.layout;
-        let [low, high] = extent(layout).ok_or("There is nothing on the board yet")?;
+        let [low, high] = extent(layout).ok_or("The board is empty")?;
         let on_board = nets_on_board(doc, layout);
         let quiet_ids = supplies(doc);
         let board_nets = |ids: &mut dyn Iterator<Item = u32>| -> Vec<usize> {
@@ -784,8 +784,7 @@ impl EmissionStudy {
         };
         let quiet = board_nets(&mut quiet_ids.iter().copied());
         let ground = board_nets(&mut doc.nets.iter().filter(|n| n.is_ground).map(|n| n.id.0));
-        let planes =
-            Planes::draw(layout, &quiet, &ground).ok_or("There is nothing on the board yet")?;
+        let planes = Planes::draw(layout, &quiet, &ground).ok_or("The board is empty")?;
 
         let mut cables: Vec<Cable> = Vec::new();
         for c in doc.components.iter().filter(|c| takes_a_cable(c)) {
@@ -1051,9 +1050,9 @@ impl EmissionStudy {
                 "Slow the edges of {net} to {}",
                 nanoseconds(c.edge_s.unwrap_or(0.0))
             ),
-            ChangeKind::Bridge => format!("Give the return current of {net} a way across"),
+            ChangeKind::Bridge => format!("Add a return path for {net}"),
             ChangeKind::Inward => format!("Move {net} away from the edge of the board"),
-            ChangeKind::Plane => format!("Put ground under all of {net}"),
+            ChangeKind::Plane => format!("Add ground under all of {net}"),
             ChangeKind::Buried => format!(
                 "Route {net} on {}, between two planes",
                 self.inner_layer.as_deref().unwrap_or("an inner layer")
@@ -1206,7 +1205,7 @@ impl EmissionStudy {
             String::new()
         } else {
             format!(
-                "{} sound{} like a clock. Say how fast.",
+                "{} appear{} to be a clock. Enter the frequency.",
                 list(&self.unknown),
                 if self.unknown.len() == 1 { "s" } else { "" }
             )
@@ -1214,10 +1213,10 @@ impl EmissionStudy {
         let Some(worst) = nets.first() else {
             return (
                 LoopVerdict::Open,
-                "No signal is known yet".into(),
-                "Nothing that repeats was simulated, and the schematic shows no converter or crystal with tracks on the board.".into(),
+                "No signal known".into(),
+                "The simulation has no repeating signal, and the schematic has no converter or crystal with tracks on the board.".into(),
                 if unknown.is_empty() {
-                    "Run a transient simulation, or say how fast a net is.".into()
+                    "Run a transient simulation, or enter the frequency of a net.".into()
                 } else {
                     unknown
                 },
@@ -1228,9 +1227,9 @@ impl EmissionStudy {
         let verdict = worst.verdict();
         let headline = match verdict {
             LoopVerdict::Good => "Nothing stands out".to_string(),
-            LoopVerdict::Risky if over < 0.0 => format!("{name} may come close to the limit"),
-            LoopVerdict::Risky => format!("{name} could go over the limit"),
-            _ => format!("{name} may radiate too much"),
+            LoopVerdict::Risky if over < 0.0 => format!("{name} may approach the limit"),
+            LoopVerdict::Risky => format!("{name} could exceed the limit"),
+            _ => format!("{name} is likely to exceed the limit"),
         };
         let against = if over >= 0.0 {
             format!("{over:.0} dB over")
@@ -1238,7 +1237,7 @@ impl EmissionStudy {
             format!("{:.0} dB under", -over)
         };
         let mut because = format!(
-            "At {} it gives at most {:.0} dBµV/m 3 m away, {against} {}.",
+            "At {} the upper bound at 3 m is {:.0} dBµV/m, {against} {}.",
             megahertz_text(worst.at_hertz),
             worst.level_db,
             self.standard.name()
@@ -1246,11 +1245,11 @@ impl EmissionStudy {
         if verdict == LoopVerdict::Good {
             because = format!("{name} comes closest. {because}");
         } else if worst.layout_db < 1.0 {
-            because.push_str(" Its track is about as good as it gets, so this is down to the signal and the cables.");
+            because.push_str(" The layout is near optimum. The signal and the cables dominate.");
         } else if worst.layout_db < FAULT_DB {
             let _ = write!(
                 because,
-                " Its layout adds only {:.0} dB to that. The rest is down to the signal and the cables.",
+                " The layout adds only {:.0} dB. The signal and the cables dominate.",
                 worst.layout_db
             );
         } else if let Some(c) = worst.causes.first() {
@@ -1262,7 +1261,7 @@ impl EmissionStudy {
             );
         }
         if !set.has_cable {
-            because.push_str(" That is without any cable, which is what mostly radiates.");
+            because.push_str(" No cable is included. Cables are usually the dominant radiator.");
         }
         let todo = match fixes.first() {
             Some(f) if f.verdict == LoopVerdict::Good => {
@@ -1276,19 +1275,19 @@ impl EmissionStudy {
 
     fn notes(&self, set: &Settings) -> Vec<String> {
         let mut out = vec![
-            "This is the most each signal can give by the ways counted: its voltage and its return current driving the cables, and its own loop. It is no test. A chamber can find more, such as the loops of switching regulators, supply noise, crosstalk into cables and slots in a metal case.".to_string(),
+            "This is an upper bound for the mechanisms included: cables driven by the signal voltage and by its return current, and the signal loop. It does not replace a chamber test. Not included: switching regulator loops, supply noise, crosstalk into cables and enclosure slots.".to_string(),
         ];
         if set.has_cable {
-            out.push("Cables are taken to hang 1 m, unshielded and without a filter.".into());
+            out.push("Cables are assumed 1 m long, unshielded and unfiltered.".into());
         }
         if self.unfilled {
-            out.push("Zones on this board are not filled. Fill them in KiCad with B and save, or their planes are missed.".into());
+            out.push("Zones on this board are not filled. Fill them in KiCad (B) and save. Unfilled planes are not included.".into());
         }
         if !self.has_plane {
             out.push("This board has no ground or supply plane.".into());
         }
         if self.signals.iter().any(|s| !s.0.assumed.is_empty()) {
-            out.push("Where nothing says how fast a signal rises, that of a fast part is assumed. Enter what the datasheet says for a narrower answer.".into());
+            out.push("Unknown rise times are assumed to be those of a fast part. Enter the datasheet value for a tighter bound.".into());
         }
         out
     }
@@ -1679,8 +1678,8 @@ fn gaps(planes: &Planes, hops: &Hops, track: &[Sample], out: &mut Vec<Obstacle>)
                         layer: middle.layer,
                         henry: more / 2.0 * SLOT_H_PER_MM,
                         text: way.map_or_else(
-                            || "it crosses a gap that its return current can’t get around".to_string(),
-                            |w| format!("it crosses a gap in the plane, and its return current goes {w:.0} mm around it"),
+                            || "it crosses a gap with no return path".to_string(),
+                            |w| format!("it crosses a gap in the plane, and its return current detours {w:.0} mm"),
                         ),
                     });
                 }

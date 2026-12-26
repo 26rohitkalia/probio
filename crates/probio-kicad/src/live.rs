@@ -38,7 +38,7 @@ impl std::fmt::Display for LiveError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NotThere => f.write_str(
-                "KiCad can't be reached. Turn on Preferences › Plugins › Enable KiCad API there",
+                "KiCad can't be reached. Enable Preferences › Plugins › Enable KiCad API there",
             ),
             Self::Busy => f.write_str("KiCad doesn't answer. Close the dialog that is open in it"),
             Self::Refused(why) => write!(f, "KiCad: {why}"),

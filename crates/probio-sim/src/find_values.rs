@@ -383,7 +383,7 @@ impl Bench<'_> {
             return Err(format!("Pick one to {MOST_PARTS} parts that may change"));
         }
         if ask.goals.is_empty() {
-            return Err("Say what the circuit should do".to_string());
+            return Err("Enter a target".to_string());
         }
         let knobs = ask
             .parts
@@ -467,7 +467,7 @@ impl Bench<'_> {
             });
         }
         if searches.is_empty() {
-            let why = "None of the values tried gave a result for every goal";
+            let why = "No tested value gave a result for every target";
             return Err(why.to_string());
         }
         if n > 1 {

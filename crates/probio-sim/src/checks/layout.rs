@@ -97,7 +97,7 @@ fn fast_nets(board: &Board) -> Vec<Fast> {
             out.push(Fast {
                 net: net.id,
                 speed: 0.0,
-                why: "Its name says that it is a fast signal".to_string(),
+                why: "Identified as a fast signal by its name".to_string(),
                 basis: Basis::Assumed,
             });
         }
@@ -251,10 +251,7 @@ pub(super) fn check(board: &mut Board) {
     let fast = fast_nets(board);
     if planes.fills.is_empty() {
         if !fast.is_empty() {
-            skipped.push(
-                "There is no filled ground zone, so nothing to follow the fast signals over"
-                    .to_string(),
-            );
+            skipped.push("No filled ground zone, so return paths are not evaluated".to_string());
         }
     } else {
         let (mut gaps, mut turns) = (0, 0);
@@ -277,8 +274,8 @@ pub(super) fn check(board: &mut Board) {
                         basis: f.basis,
                         reference: part,
                         headline: format!("{name} runs {bare:.0} mm without ground under it"),
-                        why: format!("{}. Its return current has to go round the gap, and that loop gives off noise.", f.why),
-                        fix: "Close the gap in the ground zone, or lead the track around it.".to_string(),
+                        why: format!("{}. Its return current detours around the gap. The resulting loop radiates.", f.why),
+                        fix: "Close the gap in the ground zone, or route the track around it.".to_string(),
                     },
                     at,
                 ));
@@ -308,9 +305,11 @@ pub(super) fn check(board: &mut Board) {
                         severity: NOTE,
                         basis: f.basis,
                         reference: part,
-                        headline: format!("{name} changes layer {near:.0} mm from the nearest ground via"),
-                        why: format!("{}. Its return current changes layer as well, and has to go to that via to do it.", f.why),
-                        fix: "Put a ground via next to it.".to_string(),
+                        headline: format!(
+                            "{name} changes layer {near:.0} mm from the nearest ground via"
+                        ),
+                        why: format!("{}. Its return current changes layer at that via.", f.why),
+                        fix: "Place a ground via next to it.".to_string(),
                     },
                     at,
                 ));
@@ -342,7 +341,7 @@ pub(super) fn check(board: &mut Board) {
                     basis: Basis::Calculated,
                     reference: r.part,
                     headline: format!("The nearest capacitor on its {side} is {far:.0} mm away"),
-                    why: format!("The current it switches flows in the loop between {} and {capacitor}. The larger that loop, the more noise it gives off and the more its switch rings.", r.part),
+                    why: format!("The current it switches flows in the loop between {} and {capacitor}. A larger loop increases radiation and ringing.", r.part),
                     fix: format!("Move {capacitor} next to its {side} and ground pins."),
                 },
                 at,
@@ -378,7 +377,7 @@ pub(super) fn check(board: &mut Board) {
                 basis: Basis::Calculated,
                 reference: part,
                 headline: format!("The nearest capacitor to its {pin} pin is {far:.0} mm away"),
-                why: format!("{capacitor} on {} is there for the short bursts of current it takes. A long track holds those back.", board.describe(net)),
+                why: format!("{capacitor} on {} supplies its transient current. The inductance of a long track limits it.", board.describe(net)),
                 fix: format!("Move a capacitor next to {part}, or add one."),
             },
             at,
@@ -387,7 +386,7 @@ pub(super) fn check(board: &mut Board) {
     for (draft, at) in found {
         board.report_at(draft, at);
     }
-    board.cover("Layout that keeps the board quiet", checked, skipped);
+    board.cover("Layout for low noise", checked, skipped);
 }
 
 #[cfg(test)]

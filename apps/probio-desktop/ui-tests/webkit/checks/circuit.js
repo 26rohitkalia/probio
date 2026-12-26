@@ -8,7 +8,7 @@ const panel = $('#rail-pane-review');
 check('opening a circuit that lacks something shows it', panel.classList.contains('active') && !$('#dock-left').classList.contains('collapsed'));
 const power = () => $('#circuit-power-list').innerText;
 check('it says there is no signal', power().includes('Every voltage stays steady'), power());
-check('and which supply is dead', power().indexOf('VCC') < power().indexOf('vdd') && power().includes('Nothing feeds it') && power().includes('from its name'), power());
+check('and which supply is dead', power().indexOf('VCC') < power().indexOf('vdd') && power().includes('Not driven') && power().includes('from its name'), power());
 await screenshot('circuit-panel');
 $('[data-supply="VCC"]').click();
 await wait(200);

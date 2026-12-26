@@ -35,7 +35,7 @@ export function effectsHtml(result) {
   const rows = effects(result);
   if (!rows.length) return '<div class="t-dim t-sm">No resistor, capacitor or coil moves it noticeably.</div>';
   const SHOWN = 8;
-  return `<div class="t-dim t-xs">How far its ${escapeHtml(result.measure)} moves when one part goes from one end of its tolerance to the other.</div>
+  return `<div class="t-dim t-xs">Change of its ${escapeHtml(result.measure)} over the full tolerance of one part.</div>
     <div class="effects">${rows.slice(0, SHOWN).map((p) => `
       <button type="button" class="hrow effect" data-answer-part="${escapeHtml(p.reference)}">
         <strong class="mono">${escapeHtml(p.reference)}</strong><span class="t-dim t-xs mono">±${+p.tolerance_pct.toFixed(2)}%</span>
@@ -72,7 +72,7 @@ export function createCircuitAnswers(invoke, hooks) {
         <button class="insp-sec-head" type="button" aria-expanded="${open[kind]}">${hooks.chevron()}<span>${escapeHtml(title)}</span></button>
         <div class="insp-sec-body">${body(kind)}</div>
       </section>`;
-    return section('why', reading ? `Why ${reading}?` : 'Why?') + (hooks.parts() ? section('matters', 'What matters most') : '');
+    return section('why', reading ? `Why ${reading}?` : 'Why?') + (hooks.parts() ? section('matters', 'Largest contributions') : '');
   }
 
   function paint(kind) {

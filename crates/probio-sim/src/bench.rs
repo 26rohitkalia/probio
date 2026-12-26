@@ -219,7 +219,7 @@ impl Bench<'_> {
     ) -> Result<PartsThatMatter, String> {
         let parts = harvest_toleranced_parts(&self.doc.components);
         if parts.is_empty() {
-            return Err("There are no resistors, capacitors or coils to compare".to_string());
+            return Err("There are no resistors, capacitors or inductors to compare".to_string());
         }
         let measured = |plot: &PlotData| {
             let trace = plot

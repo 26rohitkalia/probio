@@ -434,11 +434,7 @@ fn load(
     } else if is("Buzzer") || numbered("BZ") {
         match ohms_in(comp) {
             Some(r) => (r, 0.0, None),
-            None => (
-                170.0,
-                0.0,
-                Some("simulated as 170 Ω, what a common 5 V buzzer takes"),
-            ),
+            None => (170.0, 0.0, Some("simulated as 170 Ω, a typical 5 V buzzer")),
         }
     } else if is("Motor_DC") || is("Fan") || (numbered("M") && up.contains("MOTOR")) {
         match ohms_in(comp).or_else(|| ohms_from_watts(&comp.value)) {
@@ -446,7 +442,7 @@ fn load(
             None => (
                 10.0,
                 1e-3,
-                Some("simulated as 10 Ω and 1 mH, a small motor that is held still"),
+                Some("simulated as 10 Ω and 1 mH, a small stalled motor"),
             ),
         }
     } else if is("Lamp") || numbered("LA") || is("Heater") {
@@ -683,7 +679,7 @@ fn relay(comp: &SchematicComponent, pins: &[Pin], mut out: Lines) -> Option<Plac
     }
     let note = known
         .is_none()
-        .then(|| "its coil voltage isn't in its value; taken to be 5 V".to_string());
+        .then(|| "its coil voltage is not in its value; assumed 5 V".to_string());
     Some(Placed {
         ammeter: Some(ammeter),
         ..out.done(note)

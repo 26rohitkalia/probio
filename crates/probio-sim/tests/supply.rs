@@ -114,7 +114,7 @@ fn chips_and_what_feeds_them_are_found() {
     let supply = SupplyCopper::new(&doc, None, &l, Some(3.3), &mut |_| true).unwrap();
     let r = supply.judge(need(0.5));
     assert_eq!(r.source.as_deref(), Some("J1"));
-    assert!(r.because.contains("no board yet"), "{}", r.because);
+    assert!(r.because.contains("no board"), "{}", r.because);
     assert!(r.capacitors.iter().all(|c| c.estimated));
     let big = r.capacitors.iter().find(|c| c.model.part == "C2").unwrap();
     assert!(

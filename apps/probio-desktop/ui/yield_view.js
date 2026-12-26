@@ -7,7 +7,7 @@ import {
 import { formatEngUnit } from './scope_canvas.js';
 
 const TONE = { good: 'ok', risky: 'warn', bad: 'err', open: '' };
-const LEVEL = { good: 'Good', risky: 'Close', bad: 'Too many', open: '' };
+const LEVEL = { good: 'Pass', risky: 'Near limit', bad: 'Over limit', open: '' };
 const GRADES = [0.1, 0.5, 1, 2, 5, 10, 20];
 const volts = (v) => formatEngUnit(v, 'V', 4);
 const percent = (fraction) => `${+(fraction * 100).toPrecision(3)} %`;
@@ -48,7 +48,7 @@ export async function renderMonteCarlo(root, state, api, { title, net }) {
   root.innerHTML = card(title,
     field('Output', select('mc-net-sel', netSelectOptions(state, defaultTargetNet(state, net))))
       + field('Measure', select('mc-metric-sel', metricOptions()))
-      + field('Allow ±%', number('mc-tol-pct', '10', 'How far from the nominal result still passes'))
+      + field('Allow ±%', number('mc-tol-pct', '10', 'Permitted deviation from the nominal result'))
       + field('Lowest', optional('mc-low', 'Lowest result that passes, in volts'))
       + field('Highest', optional('mc-high', 'Highest result that passes, in volts'))
       + field('Runs', select('mc-runs-sel', [40, 60, 120, 240].map((n) => option(n, n, n === 60)).join(''))),
@@ -56,7 +56,7 @@ export async function renderMonteCarlo(root, state, api, { title, net }) {
      <div class="inst-actions" id="mc-tried" data-final></div>
      <div class="inst-facts" id="mc-facts" data-final></div>
      <div id="mc-fixes" data-final></div>
-     <div class="inst-grid-2">${figure('mc-hist', 'How the results spread')}<div data-final>${figure('mc-waves', 'Some of the runs')}</div></div>
+     <div class="inst-grid-2">${figure('mc-hist', 'Distribution of the results')}<div data-final>${figure('mc-waves', 'Some of the runs')}</div></div>
      <figure id="mc-parts-fig" data-final><figcaption>Which parts cause the spread</figcaption><div id="mc-parts"></div></figure>
      <div class="inst-notes" id="mc-notes" data-final></div>`);
   const $ = (id) => root.querySelector(`#${id}`);
@@ -105,9 +105,9 @@ export async function renderMonteCarlo(root, state, api, { title, net }) {
       ['Cpk', cpk(r)?.toFixed(2)],
       ['Runs', String(r.runs)],
     ]);
-    $('mc-fixes').innerHTML = r.fixes.length ? `<p class="inst-note">Tighter parts, and what they would give</p>${table(['Change', 'Would fail', 'Spread, 1σ', '', ''], r.fixes.map((f, i) => [
+    $('mc-fixes').innerHTML = r.fixes.length ? `<p class="inst-note">Effect of tighter tolerances</p>${table(['Change', 'Would fail', 'Spread, 1σ', '', ''], r.fixes.map((f, i) => [
       `<span class="t-ink">${escapeHtml(f.text)}</span>`, failing(f.fails), `±${formatEngUnit(f.sigma, 'V', 3)}`, badge(TONE[f.verdict], LEVEL[f.verdict]),
-      `<button type="button" class="btn-ghost btn-small" data-fix="${i}">Try it</button>`,
+      `<button type="button" class="btn-ghost btn-small" data-fix="${i}">Try</button>`,
     ]))}` : '';
     root.querySelectorAll('[data-fix]').forEach((b) => b.addEventListener('click', () => tryThese(r.fixes[b.dataset.fix].parts)));
 
@@ -125,7 +125,7 @@ export async function renderMonteCarlo(root, state, api, { title, net }) {
       partLink(b.reference),
       `<select class="pill-select" data-grade="${escapeHtml(b.reference)}" aria-label="Tolerance of ${escapeHtml(b.reference)}">${grades(b)}</select>${r.assumed.includes(b.reference) ? ' <span class="inst-note">Assumed</span>' : ''}`,
       shareBar(b.share), b.share < 0.01 ? 'Under 1 %' : `${Math.round(b.share * 100)} %`, formatEngUnit(Math.abs(b.swing), 'V', 3),
-    ])) : '') + (r.blame.length && r.sigma && r.explained < 0.9 ? `<p class="inst-note">${r.explained < 0.5 ? 'The result does not follow the parts smoothly, so most of the spread can’t be put down to any of them.' : `This accounts for ${percent(r.explained)} of the spread. The rest does not follow the parts smoothly.`}</p>` : '');
+    ])) : '') + (r.blame.length && r.sigma && r.explained < 0.9 ? `<p class="inst-note">${r.explained < 0.5 ? 'The result is not a smooth function of the part values. Most of the spread cannot be attributed.' : `This accounts for ${percent(r.explained)} of the spread. The rest does not follow the parts smoothly.`}</p>` : '');
     root.querySelectorAll('[data-grade]').forEach((s) => s.addEventListener('change', () => tryThese([[s.dataset.grade, Number(s.value) / 100]])));
     linkParts(root, api);
     const idle = r.idle.length > 6 ? `${r.idle.slice(0, 6).join(', ')} and ${r.idle.length - 6} more` : r.idle.join(', ');

@@ -49,7 +49,7 @@ const LOOSE_SHARE: f64 = 0.4;
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CrosstalkQuestion {
-    /// The net that is disturbed. The worst on the board if none is named.
+    /// The net that is disturbed. Most critical on the board if none is named.
     pub net: Option<String>,
     /// Of the nets beside it that no run shows.
     pub edge_s: Option<f64>,
@@ -329,7 +329,7 @@ fn line(
             resistors.iter().map(|r| r.part.as_str()).collect(),
         )
     } else if drivers.is_empty() {
-        (LOOSE_OHM, "nothing that is known".into(), Vec::new())
+        (LOOSE_OHM, "no known driver".into(), Vec::new())
     } else {
         (DRIVER_OHM, drivers.join(" or "), drivers.clone())
     };
@@ -886,7 +886,7 @@ pub fn judge_while(
     let layout = &copper.layout;
     let (lines, quiet) = lines_of(doc, layout, plot);
     if lines.is_empty() {
-        return Err("There are no tracks on the board yet".into());
+        return Err("The board has no tracks".into());
     }
     let slicer = || {
         let mut slicer = Slicer::new(layout, &quiet, copper.clearance_mm);
@@ -1036,14 +1036,14 @@ pub fn judge_while(
     let name = &line.name;
     let worst = found.first().map(|f| (&study.lines[f.0], &f.1));
     let headline = match (verdict, worst) {
-        (_, None) if asked.is_none() => "No track disturbs another".to_string(),
+        (_, None) if asked.is_none() => "No significant coupling".to_string(),
         (LoopVerdict::Open, _) => format!("{name} can’t be followed"),
-        (_, None) => format!("Nothing disturbs {name}"),
-        (LoopVerdict::Good, Some(_)) => format!("{name} stays quiet"),
-        (_, Some((l, _))) => format!("{} disturbs {name}", l.name),
+        (_, None) => format!("No coupling into {name}"),
+        (LoopVerdict::Good, Some(_)) => format!("{name} is within the limit"),
+        (_, Some((l, _))) => format!("{} couples into {name}", l.name),
     };
     let held = if line.ends.source_ohm >= LOOSE_OHM {
-        "Nothing known holds it".to_string()
+        "No known driver holds it".to_string()
     } else {
         format!(
             "{} {} it with {}",
@@ -1058,7 +1058,7 @@ pub fn judge_while(
     };
     let because = match worst {
         None if verdict == LoopVerdict::Open => {
-            "Its tracks don’t join two pads, so a zone does or it isn’t finished.".into()
+            "Its tracks do not join two pads. It is routed by a zone or incomplete.".into()
         }
         None if asked.is_none() => {
             "No net with edges runs close beside another on its layer.".into()
@@ -1067,7 +1067,7 @@ pub fn judge_while(
         Some((l, f)) => {
             let all = if found.len() > 1 {
                 format!(
-                    " All {} neighbours at once give {}.",
+                    " All {} neighbours together: {}.",
                     found.len(),
                     say_volts(volts)
                 )
@@ -1075,7 +1075,7 @@ pub fn judge_while(
                 String::new()
             };
             format!(
-                "An edge of {} moves it by {} at its end, where {} is allowed. They run {:.0} mm together, {:.2} mm apart.{all} {held}.",
+                "An edge of {} couples {} into its receiving end. The limit is {}. They run {:.0} mm together, {:.2} mm apart.{all} {held}.",
                 l.name,
                 say_volts(f.volts),
                 say_volts(limit),
@@ -1112,24 +1112,24 @@ pub fn judge_while(
         .collect();
     let mut notes = Vec::new();
     if has_loose {
-        notes.push("Part of the way has no plane under it. There the coupling is a rough guess, and large.".to_string());
+        notes.push("Part of the route has no plane beneath it. The coupling there is a coarse, high estimate.".to_string());
     }
     if !layout.has_stackup && layout.layers.len() > 2 {
-        notes.push("The board file has no stackup of its own, so its layers are taken to be at equal distances. Enter it in KiCad (Board Setup, Physical Stackup).".into());
+        notes.push("The board file has no stackup of its own, so equal layer spacing is assumed. Enter it in KiCad (Board Setup, Physical Stackup).".into());
     }
     if !layout.unfilled.is_empty() {
-        notes.push("Some zones are not filled. Fill them in KiCad with B and save, or their copper is missed.".into());
+        notes.push("Some zones are not filled. Fill them in KiCad (B) and save. Unfilled zones are not included.".into());
     }
     if neighbours.iter().any(|n| !n.assumed.is_empty()) {
         notes.push(format!(
-            "Where no run shows a neighbour, a swing of {USUAL_SWING_V} V and a rise time of 1 ns are assumed unless you give them. For I²C, or a pair whose name says what it carries, what is usual for that counts."
+            "Neighbours without simulation data are assumed to swing {USUAL_SWING_V} V with a rise time of 1 ns. I²C and pairs identified by name use the typical values of their interface."
         ));
     }
     if neighbours.iter().any(|n| n.is_unclear) || line.is_unclear {
-        notes.push("Some symbols don’t say which pins are outputs. Any of theirs is taken to be one, which may name a neighbour that never switches.".into());
+        notes.push("Some symbols do not mark their output pins. All of their pins are treated as outputs, so a listed neighbour may never switch.".into());
     }
     if limit_said(name).is_none() {
-        notes.push("400 mV is what a logic input has to spare. An analog input takes less: give what it may take.".into());
+        notes.push("The default limit of 400 mV is the noise margin of a logic input. Enter a lower limit for an analog input.".into());
     }
     notes.push("Tracks on the same layer are counted, along the longest way of each net. Those on the next layer without a plane between, and branches, are not.".into());
     let places: Vec<(usize, Point, f64, f64)> = found

@@ -253,7 +253,7 @@ fn heat(of: Reviewed, out: &mut AreaReview) {
         .retain(|p, _| parts.iter().any(|f| f.reference == *p));
     if of.flows.is_none() && around.watts.is_empty() {
         out.left_out
-            .push("Nothing was simulated, so the heat of the parts is not known".into());
+            .push("No simulation, so the dissipation of the parts is not known".into());
         return;
     }
     let around = match around.checked() {
@@ -351,13 +351,10 @@ fn crosstalk_of(of: Reviewed, out: &mut AreaReview, go_on: &mut dyn FnMut() -> b
                         LoopVerdict::Risky
                     },
                     headline: match rest.len() {
-                        1 => "Another net is disturbed".into(),
-                        n => format!("{n} more nets are disturbed"),
+                        1 => "Coupling into another net".into(),
+                        n => format!("Coupling into {n} more nets"),
                     },
-                    because: format!(
-                        "They move by up to {:.0} mV. Crosstalk lists each.",
-                        volts * 1e3
-                    ),
+                    because: format!("Up to {:.0} mV. Crosstalk lists each net.", volts * 1e3),
                     todo: String::new(),
                 }
             });
@@ -367,8 +364,8 @@ fn crosstalk_of(of: Reviewed, out: &mut AreaReview, go_on: &mut dyn FnMut() -> b
                     area: Area::Crosstalk,
                     part: None,
                     verdict: o.verdict,
-                    headline: format!("{} disturbs {}", o.by, o.net),
-                    because: format!("It moves by up to {:.0} mV.", o.volts.abs() * 1e3),
+                    headline: format!("{} couples into {}", o.by, o.net),
+                    because: format!("Up to {:.0} mV.", o.volts.abs() * 1e3),
                     net: Some(o.net.clone()),
                     todo: String::new(),
                 })

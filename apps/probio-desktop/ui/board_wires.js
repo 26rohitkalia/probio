@@ -66,7 +66,7 @@ export function createBoardWires(invoke, hooks) {
     note() {
       if (!on || !report) return '';
       const parts = [];
-      if (report.not_routed.length) parts.push(`not routed yet, taken as ideal: ${report.not_routed.join('; ')}`);
+      if (report.not_routed.length) parts.push(`not routed, treated as ideal: ${report.not_routed.join('; ')}`);
       if (!report.stackup_from_board) parts.push('no stackup in the board, so 1 oz copper at equal distances in FR-4 is assumed');
       return ` · with the board’s copper${parts.map((p) => ` · ${p}`).join('')}`;
     },

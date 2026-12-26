@@ -152,7 +152,7 @@ const runsBefore = runs();
 wires('board').click();
 await wait(700);
 check('the switch tells the simulator and runs once', window.__wires === true && runs() === runsBefore + 1, [window.__wires, runs() - runsBefore]);
-check('it says what was assumed', /not routed yet.*R9.*no stackup/.test($('#status-msg').textContent), $('#status-msg').textContent);
+check('it says what was assumed', /not routed.*R9.*no stackup/.test($('#status-msg').textContent), $('#status-msg').textContent);
 window.__t.showNetInInspector?.('vdd');
 await wait(200);
 const inspector = $('#dock-right').textContent;

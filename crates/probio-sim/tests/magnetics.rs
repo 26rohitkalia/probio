@@ -297,7 +297,7 @@ fn the_answer_fits_the_question() {
         usual,
     );
     println!("{} {} {}", small.headline, small.because, small.todo);
-    assert!(small.verdict == LoopVerdict::Bad && small.todo.contains("would do"));
+    assert!(small.verdict == LoopVerdict::Bad && small.todo.contains("is suitable"));
     let few = wound("RM8", Some(1));
     println!("{} {} {}", few.headline, few.because, few.todo);
     assert_eq!(few.verdict, LoopVerdict::Bad);

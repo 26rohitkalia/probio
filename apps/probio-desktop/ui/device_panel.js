@@ -37,8 +37,8 @@ function callsText(device) {
   if (device.calls) return `Called ${device.calls === 1 ? 'once' : `${device.calls.toLocaleString('en-US')} times`} at ${hex(device.address)}`;
   const others = device.other_addresses.map(hex);
   return others.length
-    ? `Nobody called ${hex(device.address)}, its address. The program called ${others.join(', ')}`
-    : `Nobody called ${hex(device.address)}, its address`;
+    ? `Not addressed: ${hex(device.address)}. The firmware addressed ${others.join(', ')}`
+    : `Not addressed: ${hex(device.address)}, its address`;
 }
 
 export function deviceHtml(device) {
@@ -60,7 +60,7 @@ export function deviceHtml(device) {
 function stateHtml(device, calls = callsText(device)) {
   if (!device.powered) return '<div class="insp-note"><b>Off</b> It has no supply.</div>';
   const [r, g, b] = device.color || [];
-  return `${device.screen ? `<canvas class="device-screen" width="${device.screen.width}" height="${device.screen.height}" role="img" aria-label="What the display shows"></canvas>` : ''}
+  return `${device.screen ? `<canvas class="device-screen" width="${device.screen.width}" height="${device.screen.height}" role="img" aria-label="Display contents"></canvas>` : ''}
     ${device.color ? `<div class="device-light" style="--light:rgb(${r} ${g} ${b})" role="img" aria-label="Its light"></div>` : ''}
     ${device.facts.map(([name, value]) => `<div class="kv-row"><span class="t-dim">${escapeHtml(name)}</span><strong class="mono ellipsis" title="${escapeHtml(value)}">${escapeHtml(value)}</strong></div>`).join('')}
     ${calls ? `<div class="t-xs t-dim">${escapeHtml(calls)}</div>` : ''}`;

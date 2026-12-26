@@ -26,7 +26,7 @@ pub async fn review_layout(
     let mine = ASKED.fetch_add(1, Ordering::SeqCst) + 1;
     let now = board_facts(&state.rt)
         .copper
-        .ok_or("There is no board yet")?;
+        .ok_or("The project has no board")?;
     let (doc, plot, run, given) = {
         let rt = state
             .rt

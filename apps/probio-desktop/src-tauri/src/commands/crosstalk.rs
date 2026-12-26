@@ -15,7 +15,7 @@ pub async fn judge_crosstalk(
 ) -> Result<CrosstalkReport, String> {
     let copper = board_facts(&state.rt)
         .copper
-        .ok_or("There is no board yet")?;
+        .ok_or("The project has no board")?;
     let (doc, plot) = {
         let rt = state
             .rt

@@ -153,11 +153,11 @@ pub async fn show_in_kicad(
         ids.dedup();
         if ids.is_empty() {
             let what: Vec<String> = parts.into_iter().chain(nets).collect();
-            return Err(format!("{} is not on the board yet", what.join(", ")));
+            return Err(format!("{} is not on the board", what.join(", ")));
         }
         let (kicad, open) = Kicad::with_board(&path).map_err(|e| match e {
             LiveError::NotThere if is_open(&path) => {
-                "Turn on Preferences › Plugins › Enable KiCad API in KiCad, then open the board again"
+                "Enable Preferences › Plugins › Enable KiCad API in KiCad, then open the board again"
                     .to_string()
             }
             LiveError::Busy => e.to_string(),

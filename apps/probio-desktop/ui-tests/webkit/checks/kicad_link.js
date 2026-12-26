@@ -51,7 +51,7 @@ window.__board = board('2');
 await back({ linked: true, changed: true, unsaved: true });
 await wait(400);
 check('a board changed in KiCad is judged without saving it', runs() === before + 1, [before, runs()]);
-check('and marked as not saved', $('#view-board').classList.contains('unsaved') && /not saved yet/.test($('#view-board').title));
+check('and marked as not saved', $('#view-board').classList.contains('unsaved') && /unsaved board/.test($('#view-board').title));
 await back({ linked: true, unsaved: false });
 check('until it is saved', !$('#view-board').classList.contains('unsaved') && runs() === before + 1);
 

@@ -97,6 +97,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The verdict names two chips at one I²C address, and a program that calls an address where nobody is.
 
 ### Changed
+- All text of the app, the command line and the MCP server uses the same direct engineering terms
 - Track Impedance and Differential Pairs take their target from the net class if its name states one, such as `Z100_inner`, `85Ohm-diff_PCIE` or `SE50`
 - Labels such as `3V3_SYS` and `VREG_1V8` count as supplies if chips take their power from them
 - Supply Impedance takes about a third less time on boards of eight layers

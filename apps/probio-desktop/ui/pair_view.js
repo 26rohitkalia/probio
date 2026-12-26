@@ -5,7 +5,7 @@ import { badge, card, drawPlot, emptyCard, escapeHtml, facts, field, figure, opt
 import { lineName } from './impedance_view.js';
 
 const TONE = { good: 'ok', risky: 'warn', bad: 'err', open: '' };
-const LEVEL = { good: 'Good', risky: 'Outside', bad: 'Fails', open: 'Unknown' };
+const LEVEL = { good: 'Pass', risky: 'Outside', bad: 'Fail', open: 'Undetermined' };
 const percent = (v) => `${Math.round(v * 100)} %`;
 
 export async function renderPairs(root, state, api, { title, net }) {
@@ -18,7 +18,7 @@ export async function renderPairs(root, state, api, { title, net }) {
   const mine = state.pairs;
   if (net) mine.net = net;
   root.innerHTML = card(title,
-    field('Pair', select('dp-net', option('', 'The worst on the board', true)))
+    field('Pair', select('dp-net', option('', 'Most critical on the board', true)))
     + field('Carries', select('dp-kind', option('', 'By its names and parts', true) + PAIR_KINDS.map(([k, name]) => option(k, name)).join(''))),
     `<div class="inst-verdict" id="dp-verdict"></div>
      <div class="inst-facts" id="dp-facts"></div>
@@ -54,8 +54,8 @@ export async function renderPairs(root, state, api, { title, net }) {
     $('dp-facts').innerHTML = r.checks.length ? facts([
       ['Carries', `${r.kind_name}${r.is_kind_guess ? '?' : ''}`],
       ['Side by side', percent(r.together)],
-      ['Arrives apart by', `${Math.round(r.skew_ps)} ps`],
-      ['Turned into noise', r.common == null ? '' : r.common < 0.005 ? 'Below 1 %' : percent(r.common)],
+      ['Skew', `${Math.round(r.skew_ps)} ps`],
+      ['Mode conversion', r.common == null ? '' : r.common < 0.005 ? 'Below 1 %' : percent(r.common)],
     ]) : '';
     $('dp-checks').innerHTML = r.checks.length ? table(['', 'Here', 'Asked for', '', '', ''], r.checks.map((c, i) => [
       `<span class="t-ink">${c.name}</span>`, `<span class="t-ink">${escapeHtml(c.value)}</span>`, c.limit ? escapeHtml(c.limit) : '—',
@@ -65,7 +65,7 @@ export async function renderPairs(root, state, api, { title, net }) {
     root.querySelectorAll('[data-place]').forEach((b) => b.addEventListener('click', () => api.showPlace(...r.checks[b.dataset.place].at)));
     $('dp-fixes').innerHTML = r.fixes.length ? table(['Change', ''], r.fixes.map((f, i) => [
       `<span class="t-ink">${escapeHtml(f.text)}</span>`,
-      `<button type="button" class="btn-ghost btn-small" data-try="${i}" title="Tries it here. ⌥↵ writes it to KiCad, ⌘Z takes it back">Try it</button>`,
+      `<button type="button" class="btn-ghost btn-small" data-try="${i}" title="Applies it in Probio only. ⌥↵ writes it to KiCad, ⌘Z reverts it">Try</button>`,
     ])) : '';
     root.querySelectorAll('[data-try]').forEach((b) => b.addEventListener('click', async () => {
       const f = r.fixes[b.dataset.try];
@@ -84,7 +84,7 @@ export async function renderPairs(root, state, api, { title, net }) {
     const others = r.pairs.filter((p) => p.net !== r.net);
     $('dp-others').innerHTML = others.length ? table(['Others on the board', 'Carries', 'Eye', '', ''], others.map((p) => [
       `<span class="t-ink">${escapeHtml(lineName(p))}</span>`, escapeHtml(p.kind_name), p.eye == null ? '—' : percent(p.eye), badge(TONE[p.verdict], LEVEL[p.verdict]),
-      `<button type="button" class="btn-ghost btn-small" data-net="${escapeHtml(p.net)}">Look at it</button>`,
+      `<button type="button" class="btn-ghost btn-small" data-net="${escapeHtml(p.net)}">Show</button>`,
     ])) : '';
     root.querySelectorAll('[data-net]').forEach((b) => b.addEventListener('click', () => { mine.net = b.dataset.net; again(); }));
     $('dp-notes').innerHTML = r.notes.map((t) => `<p>${escapeHtml(t)}</p>`).join('');

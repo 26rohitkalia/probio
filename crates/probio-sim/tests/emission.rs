@@ -314,7 +314,7 @@ fn a_gap_in_the_plane_is_found_and_costs() {
     let level = |r: &EmissionReport| r.nets[0].over_db();
     // Only a fault of the layout is called one.
     assert_eq!(whole.verdict, LoopVerdict::Risky);
-    assert!(whole.nets[0].layout_db < 1.0 && whole.because.contains("as good as"));
+    assert!(whole.nets[0].layout_db < 1.0 && whole.because.contains("near optimum"));
     for r in [&slotted, &split, &bare] {
         assert!(r.verdict == LoopVerdict::Bad && r.nets[0].layout_db > 6.0);
     }
@@ -326,10 +326,10 @@ fn a_gap_in_the_plane_is_found_and_costs() {
         .find(|c| c.text.contains("gap"))
         .unwrap();
     assert!(
-        (gap.at[0] - 50.0).abs() < 1.5 && gap.text.contains("mm around"),
+        (gap.at[0] - 50.0).abs() < 1.5 && gap.text.contains("detours"),
         "{gap:?}"
     );
-    assert!(split.nets[0].causes[0].text.contains("can’t get around"));
+    assert!(split.nets[0].causes[0].text.contains("no return path"));
     assert!(bare.nets[0].causes[0].text.contains("no plane"));
     assert!(bare
         .notes
@@ -397,11 +397,17 @@ fn it_never_promises_a_pass_and_says_what_it_lacks() {
     );
     assert_eq!(quiet.verdict, LoopVerdict::Good, "{}", quiet.because);
     let all = format!("{quiet:?}").to_lowercase();
-    assert!(!all.contains("will pass") && !all.contains("compliant") && all.contains("no test"));
+    assert!(
+        !all.contains("will pass")
+            && !all.contains("compliant")
+            && all.contains("does not replace a chamber test")
+    );
     // Nothing is known: a question, not an answer.
     let r = ask(&board("CLK", 30.0, &[SOLID]), &EmissionQuestion::default());
     assert!(
-        r.verdict == LoopVerdict::Open && r.unknown == ["CLK"] && r.todo.contains("Say how fast")
+        r.verdict == LoopVerdict::Open
+            && r.unknown == ["CLK"]
+            && r.todo.contains("Enter the frequency")
     );
     // A figure left out is assumed, and marked.
     let half = GivenSignal {
@@ -415,7 +421,7 @@ fn it_never_promises_a_pass_and_says_what_it_lacks() {
     };
     let r = ask(&board("CLK", 30.0, &[SOLID]), &q);
     assert_eq!(r.nets[0].signal.assumed, ["voltage", "edge"]);
-    assert!(r.nets[0].signal.origin == Origin::Given && r.because.contains("without any cable"));
+    assert!(r.nets[0].signal.origin == Origin::Given && r.because.contains("No cable"));
     for bad in [("NOPE", 1.0), ("CLK", -1.0)] {
         let g = GivenSignal {
             hertz: Some(bad.1),

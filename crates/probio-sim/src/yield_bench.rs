@@ -111,7 +111,7 @@ fn grid(i: usize, stop: f64) -> f64 {
 fn limits_of(q: &YieldQuestion, nominal: f64) -> Result<Limits, String> {
     if nominal.abs() < 1e-9 && q.low.is_none() && q.high.is_none() {
         return Err(format!(
-            "{} measures 0 V with every part at its value, and a share of that allows nothing. Say the lowest or highest voltage that passes",
+            "{} measures 0 V with every part at its value, so a percentage limit is not possible. Enter the lowest or highest voltage that passes",
             q.net
         ));
     }
@@ -161,7 +161,7 @@ impl Bench<'_> {
         let mut last_error = String::new();
         let stop = match self.analysis {
             AnalysisConfig::Transient { stop_s, .. } => *stop_s,
-            _ => return Err("Yield is judged over time".into()),
+            _ => return Err("Yield is evaluated over time".into()),
         };
         let mut run = |points: &[Vec<f64>]| -> Result<Vec<Option<f64>>, String> {
             let tries: Vec<Vec<(ComponentId, f64)>> = points
@@ -240,7 +240,7 @@ impl Bench<'_> {
             waves_x = (0..DRAWN[0]).map(|i| grid(i, stop)).collect();
         }
         let mut notes = vec![
-            "Resistors, capacitors and inductors vary, independently of each other. Chips, diodes, transistors and supplies stay as they are.".to_string(),
+            "Resistors, capacitors and inductors vary, independently of each other. Chips, diodes, transistors and supplies are not varied.".to_string(),
         ];
         if !assumed.is_empty() {
             notes.push("Where the schematic gives no tolerance, 1 % is assumed for resistors, 10 % for capacitors and 5 % for inductors.".into());

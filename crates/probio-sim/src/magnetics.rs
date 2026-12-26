@@ -838,10 +838,9 @@ pub fn judge(part: &str, demand: Demand, kind: Kind, around: Conditions) -> Core
     match kind {
         _ if demand.peak_a < NOTHING_A => {
             verdict = LoopVerdict::Open;
-            headline = format!("Next to no current goes through {part}");
+            headline = format!("{part} carries almost no current");
             because =
-                "There is nothing to judge until what it feeds takes a current in the simulation."
-                    .to_string();
+                "It can be evaluated once its load draws current in the simulation.".to_string();
             todo = String::new();
         }
         Kind::Bought {
@@ -854,7 +853,7 @@ pub fn judge(part: &str, demand: Demand, kind: Kind, around: Conditions) -> Core
                 in_amps(demand.rms_a)
             );
             todo = format!(
-                "Choose one that saturates above {}, or type in what its datasheet says.",
+                "Choose one that saturates above {}, or enter the datasheet value.",
                 in_amps(look_for_a)
             );
         }
@@ -876,7 +875,7 @@ pub fn judge(part: &str, demand: Demand, kind: Kind, around: Conditions) -> Core
                 _ => format!("{part} keeps its inductance"),
             };
             because = format!(
-                "Its current goes up to {peak}, which is {:.0} % of the {} it is made for.",
+                "Its current goes up to {peak}, which is {:.0} % of its rating of {}.",
                 share * 100.0,
                 in_amps(most)
             );
@@ -897,7 +896,7 @@ pub fn judge(part: &str, demand: Demand, kind: Kind, around: Conditions) -> Core
             };
             let smallest = choices.first().map(|w| {
                 format!(
-                    "{} with {} and a gap of {} mm would do.",
+                    "{} with {} and a gap of {} mm is suitable.",
                     w.core,
                     turns_of(w.turns),
                     short(w.gap_mm)
@@ -916,23 +915,25 @@ pub fn judge(part: &str, demand: Demand, kind: Kind, around: Conditions) -> Core
                         format!("The core of {part} saturates")
                     }
                     (LoopVerdict::Bad, _) => {
-                        format!("{part} gets to {}", warmth(w.temp_c))
+                        format!("{part} reaches {}", warmth(w.temp_c))
                     }
                     (LoopVerdict::Risky, true) => {
                         format!("The core of {part} is close to saturation")
                     }
-                    (LoopVerdict::Risky, false) => format!("{part} gets close to its limit"),
+                    (LoopVerdict::Risky, false) => {
+                        format!("{part} approaches its temperature limit")
+                    }
                     (LoopVerdict::Open, _) => format!("{part} does not saturate"),
-                    _ => format!("{part} stays clear of saturation"),
+                    _ => format!("{part} does not saturate and keeps its margin"),
                 };
                 because = if demand.is_unsettled {
                     format!(
-                        "At {peak} the flux is {:.0} mT, and the core holds {:.0} mT. Its current has not settled in this run, so its losses are not known.",
+                        "At {peak} the flux is {:.0} mT, and the core saturates at {:.0} mT. Its current has not settled in this run, so its losses are not known.",
                         w.peak_t * 1e3,
                         w.limit_t * 1e3
                     )
                 } else {
-                    format!("At {peak} the flux is {:.0} mT, and the core holds {:.0} mT. It loses {} in the core and {} in the winding, and gets to {}.",
+                    format!("At {peak} the flux is {:.0} mT, and the core saturates at {:.0} mT. It loses {} in the core and {} in the winding, and reaches {}.",
                         w.peak_t * 1e3,
                         w.limit_t * 1e3,
                         in_watts(w.core_w),
@@ -952,10 +953,10 @@ pub fn judge(part: &str, demand: Demand, kind: Kind, around: Conditions) -> Core
                 verdict = LoopVerdict::Bad;
                 headline = format!("{} can't be wound to this inductance", core.name);
                 because = turns.map_or_else(
-                    || "No number of turns gives it without far too long a gap.".to_string(),
+                    || "Every number of turns needs an impractical gap.".to_string(),
                     |n| {
                         format!(
-                            "With {} it gives less, or needs far too long a gap.",
+                            "With {} it gives less, or needs an impractical gap.",
                             turns_of(n)
                         )
                     },

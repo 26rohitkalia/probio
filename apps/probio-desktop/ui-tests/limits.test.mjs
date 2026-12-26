@@ -47,7 +47,7 @@ test('loop verdicts', () => {
   const verdict = (mag_db, phase_margin_deg = null) => loopVerdict({ mag_db, stability: { phase_margin_deg, gain_crossover_hz: 1e5 } }).title;
   assert.equal(verdict([-300, -300]), 'No feedback');
   assert.equal(verdict([-10, -20]), 'Cannot oscillate');
-  assert.equal(verdict([60, 10]), 'No verdict yet');
+  assert.equal(verdict([60, 10]), 'No verdict');
   assert.equal(verdict([60, -10], -5), 'Unstable');
   assert.equal(verdict([60, -10], 20), 'Nearly unstable');
   assert.equal(verdict([60, -10], 65), 'Stable');

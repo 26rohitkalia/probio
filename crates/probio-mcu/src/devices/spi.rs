@@ -43,7 +43,7 @@ pub(super) fn kind_of(up: &str, has: &dyn Fn(&str) -> bool) -> Option<Kind> {
         kind(
             |io, _, _| Box::new(Digits::new(io)),
             &[],
-            "it does not drive its LEDs. Its panel says what they would show",
+            "it does not drive its LEDs. Its panel lists their state",
         )
     } else if is(&["HX711"]) {
         kind(|io, _, _| Box::new(Hx711::new(io)), &[], "")

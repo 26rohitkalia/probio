@@ -275,7 +275,7 @@ fn the_halves_of_a_pair_and_tracks_far_away_are_left_out() {
     for net in ["USB_DP", "SLOW"] {
         let r = ask(&doc, &copper, &about(net));
         assert!(r.neighbours.is_empty() && r.verdict == LoopVerdict::Good);
-        assert!(r.headline.contains("Nothing"));
+        assert!(r.headline.contains("No coupling"));
     }
     for q in [
         about("NOPE"),
@@ -359,7 +359,7 @@ fn what_the_project_says_counts_for_its_net_only() {
     // Nonsense in the file is as if it weren't there.
     let odd = with("CLK", figure::RISE_SECONDS, -1.0);
     assert!((odd.volts - usual.volts).abs() < 1e-12);
-    // The worst on the board is the one furthest over what it may take.
+    // Most critical on the board is the one furthest over what it may take.
     let mut q = CrosstalkQuestion::default();
     for (net, v) in [("CLK", 0.01), ("DATA", 3.0)] {
         q.given.set(
@@ -496,7 +496,7 @@ fn a_bus_does_not_flood_the_review() {
     assert_eq!(r.judged.len(), 5);
     let last = r.judged.last().unwrap();
     assert!(last.net.is_none() && last.verdict != LoopVerdict::Good);
-    assert_eq!(last.headline, "4 more nets are disturbed");
+    assert_eq!(last.headline, "Coupling into 4 more nets");
 }
 
 /// Where a symbol doesn't say which pins are outputs, nothing is worse than risky, in the list too.

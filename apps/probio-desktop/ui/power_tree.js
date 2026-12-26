@@ -15,7 +15,7 @@ export function inOrder(supplies) {
   return out;
 }
 
-const FROM = { name: 'taken from its name', unknown: 'nothing seems to feed it' };
+const FROM = { name: 'taken from its name', unknown: 'no source found' };
 
 export function powerTreeHtml(supplies, { canEdit = true } = {}) {
   // A net that nothing feeds floats wherever the solver leaves it, even at kilovolts.
@@ -37,9 +37,9 @@ export function powerTreeHtml(supplies, { canEdit = true } = {}) {
       <span class="pt-head"><strong class="mono ellipsis">${escapeHtml(name)}</strong><span class="mono">${escapeHtml(volts(s))}</span><span class="mono pt-amps">${escapeHtml(amps(s.amps))}</span></span>
       ${facts ? `<span class="pt-facts">${escapeHtml(facts)}</span>` : ''}
       ${used == null ? '' : `<span class="pt-bar ${used > 1 ? 'bad' : used > 0.8 ? 'warn' : ''}"><i style="width:${Math.min(100, used * 100).toFixed(1)}%"></i></span>
-      <span class="pt-facts">${Math.round(used * 100)}% of the ${escapeHtml(amps(most))} it can give${by === 'heat' ? ' before it gets too hot' : ''}</span>`}
+      <span class="pt-facts">${Math.round(used * 100)}% of the ${escapeHtml(amps(most))} it can give${by === 'heat' ? ' before the thermal limit' : ''}</span>`}
       ${takes.length ? `<span class="pt-facts">To ${escapeHtml(takes.join(', '))}</span>` : ''}
-      ${s.unknown.length ? `<span class="pt-facts t-warn">${canEdit ? `Without ${escapeHtml(s.unknown.join(', '))}: enter what ${s.unknown.length === 1 ? 'it draws' : 'they draw'}` : `Not counting ${escapeHtml(s.unknown.join(', '))}`}</span>` : ''}
+      ${s.unknown.length ? `<span class="pt-facts t-warn">${canEdit ? `Without ${escapeHtml(s.unknown.join(', '))}: current not known` : `Not counting ${escapeHtml(s.unknown.join(', '))}`}</span>` : ''}
     </button>`;
   }).join('');
 }

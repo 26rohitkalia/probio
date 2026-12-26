@@ -47,7 +47,7 @@ pub const DEFAULT_GSHUNT_S: f64 = 1e-12;
 pub enum DeckError {
     #[error("security sanitizer rejected deck: {0}")]
     Sanitize(#[from] SanitizeError),
-    #[error("there is nothing to simulate: no pin on this drawing is connected to a net")]
+    #[error("nothing to simulate: no pin is connected to a net")]
     MissingGround,
     #[error("component `{0}` has insufficient connected pins for SPICE export")]
     DisconnectedComponent(String),
@@ -2516,7 +2516,7 @@ fn device_card(
                     .filter_map(|p| doc.pins.get(p.0 as usize))
                     .any(|p| p.name.trim().eq_ignore_ascii_case("REF")) =>
         {
-            Err("its symbol doesn't say which pin is REF".to_string())
+            Err("its symbol does not mark the REF pin".to_string())
         }
         _ => {
             let elem = ensure_prefix(safe_ref, 'X');

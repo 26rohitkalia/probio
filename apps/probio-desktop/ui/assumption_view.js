@@ -17,7 +17,7 @@ export async function renderAssumptions(root, state, api, { title, net, part }) 
   root.innerHTML = `
     <div class="inst-card">
       <h3><span>${title}</span></h3>
-      <p class="inst-note">${state.projectPath ? 'What no KiCad file says. Every tool uses it in place of a guess. It is kept in probio.toml beside the project, so it goes along in Git.' : 'What no KiCad file says. Every tool uses it in place of a guess. It is kept until you open another circuit.'}</p>
+      <p class="inst-note">${state.projectPath ? 'Facts that no KiCad file contains. Every tool uses them in place of an assumption. Stored in probio.toml beside the project.' : 'Facts that no KiCad file contains. Every tool uses them in place of an assumption. Kept until another circuit is opened.'}</p>
       <div id="as-board"></div>
       <div id="as-rows"></div>
       <div class="inst-actions" id="as-add"></div>
@@ -35,7 +35,7 @@ export async function renderAssumptions(root, state, api, { title, net, part }) 
       const usual = f.usual != null ? `${f.choices.find(([c]) => c === f.usual)[1]}?` : 'Not said';
       return `<select class="pill-select" ${attrs}>${option('', usual, v == null)}${f.choices.map(([c, name]) => option(c, name, c === v)).join('')}</select>`;
     }
-    return `<input class="eng-input" ${attrs} value="${v == null ? '' : sayFigure(key, v)}" placeholder="${f.usual != null ? `${sayFigure(key, f.usual)}?` : 'How much?'}" title="Clear it to forget it" />`;
+    return `<input class="eng-input" ${attrs} value="${v == null ? '' : sayFigure(key, v)}" placeholder="${f.usual != null ? `${sayFigure(key, f.usual)}?` : 'Value'}" title="Clear it to forget it" />`;
   };
   const aboutOf = ({ dataset: d }) => (d.net ? { net: d.net } : d.part ? { part: d.part } : {});
 
@@ -55,7 +55,7 @@ export async function renderAssumptions(root, state, api, { title, net, part }) 
       const who = `<span class="mono t-ink">${escapeHtml(a.net ?? a.part)}</span>`;
       const note = !isThere ? badge('warn', 'Not on the schematic') : a.r ? `<input class="eng-input as-note" data-key="note" ${attrs} value="${escapeHtml(a.r.note ?? '')}" placeholder="Where from?" title="${escapeHtml(a.r.note ?? 'Where this is from, such as a datasheet and its page')}" aria-label="Note on ${escapeHtml(a.net ?? a.part)}" />` : '';
       keys.forEach((k, i) => rows.push([i ? '' : who, FIGURES[k].name, input(k, a, a.r?.[k] ?? null), used(k), i ? '' : note]));
-      if (isWaiting && left.length) rows.push([keys.length ? '' : who, `<select class="pill-select" data-more ${attrs} aria-label="What to say about ${escapeHtml(a.net ?? a.part)}">${option('', 'What about it?', true)}${left.map((k) => option(k, FIGURES[k].name)).join('')}</select>`, '', '', '']);
+      if (isWaiting && left.length) rows.push([keys.length ? '' : who, `<select class="pill-select" data-more ${attrs} aria-label="Property of ${escapeHtml(a.net ?? a.part)}">${option('', 'Property', true)}${left.map((k) => option(k, FIGURES[k].name)).join('')}</select>`, '', '', '']);
     }
     $('as-rows').innerHTML = rows.length ? table(['Nets and parts', '', '', 'Used by', 'Note'], rows) : '<p class="inst-note">Nothing is said about a net or a part yet. What you type into a tool shows up here, or start below.</p>';
 
@@ -63,14 +63,14 @@ export async function renderAssumptions(root, state, api, { title, net, part }) 
     const free = (list, kind) => list.filter((n) => { const r = said.find((x) => x[kind] === n)?.r; return !r || ofKind(kind).some((k) => !(k in r)); });
     const sorted = (list) => [...list].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
     const group = (label, kind, list) => (list.length ? `<optgroup label="${label}">${list.map((n) => `<option value="${kind}:${escapeHtml(n)}">${escapeHtml(n)}</option>`).join('')}</optgroup>` : '');
-    $('as-add').innerHTML = select('as-new', option('', 'Say something about a net or part…', true)
+    $('as-add').innerHTML = select('as-new', option('', 'Add an assumption for a net or part…', true)
       + group('Nets', 'net', free(getSchematicNets(state).map((n) => n.name), 'net')) + group('Parts', 'part', free(sorted(parts).filter((p) => !p.startsWith('#')), 'part')));
 
     $('as-loads').innerHTML = draws.length ? table(['Chips draw', 'From', '', 'Used by'], draws.map((l, i) => [
       `<span class="mono t-ink">${escapeHtml(l.part)}</span>`, `<span class="mono">${escapeHtml(l.net)}</span>`,
       `<input class="eng-input" data-load="${i}" value="${formatEngUnit(l.amps, 'A', 3)}" title="Clear it to forget it" aria-label="What ${escapeHtml(l.part)} draws from ${escapeHtml(l.net)}" />`, 'Every run',
     ])) : '';
-    $('as-notes').innerHTML = [...given.faults(), 'A value with a question mark is what counts as long as you say nothing.'].map((t) => `<p>${escapeHtml(t)}</p>`).join('');
+    $('as-notes').innerHTML = [...given.faults(), 'A value with a question mark is the default.'].map((t) => `<p>${escapeHtml(t)}</p>`).join('');
     bind();
   };
 

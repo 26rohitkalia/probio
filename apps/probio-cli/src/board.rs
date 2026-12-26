@@ -93,7 +93,7 @@ pub fn print(report: &WiringReport) {
         }
     }
     for net in &report.not_routed {
-        println!("not routed yet, taken as ideal: {net}");
+        println!("not routed, treated as ideal: {net}");
     }
 }
 
@@ -288,7 +288,7 @@ pub fn supply(
         "assumed": {
             "ripple": ask.share, "step_a": ask.amps,
             "source": "20 mΩ and 100 nH for the part that feeds a supply",
-            "capacitors": "what is left at voltage from value, case and rating, for several makers",
+            "capacitors": "capacitance under DC bias from value, case and rating, for several manufacturers",
         },
     }))
 }
@@ -430,7 +430,7 @@ pub fn print_layout(areas: &[AreaReview]) {
     }
     for a in areas {
         for text in &a.left_out {
-            println!("  Not judged: {}: {text}", a.name);
+            println!("  Not evaluated: {}: {text}", a.name);
         }
     }
 }
@@ -520,7 +520,7 @@ pub fn design_review(sch: &Path, doc: &SchematicDocument, stop: &str) -> Result<
         .flat_map(|r| crate::describe_notes(&r.model_notes));
     Ok(json!({
         "verdict": if bad > 0 { "bad" } else if risky > 0 { "risky" } else if open > 0 || failed.is_some() || no_layout.is_some() { "open" } else { "good" },
-        "headline": format!("{bad} problems, {risky} risks, {open} that can't be told, {} fine", fine.len()),
+        "headline": format!("{bad} problems, {risky} risks, {open} undetermined, {} passed", fine.len()),
         "found": found.into_iter().map(|(_, row)| row).collect::<Vec<_>>(),
         "accepted": accepted, "fine": fine, "left_out": left_out,
         "simulation_failed": failed, "layout_not_judged": no_layout,
@@ -591,7 +591,7 @@ fn over_time(stop: &str) -> Result<probio_sim::AnalysisConfig, String> {
     })
 }
 
-/// Judge an inductor by its current in a simulation.
+/// Evaluate an inductor by its current in a simulation.
 pub fn inductor(
     sch: &Path,
     doc: &SchematicDocument,
@@ -626,7 +626,7 @@ pub fn print_inductor(r: &CoreReport) {
         println!("  {}", line(w));
     }
     if !r.choices.is_empty() {
-        println!("  The smallest cores that do:");
+        println!("  The smallest suitable cores:");
     }
     for w in &r.choices {
         println!("  → {}", line(w));
@@ -645,7 +645,7 @@ pub fn tolerance(text: &str) -> Result<(String, f64), String> {
             let pct = pct.trim().trim_end_matches('%').trim().parse().ok()?;
             Some((part.trim().to_string(), pct))
         })
-        .ok_or_else(|| format!("`{text}` is no tolerance: write it as R1=0.1"))
+        .ok_or_else(|| format!("`{text}` is not a tolerance: write it as R1=0.1"))
 }
 
 /// How many boards miss a limit, over simulations with varied parts.
@@ -695,7 +695,7 @@ pub fn yield_of(
 /// `usb-high` as a kind of pair.
 pub fn pair_kind(name: &str) -> Result<PairKind, String> {
     PairKind::named(&name.replace('-', "_")).ok_or_else(|| {
-        format!("{name} is no kind of pair. Known: usb-high, usb-full, ethernet-1000, ethernet-100, can, lvds, usb-super, pcie, sata, hdmi, display-port, mipi")
+        format!("{name} is not a known interface. Known: usb-high, usb-full, ethernet-1000, ethernet-100, can, lvds, usb-super, pcie, sata, hdmi, display-port, mipi")
     })
 }
 
@@ -847,12 +847,12 @@ pub fn print_impedance(r: &ImpedanceReport, nets: &[NetChoice]) {
 pub fn standard(name: &str) -> Result<Standard, String> {
     let name = name.to_ascii_lowercase().replace('-', "_");
     serde_json::from_value(Value::String(name.clone()))
-        .map_err(|_| format!("`{name}` is none of cispr-b, cispr-a, fcc-b and fcc-a"))
+        .map_err(|_| format!("`{name}` is not a limit. Known: cispr-b, cispr-a, fcc-b, fcc-a"))
 }
 
 /// `SCK=8M,3.3,2n` as a net, how often, how much and how fast.
 pub fn signal(text: &str) -> Result<(String, GivenSignal), String> {
-    let wrong = || format!("`{text}` is no signal: write it as SCK=8M,3.3,2n");
+    let wrong = || format!("`{text}` is not a signal: write it as SCK=8M,3.3,2n");
     let (net, figures) = text.rsplit_once('=').ok_or_else(wrong)?;
     let mut figures = figures.split(',').map(|f| {
         probio_core::value::parse_engineering_value(f.trim())
@@ -912,7 +912,7 @@ pub fn print_emissions(r: &EmissionReport) {
         );
     }
     if !r.unknown.is_empty() {
-        println!("  Not known how fast: {}", r.unknown.join(", "));
+        println!("  Frequency not known: {}", r.unknown.join(", "));
     }
     for n in &r.notes {
         println!("  {n}");

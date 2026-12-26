@@ -244,12 +244,7 @@ fn firmware_talks_to_the_chips_around_it() {
             .filter(|f| f.rule == "i2c-address")
             .map(|f| f.headline.as_str())
             .collect();
-        assert_eq!(
-            silent,
-            ["Nobody answers at I²C address 0x3D"],
-            "{}",
-            chip.value
-        );
+        assert_eq!(silent, ["No device at I²C address 0x3D"], "{}", chip.value);
     }
 }
 

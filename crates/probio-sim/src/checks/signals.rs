@@ -122,7 +122,7 @@ fn i2c_pull_ups(board: &mut Board) {
             why: if leaves {
                 "Chips on an I²C bus only pull it low. It leaves the board, so the resistors may be at the other end."
             } else {
-                "Chips on an I²C bus only pull it low. Without a resistor to the supply it never goes high, unless a chip turns on a resistor of its own."
+                "Chips on an I²C bus only pull it low. Without a resistor to the supply it never goes high, unless a chip enables an internal pull-up."
             }
             .to_string(),
             fix: "Add 2.2 kΩ to 10 kΩ from each line to the supply of the bus.".to_string(),
@@ -312,13 +312,23 @@ fn logic_levels(board: &mut Board) {
             severity: if too_high { RISK } else { NOTE },
             basis: Basis::Calculated,
             reference: to,
-            headline: format!("Gets {} signals from {from}, but runs on {}", volts(va), volts(vb)),
+            headline: format!(
+                "Gets {} signals from {from}, but runs on {}",
+                volts(va),
+                volts(vb)
+            ),
             why: if too_high {
-                format!("On {}. Most chips take no more than their own supply on an input.", list(&names))
+                format!(
+                    "On {}. Most inputs are limited to the supply voltage of the chip.",
+                    list(&names)
+                )
             } else {
-                format!("On {}. Many chips want seven tenths of their supply before they read a high level.", list(&names))
+                format!(
+                    "On {}. Many chips need 70 % of their supply for a high level.",
+                    list(&names)
+                )
             },
-            fix: "Check the datasheet for the levels its inputs take, or add a level shifter.".to_string(),
+            fix: "Check the input levels in the datasheet, or add a level shifter.".to_string(),
         });
     }
     board.cover("Logic levels between supplies", checked, Vec::new());
@@ -389,10 +399,11 @@ fn over_supply(board: &mut Board) {
             reference: &reference,
             headline: format!("{pin} reaches {}", volts(reached)),
             why: format!(
-                "The chip runs on {}. Most take no more than half a volt above that.",
+                "The chip runs on {}. The usual limit is 0.5 V above that.",
                 volts(supply)
             ),
-            fix: "Lower the voltage with a divider, or check that this pin takes it.".to_string(),
+            fix: "Lower the voltage with a divider, or check that this pin tolerates it."
+                .to_string(),
         });
     }
     board.cover("Signals within each chip's supply", checked, Vec::new());
@@ -438,7 +449,7 @@ pub(super) fn coils(board: &mut Board) {
             basis: Basis::Calculated,
             reference: &reference,
             headline: "No diode across its coil".to_string(),
-            why: format!("When the transistor on {} turns off, the coil raises the voltage until something breaks down.", board.describe(net)),
+            why: format!("When the transistor on {} turns off, the coil voltage rises until a part breaks down.", board.describe(net)),
             fix: "Add a diode across the coil, cathode to the supply.".to_string(),
         });
     }

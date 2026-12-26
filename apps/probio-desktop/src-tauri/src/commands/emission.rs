@@ -14,7 +14,7 @@ pub async fn study_emissions(
 ) -> Result<EmissionReport, String> {
     let copper = board_facts(&state.rt)
         .copper
-        .ok_or("There is no board yet")?;
+        .ok_or("The project has no board")?;
     let (doc, found) = {
         let rt = state
             .rt

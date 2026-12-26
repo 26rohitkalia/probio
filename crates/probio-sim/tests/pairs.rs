@@ -206,7 +206,7 @@ fn a_hole_in_the_plane_and_a_branch_are_found() {
         &board(&straight(USB, 80.0, W, APART), half),
         PairKind::UsbHigh,
     );
-    assert!(verdict(&r, "Plane") != LoopVerdict::Good && r.todo.contains("ground under it"));
+    assert!(verdict(&r, "Plane") != LoopVerdict::Good && r.todo.contains("ground beneath"));
     let stub = straight(USB, 80.0, W, APART) + &line(USB[0], W, &[[50.0, 30.0], [50.0, 22.0]]);
     let r = ask(&doc, &board(&stub, SOLID), PairKind::UsbHigh);
     let c = r.checks.iter().find(|c| c.name == "Branches").unwrap();
@@ -299,7 +299,7 @@ fn boards_without_a_pair_and_wrong_names_say_so() {
         &PairQuestion::default(),
     )
     .unwrap();
-    assert!(beside.notes.iter().any(|n| n.contains("only assumed")) && beside.together > 0.9);
+    assert!(beside.notes.iter().any(|n| n.contains("assumed, neither")) && beside.together > 0.9);
     let doc = schematic(USB, None, "Chip:Hub");
     let copper = board(&straight(USB, 50.0, W, APART), SOLID);
     let q = PairQuestion {

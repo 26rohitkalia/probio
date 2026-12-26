@@ -722,12 +722,12 @@ impl<'a> Board<'a> {
         } else if dead {
             (
                 VerdictLevel::Unknown,
-                "Nothing powers this circuit yet".to_string(),
+                "No supply drives this circuit".to_string(),
             )
         } else if risks == 0 && self.coverage.iter().all(|c| c.checked == 0) {
             (
                 VerdictLevel::Unknown,
-                "Nothing could be checked in this run".to_string(),
+                "No checks apply to this run".to_string(),
             )
         } else if risks > 0 {
             (
@@ -740,7 +740,7 @@ impl<'a> Board<'a> {
                 if detail.is_empty() {
                     "No problems found"
                 } else {
-                    "No problems found in what was checked"
+                    "No problems found by the checks that ran"
                 }
                 .to_string(),
             )

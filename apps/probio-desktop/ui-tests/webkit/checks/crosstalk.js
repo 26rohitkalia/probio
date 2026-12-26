@@ -58,7 +58,7 @@ await wait(300);
 check('another net has its own limit', asked().net === second && asked().limitV === null && $('#xt-net').value === second && $('#xt-limit').value === '', JSON.stringify(asked()));
 root.querySelector('[data-try="0"]').click();
 await wait(300);
-check('Try it asks again with the change', asked().tried[0].kind === 'capacitor' && /stays quiet/.test(text('#xt-verdict')) && /Trying: Put/.test(text('#xt-tried')), text('#xt-tried'));
+check('Try it asks again with the change', asked().tried[0].kind === 'capacitor' && /stays quiet/.test(text('#xt-verdict')) && /With: Put/.test(text('#xt-tried')), text('#xt-tried'));
 root.querySelector('[data-back]').click();
 await wait(300);
 check('and back', !asked().tried.length && !text('#xt-tried'));

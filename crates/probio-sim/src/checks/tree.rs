@@ -230,14 +230,17 @@ pub(super) fn check(board: &mut Board) -> Vec<Supply> {
             severity: if s.amps > most { PROBLEM } else { RISK },
             basis: Basis::Simulated,
             reference: &comp.reference,
-            headline: format!("Gives {:.0}% of the current it can", 100.0 * s.amps / most),
+            headline: format!(
+                "Loaded to {:.0}% of its current rating",
+                100.0 * s.amps / most
+            ),
             why: format!(
-                "{} takes {} on average. This regulator is made for {}.",
+                "{} takes {} on average. This regulator is rated for {}.",
                 s.net,
                 amps(s.amps),
                 amps(most)
             ),
-            fix: "Use a regulator for more current, or take less from it.".to_string(),
+            fix: "Use a regulator with a higher rating, or reduce the load.".to_string(),
         });
     }
     supplies

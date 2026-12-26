@@ -30,10 +30,10 @@ const INVALID_PARAMS: i64 = -32602;
 const UNSUPPORTED_VERSION: i64 = -32022;
 
 /// What a model has to know before it picks a tool.
-const INSTRUCTIONS: &str = "Probio simulates and judges KiCad designs: the schematic in ngspice and the board from its real copper. \
-Start with review_design to judge a whole design, or inspect_schematic to learn what is on it; run_simulation gives voltages and currents, and the analyze_ tools answer one question about the .kicad_pcb each. \
+const INSTRUCTIONS: &str = "Probio simulates and evaluates KiCad designs: the schematic in ngspice and the board from its real copper. \
+Start with review_design to review a whole design, or inspect_schematic to learn what is on it; run_simulation gives voltages and currents, and the analyze_ tools answer one question about the .kicad_pcb each. \
 `project` may be left out if the workspace holds one project. \
-Answers have a verdict, a headline, because (the evidence) and todo or fixes, each fix solved again to see what it does. \
+Answers have a verdict, a headline, because (the evidence) and todo or fixes, each fix solved again for its effect. \
 Tell the user what is assumed (`assumed`, `notes`, parts_not_simulated_as_themselves, `skipped`) along with the verdict: an answer covers only what was checked. \
 `cut_short` names lists that were too long to show whole: ask for the rest by net or part. \
 What the user knows about nets, parts or the board belongs in probio.toml next to the project, where every tool reads it: \

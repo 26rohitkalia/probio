@@ -20,14 +20,13 @@ pub(super) fn check(board: &mut Board) {
             // Either the program or the board can be the one that is wrong about the crystal.
             let (headline, fix) = if mistake.contains("crystal") {
                 (
-                    "Its program is for another clock than the board has",
-                    "Put the crystal on the board that the program is for, or build the program \
-                     for the clock the board has.",
+                    "The program expects a different clock",
+                    "Fit the crystal the program expects, or build the program for the clock on the board.",
                 )
             } else {
                 (
-                    "Its firmware sets the chip up wrongly",
-                    "The real chip behaves the same way. Correct it where the program starts.",
+                    "Its firmware configures the chip incorrectly",
+                    "The real chip behaves the same way. Correct the start-up code.",
                 )
             };
             board.findings.push(CircuitLintFinding {
@@ -60,9 +59,8 @@ pub(super) fn check(board: &mut Board) {
         } else {
             (
                 "Its firmware crashes",
-                format!("After that it does nothing: {fault}{place}."),
-                "Look at that place in the program. If it runs on the real chip, the file may be \
-                 for another one, or use a part of it that Probio does not simulate.",
+                format!("Execution stopped: {fault}{place}."),
+                "Inspect that location in the program. If the program runs on the real chip, the file may be built for another chip or use a peripheral that Probio does not simulate.",
             )
         };
         board.findings.push(CircuitLintFinding {
@@ -115,11 +113,11 @@ fn addresses(board: &mut Board) {
                 severity: PROBLEM.to_string(),
                 headline: format!("{} have the same I²C address", list(chips)),
                 explanation: format!(
-                    "They all answer at 0x{address:02X}, over each other, and none can be talked to by itself."
+                    "All of them respond at 0x{address:02X}, so none can be addressed individually."
                 ),
                 rule: "i2c-address".to_string(),
                 basis: Basis::Simulated,
-                fix: "Wire the address pins of one of them differently.".to_string(),
+                fix: "Change the address pins of one of them.".to_string(),
                 place: None,
                 remedy: Vec::new(),
             });
@@ -147,7 +145,7 @@ fn addresses(board: &mut Board) {
         board.findings.push(CircuitLintFinding {
             reference: devices[0].reference.clone(),
             severity: RISK.to_string(),
-            headline: format!("Nobody answers at I²C address {}", list(&silent)),
+            headline: format!("No device at I²C address {}", list(&silent)),
             explanation: format!(
                 "The program calls it, but on this bus {}.",
                 there.join(" and ")

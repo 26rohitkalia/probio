@@ -59,7 +59,7 @@ export async function renderEye(root, state, api, { title, net }) {
     return { s, eye, detected };
   }, ({ s, eye, detected }) => {
     const rate = 1 / eye.bit;
-    root.querySelector('#eye-note').textContent = `${detected ? 'Detected ' : ''}${formatEngUnit(rate, 'bit/s', 4)}, ${eye.count} bits.${eye.count < 50 ? ' A longer run catches more of the worst cases.' : ''}`;
+    root.querySelector('#eye-note').textContent = `${detected ? 'Detected ' : ''}${formatEngUnit(rate, 'bit/s', 4)}, ${eye.count} bits.${eye.count < 50 ? ' A longer run covers more bit patterns.' : ''}`;
     root.querySelector('#eye-facts').innerHTML = facts([
       ['Opening, height', eye.height == null ? null : eye.height > 0 ? formatEngUnit(eye.height, s.unit, 3) : 'Closed'],
       ['Opening, width', eye.width > 0 ? `${formatEngUnit(eye.width, 's', 3)}, ${Math.round((100 * eye.width) / eye.bit)} %` : 'Closed'],

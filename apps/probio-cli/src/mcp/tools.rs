@@ -45,7 +45,7 @@ fn list() -> Value {
     json!([
         {
             "name": "review_design",
-            "description": "Start here to judge a whole design. Simulates it, checks it, and has every layout tool judge the .kicad_pcb next to it: pairs, crosstalk, emissions, temperature, switching loops and chip supplies. `found` lists what is wrong or can't be told, worst first, each with its reason, what to do and the tool that has the details and tried fixes. `accepted` lists findings the project accepts, with the reason. `fine` lists what is in order, `left_out` what was not judged. Takes some seconds.",
+            "description": "Start here to review a whole design. Simulates it, checks it, and evaluates the .kicad_pcb next to it with every layout tool: pairs, crosstalk, emissions, temperature, switching loops and chip supplies. `found` lists problems, risks and undetermined items, most severe first, each with its reason, the action and the tool with the details and solved fixes. `accepted` lists findings the project accepts, with the reason. `fine` lists what passed, `left_out` what was not evaluated. Takes some seconds.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -56,7 +56,7 @@ fn list() -> Value {
         },
         {
             "name": "inspect_schematic",
-            "description": "Parse a KiCad schematic (.kicad_sch or .kicad_pro) natively and return its parts, every net with the pins on it (`U1.3 SCK`), and whether it can be simulated. `assumptions` is what the user said about nets, parts and the board in probio.toml (rise times, heat, targets): every analysis uses it unless its arguments say otherwise.",
+            "description": "Parse a KiCad schematic (.kicad_sch or .kicad_pro) natively and return its parts, every net with the pins on it (`U1.3 SCK`), and whether it can be simulated. `assumptions` holds the user's facts about nets, parts and the board in probio.toml (rise times, heat, targets): every analysis uses it unless its arguments say otherwise.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -117,8 +117,8 @@ fn list() -> Value {
                 "properties": {
                     "project": project.clone(),
                     "stage": { "type": "string", "description": "Only this stage, such as U1" },
-                    "volts": { "type": "number", "exclusiveMinimum": 0, "description": "Voltage it switches, if the name of its supply doesn't say" },
-                    "edge_ns": { "type": "number", "exclusiveMinimum": 0, "description": "Time its switch takes, in nanoseconds" },
+                    "volts": { "type": "number", "exclusiveMinimum": 0, "description": "Voltage it switches, if not in the name of its supply" },
+                    "edge_ns": { "type": "number", "exclusiveMinimum": 0, "description": "Switching time, in nanoseconds" },
                     "node_pf": { "type": "number", "exclusiveMinimum": 0, "description": "Capacitance of its switch node, in picofarads" },
                     "fixes": { "type": "boolean", "default": true, "description": "Also try changes to the layout" }
                 }
@@ -126,15 +126,15 @@ fn list() -> Value {
         },
         {
             "name": "analyze_supply",
-            "description": "Judge what each chip sees when it looks into its supply: impedance from 100 kHz up against a target from ripple and current step, with every capacitor at the end of its solved way over the .kicad_pcb and with what is left of it at its DC voltage. Gives a verdict with its reason, the capacitors with their inductance and share of the current, which are spare, and the fewest to add with the result of each. Solves up to 3 chips a call; name part and net for others.",
+            "description": "Evaluate the supply impedance at each chip: from 100 kHz up against a target from ripple and current step, with every capacitor at the end of its solved route on the .kicad_pcb and at its effective value under DC bias. Gives a verdict with its reason, the capacitors with their inductance and share of the current, which are spare, and the fewest to add with the result of each. Solves up to 3 chips a call; name part and net for others.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "project": project.clone(),
                     "part": { "type": "string", "description": "Only this chip, such as U1" },
                     "net": { "type": "string", "description": "Only this supply, such as +3V3" },
-                    "volts": { "type": "number", "exclusiveMinimum": 0, "description": "Its voltage, if its name doesn't say" },
-                    "ripple_percent": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 100, "default": 5, "description": "How far the supply may move" },
+                    "volts": { "type": "number", "exclusiveMinimum": 0, "description": "Its voltage, if not in its name" },
+                    "ripple_percent": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 100, "default": 5, "description": "Permitted deviation of the supply" },
                     "step_ma": { "type": "number", "exclusiveMinimum": 0, "default": 250, "description": "Largest sudden change in the current of the chip" },
                     "up_to_mhz": { "type": "number", "minimum": 1, "maximum": 1000, "default": 50 },
                     "fixes": { "type": "boolean", "default": true, "description": "Also try more capacitors next to the chip" }
@@ -148,8 +148,8 @@ fn list() -> Value {
                 "type": "object",
                 "properties": {
                     "project": project.clone(),
-                    "air_c": { "type": "number", "minimum": -60, "maximum": 150, "description": "Air around the board. 25 if neither this nor the project says so" },
-                    "limit_c": { "type": "number", "maximum": 300, "description": "What the inside of the parts may reach. 125 if neither this nor the project says so" },
+                    "air_c": { "type": "number", "minimum": -60, "maximum": 150, "description": "Air around the board. Default 25, or the value in the project" },
+                    "limit_c": { "type": "number", "maximum": 300, "description": "What the inside of the parts may reach. 1Default 25, or the value in the project" },
                     "watts": { "type": "object", "additionalProperties": { "type": "number", "minimum": 0 }, "description": "Heat by part, such as {\"U3\": 1.2}, in place of what the simulation gives" },
                     "stop": { "type": "string", "default": "2m", "description": "How long to simulate" },
                     "fixes": { "type": "boolean", "default": true, "description": "Also try what would cool the hottest place" }
@@ -158,13 +158,13 @@ fn list() -> Value {
         },
         {
             "name": "analyze_crosstalk",
-            "description": "Say how far edges on neighbouring tracks move a net at its receiving end, solved in time as coupled lines from the real cross-section and route in the .kicad_pcb, with what drives or holds the net (a chip output, or only a resistor). Names the neighbour to blame and where, and gives changes (more distance, slower edges, a capacitor) with what each would leave. Without `net` it finds the worst net; `others` lists the runners-up.",
+            "description": "Solve the voltage that edges on neighbouring tracks couple into a net at its receiving end, solved in time as coupled lines from the real cross-section and route in the .kicad_pcb, with what drives or holds the net (a chip output, or only a resistor). Names the dominant neighbour and the location, and gives changes (more distance, slower edges, a capacitor) with what each would leave. Without `net` it finds the worst net; `others` lists the runners-up.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "project": project.clone(),
                     "net": { "type": "string", "description": "The net that is disturbed" },
-                    "limit_v": { "type": "number", "exclusiveMinimum": 0, "default": 0.4, "description": "How much it may take. Give less for an analog input" },
+                    "limit_v": { "type": "number", "exclusiveMinimum": 0, "default": 0.4, "description": "Permitted disturbance. Give less for an analog input" },
                     "rise_s": { "type": "number", "exclusiveMinimum": 0, "default": 1e-9, "description": "Rise time of the neighbours in seconds" },
                     "swing_v": { "type": "number", "exclusiveMinimum": 0, "default": 3.3 }
                 }
@@ -172,30 +172,30 @@ fn list() -> Value {
         },
         {
             "name": "analyze_pairs",
-            "description": "Judge the differential pairs of a board (USB, Ethernet, CAN, LVDS), followed through series resistors: impedance, length match, length, vias, branches and planes against the limits that chip makers publish, and the worst-case eye at the far end solved from the real copper. A verdict of `risky` means outside the guidelines with an open eye. Without `net` it details the pair that is worst off; `pairs` lists all.",
+            "description": "Evaluate the differential pairs of a board (USB, Ethernet, CAN, LVDS), followed through series resistors: impedance, length match, length, vias, branches and planes against the limits that chip makers publish, and the worst-case eye at the far end solved from the real copper. A verdict of `risky` means outside the guidelines with an open eye. Without `net` it details the most critical pair; `pairs` lists all.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "project": project.clone(),
                     "net": { "type": "string", "description": "One half of a pair" },
-                    "kind": { "type": "string", "enum": ["usb_high", "usb_full", "ethernet_1000", "ethernet_100", "can", "lvds", "usb_super", "pcie", "sata", "hdmi", "display_port", "mipi"], "description": "What `net` carries, if the guess is wrong" }
+                    "kind": { "type": "string", "enum": ["usb_high", "usb_full", "ethernet_1000", "ethernet_100", "can", "lvds", "usb_super", "pcie", "sata", "hdmi", "display_port", "mipi"], "description": "Interface of `net`, if detected incorrectly" }
                 }
             }
         },
         {
             "name": "analyze_emissions",
-            "description": "Say the most that the repeating signals of a .kicad_pcb can radiate at 3 m with cables on its connectors, against CISPR 32 or FCC part 15, and which track is to blame: gaps in its plane, no plane, the edge of the board, or layer changes without a way for the return current. Gives fixes with what each would do; try them together by passing `tried`. An upper bound for the ways it counts, and no test: it never shows that a board passes. Switching nodes and crystals are found on the schematic. For other nets give `signals`, or `stop` to simulate first; `unknown` lists nets that sound like clocks.",
+            "description": "Bound the radiation of the repeating signals of a .kicad_pcb at 3 m with cables on its connectors, against CISPR 32 or FCC part 15, and the tracks that cause it: gaps in its plane, no plane, the edge of the board, or layer changes without a way for the return current. Gives fixes with what each would do; try them together by passing `tried`. An upper bound for the ways it counts, and no test: it never shows that a board passes. Switching nodes and crystals are found on the schematic. For other nets give `signals`, or `stop` to simulate first; `unknown` lists nets that sound like clocks.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "project": project.clone(),
-                    "standard": { "type": "string", "enum": ["cispr_b", "cispr_a", "fcc_b", "fcc_a"], "description": "cispr_b if neither this nor the project says so" },
+                    "standard": { "type": "string", "enum": ["cispr_b", "cispr_a", "fcc_b", "fcc_a"], "description": "Default cispr_b, or the value in the project" },
                     "signals": { "type": "object", "additionalProperties": { "type": "object", "properties": {
                         "hertz": { "type": "number", "exclusiveMinimum": 0 },
                         "volts": { "type": "number", "exclusiveMinimum": 0 },
                         "edgeS": { "type": "number", "exclusiveMinimum": 0, "description": "Rise time in seconds" }
-                    } }, "description": "What is known about nets, such as {\"SCK\": {\"hertz\": 8e6, \"volts\": 3.3, \"edgeS\": 2e-9}}" },
-                    "cables": { "type": "array", "items": { "type": "string" }, "description": "Connectors with a cable. All that look like it if not given" },
+                    } }, "description": "Facts about nets, such as {\"SCK\": {\"hertz\": 8e6, \"volts\": 3.3, \"edgeS\": 2e-9}}" },
+                    "cables": { "type": "array", "items": { "type": "string" }, "description": "Connectors with a cable. Detected if not given" },
                     "tried": { "type": "array", "items": { "type": "object" }, "description": "Changes to try, as given under `change` of a fix" },
                     "stop": { "type": "string", "description": "Simulate for so long first, to find the signals" }
                 }
@@ -209,14 +209,14 @@ fn list() -> Value {
                 "properties": {
                     "project": project.clone(),
                     "net": { "type": "string", "description": "A net, or one half of a pair" },
-                    "target_ohm": { "type": "number", "exclusiveMinimum": 0, "description": "If not given, what the net class of the project states in its name, else 90 for USB, 100 for other pairs, and none for single nets, which are judged by whether they may ring" },
+                    "target_ohm": { "type": "number", "exclusiveMinimum": 0, "description": "If not given, what the net class of the project states in its name, else 90 for USB, 100 for other pairs, and none for single nets, which are evaluated for reflections" },
                     "rise_s": { "type": "number", "exclusiveMinimum": 0, "default": 1e-9, "description": "Rise time of the signal in seconds" }
                 }
             }
         },
         {
             "name": "analyze_inductor",
-            "description": "Judge an inductor by its current in a simulation. For a finished one: the saturation current it needs. For one wound on a ferrite core: flux against saturation, core loss for the real waveform (iGSE on the makers' measured losses), winding loss, temperature, turns and air gap. Always lists the smallest cores that do. DC bias, which raises core loss, and high-frequency effects in the winding are not counted.",
+            "description": "Evaluate an inductor by its current in a simulation. For a finished one: the saturation current it needs. For one wound on a ferrite core: flux against saturation, core loss for the real waveform (iGSE on the makers' measured losses), winding loss, temperature, turns and air gap. Always lists the smallest suitable cores. DC bias, which raises core loss, and high-frequency effects in the winding are not counted.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -228,21 +228,21 @@ fn list() -> Value {
                     "turns": { "type": "integer", "minimum": 1, "maximum": 300, "description": "Without it, the best number is found" },
                     "ohm": { "type": "number", "minimum": 0, "description": "Resistance of the winding. Without it, copper fills the window" },
                     "air_c": { "type": "number", "minimum": -60, "maximum": 150, "default": 25 },
-                    "limit_c": { "type": "number", "maximum": 200, "default": 100, "description": "How warm the core may get" },
+                    "limit_c": { "type": "number", "maximum": 200, "default": 100, "description": "Highest permitted core temperature" },
                     "stop": { "type": "string", "default": "2m", "description": "How long to simulate" }
                 }
             }
         },
         {
             "name": "analyze_yield",
-            "description": "Say how many boards miss a limit on a net when resistors, capacitors and inductors vary within their tolerances. Gives the failure odds with a 95 % confidence interval (rare failures are searched for by importance sampling, not extrapolated), the worst case, the share of the spread each part causes, and which tighter tolerances would do. Try a fix by passing `tolerances`. Chips, diodes, transistors and supplies are not varied.",
+            "description": "Compute how many boards miss a limit on a net when resistors, capacitors and inductors vary within their tolerances. Gives the failure odds with a 95 % confidence interval (rare failures are searched for by importance sampling, not extrapolated), the worst case, the share of the spread each part causes, and which tighter tolerances suffice. Try a fix by passing `tolerances`. Chips, diodes, transistors and supplies are not varied.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "project": project.clone(),
-                    "net": { "type": "string", "description": "Net that is judged" },
+                    "net": { "type": "string", "description": "Net that is evaluated" },
                     "measure": { "type": "string", "enum": ["rms", "avg", "vpp", "max", "min"], "default": "rms" },
-                    "allow_pct": { "type": "number", "exclusiveMinimum": 0, "description": "How far from the nominal result still passes. 10 if no limit is given" },
+                    "allow_pct": { "type": "number", "exclusiveMinimum": 0, "description": "Permitted deviation from the nominal result. 10 if no limit is given" },
                     "low": { "type": "number", "description": "Lowest result that passes, in volts" },
                     "high": { "type": "number", "description": "Highest result that passes, in volts" },
                     "tolerances": { "type": "object", "additionalProperties": { "type": "number", "minimum": 0, "maximum": 90 }, "description": "Other tolerances to try, in percent by reference, such as {\"R1\": 0.1}" },
@@ -290,7 +290,7 @@ fn list() -> Value {
         },
         {
             "name": "design_calculator",
-            "description": "Work out a circuit from what it has to do, with standard values: rc_filter (two of target_fc_hz, r_ohm, c_farad), voltage_divider (v_in, v_out), buck_converter (v_in, v_out, i_out), opamp_gain (target_gain), pcb_trace (current_a). Numbers may have units, such as \"10k\".",
+            "description": "Calculate a circuit from its requirements, with standard values: rc_filter (two of target_fc_hz, r_ohm, c_farad), voltage_divider (v_in, v_out), buck_converter (v_in, v_out, i_out), opamp_gain (target_gain), pcb_trace (current_a). Numbers may have units, such as \"10k\".",
             "inputSchema": {
                 "type": "object",
                 "properties": {

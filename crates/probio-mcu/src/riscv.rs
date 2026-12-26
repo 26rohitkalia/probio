@@ -472,7 +472,7 @@ impl Rv32Mcu {
         let funct3 = insn >> 12 & 7;
         match (funct3, insn) {
             (0, 0x0000_0073) => {
-                self.exception(pc, 11, 0, "it called for a system it does not have");
+                self.exception(pc, 11, 0, "it made an unsupported system call");
             }
             (0, 0x0010_0073) => {
                 self.exception(pc, 3, pc, "it stopped at a breakpoint of its own");
@@ -499,7 +499,7 @@ impl Rv32Mcu {
                 }
                 self.x[rd] = old;
             }
-            _ => self.exception(pc, 2, insn, "it does not know an instruction"),
+            _ => self.exception(pc, 2, insn, "unsupported instruction"),
         }
         1
     }
@@ -882,13 +882,13 @@ impl Rv32Mcu {
     fn step_instruction(&mut self) -> u32 {
         let pc = self.pc;
         let Some(lo) = self.fetch(pc) else {
-            self.exception(pc, 1, pc, "it jumped to where there is no program");
+            self.exception(pc, 1, pc, "it jumped to an address without code");
             return 1;
         };
         if (lo & 0b11) != 0b11 {
             // 16-bit RVC compressed instruction
             if lo == 0 {
-                self.exception(pc, 2, 0, "it does not know an instruction");
+                self.exception(pc, 2, 0, "unsupported instruction");
                 return 1;
             }
             return self.exec_rvc(pc, lo);
@@ -1309,7 +1309,7 @@ impl Rv32Mcu {
             0x0F => 1,
             0x73 => self.exec_system(pc, insn),
             _ => {
-                self.exception(pc, 2, insn, "it does not know an instruction");
+                self.exception(pc, 2, insn, "unsupported instruction");
                 1
             }
         }

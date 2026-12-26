@@ -73,7 +73,7 @@ fn stress(board: &mut Board) {
         let by_size = what == "power" && ratings.p_max_from_size;
         let limit = limit.unwrap_or_default();
         let why = if by_size {
-            format!("It takes {reached} on average. A resistor of its size usually takes {limit}.")
+            format!("It takes {reached} on average. The usual rating of this size is {limit}.")
         } else if averaged && what == "power" {
             format!("It takes {reached} on average. Its limit is {limit}.")
         } else {
@@ -83,9 +83,9 @@ fn stress(board: &mut Board) {
             "voltage" => "Use a part rated for a higher voltage.",
             "current" => "Lower the current, or use a part rated for more.",
             _ if by_size => {
-                "Use a larger resistor, or set its Power_Rating field if it takes more."
+                "Use a larger resistor, or set its Power_Rating field if it is rated higher."
             }
-            _ => "Lower the current or the voltage across it, or use a part that takes more power.",
+            _ => "Lower the current or the voltage across it, or use a part with a higher power rating.",
         };
         board.report(Draft {
             rule: "stress",
@@ -170,7 +170,7 @@ fn regulators(board: &mut Board) -> Vec<NetId> {
             {
                 "its reference voltage is not known. Set a Vref field on it"
             } else {
-                "can't tell what voltage it is set to"
+                "its set voltage is not known"
             };
             skipped.push(format!("{}: {why}", comp.reference));
             continue;
@@ -181,10 +181,7 @@ fn regulators(board: &mut Board) -> Vec<NetId> {
             .map(|d| d.output)
             .or_else(|| regulator_output(doc, comp))
         else {
-            skipped.push(format!(
-                "{}: can't tell which pin is its output",
-                comp.reference
-            ));
+            skipped.push(format!("{}: its output pin is not known", comp.reference));
             continue;
         };
         checked += 1;
@@ -217,10 +214,10 @@ fn wrong_setting(
     }
     let resistors = target.design.as_ref().filter(|d| !d.is_fixed());
     let why = resistors.map_or_else(
-        || format!("Its part number says {}.", volts(target.volts)),
+        || format!("Set by its part number: {}.", volts(target.volts)),
         |d| {
             format!(
-                "Its reference is {}, and {} over {} multiplies that by {:.2}.",
+                "Its reference is {}. {} over {} multiplies it by {:.2}.",
                 volts(d.reference_volts),
                 d.upper.0,
                 d.lower.0,
@@ -249,7 +246,7 @@ fn wrong_setting(
                 );
                 (fix, vec![change(&d.upper.0, ohms)])
             } else {
-                let fix = "The name asks for less than this regulator can make.";
+                let fix = "The name states less than the minimum output of this regulator.";
                 (fix.to_string(), Vec::new())
             }
         },
@@ -452,12 +449,12 @@ fn supplies(board: &mut Board, explained: &[NetId]) {
             reference: &pin.reference,
             headline: format!("{} is at {}", net.name, volts(level.settled)),
             why: format!(
-                "Its name says {}. During the run it is between {} and {}.",
+                "Its name states {}. The run gives {} to {}.",
                 volts(named),
                 volts(level.min),
                 volts(level.max)
             ),
-            fix: "Check what feeds it and how much current is drawn from it.".to_string(),
+            fix: "Check its source and its load current.".to_string(),
         });
     }
     board.cover("Supply voltages against their names", checked, skipped);
@@ -506,8 +503,8 @@ fn leds(board: &mut Board) {
             basis: Basis::Assumed,
             reference: &comp.reference,
             headline: format!("{} through an LED", amps(average)),
-            why: "Most small LEDs take 20 mA.".to_string(),
-            fix: "Use a larger series resistor, or set its Current_Rating field if it takes more."
+            why: "Most small LEDs are rated for 20 mA.".to_string(),
+            fix: "Use a larger series resistor, or set its Current_Rating field if it is rated higher."
                 .to_string(),
         }, remedy);
     }
@@ -551,9 +548,9 @@ fn polarity(board: &mut Board) {
             severity: PROBLEM,
             basis: Basis::Simulated,
             reference: &comp.reference,
-            headline: format!("The wrong way round, at {}", volts(across)),
+            headline: format!("Reversed, at {}", volts(across)),
             why: format!(
-                "Its plus side is on {} at {}, its minus side on {} at {}. A capacitor of this kind fails like that.",
+                "Its plus side is on {} at {}, its minus side on {} at {}. This type fails under reverse voltage.",
                 board.describe(plus),
                 volts(p.settled),
                 board.describe(minus),
@@ -605,7 +602,7 @@ fn gate_voltage(board: &mut Board) {
             basis: Basis::Assumed,
             reference: &comp.reference,
             headline: format!("{} between gate and source", volts(most)),
-            why: "Most MOSFETs take at most 20 V there.".to_string(),
+            why: "Most MOSFETs are limited to 20 V there.".to_string(),
             fix: "Limit the gate voltage with a divider or a Zener diode, or check the datasheet."
                 .to_string(),
         });

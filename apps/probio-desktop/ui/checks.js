@@ -10,7 +10,7 @@ const TONE = { problem: 'err', risk: 'warn', clear: 'ok', unknown: '' };
 const BASIS = {
   simulated: ['Simulated', 'Measured in this simulation'],
   calculated: ['Calculated', 'Worked out from the values and connections on the schematic'],
-  assumed: ['Assumed', 'Rests on a typical figure, because the schematic doesn’t give the real one'],
+  assumed: ['Assumed', 'Uses a typical value. The schematic does not give one'],
 };
 
 /** Notes are worth reading but ask for nothing, so they are not counted. */

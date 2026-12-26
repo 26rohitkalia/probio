@@ -14,11 +14,11 @@ import { formatEngUnit } from './scope_canvas.js';
 export function loopVerdict(r) {
   const s = r.stability;
   const peak = Math.max(...r.mag_db);
-  if (peak < -100) return { tone: 'warn', title: 'No feedback', text: 'Nothing this pin drives comes back to it. Pick another pin.', noLoop: true };
+  if (peak < -100) return { tone: 'warn', title: 'No feedback', text: 'No feedback path from this pin. Choose another pin.', noLoop: true };
   if (peak <= 0) return { tone: 'ok', title: 'Cannot oscillate', text: 'The loop gain never reaches 0 dB in this range.' };
   if (s.phase_margin_deg == null) {
     const last = r.mag_db[r.mag_db.length - 1] > 0;
-    return { tone: 'warn', title: 'No verdict yet', text: last ? 'The loop gain is still above 0 dB at the last frequency. Raise the stop frequency.' : 'The loop gain is already below 0 dB at the first frequency. Lower the start frequency.' };
+    return { tone: 'warn', title: 'No verdict', text: last ? 'The loop gain is still above 0 dB at the last frequency. Raise the stop frequency.' : 'The loop gain is already below 0 dB at the first frequency. Lower the start frequency.' };
   }
   const pm = s.phase_margin_deg;
   const text = `${pm.toFixed(0)}° of phase margin at ${formatEngUnit(s.gain_crossover_hz, 'Hz')}`;
@@ -76,7 +76,7 @@ export async function renderLoopGain(root, state, api, { title }) {
 export async function renderNoise(root, state, api, { title, net }) {
   const inputs = await api.analysisInputs();
   if (!inputs.sources.length) {
-    needsSignal(root, api, title, 'Noise is measured against an input signal, and nothing feeds one into this circuit.');
+    needsSignal(root, api, title, 'Noise is referred to an input signal. This circuit has none.');
     return;
   }
   root.innerHTML = card(title,
@@ -86,7 +86,7 @@ export async function renderNoise(root, state, api, { title, net }) {
     `<div class="inst-facts" id="noise-facts"></div>
      <div class="inst-grid-2">
        ${figure('noise-plot', 'Output noise density per √Hz')}
-       <figure><figcaption>Where it comes from, as a share of noise power</figcaption><div id="noise-parts" class="noise-parts"></div></figure>
+       <figure><figcaption>Contributions, as a share of noise power</figcaption><div id="noise-parts" class="noise-parts"></div></figure>
      </div>
      ${inputs.has_op_amps ? '<p class="inst-note">Built-in op-amp models add no noise of their own, so the real circuit is noisier. Import the maker’s model to include it.</p>' : ''}`);
 
@@ -148,7 +148,7 @@ export async function renderDcSweep(root, state, api, { title }) {
     `<div class="inst-chips" id="dc-chips"></div>
      ${figure('dc-volts', 'Voltage')}
      ${figure('dc-amps', 'Current')}
-     <p class="inst-note">Every point is a settled DC state. Capacitors are open and inductors are short, and nothing switches.</p>`);
+     <p class="inst-note">Every point is a DC operating point. Capacitors are open, inductors are shorted and nothing switches.</p>`);
 
   const $ = (id) => root.querySelector(`#${id}`);
   const variable = () => {

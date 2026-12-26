@@ -609,7 +609,7 @@ impl Solved {
             }
         }
         if loops.is_empty() {
-            return Err("None of its capacitors is joined to it by copper yet".to_string());
+            return Err("None of its capacitors is routed to it".to_string());
         }
         if !progress(0.15) {
             return Err(String::new());
@@ -729,8 +729,8 @@ impl SupplyCopper {
         });
 
         let mut why_not = match (&on_board, &seat) {
-            (None, _) => Some("There is no board yet".to_string()),
-            (_, None) => Some(format!("{} is not on the board yet", load.part)),
+            (None, _) => Some("The project has no board".to_string()),
+            (_, None) => Some(format!("{} is not on the board", load.part)),
             _ => None,
         };
         let mut solved = None;
@@ -1127,10 +1127,10 @@ impl SupplyReport {
                 "Not routed yet".to_string()
             };
             self.because = why_not.map_or_else(
-                || format!("Nothing holds {net} up when {part} suddenly takes current."),
+                || format!("No capacitor supplies the transient current of {part} on {net}."),
                 |w| format!("{w}."),
             );
-            self.todo = format!("Put 100 nF right at {part}.");
+            self.todo = format!("Place 100 nF at {part}.");
             return;
         }
         let at = format!("{} at {}", eng(w.ohms, "Ω"), eng(w.hertz, "Hz"));
@@ -1141,17 +1141,17 @@ impl SupplyReport {
         .to_string();
         let target = eng(self.target_ohm, "Ω");
         self.because = if self.verdict == SupplyVerdict::Good {
-            format!("{part} sees at most {at}. The target is {target}.")
+            format!("Peak impedance at {part}: {at}. Target: {target}.")
         } else {
             format!(
-                "{part} sees {at}, {:.1} times the target of {target}.",
+                "Impedance at {part}: {at}, {:.1} times the target of {target}.",
                 w.times
             )
         };
         if let Some(why) = why_not {
             let _ = write!(
                 self.because,
-                " {why}, so {USUAL_NH} nH were assumed for the way to each capacitor."
+                " {why}, so {USUAL_NH} nH were assumed for the connection of each capacitor."
             );
         }
         if self.verdict == SupplyVerdict::Good {
@@ -1163,7 +1163,7 @@ impl SupplyReport {
                 .collect();
             if !spare.is_empty() {
                 self.todo = format!(
-                    "{part} would do without {}. Look at the other chips on {net} before leaving any out.",
+                    "{part} meets the target without {}. Check the other chips on {net} before removing any.",
                     spare.join(", ")
                 );
             }
@@ -1193,33 +1193,33 @@ impl SupplyReport {
         let left: f64 = self.capacitors.iter().map(|c| c.model.farads[0]).sum();
         let printed: f64 = self.capacitors.iter().map(|c| c.model.nominal_f).sum();
         let cause = if let Some([a, b]) = ring {
-            format!("{} and {} ring against each other there.", name(a), name(b))
+            format!("{} and {} resonate there.", name(a), name(b))
         } else if source_takes > 0.3 {
             let from = self.source.as_deref().unwrap_or("its source");
             format!(
-                "The capacitors keep only {} in all there, too little to take over from {from}. That rests on the {SOURCE_NH} nH assumed for {from}.",
+                "The effective capacitance is only {} there, too low to take over from {from}. This depends on the {SOURCE_NH} nH assumed for {from}.",
                 eng(left, "F")
             )
         } else if z.im > 0.0 {
             format!(
-                "The way from the capacitors to {part} is too long there: {:.1} nH for all of them together.",
+                "The connection from the capacitors to {part} is too inductive there: {:.1} nH in total.",
                 z.im / (TAU * w.hertz) * 1e9
             )
         } else if left < 0.8 * printed {
             format!(
-                "Too little capacitance there: at this voltage as little as {} may be left of {}.",
+                "Insufficient capacitance there: DC bias may reduce {1} to {0}.",
                 eng(left, "F"),
                 eng(printed, "F")
             )
         } else {
             format!(
-                "Too little capacitance there: {} in all.",
+                "Insufficient capacitance there: {} in total.",
                 eng(printed, "F")
             )
         };
         let _ = write!(self.because, " {cause}");
         self.todo = if ring.is_some() || (z.im > 0.0 && source_takes <= 0.3) {
-            format!("Put capacitors closer to {part}, or more of them side by side.")
+            format!("Place capacitors closer to {part}, or more of them in parallel.")
         } else {
             format!("Add capacitance to {net}, in a larger case or for a higher voltage.")
         };

@@ -29,8 +29,8 @@ export function judgeSubstitute(report, value, part) {
   const [risk] = changes.new_findings.filter((f) => f.severity === 'WARNING');
   if (risk) return ['warn', 'Look closer', `${risk.reference}: ${risk.headline}`];
   const unknown = ratingsOf(part).filter(([key]) => key !== 'ohms' && after[`most_${key}`] == null).map(([, label]) => label.toLowerCase());
-  if (unknown.length) return ['', 'Works so far', `Nothing gets worse, but its ${unknown.join(' and ')} ${unknown.length === 1 ? 'is' : 'are'} not known. Enter ${unknown.length === 1 ? 'it' : 'them'} to be sure.`];
-  return ['ok', 'Fits', changes.voltages.length ? 'Nothing gets worse. A few voltages move, listed below.' : 'Nothing gets worse and no voltage moves.'];
+  if (unknown.length) return ['', 'Works so far', `No degradation found. Its ${unknown.join(' and ')} ${unknown.length === 1 ? 'is' : 'are'} not known. Enter ${unknown.length === 1 ? 'it' : 'them'} to be sure.`];
+  return ['ok', 'Fits', changes.voltages.length ? 'No degradation. The voltages that change are listed below.' : 'No degradation and no voltage change.'];
 }
 
 export async function renderSubstitute(root, state, api, { title, part }) {
@@ -79,17 +79,17 @@ export async function renderSubstitute(root, state, api, { title, part }) {
     at('load').innerHTML = table([escapeHtml(ask.part), escapeHtml(was), escapeHtml(ask.value)],
       [['Voltage', 'volts', 'V'], ['Current', 'amps', 'A'], ['Power', 'watts', 'W']].filter(([, key]) => ratingsOf(ask.part).some(([k]) => k === key)).map(([name, key, unit]) => [name, use(before, key, unit), use(after, key, unit)]));
     const finding = (f, gone) => `<li>${partLink(f.reference)} ${escapeHtml(f.headline)}${gone || !f.fix ? '' : ` <span class="t-dim">${escapeHtml(f.fix)}</span>`}</li>`;
-    at('findings').innerHTML = [['New with it', changes.new_findings, false], ['Gone with it', changes.gone_findings, true]]
+    at('findings').innerHTML = [['New findings', changes.new_findings, false], ['Resolved', changes.gone_findings, true]]
       .filter(([, list]) => list.length)
       .map(([head, list, gone]) => `<section class="sw-list"><h4>${head}</h4><ul>${list.map((f) => finding(f, gone)).join('')}</ul></section>`).join('');
     const limitRow = ([c, w, is]) => [escapeHtml(c.what), escapeHtml(c.before), `${escapeHtml(c.after)} ${is ? badge('ok', 'Pass') : badge(w ? 'err' : 'warn', w ? 'Fail' : 'Failed before')}`];
     const moved = [...changes.limits.map(limitRow), ...[...changes.voltages.slice(0, 12), ...changes.currents].map((c) => [c.what, c.before, c.after].map(escapeHtml))];
-    at('changes').innerHTML = moved.length ? table(['What moves', escapeHtml(was), escapeHtml(ask.value)], moved) : '';
+    at('changes').innerHTML = moved.length ? table(['Voltage changes', escapeHtml(was), escapeHtml(ask.value)], moved) : '';
     at('notes').innerHTML = [
-      missing.length && kindOf(ask.part) === 'R' && after?.most_watts != null ? 'Its rated power is not given, so it was judged by what a resistor of this size usually takes.' : '',
+      missing.length && kindOf(ask.part) === 'R' && after?.most_watts != null ? 'Its power rating is not given. The typical rating of this package was used.' : '',
       'Compare the package, the pinout and the temperature range in the datasheet. They are not checked here.',
-      kindOf(ask.part) === 'C' ? 'A ceramic capacitor also loses capacitance as its voltage goes up. Enter what is left at this voltage to check that.' : '',
+      kindOf(ask.part) === 'C' ? 'A ceramic capacitor loses capacitance under DC bias. Enter the effective capacitance at this voltage to include it.' : '',
     ].filter(Boolean).map((t) => `<p>${escapeHtml(t)}</p>`).join('');
     linkParts(at('findings'), api);
-  }, { hint: 'Out of stock, or a cheaper one? Say what the other part is, and this runs the board with each and tells you what gets worse.' });
+  }, { hint: 'Enter the data of the substitute. The board is simulated with each part, and every degradation is listed.' });
 }

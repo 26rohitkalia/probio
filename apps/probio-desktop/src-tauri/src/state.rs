@@ -634,8 +634,7 @@ impl Wires {
             .zip(rt.doc.as_ref())
             .and_then(|(c, d)| self.fits(c, d));
         fits.map(Some).ok_or_else(|| {
-            "The board or the schematic changed. Press Run to work out its copper again."
-                .to_string()
+            "The board or the schematic changed. Press Run to solve its copper again.".to_string()
         })
     }
 }
@@ -1032,7 +1031,7 @@ pub fn compute_readiness_summary(
 
     let mapped_components = total_sim_components.saturating_sub(blocking_comp_ids.len());
     let headline = match blocking_comp_ids.len() {
-        0 => format!("All {total_sim_components} parts can be read"),
+        0 => format!("All {total_sim_components} part values are valid"),
         1 => "1 part has a value that can't be read".to_string(),
         n => format!("{n} parts have a value that can't be read"),
     };

@@ -70,7 +70,7 @@ export async function renderInstrumentView(kind, root, state, api, focus = {}) {
 function renderNetlist(root, state, api, { title }) {
   const deck = state.simSummary?.spice_deck;
   root.innerHTML = deck
-    ? `<div class="inst-card"><h3><span>${title}</span></h3><p class="inst-note">Exactly what ngspice was given for the last run.</p><pre class="inst-text">${escapeHtml(deck)}</pre></div>`
+    ? `<div class="inst-card"><h3><span>${title}</span></h3><p class="inst-note">The ngspice input of the last run.</p><pre class="inst-text">${escapeHtml(deck)}</pre></div>`
     : emptyCard(title, 'Run the simulation to see its netlist.');
 }
 

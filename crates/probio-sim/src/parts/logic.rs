@@ -119,7 +119,7 @@ fn supply(chip: &[Pin], out: &mut Lines) -> Supply {
     }
 }
 
-const ASSUMED: &str = "its supply isn't drawn; taken to be 5 V";
+const ASSUMED: &str = "its supply is not drawn; assumed 5 V";
 
 impl Supply {
     fn note(&self) -> Option<String> {

@@ -235,7 +235,7 @@ pub(super) fn kind_of(up: &str) -> Option<Kind> {
         kind(
             |io, up, s| Box::new(OnI2c::new(io, Calendar::new(up, s))),
             &[super::TEMPERATURE],
-            "its clock starts at midnight on 1 January 2026",
+            "its clock starts at 00:00 on 1 January 2026",
         )
     } else if has(&["ADS1115", "ADS1015", "ADS1113", "ADS1114"]) {
         kind(
@@ -259,7 +259,7 @@ pub(super) fn kind_of(up: &str) -> Option<Kind> {
         kind(
             |io, up, _| Box::new(OnI2c::new(io, Oled::new(up.contains("SH1106")))),
             &[],
-            "the current its light takes is not simulated",
+            "its backlight current is not simulated",
         )
     } else {
         None

@@ -8,7 +8,7 @@ import {
 import { formatEngUnit } from './scope_canvas.js';
 
 const TONE = { good: 'ok', risky: 'warn', bad: 'err', open: '' };
-const LEVEL = { good: 'Good', risky: 'Close', bad: 'Too much', open: '' };
+const LEVEL = { good: 'Pass', risky: 'Near limit', bad: 'Over limit', open: '' };
 const volts = (v) => formatEngUnit(Math.abs(v), 'V', 2);
 const mm = (v) => `${+v.toFixed(2)} mm`;
 /** What the user can say: input, key among the assumptions, what it is without a word. */
@@ -26,8 +26,8 @@ export async function renderCrosstalk(root, state, api, { title, net }) {
   if (net != null && (net || null) !== mine.net) Object.assign(mine, { net: net || null, tried: [] });
   const names = getSchematicNets(state).map((n) => n.name);
   root.innerHTML = card(title,
-    field('Net', select('xt-net', option('', 'The worst on the board', !mine.net) + names.map((n) => option(n, n, n === mine.net)).join('')))
-    + field('May take', '<input id="xt-limit" class="eng-input" title="How far it may be moved. Clear it to go back to 400 mV, what a logic input has to spare" />')
+    field('Net', select('xt-net', option('', 'Most critical on the board', !mine.net) + names.map((n) => option(n, n, n === mine.net)).join('')))
+    + field('Limit', '<input id="xt-limit" class="eng-input" title="Permitted disturbance. Clear for 400 mV, the noise margin of a logic input" />')
     + field('Neighbour rise time', '<input id="xt-edge" class="eng-input" title="Rise time of neighbours that no run shows" />')
     + field('Neighbour swing', '<input id="xt-swing" class="eng-input" title="Swing of neighbours that no run shows" />'),
     `<div class="inst-verdict" id="xt-verdict"></div>
@@ -36,7 +36,7 @@ export async function renderCrosstalk(root, state, api, { title, net }) {
      <div class="inst-actions" id="xt-show"></div>
      <div id="xt-fixes"></div>
      <div id="xt-beside"></div>
-     ${figure('xt-wave', 'At the ends of both, for one edge of the worst neighbour')}
+     ${figure('xt-wave', 'Far-end voltages of both nets for one edge of the dominant neighbour')}
      <div id="xt-others"></div>
      <div class="inst-notes" id="xt-notes"></div>`);
   const $ = (id) => root.querySelector(`#${id}`);
@@ -65,7 +65,7 @@ export async function renderCrosstalk(root, state, api, { title, net }) {
     span: 30,
     ends: ['Little shared', 'Most'],
     note: 'Where it shares its field with others.',
-    options: [{ map: r.map, at: r.neighbours[0].at, layer: r.neighbours[0].layer, label: 'As it is', value: volts(r.volts) }],
+    options: [{ map: r.map, at: r.neighbours[0].at, layer: r.neighbours[0].layer, label: 'Present layout', value: volts(r.volts) }],
   });
 
   const paint = (r) => {
@@ -78,23 +78,23 @@ export async function renderCrosstalk(root, state, api, { title, net }) {
       $(id).setAttribute('aria-invalid', 'false');
     }
     $('xt-verdict').innerHTML = verdict(TONE[r.verdict], r.headline, [r.because, r.todo].filter(Boolean).join(' '));
-    $('xt-tried').innerHTML = r.tried.length ? `<span class="inst-note">Trying: ${escapeHtml(r.tried.join('. '))}</span><button type="button" class="btn-ghost btn-small" data-back>Back to the board as it is</button>` : '';
+    $('xt-tried').innerHTML = r.tried.length ? `<span class="inst-note">With: ${escapeHtml(r.tried.join('. '))}</span><button type="button" class="btn-ghost btn-small" data-back>Clear</button>` : '';
     root.querySelector('[data-back]')?.addEventListener('click', () => { mine.tried = []; again(); });
     $('xt-facts').innerHTML = worst ? facts([
       ['Disturbed', r.net],
-      ['By all at once', volts(r.volts)],
-      ['May take', volts(r.limit_v)],
-      ['Held by', r.held_ohm >= 1e7 ? 'Nothing known' : `${r.held_by}, ${formatEngUnit(r.held_ohm, 'Ω', 2)}`],
+      ['All neighbours', volts(r.volts)],
+      ['Limit', volts(r.limit_v)],
+      ['Driver or load', r.held_ohm >= 1e7 ? 'Nothing known' : `${r.held_by}, ${formatEngUnit(r.held_ohm, 'Ω', 2)}`],
     ]) : '';
     $('xt-show').innerHTML = worst && r.map ? '<button type="button" class="btn-ghost" data-show>Show on Board</button>' : '';
     root.querySelector('[data-show]')?.addEventListener('click', () => api.showLoop(views(r), 0));
 
     const offered = r.fixes.map((f) => ({ kind: 'xtalk', from: 'Crosstalk', area: 'crosstalk', change: f.change, net: r.net, text: f.text, was: volts(r.volts), will: volts(f.volts) }));
-    $('xt-fixes').innerHTML = r.fixes.length ? table(['Change', 'Moves it by', '', ''], r.fixes.map((f, i) => [
+    $('xt-fixes').innerHTML = r.fixes.length ? table(['Change', 'Coupling', '', ''], r.fixes.map((f, i) => [
       `<span class="t-ink">${escapeHtml(f.text)}</span>`,
       `${volts(r.volts)} → <span class="t-ink">${volts(f.volts)}</span>`,
       badge(TONE[f.verdict], LEVEL[f.verdict]),
-      fixButtons(api, offered[i], i, `<button type="button" class="btn-ghost btn-small" data-try="${i}">Try it</button>`),
+      fixButtons(api, offered[i], i, `<button type="button" class="btn-ghost btn-small" data-try="${i}">Try</button>`),
     ])) : '';
     wireFixButtons($('xt-fixes'), api, offered);
     root.querySelectorAll('[data-try]').forEach((b) => b.addEventListener('click', () => {
@@ -104,7 +104,7 @@ export async function renderCrosstalk(root, state, api, { title, net }) {
     }));
 
     const guess = (n, what, text) => (n.assumed.includes(what) ? `${text}?` : text);
-    $('xt-beside').innerHTML = worst ? table(['Neighbour', 'Moves it by', 'Together', 'Gap', 'Swing', 'Rise time', ''], r.neighbours.map((n, i) => [
+    $('xt-beside').innerHTML = worst ? table(['Neighbour', 'Coupling', 'Together', 'Gap', 'Swing', 'Rise time', ''], r.neighbours.map((n, i) => [
       `<span class="mono t-ink">${escapeHtml(n.net)}</span>`, `${n.volts < 0 ? '−' : ''}${volts(n.volts)}`, mm(n.beside_mm), mm(n.gap_mm),
       guess(n, 'swing', formatEngUnit(n.swing_v, 'V', 2)), guess(n, 'edge', formatEngUnit(n.edge_s, 's', 2)),
       `<button type="button" class="btn-ghost btn-small" data-place="${i}">Show</button>`,
@@ -125,7 +125,7 @@ export async function renderCrosstalk(root, state, api, { title, net }) {
     const others = r.others.filter((o) => o.net !== r.net);
     $('xt-others').innerHTML = others.length ? table(['Others on the board', 'Mostly by', 'Moved by', '', ''], others.map((o) => [
       `<span class="mono t-ink">${escapeHtml(o.net)}</span>`, `<span class="mono">${escapeHtml(o.by)}</span>`, volts(o.volts), badge(TONE[o.verdict], LEVEL[o.verdict]),
-      `<button type="button" class="btn-ghost btn-small" data-net="${escapeHtml(o.net)}">Look at it</button>`,
+      `<button type="button" class="btn-ghost btn-small" data-net="${escapeHtml(o.net)}">Show</button>`,
     ])) : '';
     root.querySelectorAll('[data-net]').forEach((b) => b.addEventListener('click', () => { $('xt-net').value = b.dataset.net; go(b.dataset.net); }));
     $('xt-notes').innerHTML = [...r.notes, r.neighbours.some((n) => n.assumed.length) && 'A figure with a question mark is assumed.']

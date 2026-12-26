@@ -36,10 +36,10 @@ const sheet = new SchematicCanvas($('sheet'), sheetBase, sheetTop, {
   onOpenSheet: (path) => openSheet(path),
 });
 const [scopeBase, scopeTop] = $('scope').querySelectorAll('canvas');
-const never = () => Promise.reject(new Error('A shared result holds all it has'));
+const never = () => Promise.reject(new Error('Everything in a shared result is already loaded'));
 const scope = new ScopeCanvas($('scope'), scopeBase, scopeTop, { fetchVerticesBin: never, fetchRawWindow: never, onScopeReadout: () => {} });
 
-const say = (text) => { $('about').textContent = text ?? 'Click a net to add its waveform, a part to see what it is. Drag to move, scroll to zoom.'; };
+const say = (text) => { $('about').textContent = text ?? 'Click a net to add its waveform, a part for its details. Drag to pan, scroll to zoom.'; };
 const moment = () => Number($('at').value);
 const sample = (t) => t.y[Math.min(t.y.length - 1, Math.round(moment() * (t.y.length - 1)))];
 
@@ -63,7 +63,7 @@ function paintColors() {
   sheet.traceColors = new Map(scope.netColors);
   sheet.probedNets = new Set(shown);
   $('signals').innerHTML = chips(shown);
-  $('signals').querySelectorAll('.inst-chip').forEach((el, i) => { el.title = 'Click to take it away'; el.style.cursor = 'pointer'; el.addEventListener('click', () => toggle(shown[i])); });
+  $('signals').querySelectorAll('.inst-chip').forEach((el, i) => { el.title = 'Click to remove'; el.style.cursor = 'pointer'; el.addEventListener('click', () => toggle(shown[i])); });
 }
 
 /** Highest, lowest and RMS, as the app has them. The samples kept are not evenly spaced. */
@@ -146,7 +146,7 @@ function paintSide() {
       const s = statusOf(l, r);
       return `<div class="share-limit">${badge(s.tone, s.text)}<span class="grow">${escapeHtml(l.name || describe(l))}</span>${measured(r)}</div>`;
     }).join('')),
-    section('Tried here, not in KiCad', data.changes.length ? `<p>${escapeHtml(describeChanges(data.changes))}</p>` : ''),
+    section('Changed in Probio, not in KiCad', data.changes.length ? `<p>${escapeHtml(describeChanges(data.changes))}</p>` : ''),
     section('Supplies', checks.power?.length ? powerTreeHtml(checks.power, { canEdit: false }) : ''),
     section('Not simulated as themselves', bullets(data.stand_ins)),
     section('Notes', data.notes.trim() ? `<pre>${escapeHtml(data.notes)}</pre>` : ''),

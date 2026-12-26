@@ -42,8 +42,8 @@ check('it starts with a supply whose voltage is known', $('#pdn-volts').value ==
 check('what it asks for is in SI units', Math.abs(asked().share - 0.05) < 1e-12 && Math.abs(asked().amps - 0.25) < 1e-12 && asked().upToHz === 5e7, JSON.stringify(asked()));
 check('the answer comes first', /Above the target/.test(text('#pdn-verdict')) && /660 mΩ/.test(text('#pdn-facts')) && /1\.1 Ω at 50 MHz/.test(text('#pdn-facts')), text('#pdn-facts'));
 check('capacitors show what is left of them', /5 µF – 8\.2 µF of 10 µF/.test(text('#pdn-parts')) && /≈ 21 nH/.test(text('#pdn-parts')) && /Spare here/.test(text('#pdn-parts')), text('#pdn-parts'));
-check('what was assumed or left out is said', /left out: C7/.test(text('#pdn-notes')) && /J1 feeds.*20 mΩ and 100 nH/.test(text('#pdn-notes')), text('#pdn-notes'));
-check('the change shows before and after', /1\.1 Ω → 600 mΩ/.test(text('#pdn-fixes')) && /Good/.test(text('#pdn-fixes')), text('#pdn-fixes'));
+check('what was assumed or left out is said', /not included: C7/.test(text('#pdn-notes')) && /J1 feeds.*20 mΩ and 100 nH/.test(text('#pdn-notes')), text('#pdn-notes'));
+check('the change shows before and after', /1\.1 Ω → 600 mΩ/.test(text('#pdn-fixes')) && /Pass/.test(text('#pdn-fixes')), text('#pdn-fixes'));
 await screenshot('supply');
 
 $('#pdn-step').value = '1 A';
@@ -60,7 +60,7 @@ await wait(500);
 const view = window.__t.boardView;
 const scale = $('#board-scale');
 check('Try it goes to the board with the change', view.on && view.canvas.loop.outline && /Supply \+3V3 at U3/.test(scale.innerText) && scale.querySelector('.loop-option.on').innerText.includes('Add 2 × 100 nF'), scale.innerText);
-check('and says that nothing is written', /Nothing is written to KiCad/.test(scale.innerText));
+check('and says that nothing is written', /not written to KiCad/.test(scale.innerText));
 await screenshot('supply-after');
 key('Escape');
 await wait(150);
@@ -69,7 +69,7 @@ await open();
 $('#pdn-at').value = '0';
 $('#pdn-at').dispatchEvent(new Event('change', { bubbles: true }));
 await wait(200);
-check('an unknown voltage is asked for', /does not say the voltage of vbus/.test(text('.inst-message')), text('.inst-message'));
+check('an unknown voltage is asked for', /voltage of vbus is not known/.test(text('.inst-message')), text('.inst-message'));
 $('#pdn-at').value = 'simulated';
 $('#pdn-at').dispatchEvent(new Event('change', { bubbles: true }));
 await wait(300);

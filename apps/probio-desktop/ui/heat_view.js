@@ -15,8 +15,8 @@ export async function renderBoardHeat(root, state, api, { title, part }) {
   const asked = new Set(part ? [part] : []);
   const usual = (key) => given.get({}, key) ?? FIGURES[key].usual;
   root.innerHTML = card(title,
-    field('Air around it', number('bt-air', sayFigure('air_c', usual('air_c')), 'Still air on both sides of the board. In a closed case it is warmer than outside'))
-      + field('Parts may reach', number('bt-limit', sayFigure('part_limit_c', usual('part_limit_c')), 'Highest temperature inside a part, from its datasheet')),
+    field('Ambient', number('bt-air', sayFigure('air_c', usual('air_c')), 'Still air on both sides of the board. In a closed case it is warmer than outside'))
+      + field('Junction limit', number('bt-limit', sayFigure('part_limit_c', usual('part_limit_c')), 'Highest temperature inside a part, from its datasheet')),
     `<div class="inst-verdict" id="bt-verdict"></div>
      <div class="inst-facts" id="bt-facts"></div>
      <div class="inst-actions" id="bt-show"></div>
@@ -37,7 +37,7 @@ export async function renderBoardHeat(root, state, api, { title, part }) {
       ends: [`Air, ${c(report.air_c)}`, c(report.air_c + top)],
       note: 'Every layer on its own. All with the same colours.',
       options: [
-        { label: 'As it is', value: c(hottest()), map: report.map, at: report.middle ?? report.map.origin, layer: 0, ...same },
+        { label: 'Present layout', value: c(hottest()), map: report.map, at: report.middle ?? report.map.origin, layer: 0, ...same },
         ...fixes.map((f) => ({ label: f.text, value: c(f.c), map: f.map, outline: f.outline, layer: f.layer, at: report.middle ?? f.outline[0][0], ...same })),
       ],
     };
@@ -61,8 +61,8 @@ export async function renderBoardHeat(root, state, api, { title, part }) {
     report = r;
     $('bt-verdict').innerHTML = verdict(TONE[r.verdict], r.headline, [r.because, r.todo].filter(Boolean).join(' '));
     $('bt-facts').innerHTML = facts([
-      ['Heat in all', formatEngUnit(r.watts, 'W', 2)],
-      ['Of it in copper', formatEngUnit(r.copper_watts, 'W', 2)],
+      ['Total dissipation', formatEngUnit(r.watts, 'W', 2)],
+      ['In copper', formatEngUnit(r.copper_watts, 'W', 2)],
       ...(r.map ? [['Hottest', c(hottest())]] : []),
     ]);
     $('bt-show').innerHTML = r.map ? '<button type="button" class="btn-ghost" data-show>Show on Board</button>' : '';
@@ -72,12 +72,12 @@ export async function renderBoardHeat(root, state, api, { title, part }) {
     const options = fixes?.length ? views(fixes).options : [];
     const offered = (fixes ?? []).map((f, i) => ({ kind: 'heat', from: 'Board Temperature', text: f.text, was: c(hottest()), will: c(f.c), place: options[i + 1] && { at: options[i + 1].at, layer: options[i + 1].layer } }));
     $('bt-fixes').innerHTML = !isHot ? ''
-      : !fixes ? '<p class="inst-note">Trying what would cool it…</p>'
+      : !fixes ? '<p class="inst-note">Evaluating cooling options…</p>'
         : fixes.length ? table(['Change', 'Hottest', '', ''], fixes.map((f, i) => [
           `<span class="t-ink">${escapeHtml(f.text)}</span>`,
           `${c(hottest())} → <span class="t-ink">${c(f.c)}</span>`,
-          badge(TONE[f.verdict], f.verdict === 'good' ? 'Good' : f.verdict === 'risky' ? 'Close to its limit' : 'Better, not enough'),
-          fixButtons(api, offered[i], i, `<button type="button" class="btn-ghost btn-small" data-try="${i + 1}">Try it</button>`),
+          badge(TONE[f.verdict], f.verdict === 'good' ? 'Pass' : f.verdict === 'risky' ? 'Near limit' : 'Over limit'),
+          fixButtons(api, offered[i], i, `<button type="button" class="btn-ghost btn-small" data-try="${i + 1}">Try</button>`),
         ])) : r.map ? '<p class="inst-note">Vias and more copper were tried. They make little difference here, or there is no room.</p>' : '';
     wireFixButtons($('bt-fixes'), api, offered);
     root.querySelectorAll('[data-try]').forEach((b) => b.addEventListener('click', () => api.showLoop(views(fixes), Number(b.dataset.try))));
@@ -97,7 +97,7 @@ export async function renderBoardHeat(root, state, api, { title, part }) {
     ])) : '';
     linkParts($('bt-parts'), api);
     const others = (state.schematic?.components ?? []).map((k) => k.part ?? k.reference).filter((n) => !listed.has(n) && !n.startsWith('#'));
-    $('bt-more').innerHTML = others.length ? select('bt-add', [option('', 'Give the heat of another part…', true), ...[...new Set(others)].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).map((n) => option(n, n))].join('')) : '';
+    $('bt-more').innerHTML = others.length ? select('bt-add', [option('', 'Set the dissipation of another part…', true), ...[...new Set(others)].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).map((n) => option(n, n))].join('')) : '';
     root.querySelector('#bt-add')?.addEventListener('change', (e) => {
       asked.add(e.target.value);
       const wanted = e.target.value;
@@ -112,10 +112,10 @@ export async function renderBoardHeat(root, state, api, { title, part }) {
       escapeHtml(t.net), escapeHtml(t.layer), `${t.width} mm`, formatEngUnit(t.amps, 'A', 2), c(t.c),
     ])) : '';
     $('bt-notes').innerHTML = [
-      !state.simSummary && 'Nothing was simulated yet, so only what you give is counted.',
+      !state.simSummary && 'No simulation yet. Only entered dissipation is counted.',
       r.parts.length > known.length && `${r.parts.length - known.length} more parts stay cooler.`,
       'Solved through every copper layer, the vias and the laminate, in still air. Air and copper change with the temperature, and that is counted.',
-      'Expect it to be off by about 15 % of the warming. A fan or a case is not counted: set the air to what it is inside the case.',
+      'Expected error: about 15 % of the temperature rise. Fans and enclosures are not modelled. Set the air temperature to that inside the enclosure.',
     ].filter(Boolean).map((t) => `<p>${escapeHtml(t)}</p>`).join('');
   };
 

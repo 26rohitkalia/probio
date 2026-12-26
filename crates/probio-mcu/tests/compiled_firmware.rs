@@ -449,12 +449,12 @@ fn a_crash_is_reported() {
     let odd = arm([0x2001, 0x6800, 0xE7FE, 0]);
     assert!(odd.contains("odd address 0x1"), "{odd}");
     let lost = arm([0x2001, 0x0700, 0x4700, 0]);
-    assert!(lost.contains("no program"), "{lost}");
+    assert!(lost.contains("without code"), "{lost}");
     assert_eq!(arm([0xE7FE, 0, 0, 0]), "");
     let ebreak = start(RISCV, &0x0010_0073_u32.to_le_bytes());
     assert!(ebreak.contains("breakpoint"), "{ebreak}");
     let past_the_end = start(RISCV, &0x0000_0013_u32.to_le_bytes());
-    assert!(past_the_end.contains("no program"), "{past_the_end}");
+    assert!(past_the_end.contains("without code"), "{past_the_end}");
 }
 
 /// What the board does to a program that is right by itself.
@@ -488,7 +488,7 @@ fn boot0_and_the_crystal_count() {
     );
     assert!(mistakes.is_empty(), "{mistakes:?}");
     let (_, _, mistakes) = run(25.0, Crystal::Drawn, 0.0);
-    assert!(mistakes[0].contains("8 MHz, and this one has 25"));
+    assert!(mistakes[0].contains("8 MHz, and this one is 25"));
     // A module has the crystal its programs are for.
     assert!(run(25.0, Crystal::Unknown, 0.0).2.is_empty());
     let (_, _, mistakes) = run(8.0, Crystal::Missing, 0.0);

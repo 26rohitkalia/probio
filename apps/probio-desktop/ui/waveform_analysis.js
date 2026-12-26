@@ -125,7 +125,7 @@ export const EVENT_KINDS = [
   { id: 'short', name: 'Pulse shorter than', time: true },
   { id: 'long', name: 'Pulse longer than', time: true },
   { id: 'slow', name: 'Edge slower than', time: true },
-  { id: 'runt', name: 'Pulse too low', hint: 'Starts to switch but turns back before it gets there' },
+  { id: 'runt', name: 'Pulse too low', hint: 'Starts to switch and returns before the threshold' },
 ];
 
 /** Every place where the event happens, in order: `{ t0, t1, value }`, `value` being a level or a time. */

@@ -24,7 +24,7 @@ pub(super) fn kind_of(up: &str, has: &dyn Fn(&str) -> bool) -> Option<Kind> {
         kind(
             |io, _, _| Box::new(Pixel::new(io)),
             &[],
-            "the current its light takes is not simulated",
+            "its backlight current is not simulated",
         )
     } else {
         None

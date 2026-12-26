@@ -55,7 +55,7 @@ impl Bench<'_> {
     ) -> Result<BatteryLife, String> {
         let round: f64 = modes.iter().map(|m| m.seconds).sum();
         if modes.iter().any(|m| m.seconds < 0.0) || round <= 0.0 {
-            return Err("Say how long each mode lasts".to_string());
+            return Err("Enter the duration of each mode".to_string());
         }
         if amp_hours <= 0.0 {
             return Err("The capacity of the battery must be above zero".to_string());
@@ -98,7 +98,7 @@ impl Bench<'_> {
         let battery = net
             .and_then(|n| seen.iter().find(|s| s.net == n))
             .or(seen.first())
-            .ok_or("Nothing on this board is a supply")?
+            .ok_or("This board has no supply")?
             .clone();
         let taken: Vec<f64> = trees
             .iter()

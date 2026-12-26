@@ -421,23 +421,19 @@ impl<'a> BoardHeat<'a> {
         let air = self.around.air_c;
         let is_good = self.is_fine();
         let most = if self.report.verdict == LoopVerdict::Good {
-            "Nothing gets too hot"
+            "All temperatures within limits"
         } else {
-            "Nothing gets too hot as far as is known"
+            "Within limits for all known heat sources"
         };
         let missing = match &self.report.unknown[..] {
             [] => String::new(),
-            all => format!(
-                " The heat of {} is not known, so nothing is counted for {}.",
-                name_some(all),
-                if all.len() == 1 { "it" } else { "them" }
-            ),
+            all => format!(" Not included, dissipation not known: {}.", name_some(all)),
         };
         let (headline, because, todo) = match place {
             None => (
-                "No heat is known".to_string(),
-                format!("Nothing in the last run gives off heat that matters.{missing}"),
-                "Give the heat of a part to see what it does to the board.".to_string(),
+                "No heat source known".to_string(),
+                format!("No significant dissipation in the last run.{missing}"),
+                "Enter the dissipation of a part to include it.".to_string(),
             ),
             Some(Place::Track(_)) => {
                 let t = &self.report.tracks[0];
@@ -445,7 +441,7 @@ impl<'a> BoardHeat<'a> {
                     if is_good {
                         format!("{most}: {:.0} °C at most", t.c)
                     } else {
-                        format!("A track of {} gets to about {:.0} °C", t.net, t.c)
+                        format!("A track of {} reaches about {:.0} °C", t.net, t.c)
                     },
                     format!(
                         "{:.2} A (RMS) through {} mm on {}, in air of {air:.0} °C.{missing}",
@@ -454,8 +450,7 @@ impl<'a> BoardHeat<'a> {
                     if is_good {
                         String::new()
                     } else {
-                        "Make it wider, or let a zone or a second track share its current."
-                            .to_string()
+                        "Widen it, or add a zone or a second track in parallel.".to_string()
                     },
                 )
             }
@@ -485,16 +480,16 @@ impl<'a> BoardHeat<'a> {
             "The board under "
         };
         let headline = match is_good {
-            Some(most) => format!("{most}: {} is warmest, at about {c:.0} °C", p.part),
-            None => format!("{under}{} gets to about {c:.0} °C", p.part),
+            Some(most) => format!("{most}. Hottest: {} at about {c:.0} °C", p.part),
+            None => format!("{under}{} reaches about {c:.0} °C", p.part),
         };
         let is_good = is_good.is_some();
         let heat = watts(p.watts);
         let Some(board_c) = p.board_c else {
             let because = format!(
-                "It turns {heat} into heat and stands free, so only the air around it cools it.{missing}"
+                "It dissipates {heat} and stands off the board, cooled by air only.{missing}"
             );
-            let todo = if is_good { "" } else { "Put a heatsink on it." };
+            let todo = if is_good { "" } else { "Add a heatsink." };
             return (headline, because, todo.to_string());
         };
         // How warm its place is without it.
@@ -508,9 +503,9 @@ impl<'a> BoardHeat<'a> {
             .map_or(0.0, |(w, s)| w.parts[s]);
         let inside = p.inside_c.map(|c| c - board_c);
         let mut because =
-            format!("It turns {heat} into heat. The board under it gets to {board_c:.0} °C");
+            format!("It dissipates {heat}. The board under it reaches {board_c:.0} °C");
         if beside > 3.0 {
-            let _ = write!(because, ", {beside:.0} °C of that from what is around it");
+            let _ = write!(because, ", {beside:.0} °C of that from neighbouring parts");
         }
         match inside {
             Some(d) => {
@@ -524,11 +519,11 @@ impl<'a> BoardHeat<'a> {
         let todo = if is_good {
             ""
         } else if inside.is_some_and(|d| d > own.max(beside)) {
-            "Most of it stays in the package, so more copper helps little. Use a larger package, or let it lose less."
+            "The package dominates, so more copper has little effect. Use a larger package, or reduce its dissipation."
         } else if beside > own {
-            "Move it away from what warms it."
+            "Move it away from the neighbouring heat sources."
         } else {
-            "Give its heat more copper to spread in, or let it lose less."
+            "Add copper around it, or reduce its dissipation."
         };
         (headline, because, todo.to_string())
     }

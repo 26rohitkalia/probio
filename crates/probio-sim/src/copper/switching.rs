@@ -782,7 +782,7 @@ pub fn inspect(
     let layout = copper.map(|c| &c.layout);
     let placed = match layout {
         Some(layout) => Placed::new(doc, layout, stage)
-            .map_err(|part| format!("{part} is not on the board yet"))
+            .map_err(|part| format!("{part} is not on the board"))
             .and_then(|p| match &p.nearest_mm {
                 _ if !p.capacitors.is_empty() => Ok(p),
                 Some((mm, part)) => Err(format!(
@@ -792,11 +792,11 @@ pub fn inspect(
                     Err("The schematic has no capacitor between its rail and ground".to_string())
                 }
                 None => Err(format!(
-                    "{} is not on the board yet",
+                    "{} is not on the board",
                     stage.capacitors.join(", ")
                 )),
             }),
-        None => Err("There is no board yet".to_string()),
+        None => Err("The project has no board".to_string()),
     };
     let bodies = placed.as_ref().map_or(1.0, |p| p.bodies_nh);
     let solved = match (layout, placed) {
@@ -906,7 +906,7 @@ impl LoopReport {
             };
             self.because = format!("{missing}.");
             self.todo = format!(
-                "Put a ceramic capacitor right at {}, with ground on the next layer.",
+                "Place a ceramic capacitor at {}, with ground on the next layer.",
                 self.beside()
             );
             return;
@@ -930,7 +930,7 @@ impl LoopReport {
         if let Some(r) = &self.ringing {
             let _ = write!(
                 self.because,
-                " Estimate: rings at {:.0} to {:.0} MHz and peaks at {:.0} to {:.0} V on a rail of {} V.",
+                " Estimated ringing: {:.0} to {:.0} MHz, peak {:.0} to {:.0} V on a rail of {} V.",
                 r.megahertz[0], r.megahertz[1], r.peak_volts[0], r.peak_volts[1], r.rail_volts
             );
         }
@@ -938,7 +938,7 @@ impl LoopReport {
             (LoopVerdict::Good, _) => match (&self.rating, &self.ringing) {
                 (None, Some(r)) => {
                     format!(
-                        "Check that {} can take {:.0} V.",
+                        "Check that {} is rated for {:.0} V.",
                         self.beside(),
                         r.peak_volts[1]
                     )
@@ -949,7 +949,7 @@ impl LoopReport {
             (_, None) => {
                 let ways = "Switch slower, or use a snubber";
                 format!(
-                    "{ways}: the leads of its parts alone ring too high for layout to settle it."
+                    "{ways}. Package inductance alone causes excessive ringing, so layout changes are not sufficient."
                 )
             }
         };

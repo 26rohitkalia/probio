@@ -1,4 +1,4 @@
-/** Say what the circuit should do and which parts may change; get the standard values that do it. */
+/** Enter a target and which parts may change; get the standard values that do it. */
 
 import { describeChanges } from './checks.js';
 import {
@@ -89,16 +89,16 @@ export async function renderFindValues(root, state, api, { title, net, part }) {
     const asked = goals.map((g) => {
       if (g.limit) return g.limit;
       const value = parseEngNumber(String(g.text).replace(/\s*%$/, ''), NaN);
-      if (!Number.isFinite(value)) throw `Say what ${g.net} should be, such as 3.3 V.`;
+      if (!Number.isFinite(value)) throw `Enter the target of ${g.net}, such as 3.3 V.`;
       return goalLimit({ ...g, value });
     });
     say('Trying values…');
     return api.findValues({ parts: parts.map((c) => c.reference), goals: asked, fineResistors: root.querySelector('#fv-series').value === '1' });
   }, (r) => {
     const [best] = r.choices;
-    root.querySelector('#fv-verdict').innerHTML = !best ? verdict('warn', 'As it is', 'No other values do better than the present ones')
-      : best.meets ? verdict('ok', r.choices.length === 1 ? 'Found' : `${r.choices.length} ways`, r.choices.length === 1 ? `${describeChanges(best.changes)} does it` : 'Each of these does it. They differ in what else they change')
-        : verdict('warn', 'Out of reach', 'These come closest. Let another part change, or ask for less');
+    root.querySelector('#fv-verdict').innerHTML = !best ? verdict('warn', 'Present layout', 'No other values improve on the present ones')
+      : best.meets ? verdict('ok', r.choices.length === 1 ? 'Found' : `${r.choices.length} ways`, r.choices.length === 1 ? `${describeChanges(best.changes)} meets the target` : 'Each of these meets the target. Their side effects differ')
+        : verdict('warn', 'Out of reach', 'Closest results. Allow another part to change, or relax the target');
     const heads = (r.now ?? best)?.results ?? [];
     const power = [r.now, ...r.choices].some((c) => c?.watts != null);
     const measured = (x) => {
@@ -108,9 +108,9 @@ export async function renderFindValues(root, state, api, { title, net, part }) {
     };
     const says = virtues(r.choices);
     const row = (what, c, last) => `<tr><td>${what}</td>${c.results.map((x) => `<td>${measured(x)}</td>`).join('')}${power ? `<td class="mono">${c.watts == null ? '—' : escapeHtml(show(c.watts, 'W', 3))}</td>` : ''}<td>${last}</td></tr>`;
-    root.querySelector('#fv-choices').innerHTML = `<thead><tr><th>Values</th>${heads.map((x) => `<th>${escapeHtml(describe(x))}</th>`).join('')}${power ? '<th>Power taken</th>' : ''}<th></th></tr></thead><tbody>${
+    root.querySelector('#fv-choices').innerHTML = `<thead><tr><th>Values</th>${heads.map((x) => `<th>${escapeHtml(describe(x))}</th>`).join('')}${power ? '<th>Power</th>' : ''}<th></th></tr></thead><tbody>${
       r.now ? row('<span class="t-dim">Now</span>', r.now, '') : ''}${
       r.choices.map((c, i) => row(`<strong class="mono">${escapeHtml(c.changes.map((v) => `${v.part} ${v.value}`).join('  '))}</strong> ${says[i].map((s) => badge('', s)).join(' ')}`, c, `<button type="button" class="btn-flat btn-small" data-use="${i}">Use</button>`)).join('')}</tbody>`;
     root.querySelectorAll('[data-use]').forEach((b) => b.addEventListener('click', () => api.useValues(r.choices[Number(b.dataset.use)].changes)));
-  }, { hint: 'Say what a net should be and which parts may change. Every answer is a set of standard values that was simulated.' });
+  }, { hint: 'Set the target of a net and the parts that may change. Every result is a simulated set of standard values.' });
 }

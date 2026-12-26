@@ -31,7 +31,7 @@ export async function renderBatteryLife(root, state, api, { title }) {
   root.innerHTML = card(title,
     `<div class="fv-rows" id="bl-modes"></div>
      ${field('Capacity', number('bl-ah', formatEngUnit(battery.amp_hours, 'Ah'), 'Charge of the battery'))
-      + field('Also always drawn', number('bl-always', formatEngUnit(battery.always_amps, 'A'), 'By anything the circuit does not show, such as a regulator itself'))}
+      + field('Constant extra current', number('bl-always', formatEngUnit(battery.always_amps, 'A'), 'Drawn by anything outside the simulation, such as the regulator itself'))}
      <label class="inst-field hidden" id="bl-net-field"><span>Battery feeds</span><select id="bl-net" class="pill-select"></select></label>`,
     `<div class="inst-verdict" id="bl-verdict"></div>
      <div id="bl-uses"></div>
@@ -43,7 +43,7 @@ export async function renderBatteryLife(root, state, api, { title }) {
     const cell = (key, value, i, more = '') => `<td><input class="eng-input" data-mode="${i}" data-cell="${key}" value="${escapeHtml(value)}" ${more} /></td>`;
     host.innerHTML = `<table class="data-table inst-table mode-table"><tbody>
       <tr><th>Mode</th>${modes.map((m, i) => cell('name', m.name, i, 'aria-label="Name of the mode"')).join('')}</tr>
-      <tr><th>Lasts</th>${modes.map((m, i) => cell('seconds', formatEngUnit(m.seconds, 's', 4), i, `aria-label="How long ${escapeHtml(m.name)} lasts"`)).join('')}</tr>
+      <tr><th>Lasts</th>${modes.map((m, i) => cell('seconds', formatEngUnit(m.seconds, 's', 4), i, `aria-label="Duration of ${escapeHtml(m.name)}"`)).join('')}</tr>
       ${supplies.map((s, k) => `<tr><th><span class="mono">${escapeHtml(s.part)}</span> <span class="t-dim">from ${escapeHtml(s.net)}</span></th>${
     modes.map((m, i) => cell(k, seen(m, s) ? amps(seen(m, s).amps) : '', i, `placeholder="${s.amps == null ? 'not known' : escapeHtml(amps(s.amps))}" aria-label="${escapeHtml(`Current of ${s.part} in ${m.name}`)}"`)).join('')}</tr>`).join('')}
     </tbody></table>
@@ -60,7 +60,7 @@ export async function renderBatteryLife(root, state, api, { title }) {
       const at = (key) => root.querySelector(`[data-mode="${i}"][data-cell="${key}"]`).value.trim();
       const name = at('name') || `Mode ${i + 1}`;
       const seconds = parseEngNumber(at('seconds'), NaN);
-      if (!(seconds >= 0)) wrong ??= `Say how long ${name} lasts, such as 10 s or 20 ms.`;
+      if (!(seconds >= 0)) wrong ??= `Enter the duration of ${name}, such as 10 s or 20 ms.`;
       // What a part not listed here draws stays in the file.
       const loads = m.loads.filter((l) => !supplies.some((s) => s.part === l.part && s.net === l.net));
       supplies.forEach((s, k) => {
@@ -96,12 +96,12 @@ export async function renderBatteryLife(root, state, api, { title }) {
     const own = r.regulators.filter(([, a]) => a != null).map(([p, a]) => `${p} ${amps(a)}`);
     const silent = r.regulators.filter(([, a]) => a == null).map(([p]) => p);
     root.querySelector('#bl-notes').innerHTML = [
-      unknown.length && `Nothing says what ${unknown.join(', ')} ${unknown.length === 1 ? 'draws' : 'draw'} in every mode, so it is not counted. Enter it above.`,
+      unknown.length && `Nothing says what ${unknown.join(', ')} ${unknown.length === 1 ? 'draws' : 'draw'} in every mode. It is not included. Enter it above.`,
       own.length && `Counted for the regulators themselves: ${own.join(', ')}.`,
-      silent.length && `Not counted: what ${silent.join(', ')} ${silent.length === 1 ? 'takes' : 'take'} itself. Add it under “Also always drawn”; in sleep it can be most of it.`,
-      'A real battery gives less when it is cold, old or asked for a lot at once.',
+      silent.length && `Not counted: what ${silent.join(', ')} ${silent.length === 1 ? 'takes' : 'take'} itself. Add it under “Constant extra current”; in sleep it can dominate.`,
+      'Low temperature, age and high current reduce the capacity of a real battery.',
     ].filter(Boolean).map((t) => `<p>${escapeHtml(t)}</p>`).join('');
-  }, supplies.length ? { hint: 'Say what each chip draws in each mode, from its datasheet. An empty field stands for what it always draws.' } : state.simSummary ? {} : { hint: 'Run the simulation first to list the chips that draw from the supplies. Everything else on the board is simulated.' });
+  }, supplies.length ? { hint: 'Enter the current of each chip in each mode, from its datasheet. An empty field uses its constant current.' } : state.simSummary ? {} : { hint: 'Run the simulation first to list the chips that draw from the supplies. Everything else on the board is simulated.' });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -112,7 +112,7 @@ const FROM = { source: 'from outside', name: 'from outside, going by its name', 
 
 export async function renderPowerUp(root, state, api, { title }) {
   root.innerHTML = card(title,
-    field('Supply rises in', number('up-rise', '1 ms', 'How long the supply from outside takes')) + field('Watch for', number('up-stop', '10 ms', 'How long to simulate')),
+    field('Supply rise time', number('up-rise', '1 ms', 'Rise time of the external supply')) + field('Simulated time', number('up-stop', '10 ms', 'Simulated time')),
     `<div class="inst-verdict" id="up-verdict"></div>
      ${figure('up-plot', '<span id="up-chips"></span>')}
      <div id="up-supplies"></div>
@@ -120,7 +120,7 @@ export async function renderPowerUp(root, state, api, { title }) {
   const time = (s) => (s == null ? 'Not yet' : formatEngUnit(s, 's', 3));
 
   await wire(root, () => api.runPowerUp({ riseS: readNumber(root, 'up-rise', 'The rise time', { above: 0 }), stopS: readNumber(root, 'up-stop', 'The time to watch', { above: 0 }) }), (r) => {
-    if (!r.supplies.length) throw new Error('Nothing on this board is a supply.');
+    if (!r.supplies.length) throw new Error('This board has no supply.');
     const late = r.supplies.filter((s) => s.ready_s == null);
     const over = r.supplies.filter((s) => s.over > 0.1);
     const last = r.supplies.at(-1);
@@ -132,13 +132,13 @@ export async function renderPowerUp(root, state, api, { title }) {
     const from = (s) => `${FROM[s.from]}${s.part ? ` ${s.from === 'source' ? '' : partLink(s.part)}` : ''}`;
     const inrush = r.supplies.some((s) => s.peak_amps != null);
     const host = root.querySelector('#up-supplies');
-    host.innerHTML = table(['Supply', 'Comes', 'Settles at', 'Ready after', 'Goes over by', ...(inrush ? ['Most current'] : [])], r.supplies.map((s) => [
+    host.innerHTML = table(['Supply', 'Comes', 'Settles at', 'Ready after', 'Exceeds by', ...(inrush ? ['Most current'] : [])], r.supplies.map((s) => [
       `<span class="t-ink">${escapeHtml(s.net)}</span>`, from(s), escapeHtml(formatEngUnit(s.volts, 'V', 3)), escapeHtml(time(s.ready_s)), s.over < 0.005 ? '—' : `${(s.over * 100).toFixed(1)}%`,
       ...(inrush ? [s.peak_amps == null ? '' : escapeHtml(amps(s.peak_amps))] : []),
     ]));
     linkParts(host, api);
     root.querySelector('#up-notes').innerHTML = [
-      ...r.chips.map((c) => `${c.part} gets ${c.nets.join(', then ')}${c.apart_s == null ? '' : `, ${time(c.apart_s)} apart`}. Its datasheet says if the order matters.`),
+      ...r.chips.map((c) => `${c.part} gets ${c.nets.join(', then ')}${c.apart_s == null ? '' : `, ${time(c.apart_s)} apart`}. Check the datasheet for a required sequence.`),
       'Regulators follow their input here. A real one may start slowly on purpose, or wait for its enable pin.',
     ].map((t) => `<p>${escapeHtml(t)}</p>`).join('');
   });
@@ -149,12 +149,12 @@ export async function renderPowerUp(root, state, api, { title }) {
 // ---------------------------------------------------------------------------------------------
 
 const TESTS = [
-  ['reversed', 'Supply reversed', 'The supply is connected the wrong way round'],
-  ['plugged_in', 'Plugged in live', 'Through a metre of cable, with the supply already on'],
-  ['shorted', 'Shorted', 'Each supply made on the board, straight to ground'],
-  ['static', 'Static', '8 kV from a finger, on up to 12 signals that leave through a connector'],
+  ['reversed', 'Supply reversed', 'The supply is connected with reversed polarity'],
+  ['plugged_in', 'Hot plug', 'Through a metre of cable, with the supply already on'],
+  ['shorted', 'Short circuit', 'Each on-board supply shorted to ground'],
+  ['static', 'ESD', '8 kV discharge into up to 12 signals on connectors'],
 ];
-const OUTCOME = { hurt: ['err', 'Hurts'], fine: ['ok', 'Nothing found'], unknown: ['warn', 'No solution'] };
+const OUTCOME = { hurt: ['err', 'Exceeded'], fine: ['ok', 'Pass'], unknown: ['warn', 'No solution'] };
 
 export async function renderAbuse(root, state, api, { title }) {
   root.innerHTML = card(title, '', '<div class="inst-verdict" id="ab-verdict"></div><div id="ab-tests"></div><div class="inst-notes" id="ab-notes"></div>');
@@ -162,9 +162,9 @@ export async function renderAbuse(root, state, api, { title }) {
     const hurt = r.filter((t) => t.outcome === 'hurt').length;
     const unsolved = r.filter((t) => t.outcome === 'unknown').length;
     root.querySelector('#ab-verdict').innerHTML = !r.length ? verdict('', 'Nothing to test', 'The board has no supply and no connector')
-      : hurt ? verdict('err', `${hurt} of ${r.length} hurt`, 'Something gets more than it is made for')
-        : unsolved ? verdict('warn', `${unsolved} without a solution`, 'The rest hurts nothing that can be judged')
-          : verdict('ok', 'Nothing found', `${r.length} tests, and nothing that can be judged gets too much`);
+      : hurt ? verdict('err', `${hurt} of ${r.length} fail`, 'A rating is exceeded')
+        : unsolved ? verdict('warn', `${unsolved} without a solution`, 'No rating is exceeded in the other tests')
+          : verdict('ok', 'Pass', `${r.length} tests, no rating exceeded`);
     const line = ([part, text]) => `<li>${part ? `${partLink(part)} ` : ''}${escapeHtml(text)}</li>`;
     const host = root.querySelector('#ab-tests');
     host.innerHTML = TESTS.map(([id, name, what]) => {
@@ -173,6 +173,6 @@ export async function renderAbuse(root, state, api, { title }) {
       return `<section class="ab-test"><h4>${name} <span class="t-dim">${what}</span></h4>${mine.map((t) => `<div class="ab-row"><strong class="mono ellipsis" title="${escapeHtml(t.headline)}">${escapeHtml(t.net)}</strong>${badge(...OUTCOME[t.outcome])}<ul>${t.details.map(line).join('')}</ul></div>`).join('')}</section>`;
     }).join('');
     linkParts(host, api);
-    root.querySelector('#ab-notes').innerHTML = `<p>These are estimates. Parts are judged by the ratings on the schematic, chips only by the voltage at their supply pins, and surge protectors are not simulated. “Nothing found” is no promise, but “Hurts” is worth a look.</p>`;
-  }, { hint: 'What a board goes through on a bad day: the supply reversed or plugged in live, a short, and static from a finger. Press Run to start.' });
+    root.querySelector('#ab-notes').innerHTML = `<p>These are estimates. Parts are evaluated against the ratings on the schematic, chips only by their supply voltage. Surge protectors are not simulated. A pass is not a guarantee.</p>`;
+  }, { hint: 'Reversed supply, hot plug, short circuit and electrostatic discharge.' });
 }

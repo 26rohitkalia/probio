@@ -1712,7 +1712,7 @@ function markChanges(rows, from) {
   const shareOf = (kind) => new Map(rows.filter((r) => r.kind === kind).map((r) => [r.name, r.share / most]));
   marks.show({
     key: 'changes',
-    title: broken.length === 1 ? `What ${broken[0]} does` : 'What has changed',
+    title: broken.length === 1 ? `Effect of ${broken[0]}` : 'Changes',
     least: 'Moved a little', most: 'A lot',
     note: `Compared with ${from.from}`,
     nets: shareOf('net'), parts: shareOf('part'),
@@ -1729,9 +1729,9 @@ function paintFaultNote() {
   const count = (kind, one) => { const n = rows.filter((r) => r.kind === kind).length; return n && `${n} ${one}${n === 1 ? '' : 's'}`; };
   const moved = rows && [count('net', 'net'), count('part', 'part')].filter(Boolean).join(' and ');
   const over = rows?.filter((r) => r.alarm).map((r) => r.name) ?? [];
-  el.innerHTML = !broken ? 'Break it to see what that does to the rest of the circuit.'
-    : !rows ? 'Run Transient or DC to see what this does.'
-      : !moved ? 'Nothing else moves noticeably.'
+  el.innerHTML = !broken ? 'Open or short this part to list its effect on the circuit.'
+    : !rows ? 'Run Transient or DC to list the effect.'
+      : !moved ? 'No other significant change.'
         : `${moved} changed${over.length ? `. ${escapeHtml(over.slice(0, 3).join(', '))} now over ${over.length === 1 ? 'its' : 'their'} limit` : ''}. <button type="button" class="link-btn" id="insp-fault-more">${rows.length === 1 ? 'Show it' : 'Show them all'}</button>`;
   document.getElementById('insp-fault-more')?.addEventListener('click', () => { if (state.viewMode === 'analysis') setViewMode('bench'); setDockTab('changes'); });
 }
@@ -1757,8 +1757,8 @@ function renderChanges() {
     return `${d < 0 ? '−' : '+'}${value(r, Math.abs(d))}`;
   };
   const say = !now ? 'Changes are listed for time and operating-point runs.'
-    : !usable ? 'There is nothing to compare this run with yet. Press Compare from Here, change something, and run again.'
-      : !rows.length ? `Nothing has moved noticeably from ${from.from}.`
+    : !usable ? 'No baseline is set. Press Compare from Here, make a change and run again.'
+      : !rows.length ? `No significant change from ${from.from}.`
         : `Compared with ${from.from}, biggest change first.`;
   root.innerHTML = `
     <div class="row-apart gap-8">
@@ -1925,7 +1925,7 @@ let _peekReturn = null;
 /** While \\ is held: the circuit and plot as they were before the last change. */
 function startPeek() {
   if (_peekReturn) return;
-  if (!state.before || state.liveState !== 'stopped') { setStatus('Nothing has changed yet to look back from'); return; }
+  if (!state.before || state.liveState !== 'stopped') { setStatus('No change to compare with'); return; }
   if (state.playing) stopPlayback();
   _peekReturn = circuitView();
   showCircuitView(state.before.circuit);
@@ -2514,7 +2514,7 @@ const answers = createCircuitAnswers(invoke, {
   mark: (result) => {
     boardView.show(false);
     marks.show({
-      key: 'matters', title: `What moves ${result.net}`, note: 'Within each part’s tolerance', least: 'Less', most: 'Most',
+      key: 'matters', title: `Sensitivity of ${result.net}`, note: 'Within each part’s tolerance', least: 'Less', most: 'Most',
       nets: new Map([[result.net, 1]]), parts: new Map(effects(result).map((p) => [p.reference, p.share])),
     });
   },
@@ -2627,7 +2627,7 @@ const kicadLink = createKicadLink(invoke, {
   changed: async (unsaved) => {
     await boardView.load();
     boardView.markUnsaved(unsaved);
-    setStatus(unsaved ? 'Using the board as it is open in KiCad, not saved there yet' : 'The board changed in KiCad');
+    setStatus(unsaved ? 'Using the unsaved board open in KiCad' : 'The board changed in KiCad');
     if (!state.liveMode && !state.simRunning) await runSimulation({ silentHistory: true });
   },
   unsaved: (unsaved) => boardView.markUnsaved(unsaved),
@@ -2671,8 +2671,8 @@ async function openBoard(saved) {
   ready.then(() => kicadLink.look());
   if (!saved) return;
   await ready;
-  if (await boardView.restore(saved)) showToast('Restored the track widths you were trying');
-  else showToast('The board changed, so the track widths you tried are gone', { tone: 'warn', durationMs: 6000 });
+  if (await boardView.restore(saved)) showToast('Restored the unsaved track widths');
+  else showToast('The board changed. Unsaved track widths were discarded', { tone: 'warn', durationMs: 6000 });
 }
 
 const partNamed = (reference) => state.schematic?.components.find((c) => c.reference === reference);
@@ -2702,7 +2702,7 @@ function renderBoardChecks() {
   const status = document.getElementById('status-verdict');
   status.className = `status-verdict ${verdict.tone}`;
   status.textContent = verdict.headline;
-  status.title = verdict.detail || 'Show what was checked';
+  status.title = verdict.detail || 'Show Coverage';
 }
 
 function clearBoardChecks() {
@@ -2726,10 +2726,10 @@ function renderCircuitPower() {
   if (!sum) { el.innerHTML = '<div class="t-dim">Run a simulation to check.</div>'; return; }
   const volts = (v) => escapeHtml(formatEngUnit(v, 'V'));
   const rows = supplyRows(sum.rails, sum.node_dc_voltages).map((r) => {
-    const how = r.dead ? '<b>0 V.</b> Nothing feeds it'
+    const how = r.dead ? '<b>0 V.</b> Not driven'
       : r.from === 'name' ? `Held at ${volts(r.volts)}, from its name`
         : r.from === 'added' ? `Held at ${volts(r.volts)}, set by you`
-          : r.from === 'part' ? `${volts(r.volts)} from ${escapeHtml(r.part)}, taken to be plugged in`
+          : r.from === 'part' ? `${volts(r.volts)} from ${escapeHtml(r.part)}, assumed connected`
             : `${volts(r.volts)} from the circuit`;
     const button = r.from === 'schematic' || (r.from === 'unknown' && !r.dead) ? ''
       : `<button class="link-btn" data-supply="${escapeHtml(r.net)}">${r.dead ? 'Set…' : 'Change…'}</button>`;
@@ -2742,7 +2742,7 @@ function renderCircuitPower() {
   const dead = !sum.rails?.length && Object.values(sum.node_dc_voltages || {}).every((v) => Math.abs(v) < 0.01);
   if (dead) rows.push('<div class="hrow model-note"><strong>Supply</strong><span class="grow"><b>None.</b> Nothing on the sheet gives a voltage</span><button class="link-btn" data-add-supply>Add…</button></div>');
   const zero = state.schematic?.assumed_ground;
-  if (zero) rows.push(`<div class="hrow model-note"><strong class="mono">${escapeHtml(zero)}</strong><span class="grow">Taken as 0 V, because no net is named GND</span></div>`);
+  if (zero) rows.push(`<div class="hrow model-note"><strong class="mono">${escapeHtml(zero)}</strong><span class="grow">Used as 0 V, because no net is named GND</span></div>`);
   el.innerHTML = rows.join('') || '<div class="t-dim">Powered and driven by sources on the schematic.</div>';
   el.querySelector('[data-add-supply]')?.addEventListener('click', () => openSupplyModal(null));
   el.querySelectorAll('[data-supply]').forEach((b) => b.addEventListener('click', () => openSupplyModal(b.dataset.supply)));
@@ -3276,19 +3276,19 @@ function showSpiceErrorBanner(err) {
   let cause = raw;
   const actions = [];
 
-  const retry = { label: 'Try Again with Leaks', run: () => { state.gshunt = 1e-9; runSimulation({ gshunt: 1e-9 }); } };
+  const retry = { label: 'Retry with Leakage', run: () => { state.gshunt = 1e-9; runSimulation({ gshunt: 1e-9 }); } };
   if (low.includes('timestep too small') || low.includes('convergence')) {
-    title = 'The simulator could not settle on an answer';
-    cause = 'Often a very fast edge, or a coil or capacitor that starts in an impossible state. Starting from zero volts, or giving every net a tiny leak to ground, usually gets past it.';
+    title = 'The simulation did not converge';
+    cause = 'Usual causes: a very fast edge, or an inconsistent initial state of an inductor or capacitor. Starting from 0 V or adding a small leakage from every net to ground usually resolves it.';
     actions.push({ label: 'Start from Zero', run: () => { state.uic = true; elBtnUic.classList.add('on'); runSimulation(); } });
     actions.push(retry);
   } else if (low.includes('singular')) {
-    title = 'Part of the circuit has no fixed voltage';
-    cause = 'Either a net has no path to ground, or two voltage sources or coils are connected straight across each other.';
+    title = 'Part of the circuit has no defined voltage';
+    cause = 'Either a net has no path to ground, or two voltage sources or inductors are connected in parallel.';
     actions.push(retry);
   } else if (low.includes('nothing to simulate')) {
-    title = 'There is nothing to simulate here';
-    cause = 'No part on this drawing is connected to anything yet.';
+    title = 'Nothing to simulate';
+    cause = 'No part in this schematic is connected.';
   }
   actions.push({ label: 'Open Console', run: () => { hideSpiceErrorBanner(); setDockTab('console'); } });
   actions.push({ label: 'Dismiss', run: () => hideSpiceErrorBanner() });
@@ -3338,7 +3338,7 @@ function openSchematicContextMenu(comp, netName, x, y) {
     showContextMenu(x, y, `
       <div class="ctx-head">Net: ${escapeHtml(netName)}</div>
       <button class="ctx-item" data-cx="probe"><span>${isProbed ? 'Remove Voltage Probe' : 'Probe Voltage V(' + escapeHtml(netName) + ')'}</span></button>
-      <button class="ctx-item" data-cx="why"><span>Why This Voltage?</span></button>
+      <button class="ctx-item" data-cx="why"><span>Explain This Voltage</span></button>
       ${boardView.available ? '<button class="ctx-item" data-cx="kicad"><span>Show in KiCad</span><span class="kbd">K</span></button>' : ''}
       <button class="ctx-item" data-cx="math"><span>Add V(${escapeHtml(netName)}) to Scope Math…</span></button>
       <hr class="ctx-hr" />
@@ -3470,7 +3470,7 @@ function openScopePlotContextMenu(x, y, paneId, at = null) {
   const yr = scopeCanvas._paneYRange(paneId);
   showContextMenu(x, y, `
     <div class="ctx-head">Pane ${paneId + 1}</div>
-    ${at != null ? '<button class="ctx-item" data-cx="what"><span>What Happened Here?</span></button><hr class="ctx-hr" />' : ''}
+    ${at != null ? '<button class="ctx-item" data-cx="what"><span>Explain This Edge</span></button><hr class="ctx-hr" />' : ''}
     <button class="ctx-item" data-cx="fit"><span>Fit</span><span class="kbd">DblClick</span></button>
     <button class="ctx-item" data-cx="autoy"><span>Fit Height</span></button>
     <button class="ctx-item" data-cx="many"><span>Set Height Range…</span></button>
@@ -3627,10 +3627,10 @@ async function openSaveBlock(path) {
   if (!places.length) { showToast('KiCad has no design block library to save in. Add one there first.', { tone: 'warn' }); return; }
   const name = path === '/' ? state.projectTitle : sheetTrail(path).at(-1).name;
   openModal('block', 'Save as KiCad Block', `
-    <div class="t-sm t-soft">Place it in any project with KiCad’s Place Design Blocks. The limits about this sheet go with it.${state.valueOverrides.size ? ' Values you have not written to KiCad yet do not.' : ''}</div>
+    <div class="t-sm t-soft">Place it in any project with KiCad’s Place Design Blocks. The limits of this sheet are included.${state.valueOverrides.size ? ' Values not yet written to KiCad are not included.' : ''}</div>
     <form id="block-form" class="block-form">
       <label>Name<input id="block-name" value="${escapeHtml(name)}" /></label>
-      <label>What it does<input id="block-about" placeholder="Shown in KiCad’s list" /></label>
+      <label>Description<input id="block-about" placeholder="Shown in KiCad’s list" /></label>
       <label>Library<select id="block-library" class="pill-select">${places.map((p, i) => `<option value="${i}">${escapeHtml(p.label)}</option>`).join('')}</select></label>
       <p id="block-message" class="inst-message hidden" role="status"></p>
       <div class="row-end gap-8 mt-8">
@@ -3669,7 +3669,7 @@ async function openSaveBlock(path) {
 
 function openVirtualStepLoadModal(netName) {
   openModal('vload', `Step Load on ${netName}`, `
-    <div class="t-sm t-soft">Draws current in pulses, to see how a supply reacts. Your schematic is not changed.</div>
+    <div class="t-sm t-soft">Draws pulsed current to test the response of a supply. Your schematic is not changed.</div>
     <div class="funcgen-grid">
       <div class="funcgen-field"><label>I_low (A)</label><input id="vl-ilo" value="10m" /></div>
       <div class="funcgen-field"><label>I_high (A)</label><input id="vl-ihi" value="500m" /></div>
@@ -4350,7 +4350,7 @@ function mcuWatchHtml(comp, tel) {
   const net = w?.net ?? nets.find((n) => state.probedNets.has(n)) ?? nets[0];
   const level = w ? formatEngUnit(w.level_v, '', 4).trim() : ((tel?.vcc_v > 1 ? tel.vcc_v : 3.3) / 2).toFixed(2);
   const form = `
-    <span class="t-dim t-xs">Look at it when</span>
+    <span class="t-dim t-xs">Trigger when</span>
     <div class="mcu-watch">
       <select id="mcu-watch-net" class="pill-select" aria-label="Net">${nets.map((n) => `<option value="${escapeHtml(n)}" ${n === net ? 'selected' : ''}>${escapeHtml(n)}</option>`).join('')}</select>
       <select id="mcu-watch-way" class="pill-select" aria-label="Direction"><option value="up">rises past</option><option value="down" ${w && !w.rising ? 'selected' : ''}>falls past</option></select>
@@ -4777,7 +4777,7 @@ function renderInspector(comp) {
         <div class="shrinkable grow">
           <div class="insp-title">
             <span>${escapeHtml(comp.reference)}</span>
-            ${isUnsynced ? '<span class="unsynced-dot" title="Not in KiCad yet. ⌥↵ writes it"></span>' : ''}
+            ${isUnsynced ? '<span class="unsynced-dot" title="Not written to KiCad. ⌥↵ writes it"></span>' : ''}
           </div>
           <div class="insp-type">${escapeHtml(comp.lib_id)}</div>
           ${chipLine(comp)}
@@ -4820,7 +4820,7 @@ function renderInspector(comp) {
         ${valueNotes(comp, curVal)}
         ${tunable ? `
         <div class="stack gap-2">
-          <input id="insp-live-slider" class="studio-range" type="range" min="-100" max="100" value="0" title="Drag to try values from a tenth to ten times this one" />
+          <input id="insp-live-slider" class="studio-range" type="range" min="-100" max="100" value="0" title="Drag to set 0.1× to 10× this value" />
           <div class="t-xs t-dim kv-row"><span>0.1×</span><span>Tune</span><span>10×</span></div>
         </div>
         <div class="row gap-6">
@@ -5631,7 +5631,7 @@ function openLibPinMapperModal(models) {
     .join('');
 
   openModal('pinmap', 'Match Pins', `
-    <div class="t-sm t-soft">Pins are matched by what they do. Use the arrows to correct any that are wrong.</div>
+    <div class="t-sm t-soft">Pins are matched by function. Use the arrows to correct a match.</div>
     <div class="funcgen-grid">
       <div class="funcgen-field"><label>Part</label><select id="pm-comp-sel" class="ctl-sm select-flat">${compOpts}</select></div>
       <div class="funcgen-field"><label>Model</label><select id="pm-mod-sel" class="ctl-sm select-flat">${modelOpts}</select></div>
@@ -6385,12 +6385,12 @@ const KEY_ACTIONS = {
   'review-diff': () => openDiffGate(),
   energy: () => toggleEnergyLedger(),
   'sheet-up': () => openSheet(sheetTrail(schCanvas.sheetPath).slice(-2, -1)[0]?.path ?? '/'),
-  'toggle-board': () => { if (boardView.available) boardView.show(!boardView.on); else setStatus('This project has no board file yet'); },
-  ruler: () => { if (boardView.available) boardView.setRuler(!(boardView.on && boardView.canvas?.ruler.on)); else setStatus('This project has no board file yet'); },
-  stackup: () => { if (boardView.available) boardView.showStackup(true); else setStatus('This project has no board file yet'); },
+  'toggle-board': () => { if (boardView.available) boardView.show(!boardView.on); else setStatus('This project has no board file'); },
+  ruler: () => { if (boardView.available) boardView.setRuler(!(boardView.on && boardView.canvas?.ruler.on)); else setStatus('This project has no board file'); },
+  stackup: () => { if (boardView.available) boardView.showStackup(true); else setStatus('This project has no board file'); },
   'layer-up': () => boardView.stepLayer(-1),
   'layer-down': () => boardView.stepLayer(1),
-  'show-in-kicad': () => { if (boardView.available) showSelectionInKicad(); else setStatus('This project has no board file yet'); },
+  'show-in-kicad': () => { if (boardView.available) showSelectionInKicad(); else setStatus('This project has no board file'); },
   'toggle-bias': () => (boardView.on ? boardView.setMode('volts') : toggleBias()),
   'toggle-flow': () => (boardView.on ? boardView.setMode('amps') : toggleFlow()),
   'probe-mode': () => document.getElementById('tool-probe').click(),

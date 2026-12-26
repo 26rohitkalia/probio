@@ -321,7 +321,7 @@ fn leds_gates_and_polarity() {
     expect!(
         "polarity",
         &cap("GND", "VIN"),
-        ["ERROR C1 The wrong way round, at −12 V"]
+        ["ERROR C1 Reversed, at −12 V"]
     );
     let gate = |volts| {
         format!(
@@ -475,7 +475,7 @@ fn crystals_get_the_load_they_ask_for() {
     expect!(
         "crystal-load",
         &clock("16MHz_18pF", "10p"),
-        ["WARN Y1 Loaded with 8 pF, made for 18 pF"]
+        ["WARN Y1 Loaded with 8 pF, specified for 18 pF"]
     );
     // Nothing on the sheet says what it needs, and that is said.
     if let Some(report) = review(&sheet(&clock("16MHz", "10p"))) {
@@ -518,7 +518,7 @@ fn voltages_set_by_missing_parts_are_not_judged() {
         );
         assert_eq!(
             report.verdict.headline,
-            "No problems found in what was checked"
+            "No problems found by the checks that ran"
         );
         assert!(report.verdict.detail.contains("U9 is not simulated"));
     }

@@ -76,7 +76,7 @@ impl ArmM0Mcu {
 
     fn unknown(&mut self, pc: u32, code: u32) -> u32 {
         self.cpu.regs[15] = pc;
-        self.stop(&format!("it does not know the instruction 0x{code:08X}"));
+        self.stop(&format!("unsupported instruction 0x{code:08X}"));
         1
     }
 
@@ -283,7 +283,7 @@ impl ArmM0Mcu {
                 }
                 if a & 0xFFF0 == 0xF7F0 {
                     self.cpu.regs[15] = pc;
-                    self.stop("it gave up: a panic or failed check");
+                    self.stop("the program aborted: a panic or failed check");
                     return 1;
                 }
                 return self.unknown(pc, a << 16 | b);
