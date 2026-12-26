@@ -25,6 +25,7 @@ use probio_mcu::{
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::capacitors::as_built;
 use crate::converters::{Converter, Corner, Nodes};
 use crate::copper::wiring::Wiring;
 use crate::instruments::strip_source_ac_stimulus;
@@ -862,6 +863,15 @@ pub fn build_spice_deck(
         )
         .is_ok_and(|m| m.name.is_ok())
     });
+    // On a board, a ceramic at a supply has what its voltage, temperature and age leave of it.
+    let built: HashMap<String, f64> = opts
+        .wiring
+        .as_ref()
+        .map(|_| as_built(doc, &opts.value_overrides))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|c| (c.part, c.farads / c.nominal_f))
+        .collect();
     // Written last, once every resistor has its `.param`.
     let mut designed: Vec<(&SchematicComponent, String)> = Vec::new();
 
@@ -1204,8 +1214,11 @@ pub fn build_spice_deck(
                     .as_ref()
                     .filter(|_| class == ComponentClass::Capacitor)
                     .and_then(|(converter, corner)| converter.capacitor(doc, comp, *corner));
-                let amount =
-                    averaged.map_or(amount, |(share, _)| format!("{{{p_name}*{share:e}}}"));
+                let share = averaged.map(|(share, _)| share).or_else(|| {
+                    let is_capacitor = class == ComponentClass::Capacitor;
+                    built.get(&comp.part).copied().filter(|_| is_capacitor)
+                });
+                let amount = share.map_or(amount, |share| format!("{{{p_name}*{share:e}}}"));
 
                 // Explicit Sim.Params ESR / DCR / Rser parasitic expansion (`FR-KICAD-07`)
                 let series_r = match class {

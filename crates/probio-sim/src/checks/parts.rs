@@ -11,7 +11,10 @@ use probio_kicad::{ComponentClass, SchematicComponent};
 
 use super::power::capacitors_on;
 use super::{change, list, volts, Basis, Board, Draft, Grouped, NOTE, RISK};
-use crate::regulators::{is_ground, neighbours, pins_of, regulator_output};
+use crate::capacitors::{CapacitorKind, CapacitorModel};
+use crate::deck::resolve_ordered_pin_ids;
+use crate::regulators::{is_ground, neighbours, pin_name, pins_of, regulator_output};
+use crate::supply_names::named_supplies;
 
 /// What the pins and tracks at a crystal add: from 2 pF on a tight layout to 5 pF.
 const STRAY_F: (f64, f64) = (2e-12, 5e-12);
@@ -21,6 +24,7 @@ pub(super) fn check(board: &mut Board) {
     crystals(board);
     super::signals::coils(board);
     disagreeing_ratings(board);
+    ceramics_at_signals(board);
 }
 
 /// Each supply a chip uses needs a capacitor close to it.
@@ -78,6 +82,76 @@ fn decoupling(board: &mut Board) {
         });
     }
     board.cover("Capacitors on supplies", checked, Vec::new());
+}
+
+/// Pins that take a small analog voltage and hardly any current.
+const QUIET_PINS: [&str; 5] = ["VREF", "AREF", "REF", "AIN", "ADC_IN"];
+
+/// A ceramic of class II turns vibration into voltage, and its value follows voltage, temperature
+/// and age. That matters at references, inputs and filters.
+fn ceramics_at_signals(board: &mut Board) {
+    let doc = board.doc;
+    let supplies: BTreeSet<NetId> = named_supplies(doc).into_iter().map(|(n, _)| n).collect();
+    let mut nets: BTreeSet<NetId> = BTreeSet::new();
+    for chip in &board.chips {
+        for pin in chip.pins(doc) {
+            let name = pin_name(pin);
+            if QUIET_PINS.iter().any(|q| name.starts_with(q)) {
+                nets.extend(pin.net);
+            }
+        }
+        if chip.class == ComponentClass::OpAmp {
+            for unit in &chip.units {
+                let inputs = resolve_ordered_pin_ids(doc, unit).into_iter().take(2);
+                nets.extend(inputs.filter_map(|p| doc.pins.get(p.0 as usize)?.net));
+            }
+        }
+    }
+    nets.retain(|n| !is_ground(doc, *n) && !supplies.contains(n));
+    let mut found: BTreeMap<&str, (&SchematicComponent, NetId, bool)> = BTreeMap::new();
+    let mut checked = BTreeSet::new();
+    for net in nets {
+        for (c, _) in neighbours(doc, net, ComponentClass::Capacitor) {
+            if !board.fitted[c.id.0 as usize] {
+                continue;
+            }
+            checked.insert(c.part.as_str());
+            if let Some(m) = CapacitorModel::new(c, None) {
+                if m.kind == CapacitorKind::ClassTwo {
+                    found
+                        .entry(&c.part)
+                        .or_insert((c, net, m.dielectric.is_some()));
+                }
+            }
+        }
+    }
+    if let Some((first, net, _)) = found.values().next() {
+        let parts: Vec<&str> = found.keys().copied().collect();
+        let stated = found.values().all(|f| f.2);
+        let (is, they) = if parts.len() == 1 {
+            ("is a class II ceramic", "it")
+        } else {
+            ("are class II ceramics", "them")
+        };
+        board.report(Draft {
+            rule: "class-two-ceramic",
+            severity: NOTE,
+            basis: if stated {
+                Basis::Calculated
+            } else {
+                Basis::Assumed
+            },
+            reference: &first.reference,
+            headline: format!("Class II ceramic at {}", board.describe(*net)),
+            why: format!(
+                "{} {is}{} at a reference or an analog input. Vibration generates a voltage in {they}, and the capacitance changes with voltage, temperature and age. The size of the effect depends on mounting and is not calculated.",
+                list(&parts),
+                if stated { "" } else { ", going by the value," },
+            ),
+            fix: "For a precise or low-noise signal, use C0G up to about 100 nF, and film above. Otherwise accept it.".to_string(),
+        });
+    }
+    board.cover("Ceramics at analog signals", checked.len(), Vec::new());
 }
 
 fn is_crystal(comp: &SchematicComponent) -> bool {

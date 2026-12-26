@@ -614,7 +614,7 @@ pub(super) fn call(workspace_root: &Path, name: &str, args: &Value) -> Result<Va
                 json!(worst_places(&report))
             };
             Ok(json!({
-                "nets": nets, "not_routed": report.not_routed,
+                "nets": nets, "not_routed": report.not_routed, "capacitors": report.capacitors,
                 "stackup_from_board": report.stackup_from_board, "grid_mm": report.grid_mm,
             }))
         }

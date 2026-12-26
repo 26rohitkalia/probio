@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
+use std::hash::RandomState;
 
 use probio_core::signal::sanitize_node_name;
 use probio_core::NetId;
@@ -18,6 +19,7 @@ use probio_kicad::{ComponentClass, ElectricalNet, PinKind, SchematicComponent, S
 use serde::Serialize;
 
 use super::{BoardCopper, PLATING_MM, RHO_MM};
+use crate::capacitors::{as_built, AsBuilt};
 use crate::parts;
 
 /// How far answers may be from settled. The energy is good to a tenth of it.
@@ -98,6 +100,8 @@ pub struct Wiring {
     pub picofarads: Vec<(usize, Option<usize>, f64)>,
     /// Parts that no copper joins to their net yet, by net. They are simulated as if it did.
     pub unrouted: Vec<(String, Vec<String>)>,
+    /// Ceramics at supplies, with the capacitance they are simulated with.
+    pub capacitors: Vec<AsBuilt>,
     pub grid_mm: f64,
     pub cells: usize,
     /// The board says what it is made of.
@@ -118,6 +122,8 @@ pub struct WiringReport {
     pub nets: Vec<NetReport>,
     /// Parts that no copper joins to their net, as `NET: R1, C2`.
     pub not_routed: Vec<String>,
+    /// Ceramics at supplies, with the capacitance they are simulated with.
+    pub capacitors: Vec<AsBuilt>,
     pub grid_mm: f64,
     /// False if the board doesn't say what it is made of, so that 1 oz copper at equal distances in
     /// FR-4 was assumed.
@@ -237,6 +243,7 @@ impl Wiring {
         let layout = &copper.layout;
         let mut out = Self {
             has_stackup: layout.has_stackup,
+            capacitors: as_built::<RandomState>(doc, &HashMap::default()),
             ..Self::default()
         };
         let places = places(doc, layout);
@@ -443,6 +450,7 @@ impl Wiring {
         });
         WiringReport {
             nets: nets.collect(),
+            capacitors: self.capacitors.clone(),
             not_routed: self
                 .unrouted
                 .iter()

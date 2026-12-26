@@ -201,9 +201,8 @@ field as they do in reality. The impedance follows from the matrix of these loop
 
 What it leaves out, and what is assumed:
 
-- What a ceramic keeps at its voltage is a fit to stored energy per volume over the parts above, given as a range
-  that covers makers. The worst of the least, a middle and the most counts. Without a case or a voltage the printed
-  value is used.
+- What a ceramic keeps is a range, see *Capacitors as built*. The worst of the least, a middle and the most counts. If the
+  target is met with the most and missed with the least, the verdict is marginal, which counts as a risk.
 - The part that feeds the supply is taken for 20 mΩ and 100 nH. If this decides, the report says so and calls it
   risky at most.
 - Up to twelve capacitors within 35 mm are solved. Those further away are estimated and marked.
@@ -214,6 +213,33 @@ What it leaves out, and what is assumed:
 
 Capacitors to add are 0603, put next to supply pins on a copy of the board where there is room, and solved with
 the rest. Nothing is written to KiCad.
+
+### Capacitors as built (`crates/probio-sim/src/capacitors.rs`)
+
+Ceramics of class II lose capacitance to voltage, temperature and age. Each is a range from the weakest part to the best,
+and the three are multiplied. The same range serves supply impedance and the loop gain of converters. A run with the
+board's copper takes its geometric middle for ceramics between supplies whose names state a voltage.
+
+| Loss | Source | Range used |
+|---|---|---|
+| Voltage, at once | fit to stored energy per volume over the parts in the table above [7, 8] | least and most over makers |
+| Temperature | letters of the code, ±15 % for X7R and X5R | the whole range of the code |
+| Age without voltage | 2.5 % (X7R) to 6 % (X5R) after 1000 hours, Würth Elektronik SN011 | 0 to 10 % in ten years |
+| Age under voltage | 100 nF 0603 X7R for 50 V of four makers, 1000 hours at 20 V and 50 V, Vishay 45263 | 0 to 30 % |
+
+- All eight curves of Vishay's test end inside the range: 5 to 29.5 % lost at 20 V, 13 to 25 % at 50 V. It is far more
+  than the 1 to 3 % per decade that data sheets state for parts without voltage.
+- That test began at 40 % of the rated voltage. Below that the loss is taken in proportion, which nobody measured. Without a
+  rating on the schematic the whole 30 % counts.
+- It ended after 1000 hours, where the loss was settling. It is taken to stay there.
+- The code of a dielectric promises limits over its whole range of temperature and nothing in between. So a known board
+  temperature does not narrow the range.
+- The fit to voltage rests on parts with up to 130 µF·V²/mm³. Smaller cases at higher voltage, such as 22 µF in 0603 at 5 V, lie
+  beyond it, and their least value is probably too low.
+- Without a case the loss to voltage is unknown and left out. Without a dielectric, parts above 1 nF are taken for X7R or X5R.
+- In a run, the capacitance is fixed at its DC voltage and does not follow ripple. Capacitors on other nets keep the printed value.
+- Ceramics of class II at references, analog inputs and amplifier inputs are named in the checks. How much voltage
+  vibration makes is not calculated.
 
 ### Planes (`crates/probio-field/src/planes.rs`, `crates/probio-sim/src/copper/cavities.rs`)
 
@@ -330,7 +356,7 @@ or are entered.
 |---|---|---|
 | Phase margin of eight boards that TI measured for its data sheets | read from the plots, 45° to 80° | within 12° on seven, 18° on the TPS54620 |
 | Their crossover | 21 to 118 kHz | up to 41 % low, 20 % on average |
-| Range over ramp and capacitors | the same curves | holds 7 of 8 margins and 7 of 8 crossovers |
+| Range over ramp and capacitors | the same curves | holds 7 of 8 margins and 8 of 8 crossovers |
 | The same converter switched in time, 5 to 100 kHz | our own switched solution | within 0.7 dB and 4° |
 | Power stage of a voltage-mode board, by Rohde & Schwarz and Würth Elektronik | 10 and 20 kHz | within 1 dB and 8° |
 

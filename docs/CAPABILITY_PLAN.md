@@ -623,6 +623,15 @@ No new tools are added. Each part extends a view, command and MCP tool that exis
 - In Design Review, on the board, `probio review --layout`, `review_design`. `--write-rules` and a button in Design Review write KiCad rules, which KiCad reads back.
 - Open: distances inside of the board between layers, and over the body of a part.
 
+**Result of 7.2**
+
+- Reading [S23] changed the model. Under voltage, X7R parts lose up to 30 % within 1000 hours on top of the loss at once, not a few percent.
+- V9: all eight curves of four makers end inside the range. The range of the loop gain now holds all eight measured crossovers instead of seven.
+- One range serves supply impedance and loop gain. Runs with the board's copper use its middle at supplies.
+- A supply that only good capacitors hold is marginal, and counts as a risk.
+- Differs from the plan: the board temperature does not narrow the range, because a code such as X7R promises nothing between its limits.
+- Ceramics of class II at references and analog inputs are a note in the checks.
+
 ### Step 8: N-ports in ngspice (needs 2 and 3)
 
 | Part | Code | Done when |
@@ -748,8 +757,8 @@ Scope changed by this plan: DDR3, DDR4 and a local full-wave solver were exclude
 | S20 | Antmicro, [Signal Integrity Test Board](https://github.com/antmicro/signal-integrity-test-board) and measurements in [gerber2ems](https://github.com/antmicro/gerber2ems), Apache-2.0 | data checked |
 | S21 | Rohde & Schwarz and Würth Elektronik, [*Loop compensation: buck converter design and measurements*](https://scdn.rohde-schwarz.com/ur/pws/dl_downloads/dl_common_library/dl_brochures_and_datasheets/pdf_1/Oscilloscope_Days_2024_Part_1b_Loop_compensation__Buck_converter_design_and_measurements.pdf), 2024 | in part (slides) |
 | S22 | [ngspice manual, version 46](https://ngspice.sourceforge.io/docs/ngspice-46-manual.pdf), chapters 10 and 12, and its page on compatibility modes | the sections named |
-| S23 | Vishay, [*Time dependent capacitance drift of X7R MLCCs under exposure to a constant DC bias voltage*](https://www.vishay.com/docs/45263/timedepcapdrix7rmlccexptoconstdcbiasvolt.pdf) | index |
-| S24 | Würth Elektronik, [support note SN011](https://www.we-online.com/components/media/o189880v410%20SN011c%20EN.pdf), ageing of ceramic capacitors | index |
+| S23 | Vishay, [*Time dependent capacitance drift of X7R MLCCs under exposure to a constant DC bias voltage*](https://www.vishay.com/docs/45263/timedepcapdrix7rmlccexptoconstdcbiasvolt.pdf) | read |
+| S24 | Würth Elektronik, [support note SN011](https://www.we-online.com/components/media/o189880v410%20SN011c%20EN.pdf), ageing of ceramic capacitors | read |
 | S25 | STMicroelectronics, [AN2867, *Oscillator design guide*](https://www.st.com/resource/en/application_note/an2867-oscillator-design-guide-for-stm8afals-and-stm32-microcontrollers-stmicroelectronics.pdf) | index |
 | S26 | Texas Instruments, [SLLA549](https://www.ti.com/document-viewer/lit/html/SLLA549/GUID-3E3A6E39-FF15-46D5-BF15-6534AF5B6314), crystal margin of the TCAN455x | index |
 | S27 | NXP, [UM10204, *I²C-bus specification and user manual*](https://www.nxp.com/docs/en/user-guide/UM10204.pdf) | index |
@@ -772,6 +781,6 @@ Scope changed by this plan: DDR3, DDR4 and a local full-wave solver were exclude
 Two sources proposed for step 9 and for 8.1 were searched for and not found: a paper by Kim et al. on warpage in IEEE Trans. CPMT, 2016, and one on
 reciprocal Loewner models in IEEE Trans. MTT, 2023. Nothing here relies on them.
 
-Full texts still to be obtained before their step begins: S23 to S42, IEC 62368-1 and IEC 60664-1 (7.1),
+Full texts still to be obtained before their step begins: S25 to S42, IEC 62368-1 and IEC 60664-1 (7.1),
 S5 and S8 (3.1), a measured DDR source (4.2), a measured airflow
 source (airflow), the original of S9 (vector fitting).

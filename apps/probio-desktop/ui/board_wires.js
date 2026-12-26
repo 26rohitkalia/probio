@@ -68,7 +68,13 @@ export function createBoardWires(invoke, hooks) {
       const parts = [];
       if (report.not_routed.length) parts.push(`not routed, treated as ideal: ${report.not_routed.join('; ')}`);
       if (!report.stackup_from_board) parts.push('no stackup in the board, so 1 oz copper at equal distances in FR-4 is assumed');
+      const built = report.capacitors?.length;
+      if (built) parts.push(`${built} ${built === 1 ? 'ceramic' : 'ceramics'} at supplies at effective capacitance`);
       return ` · with the board’s copper${parts.map((p) => ` · ${p}`).join('')}`;
+    },
+    /** What a part is simulated with, if that is not what is printed on it. */
+    capacitance(part) {
+      return (on && report?.capacitors?.find((c) => c.part === part)) || null;
     },
     /** A section of the net inspector. */
     html(netName) {

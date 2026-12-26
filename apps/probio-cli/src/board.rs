@@ -99,6 +99,14 @@ pub fn print(report: &WiringReport) {
     for net in &report.not_routed {
         println!("not routed, treated as ideal: {net}");
     }
+    for c in &report.capacitors {
+        println!(
+            "{:<10} simulated with {:.3} of {:.3} µF: DC voltage, temperature and age",
+            c.part,
+            c.farads * 1e6,
+            c.nominal_f * 1e6
+        );
+    }
 }
 
 /// Every power stage of a circuit, or only `stage`: its switching loop on the board, how far that

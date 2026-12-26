@@ -1,8 +1,16 @@
-//! What a capacitor is worth in a circuit: how much is left of it at the voltage across it, and
-//! the resistance and inductance inside it.
+//! What a capacitor is worth in a circuit: how much is left of it at the voltage across it, over
+//! temperature and after years, and the resistance inside it.
 
-use probio_kicad::{harvest_ratings, SchematicComponent};
+use std::collections::HashMap;
+use std::hash::BuildHasher;
+
+use probio_core::{ComponentId, NetId};
+use probio_kicad::part_data::written_ratings;
+use probio_kicad::{harvest_ratings, ComponentClass, SchematicComponent, SchematicDocument};
 use serde::Serialize;
+
+use crate::regulators::{is_ground, pins_of};
+use crate::supply_names::named_supplies;
 
 /// Stored energy per volume at which a ceramic of class II has lost half, in µF·V²/mm³, for the
 /// weakest and the best of its kind. See `docs/BOARD_PHYSICS.md` for the parts it is fitted to.
@@ -10,6 +18,34 @@ const HALF_LEFT: [f64; 2] = [80.0, 200.0];
 const STEEPNESS: f64 = 1.3;
 /// Below this a ceramic is usually of class I, which keeps its value.
 const CLASS_ONE_FARAD: f64 = 1.05e-9;
+
+/// Loss of a ceramic of class II per decade of hours after it was last soldered, without voltage.
+const LOSS_PER_DECADE: f64 = 0.02;
+/// From one hour to ten years.
+const DECADES: f64 = 5.0;
+/// The most that four makers' X7R lost over 1000 hours under voltage, on top of what the voltage
+/// takes at once. It settles there.
+const LOST_UNDER_VOLTAGE: f64 = 0.30;
+/// The least share of the rated voltage that this was measured at.
+const MEASURED_FROM: f64 = 0.4;
+
+/// What a dielectric may gain and lose over its range of temperature, by the letters of EIA-198.
+const CODES: &[(&str, f64, f64)] = &[
+    ("X7R", 0.15, 0.15),
+    ("X5R", 0.15, 0.15),
+    ("X6R", 0.15, 0.15),
+    ("X8R", 0.15, 0.15),
+    ("X5S", 0.22, 0.22),
+    ("X6S", 0.22, 0.22),
+    ("X7S", 0.22, 0.22),
+    ("X6T", 0.22, 0.33),
+    ("X7T", 0.22, 0.33),
+    ("X7U", 0.22, 0.56),
+    ("Z5U", 0.22, 0.56),
+    ("Y5V", 0.22, 0.82),
+];
+/// Most ceramics are X5R or X7R, which promise the same.
+const USUAL_CODE: (&str, f64, f64) = ("", 0.15, 0.15);
 
 /// Case sizes in metric, with their volume in mm³ at the height that the largest values have.
 const CASES: &[(&str, &str, f64)] = &[
@@ -40,8 +76,12 @@ pub struct CapacitorModel {
     pub part: String,
     pub kind: CapacitorKind,
     pub nominal_f: f64,
-    /// What may be left of it at the voltage it is at, least and most.
+    /// What may be left of it at the voltage it is at, over temperature and age, least and most.
     pub farads: [f64; 2],
+    /// Share left at its voltage when new, at 25 °C.
+    pub at_volts: [f64; 2],
+    /// Such as X7R, if the schematic says so.
+    pub dielectric: Option<&'static str>,
     /// Case, such as 0603, if it is known.
     pub case: Option<String>,
     pub ohm: f64,
@@ -65,7 +105,10 @@ fn case_of(comp: &SchematicComponent) -> Option<(&'static str, f64)> {
     })
 }
 
-fn kind_of(comp: &SchematicComponent, farads: f64) -> CapacitorKind {
+fn kind_of(
+    comp: &SchematicComponent,
+    farads: f64,
+) -> (CapacitorKind, Option<(&'static str, f64, f64)>) {
     let text = [
         "Value",
         "Footprint",
@@ -81,9 +124,10 @@ fn kind_of(comp: &SchematicComponent, farads: f64) -> CapacitorKind {
     .join(" ")
     .to_ascii_uppercase();
     let has = |words: &[&str]| words.iter().any(|w| text.contains(w));
-    if has(&["C0G", "COG", "NP0", "NPO"]) {
+    let code = CODES.iter().find(|c| text.contains(c.0)).copied();
+    let kind = if has(&["C0G", "COG", "NP0", "NPO"]) {
         CapacitorKind::ClassOne
-    } else if has(&["X7R", "X5R", "X6S", "X7S", "X8R", "X7T", "Y5V"]) {
+    } else if code.is_some() {
         CapacitorKind::ClassTwo
     } else if has(&["POLARIZED", "CP_", "TANTAL", "ELEC", "POLYMER", "ELKO"]) || farads > 150e-6 {
         CapacitorKind::Electrolytic
@@ -91,7 +135,8 @@ fn kind_of(comp: &SchematicComponent, farads: f64) -> CapacitorKind {
         CapacitorKind::ClassOne
     } else {
         CapacitorKind::ClassTwo
-    }
+    };
+    (kind, code.filter(|_| kind == CapacitorKind::ClassTwo))
 }
 
 /// Share left of a ceramic of class II, least and most, at a voltage.
@@ -99,6 +144,20 @@ fn kind_of(comp: &SchematicComponent, farads: f64) -> CapacitorKind {
 pub fn left_at(farads: f64, volume_mm3: f64, volts: f64) -> [f64; 2] {
     let packed = farads * 1e6 * volts * volts / volume_mm3;
     HALF_LEFT.map(|half| 1.0 / (1.0 + (packed / half).powf(STEEPNESS)))
+}
+
+/// Share left of a ceramic of class II after ten years, least and most, relative to a new one. The
+/// loss under voltage was measured from 40 % of the rated voltage on. Below that it is taken in
+/// proportion, and without a rating the most counts.
+#[must_use]
+pub fn left_after_years(volts: Option<f64>, rated_volts: Option<f64>) -> [f64; 2] {
+    let idle = LOSS_PER_DECADE * DECADES;
+    let under = match (volts, rated_volts.filter(|r| *r > 0.0)) {
+        (Some(v), Some(r)) => (v.abs() / r / MEASURED_FROM).min(1.0),
+        (Some(v), None) if v.abs() > 1e-3 => 1.0,
+        _ => 0.0,
+    };
+    [1.0 - (LOST_UNDER_VOLTAGE - idle).mul_add(under, idle), 1.0]
 }
 
 /// Usual resistance of a capacitor near where it resonates.
@@ -110,7 +169,30 @@ fn usual_ohm(kind: CapacitorKind, farads: f64) -> f64 {
     }
 }
 
+/// Voltage, temperature and age together. They are multiplied, as if none changed the others.
+fn whole_range(
+    kind: CapacitorKind,
+    code: Option<(&str, f64, f64)>,
+    at_volts: [f64; 2],
+    aged: [f64; 2],
+) -> [f64; 2] {
+    if kind != CapacitorKind::ClassTwo {
+        return at_volts;
+    }
+    let (_, gains, loses) = code.unwrap_or(USUAL_CODE);
+    [
+        at_volts[0] * (1.0 - loses) * aged[0],
+        at_volts[1] * (1.0 + gains) * aged[1],
+    ]
+}
+
 impl CapacitorModel {
+    /// The middle of what may be left of it.
+    #[must_use]
+    pub fn middle(&self) -> f64 {
+        (self.farads[0] * self.farads[1]).sqrt()
+    }
+
     /// None if its value can't be read.
     #[must_use]
     pub fn new(comp: &SchematicComponent, volts: Option<f64>) -> Option<Self> {
@@ -118,18 +200,23 @@ impl CapacitorModel {
             .ok()
             .map(|v| v.value)
             .filter(|v| v.is_finite() && *v > 1e-14 && *v < 1.0)?;
-        let kind = kind_of(comp, nominal);
+        let (kind, code) = kind_of(comp, nominal);
         let case = case_of(comp);
         let share = match (kind, case, volts) {
             (CapacitorKind::ClassTwo, Some((_, volume)), Some(v)) => left_at(nominal, volume, v),
             _ => [1.0; 2],
         };
-        let known = harvest_ratings(comp).esr_ohm.filter(|r| *r > 0.0);
+        let ratings = harvest_ratings(comp);
+        let known = ratings.esr_ohm.filter(|r| *r > 0.0);
+        let rated = ratings.v_max_v.or_else(|| written_ratings(comp).volts);
+        let farads = whole_range(kind, code, share, left_after_years(volts, rated));
         Some(Self {
             part: comp.part.clone(),
             kind,
             nominal_f: nominal,
-            farads: share.map(|s| s * nominal),
+            farads: farads.map(|s| s * nominal),
+            at_volts: share,
+            dielectric: code.map(|c| c.0),
             case: case.map(|c| c.0.to_string()),
             ohm: known.unwrap_or_else(|| usual_ohm(kind, nominal)),
             ohm_assumed: known.is_none(),
@@ -144,12 +231,66 @@ impl CapacitorModel {
             part: String::new(),
             kind: CapacitorKind::ClassTwo,
             nominal_f: farads,
-            farads: share.map(|s| s * farads),
+            farads: whole_range(
+                CapacitorKind::ClassTwo,
+                None,
+                share,
+                left_after_years(volts, None),
+            )
+            .map(|s| s * farads),
+            at_volts: share,
+            dielectric: None,
             case: Some("0603".to_string()),
             ohm: usual_ohm(CapacitorKind::ClassTwo, farads),
             ohm_assumed: true,
         }
     }
+}
+
+/// A ceramic at a supply, with the value that a simulation of the board uses.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AsBuilt {
+    pub part: String,
+    pub nominal_f: f64,
+    pub farads: f64,
+}
+
+/// Ceramics of class II between two nets whose voltages the names of the supplies state. The others
+/// keep the printed value, because their voltage is not known before the run.
+pub(crate) fn as_built<S: BuildHasher>(
+    doc: &SchematicDocument,
+    edits: &HashMap<ComponentId, String, S>,
+) -> Vec<AsBuilt> {
+    let mut volts: HashMap<NetId, f64> = named_supplies(doc)
+        .into_iter()
+        .filter_map(|(net, v)| Some((net, v?)))
+        .collect();
+    volts.extend(
+        doc.nets
+            .iter()
+            .filter(|n| is_ground(doc, n.id))
+            .map(|n| (n.id, 0.0)),
+    );
+    doc.components
+        .iter()
+        .filter(|c| ComponentClass::classify(c) == ComponentClass::Capacitor)
+        .filter_map(|c| {
+            let at: Vec<f64> = pins_of(doc, c)
+                .filter_map(|p| volts.get(&p.net?).copied())
+                .collect();
+            let [a, b] = at[..] else { return None };
+            let edited = edits.get(&c.id).map(|value| SchematicComponent {
+                value: value.clone(),
+                ..c.clone()
+            });
+            let model = CapacitorModel::new(edited.as_ref().unwrap_or(c), Some((a - b).abs()))?;
+            (model.kind == CapacitorKind::ClassTwo).then(|| AsBuilt {
+                part: c.part.clone(),
+                nominal_f: model.nominal_f,
+                farads: model.middle(),
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -180,6 +321,18 @@ mod tests {
             );
             assert!(high - low < 0.35);
         }
+        // Vishay, “Time-dependent capacitance drift of X7R MLCCs under exposure to a constant DC
+        // bias voltage”: 100 nF 0603 for 50 V of four makers after 1000 hours, read from its curves.
+        for (volts, left) in [
+            (20.0, [0.95, 0.76, 0.74, 0.705]),
+            (50.0, [0.87, 0.85, 0.795, 0.75]),
+        ] {
+            let [low, high] = left_after_years(Some(volts), Some(50.0));
+            assert!(left.iter().all(|l| (low..=high).contains(l)), "{volts} V");
+        }
+        // Würth Elektronik SN011: 2.5 % (X7R) to 6 % (X5R) after 1000 hours without voltage.
+        let [low, _] = left_after_years(None, Some(50.0));
+        assert!((low - 0.9).abs() < 1e-9);
         // Nothing across it, nothing lost.
         assert!(left_at(1e-5, 1.0, 0.0)[0] > 0.999);
     }

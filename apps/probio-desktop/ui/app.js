@@ -4789,6 +4789,7 @@ function renderInspector(comp) {
       </div>
     </div>
 
+    ${boardWires.capacitance(comp.part || comp.reference) && !isUnsynced ? `<div class="insp-note"><div><b>Effective capacitance</b> ${escapeHtml(((c) => `${formatEngUnit(c.farads, 'F', 2)} of ${formatEngUnit(c.nominal_f, 'F', 2)}`)(boardWires.capacitance(comp.part || comp.reference)))} at this supply, over temperature and ten years.</div></div>` : ''}
     ${modelNote && !(isMcu && modelNote.left_out) ? `<div class="insp-note">
       <div><b>${modelNote.left_out ? 'Not simulated' : 'Approximated'}</b> ${escapeHtml(modelNote.reason)}.</div>
       ${isMcu ? '' : '<button class="link-btn" id="insp-import-model">Import a model…</button>'}

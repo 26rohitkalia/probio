@@ -92,7 +92,7 @@ export async function renderSupplyImpedance(root, state, api, { title, net, part
     wireFixButtons($('pdn-fixes'), api, offered);
     root.querySelectorAll('[data-try]').forEach((b) => b.addEventListener('click', () => api.showLoop(loops(fixes), Number(b.dataset.try))));
 
-    $('pdn-parts').innerHTML = !has ? '' : table(['Capacitor', 'Left at this voltage', 'Way to the chip', 'Part of the current', ''], r.capacitors.map((c) => [
+    $('pdn-parts').innerHTML = !has ? '' : table(['Capacitor', 'Effective', 'Way to the chip', 'Part of the current', ''], r.capacitors.map((c) => [
       partLink(c.part),
       farad(c.nominal_f) === left(c.farads) ? farad(c.nominal_f) : `<span class="t-ink">${left(c.farads)}</span> of ${farad(c.nominal_f)}`,
       `${c.estimated ? '≈ ' : ''}${nh(c.nanohenries)}`,
@@ -103,7 +103,7 @@ export async function renderSupplyImpedance(root, state, api, { title, net, part
     $('pdn-notes').innerHTML = [
       r.unrouted.length && `Not routed to ${r.part} and not included: ${r.unrouted.join(', ')}.`,
       r.map && 'The way of each capacitor is solved from the copper, with all of them together. Those marked ≈ are far away and estimated.',
-      has && 'Capacitance under DC bias is estimated from value, case and rating. The range covers different manufacturers.',
+      has && 'Effective capacitance covers DC voltage, temperature and ten years of age, for different manufacturers. It is estimated from value, case, dielectric and rating.',
       r.source && `${r.source} feeds this supply. Assumed for it: 20 mΩ and 100 nH.`,
       r.planes_to_hz && 'Above 50 MHz the curve includes the capacitance and the resonances of the planes, solved as cavities. The package of the chip is not included.',
       !r.planes_to_hz && r.band_hz[1] > 5.1e7 && 'Above 50 MHz the curve is indicative: this supply has no plane between the chip and its capacitors that could be solved.',

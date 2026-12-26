@@ -171,6 +171,8 @@ pub struct SupplyReport {
     /// The same with the value printed on each.
     pub ohms_nominal: Vec<f64>,
     pub weakest: Weakest,
+    /// The target is met with the most that is left of the capacitors, and missed with the least.
+    pub marginal: bool,
     /// The target is met from the lowest frequency judged up to here.
     pub holds_to_hz: Option<f64>,
     pub plane_pf: f64,
@@ -675,11 +677,14 @@ impl Rail<'_> {
     }
 
     fn weakest(&self, used: &[bool], hertz: &[f64]) -> Weakest {
-        let cases = self.cases(used);
+        self.worst_of(&self.cases(used), hertz)
+    }
+
+    fn worst_of(&self, cases: &[Vec<Option<End>>], hertz: &[f64]) -> Weakest {
         hertz
             .iter()
             .filter(|f| self.judges(**f))
-            .map(|&f| (f, self.ohms_at(&cases, f)))
+            .map(|&f| (f, self.ohms_at(cases, f)))
             .max_by(|a, b| a.1.total_cmp(&b.1))
             .map_or(
                 Weakest {
@@ -1072,7 +1077,17 @@ impl SupplyCopper {
             .collect();
         let see = |f: f64| look(&self.loops, &printed, rail.has_source, f).0.norm();
         let weakest = rail.weakest(&all, &hertz);
-        let verdict = verdict_of(&weakest);
+        // The best capacitors may meet what the weakest miss.
+        let best = cases
+            .iter()
+            .map(|c| rail.worst_of(std::slice::from_ref(c), &hertz).times)
+            .fold(f64::INFINITY, f64::min);
+        let marginal = weakest.times > 1.0 && best <= 1.0;
+        let verdict = if marginal {
+            SupplyVerdict::Risky
+        } else {
+            verdict_of(&weakest)
+        };
         let spare = if verdict == SupplyVerdict::Good {
             rail.spare(&hertz)
         } else {
@@ -1134,6 +1149,7 @@ impl SupplyCopper {
             hertz,
             ohms,
             weakest,
+            marginal,
             holds_to_hz,
             plane_pf: planes.map_or(self.loops.plane_pf, |p| p.ways.picofarads()),
             planes_to_hz: planes.map(|_| PLANES_TO_HZ),
@@ -1403,6 +1419,7 @@ impl SupplyReport {
         let at = format!("{} at {}", eng(w.ohms, "Ω"), eng(w.hertz, "Hz"));
         self.headline = match self.verdict {
             SupplyVerdict::Good => "Stays below the target",
+            _ if self.marginal => "Marginal: depends on the capacitors",
             _ => "Above the target",
         }
         .to_string();
@@ -1415,6 +1432,10 @@ impl SupplyReport {
                 w.times
             )
         };
+        if self.marginal {
+            self.because
+                .push_str(" That is with the least capacitance the parts may have. With the most, the target is met.");
+        }
         if let Some(why) = why_not {
             let _ = write!(
                 self.because,
@@ -1474,7 +1495,7 @@ impl SupplyReport {
             )
         } else if left < 0.8 * printed {
             format!(
-                "Insufficient capacitance there: DC bias may reduce {1} to {0}.",
+                "Insufficient capacitance there: voltage, temperature and age may reduce {1} to {0}.",
                 eng(left, "F"),
                 eng(printed, "F")
             )
@@ -1500,7 +1521,7 @@ pub fn weakened(report: &SupplyReport) -> Vec<&CapacitorInUse> {
         .capacitors
         .iter()
         .filter(|c| c.model.kind == CapacitorKind::ClassTwo)
-        .filter(|c| c.model.farads[1] < 0.8 * c.model.nominal_f)
+        .filter(|c| c.model.at_volts[1] < 0.8)
         .collect()
 }
 

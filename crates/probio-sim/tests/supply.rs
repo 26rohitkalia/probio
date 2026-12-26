@@ -118,7 +118,7 @@ fn chips_and_what_feeds_them_are_found() {
     assert!(r.capacitors.iter().all(|c| c.estimated));
     let big = r.capacitors.iter().find(|c| c.model.part == "C2").unwrap();
     assert!(
-        big.model.farads[1] < 9.5e-6 && big.model.farads[0] > 3e-6,
+        big.model.farads[1] < 9.5e-6 && big.model.farads[0] > 2e-6,
         "{big:?}"
     );
 }
@@ -156,7 +156,7 @@ fn more_capacitors_never_hurt_much_and_the_fewest_are_found() {
         ("C4", 10.0),
         ("C5", 12.0),
     ];
-    let (_, r, _) = ask(&many, &places, 1.2);
+    let (_, r, _) = ask(&many, &places, 1.6);
     assert_eq!(
         r.verdict,
         SupplyVerdict::Good,
@@ -183,10 +183,29 @@ fn more_capacitors_never_hurt_much_and_the_fewest_are_found() {
         .copied()
         .filter(|c| !spare.contains(&c.0))
         .collect();
-    let (_, r, _) = ask(&kept, &there, 1.2);
+    let (_, r, _) = ask(&kept, &there, 1.6);
     assert_eq!(r.verdict, SupplyVerdict::Good, "{}", r.because);
     let shares: f64 = r.capacitors.iter().map(|c| c.share).sum();
     assert!((shares - 1.0).abs() < 1e-6);
+}
+
+#[test]
+fn what_only_good_capacitors_meet_is_marginal() {
+    let one = [("C1", "10u", SMALL)];
+    let at = |ohm: f64| ask(&one, &[("C1", 3.0)], ohm).1;
+    let (least, most): (f64, f64) = (0.05, 50.0);
+    // From a target that nothing meets to one that everything meets, marginal lies between.
+    let seen: Vec<(SupplyVerdict, bool)> = (0..40)
+        .map(|k| at(least * (most / least).powf(f64::from(k) / 39.0)))
+        .map(|r| (r.verdict, r.marginal))
+        .collect();
+    let first = seen.iter().position(|s| s.1).expect("a marginal one");
+    assert!(seen[..first].iter().all(|s| s.0 != SupplyVerdict::Good));
+    assert!(seen
+        .iter()
+        .filter(|s| s.1)
+        .all(|s| s.0 == SupplyVerdict::Risky));
+    assert_eq!(seen[39], (SupplyVerdict::Good, false));
 }
 
 #[test]
