@@ -14,13 +14,16 @@ export const EMISSION_LIMITS = [['cispr_b', 'CISPR 32 B, homes'], ['cispr_a', 'C
 
 /** Every figure by its key in the file: what it is of, its unit or choices, the instruments that use it, and what counts without it. */
 export const FIGURES = {
-  hertz: { of: 'net', name: 'Frequency', unit: 'Hz', used: ['emc'] },
-  volts: { of: 'net', name: 'Swing', unit: 'V', used: ['emc', 'xtalk'] },
-  rise_seconds: { of: 'net', name: 'Rise time', unit: 's', used: ['line', 'xtalk', 'emc'] },
+  hertz: { of: 'net', name: 'Frequency', unit: 'Hz', used: ['emc', 'wave'] },
+  volts: { of: 'net', name: 'Swing', unit: 'V', used: ['emc', 'xtalk', 'wave'] },
+  rise_seconds: { of: 'net', name: 'Rise time', unit: 's', used: ['line', 'xtalk', 'emc', 'wave'] },
   ohms: { of: 'net', name: 'Impedance it should have', unit: 'Ω', used: ['line'] },
   may_move_volts: { of: 'net', name: 'May be moved by', unit: 'V', used: ['xtalk'] },
   carries: { of: 'net', name: 'Carries', choices: PAIR_KINDS, used: ['pair'] },
-  cable_file: { of: 'net', name: 'Cable at its far end', file: true, used: ['pair'] },
+  cable_file: { of: 'net', name: 'Cable at its far end', file: 'pickCableFile', used: ['pair'] },
+  driven_by: { of: 'net', name: 'Driven by', words: true, used: ['wave'] },
+  driver_model: { of: 'net', name: 'Model of its driver', words: true, used: ['wave'] },
+  ibis_file: { of: 'part', name: 'IBIS file', file: 'pickIbisFile', used: ['wave'] },
   watts: { of: 'part', name: 'Heat', unit: 'W', least: 0, used: ['heat'] },
   cable: { of: 'part', name: 'Has a cable', choices: [[true, 'Yes'], [false, 'No']], used: ['emc'] },
   air_c: { of: 'board', name: 'Air around the board', unit: '°C', least: -60, usual: 25, used: ['heat'] },

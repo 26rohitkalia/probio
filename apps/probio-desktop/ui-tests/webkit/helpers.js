@@ -9,7 +9,7 @@ const screenshot = (name) => webkit.messageHandlers.screenshot.postMessage(name)
 
 /** Open an instrument by its tile, or a side of Signals by its tab. */
 const openTile = (kind) => {
-  const isSide = ['line', 'xtalk', 'pair'].includes(kind);
+  const isSide = ['line', 'wave', 'xtalk', 'pair'].includes(kind);
   $(`[data-inst="${isSide ? 'signals' : kind}"]`).click();
   const tab = isSide && $(`#sg-tab-${kind}`);
   if (tab && tab.getAttribute('aria-selected') !== 'true') tab.click();

@@ -503,6 +503,26 @@ every complex frequency follows. Which ports belong together is found from what 
 - Mixed-mode files, hybrid parameters and ports with different references are refused.
 - A file that can't be used leaves the pair undetermined at best, and never good.
 
+### Drivers and waveforms (`crates/probio-sim/src/ibis/`, `crates/probio-sim/src/copper/swing.rs`, `waveform.rs`)
+
+A driver is read from its IBIS file: tables of current for both transistors and both clamps, and the recorded edges. Two
+edges on different loads give the two switching functions, one for each transistor. The ends of a net are nonlinear and
+are stepped in time against the linear answer of its tracks.
+
+| Case | Known answer | Ours |
+|---|---|---|
+| Recorded edges of 207 corners in files of three makers | the file | median 0.22 %, 90 % of them within 1.3 % |
+| Two recorded edges, on a load the file does not have | transistor model that made the file | within 0.35 % |
+| One recorded edge, on another load | transistor model | up to 8 % |
+| First peak of a line without loss | lattice diagram, 4.054 V | 4.070 V |
+| Ringing line between nonlinear ends | ngspice | within 100 mV of 3.3 V |
+
+- One corner is 20 % off its file, where the recording starts in the middle of an edge.
+- Supply and ground of the chips are ideal, so neither ground bounce nor the coupling of outputs that switch together is counted.
+- ECL, series switches and staged drivers are refused. Without a file or a selected setting there is no verdict.
+- Only single nets are solved. Differential pairs have their own tool.
+- Not compared with a measured board.
+
 ### Differential pairs (`crates/probio-sim/src/copper/pairs.rs`)
 
 Two nets are a pair if their names say so, and their parts say what it carries or they run side by side for more than

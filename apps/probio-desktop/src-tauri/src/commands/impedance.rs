@@ -3,9 +3,11 @@
 use probio_sim::copper::impedance::{
     choices, edge_on, judge, ImpedanceQuestion, ImpedanceReport, NetChoice,
 };
-use tauri::State;
+use probio_sim::copper::waveform::{self, WaveQuestion, WaveReport};
+use tauri::{AppHandle, State};
 
 use super::assumptions;
+use super::kicad::{pick_file, stored_path};
 use crate::state::{board_facts, AppRuntimeState};
 
 /// Judge a net of the open board with the widths being tried, and list the nets there are.
@@ -42,4 +44,43 @@ pub async fn judge_impedance(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// The IBIS file of a chip, as it is written into `probio.toml`.
+#[tauri::command]
+pub async fn pick_ibis_file(
+    app: AppHandle,
+    state: State<'_, AppRuntimeState>,
+) -> Result<Option<String>, String> {
+    let title = "IBIS file of the chip";
+    let Some(path) = pick_file(app, title, "IBIS", &["ibs"]).await? else {
+        return Ok(None);
+    };
+    let rt = state
+        .rt
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?;
+    Ok(Some(stored_path(&rt, std::path::Path::new(&path)).0))
+}
+
+/// The waveform of a net at its receivers.
+#[tauri::command]
+pub async fn judge_waveform(
+    mut question: WaveQuestion,
+    state: State<'_, AppRuntimeState>,
+) -> Result<WaveReport, String> {
+    let copper = board_facts(&state.rt)
+        .copper
+        .ok_or("The project has no board")?;
+    let doc = {
+        let rt = state
+            .rt
+            .lock()
+            .map_err(|_| "state lock poisoned".to_string())?;
+        question.given = assumptions::read(&rt)?;
+        rt.doc.clone().ok_or("no schematic loaded")?
+    };
+    tauri::async_runtime::spawn_blocking(move || waveform::judge(&doc, &copper, &question))
+        .await
+        .map_err(|e| e.to_string())?
 }

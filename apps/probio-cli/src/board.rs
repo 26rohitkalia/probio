@@ -20,6 +20,7 @@ use probio_sim::copper::review::{rank, review_all, Area, AreaReview, Judged, Rev
 use probio_sim::copper::signal_path::{Element, ElementKind};
 use probio_sim::copper::supply::{loads, Load, Need, SupplyCopper};
 use probio_sim::copper::switching::{improve, inspect, rail_volts, stages, Given, LoopVerdict};
+use probio_sim::copper::waveform::{WaveQuestion, WaveReport};
 use probio_sim::copper::wiring::{Effort, NetReport, Wiring, WiringReport};
 use probio_sim::magnetics::{loaded_inductors, CoreReport, Question, Winding};
 use probio_sim::yield_bench::{Measure, YieldQuestion, YieldReport};
@@ -712,6 +713,57 @@ pub fn pairs(sch: &Path, question: &PairQuestion) -> Result<PairReport, String> 
         ..question.clone()
     };
     probio_sim::copper::pairs::judge(&doc, &copper, &question)
+}
+
+pub fn waveform(sch: &Path, question: &WaveQuestion) -> Result<WaveReport, String> {
+    let doc = load_hierarchical_schematic(sch).map_err(|e| e.to_string())?;
+    let (_, copper) = crate::board_facts(sch)?;
+    let copper = copper.ok_or("there is no board next to this schematic")?;
+    let question = WaveQuestion {
+        given: crate::assumptions(sch)?,
+        ..question.clone()
+    };
+    probio_sim::copper::waveform::judge(&doc, &copper, &question)
+}
+
+pub fn print_waveform(r: &WaveReport) {
+    println!("{}: {}", r.net, r.headline);
+    for line in [&r.because, &r.todo] {
+        if !line.is_empty() {
+            println!("  {line}");
+        }
+    }
+    let ohm = |z: Option<f64>| z.map_or_else(|| "-".to_string(), |z| format!("{z:.0}"));
+    println!(
+        "  Driver {} pin {}, {}: {:.2} V, {} Ω up, {} Ω down, 20 to 80 % in {:.2} ns",
+        r.driver.part,
+        r.driver.pin,
+        r.driver.model.as_deref().unwrap_or("assumed"),
+        r.supply_v,
+        ohm(r.driver_ohm[0]),
+        ohm(r.driver_ohm[1]),
+        r.rise_ns
+    );
+    for [model, about] in &r.driver.choices {
+        println!("    {model}  {about}");
+    }
+    for x in &r.receivers {
+        let finding = if x.finding.is_empty() {
+            "clean"
+        } else {
+            &x.finding
+        };
+        println!(
+            "  {} pin {}: {finding}; {:.2} V above, {:.2} V below, after {:.2} ns",
+            x.at.part, x.at.pin, x.over_v, x.under_v, x.delay_ns
+        );
+    }
+    if let Some(f) = &r.fix {
+        println!("  → {}: {:.2} V above the supply", f.text, f.over_v);
+    }
+    for n in &r.notes {
+        println!("  {n}");
+    }
 }
 
 pub fn print_pairs(r: &PairReport) {

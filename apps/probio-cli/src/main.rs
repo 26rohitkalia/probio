@@ -34,6 +34,7 @@ use probio_sim::copper::emission::EmissionQuestion;
 use probio_sim::copper::impedance::ImpedanceQuestion;
 use probio_sim::copper::pairs::PairQuestion;
 use probio_sim::copper::switching::{Given, LoopVerdict};
+use probio_sim::copper::waveform::WaveQuestion;
 use probio_sim::magnetics::Question;
 use probio_sim::yield_bench::YieldQuestion;
 use probio_sim::{
@@ -240,6 +241,22 @@ enum SubCmd {
         /// Transient stop time (e.g., `2m`, `500u`)
         #[arg(long, default_value = "2m")]
         stop: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Solve the waveform of a net at its receivers, with the driver from its IBIS file
+    ///
+    /// Files, the driving part and its model are read from probio.toml: `ibis_file` of a part, `driven_by`,
+    /// `driver_model` and `hertz` of a net
+    Waveform {
+        /// Path to `.kicad_pro`, `.kicad_sch`, or project directory
+        project: PathBuf,
+        /// The first clock if not given
+        #[arg(long)]
+        net: Option<String>,
+        /// Try a resistor next to the driver, in ohms
+        #[arg(long)]
+        series: Option<f64>,
         #[arg(long)]
         json: bool,
     },
@@ -1376,6 +1393,33 @@ fn run() -> ExitCode {
                     serde_json::to_string_pretty(&found).unwrap_or_else(|_| "{}".to_string())
                 ),
                 Ok((found, nets)) => board::print_impedance(&found, &nets),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(2);
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        SubCmd::Waveform {
+            project,
+            net,
+            series,
+            json,
+        } => {
+            let answer = resolve_sch_path(&project).and_then(|sch| {
+                let question = WaveQuestion {
+                    net,
+                    series_ohm: series,
+                    ..WaveQuestion::default()
+                };
+                board::waveform(&sch, &question)
+            });
+            match answer {
+                Ok(found) if json => println!(
+                    "{}",
+                    serde_json::to_string_pretty(&found).unwrap_or_else(|_| "{}".to_string())
+                ),
+                Ok(found) => board::print_waveform(&found),
                 Err(e) => {
                     eprintln!("error: {e}");
                     return ExitCode::from(2);

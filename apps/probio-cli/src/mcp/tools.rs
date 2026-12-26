@@ -211,7 +211,9 @@ fn list() -> Value {
                     "project": project.clone(),
                     "net": { "type": "string", "description": "A net, or one half of a pair" },
                     "target_ohm": { "type": "number", "exclusiveMinimum": 0, "description": "If not given, what the net class of the project states in its name, else 90 for USB, 100 for other pairs, and none for single nets, which are evaluated for reflections" },
-                    "rise_s": { "type": "number", "exclusiveMinimum": 0, "default": 1e-9, "description": "Rise time of the signal in seconds" }
+                    "rise_s": { "type": "number", "exclusiveMinimum": 0, "default": 1e-9, "description": "Rise time of the signal in seconds" },
+                    "waveform": { "type": "boolean", "default": false, "description": "Also solve the edges at each receiver of a single net in three corners: overshoot, ringback between the thresholds and delay. The driver comes from the IBIS file set for its part in probio.toml (`ibis_file`), with `driven_by` and `driver_model` for the net. Without a file there is no verdict" },
+                    "series_ohm": { "type": "number", "minimum": 0, "maximum": 10000, "description": "Resistor to try next to the driver, for `waveform`" }
                 }
             }
         },

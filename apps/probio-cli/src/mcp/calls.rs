@@ -23,6 +23,7 @@ use probio_sim::copper::impedance::ImpedanceQuestion;
 use probio_sim::copper::pairs::PairQuestion;
 use probio_sim::copper::supply::{UP_TO_HZ, USUAL_SHARE, USUAL_STEP_A};
 use probio_sim::copper::switching::Given;
+use probio_sim::copper::waveform::WaveQuestion;
 use probio_sim::copper::wiring::WiringReport;
 use probio_sim::magnetics::Question;
 use probio_sim::yield_bench::YieldQuestion;
@@ -714,6 +715,17 @@ pub(super) fn call(workspace_root: &Path, name: &str, args: &Value) -> Result<Va
             names.truncate(MOST_ROWS);
             found["nets"] = json!(names);
             found["more_nets"] = json!((more > 0).then_some(more));
+            if args.get("waveform").and_then(Value::as_bool) == Some(true) {
+                let question = WaveQuestion {
+                    net: found["net"].as_str().map(String::from),
+                    series_ohm: args.get("series_ohm").and_then(Value::as_f64),
+                    ..WaveQuestion::default()
+                };
+                let report = crate::board::waveform(&sch, &question)?;
+                let mut wave = serde_json::to_value(report).map_err(|e| e.to_string())?;
+                wave["traces"].take();
+                found["waveform"] = wave;
+            }
             Ok(found)
         }
         "analyze_emissions" => {

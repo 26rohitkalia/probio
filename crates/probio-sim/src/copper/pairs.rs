@@ -467,7 +467,7 @@ impl<'a> Board<'a> {
     }
 
     /// Fitted parts on a net that are more than a resistor or the like.
-    fn parts_on(&self, net: NetId) -> Vec<&'a SchematicComponent> {
+    pub fn parts_on(&self, net: NetId) -> Vec<&'a SchematicComponent> {
         let Some(n) = self.doc.nets.get(net.0 as usize) else {
             return Vec::new();
         };
@@ -529,7 +529,7 @@ impl<'a> Board<'a> {
     }
 
     /// The net behind a resistor or a coupling capacitor in the way of `net`, that part and its ohms.
-    fn beyond(&self, net: NetId) -> Option<(NetId, String, f64)> {
+    pub fn beyond(&self, net: NetId) -> Option<(NetId, String, f64)> {
         let none = HashMap::<_, _>::new();
         let of = |class: ComponentClass| {
             neighbours(self.doc, net, class)
@@ -553,7 +553,7 @@ impl<'a> Board<'a> {
         name(net).and_then(partner_name).as_deref() == name(far)
     }
 
-    fn pads(&self, net: usize, part: &str) -> Vec<usize> {
+    pub fn pads(&self, net: usize, part: &str) -> Vec<usize> {
         let pads = &self.copper.layout.pads;
         (0..pads.len())
             .filter(|&p| pads[p].net == Some(net) && pads[p].reference == part)
@@ -692,6 +692,7 @@ impl<'a> Board<'a> {
                 series: Vec::new(),
                 vias: Vec::new(),
                 branches: Vec::new(),
+                taps: Vec::new(),
             };
             for (i, leg) in way.legs.iter().enumerate() {
                 if i > 0 {

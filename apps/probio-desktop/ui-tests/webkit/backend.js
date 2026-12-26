@@ -528,6 +528,11 @@ window.__TAURI__ = {
         case 'remove_virtual_stimulus':
           window.__stimuli = (window.__stimuli || []).filter((s) => s.id !== a.id);
           return window.__stimuli;
+        case 'judge_waveform':
+          if (!window.__waveform) throw 'CLK connects no two chips';
+          return window.__waveform(a.question);
+        case 'pick_ibis_file':
+          return window.__ibisFile ?? null;
         case 'pick_cable_file':
           return window.__cableFile ?? null;
         case 'pick_spice_lib_file':

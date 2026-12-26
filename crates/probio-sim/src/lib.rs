@@ -11,6 +11,7 @@ pub mod checks;
 pub mod copper;
 pub mod deck;
 pub mod find_values;
+pub mod ibis;
 pub mod instruments;
 pub mod magnetics;
 mod parts;
@@ -32,11 +33,11 @@ use serde::{Deserialize, Serialize};
 
 pub use analyses::{
     audit_mcu_pin_stress, audit_soa_stress, discover_environment,
-    discover_environment_with_bundle_dir, harvest_toleranced_parts, parse_ibis_file,
+    discover_environment_with_bundle_dir, harvest_toleranced_parts,
     pinpoint_convergence_root_cause, run_pvt_corner_matrix, simulate_electro_thermal_tj,
-    CircuitLintFinding, ConvergenceDiagnosis, DeterministicRng, EnvironmentReport, IbisModel,
-    PvtCornerResult, SoaComponentReport, ThermalPackageModel, ThermalTrajectory, TolerancedPart,
-    TornadoBar, ValueChange,
+    CircuitLintFinding, ConvergenceDiagnosis, DeterministicRng, EnvironmentReport, PvtCornerResult,
+    SoaComponentReport, ThermalPackageModel, ThermalTrajectory, TolerancedPart, TornadoBar,
+    ValueChange,
 };
 pub use battery::{BatteryLife, ModeUse};
 pub use bench::{Bench, PartEffect, PartsThatMatter, Solved};

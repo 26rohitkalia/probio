@@ -8,10 +8,12 @@ import { emptyCard, escapeHtml } from './instrument_kit.js';
 import { renderCrosstalk } from './crosstalk_view.js';
 import { lineName, renderImpedance } from './impedance_view.js';
 import { renderPairs } from './pair_view.js';
+import { renderWaveform } from './waveform_view.js';
 
-const VIEWS = { line: renderImpedance, xtalk: renderCrosstalk, pair: renderPairs };
+const VIEWS = { line: renderImpedance, wave: renderWaveform, xtalk: renderCrosstalk, pair: renderPairs };
 const ASK = {
   line: (api, net) => api.judgeImpedance({ net }),
+  wave: (api, net) => api.judgeWaveform({ net, seriesOhm: null }),
   xtalk: (api, net) => api.judgeCrosstalk({ net, tried: [] }),
   pair: (api, net) => api.judgePairs({ net }),
 };
@@ -98,7 +100,8 @@ export async function renderSignals(root, state, api, { title, net, aspect }) {
         keep(kind, answer);
       } catch (err) {
         if (now !== turn || !isHere()) return;
-        mark(kind, 'none', /not half of a pair|No pair/.test(String(err)) ? 'Not a pair' : 'No answer');
+        const why = String(err);
+        mark(kind, 'none', /not half of a pair|No pair/.test(why) ? 'Not a pair' : /is half of a pair/.test(why) ? 'See pairs' : 'No answer');
       }
     }
   };

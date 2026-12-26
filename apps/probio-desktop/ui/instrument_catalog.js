@@ -24,7 +24,7 @@ export const INSTRUMENT_GROUPS = [
     { kind: 'bh', name: 'Magnetic Core', tag: 'mT', desc: 'Saturation, core loss and core selection of an inductor', icon: '<path d="M4 15C8 15 9 5 16 5C12 5 11 15 4 15Z"/>' },
   ] },
   { name: 'Signal Integrity', items: [
-    { kind: 'signals', name: 'Signals', tag: 'Z₀', desc: 'A net or pair from pad to pad: impedance, crosstalk and eye', icon: '<path d="M2 13H6V6.5H14V13H18"/><circle cx="2.8" cy="13" r="1.3"/><circle cx="17.2" cy="13" r="1.3"/><path d="M4 17H16" stroke-dasharray="2 2" opacity="0.5"/>' },
+    { kind: 'signals', name: 'Signals', tag: 'Z₀', desc: 'A net or pair from pad to pad: impedance, waveform, crosstalk and eye', icon: '<path d="M2 13H6V6.5H14V13H18"/><circle cx="2.8" cy="13" r="1.3"/><circle cx="17.2" cy="13" r="1.3"/><path d="M4 17H16" stroke-dasharray="2 2" opacity="0.5"/>' },
   ] },
   { name: 'EMC', items: [
     { kind: 'emc', name: 'Radiated Emissions', tag: 'dBµV/m', desc: 'Upper bound of radiation from the board and its cables, by net', icon: '<path d="M10 9.5V17M7 17H13"/><circle cx="10" cy="7.5" r="1.6"/><path d="M6.5 11A5 5 0 016.5 4M13.5 4A5 5 0 0113.5 11M4 13A8.2 8.2 0 014 2M16 2A8.2 8.2 0 0116 13"/>' },
@@ -52,6 +52,7 @@ export const INSTRUMENT_GROUPS = [
 /** The sides of Signals. Other tools and the search lead to each of them by its name. */
 export const ASPECTS = [
   { kind: 'line', name: 'Track Impedance', tag: 'Z₀', desc: 'Impedance of a net or pair along its route, and the width for a target' },
+  { kind: 'wave', name: 'Waveform', tag: 'IBIS', desc: 'Edges at each receiver, with the driver from its IBIS file' },
   { kind: 'xtalk', name: 'Crosstalk', tag: 'mV', desc: 'Voltage coupled into a net by its neighbours, and fixes' },
   { kind: 'pair', name: 'Differential Pairs', tag: 'USB', desc: 'Impedance, skew and eye of USB, Ethernet and other pairs' },
 ];

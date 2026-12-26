@@ -36,6 +36,7 @@ export async function renderAssumptions(root, state, api, { title, net, part }) 
       return `<select class="pill-select" ${attrs}>${option('', usual, v == null)}${f.choices.map(([c, name]) => option(c, name, c === v)).join('')}</select>`;
     }
     if (f.file) return `<button type="button" class="btn-ghost btn-small" data-file ${attrs}>${v == null ? 'Choose File…' : escapeHtml(v.split(/[\\/]/).pop())}</button>${v == null ? '' : ` <button type="button" class="btn-ghost btn-small" data-forget ${attrs}>Remove</button>`}`;
+    if (f.words) return `<input ${attrs} value="${escapeHtml(v ?? '')}" title="Clear it to forget it" />`;
     return `<input class="eng-input" ${attrs} value="${v == null ? '' : sayFigure(key, v)}" placeholder="${f.usual != null ? `${sayFigure(key, f.usual)}?` : 'Value'}" title="Clear it to forget it" />`;
   };
   const aboutOf = ({ dataset: d }) => (d.net ? { net: d.net } : d.part ? { part: d.part } : {});
@@ -87,7 +88,7 @@ export async function renderAssumptions(root, state, api, { title, net, part }) 
     root.querySelectorAll('input.eng-input').forEach((i) => i.addEventListener('focus', () => i.select()));
     root.querySelectorAll('[data-file]').forEach((e) => e.addEventListener('click', async () => {
       try {
-        const file = await api.pickCableFile();
+        const file = await api[FIGURES[e.dataset.key].file]();
         if (file) say(aboutOf(e), e.dataset.key, file);
       } catch (err) {
         api.warn(String(err));
@@ -96,7 +97,7 @@ export async function renderAssumptions(root, state, api, { title, net, part }) 
     root.querySelectorAll('[data-forget]').forEach((e) => e.addEventListener('click', () => say(aboutOf(e), e.dataset.key, null)));
     root.querySelectorAll('input[data-key], select[data-key]').forEach((e) => e.addEventListener('change', () => {
       const { key } = e.dataset;
-      if (key === 'note') { say(aboutOf(e), key, e.value.trim() || null); return; }
+      if (key === 'note' || FIGURES[key].words) { say(aboutOf(e), key, e.value.trim() || null); return; }
       const v = FIGURES[key].choices ? FIGURES[key].choices.find(([c]) => String(c) === e.value)?.[0] ?? null : readFigure(key, e.value);
       e.setAttribute('aria-invalid', String(v === undefined));
       if (v !== undefined) say(aboutOf(e), key, v);

@@ -10,7 +10,7 @@ use probio_core::signal::TraceValues;
 use probio_kicad::{load_hierarchical_schematic, parse_kicad_sch_str};
 use probio_sim::{
     audit_soa_stress, build_spice_deck, discover_environment, harvest_toleranced_parts,
-    parse_ibis_file, pinpoint_convergence_root_cause, run_pvt_corner_matrix, sanitize_spice_deck,
+    pinpoint_convergence_root_cause, run_pvt_corner_matrix, sanitize_spice_deck,
     sanitize_spice_token, simulate_electro_thermal_tj, suggest_tran_step, AnalysisConfig,
     DeckOptions, FaultMode, SanitizeError, SanitizePolicy, ThermalPackageModel,
     VirtualBenchElement, WarmWorkerClient, WorkerCommand, WorkerError, WorkerResponse,
@@ -215,7 +215,7 @@ fn live_libngspice_worker_analytical_corpus_warm_alterparam_and_crash_recovery()
 }
 
 #[test]
-fn statistical_reliability_thermal_ibis_optimizer_and_linter_suites() {
+fn statistical_reliability_thermal_optimizer_and_linter_suites() {
     // 1. Deck builder with ESR parasitic expansion, Virtual Bench scope load & OPEN fault
     let sch = r##"(kicad_sch (version 20231120)
       (lib_symbols
@@ -304,13 +304,7 @@ fn statistical_reliability_thermal_ibis_optimizer_and_linter_suites() {
     let tj = simulate_electro_thermal_tj(&t_therm, &p_step, 25.0, ThermalPackageModel::sot23());
     assert!(tj.peak_tj_c > 150.0 && tj.thermal_runaway);
 
-    // 5. IBIS `.ibs` parser + Convergence Pinpointer + Linter
-    let ibis_src = "[Component] STM32F4\n[Model] IO_3V3\n[Pulldown]\n0.0V 0.0A\n3.3V 25mA\n[Ramp]\ndV/dt_r 1.2/0.8n\ndV/dt_f 1.1/0.7n\n";
-    let ibis = parse_ibis_file(ibis_src);
-    assert_eq!(ibis.component, "STM32F4");
-    assert_eq!(ibis.pulldown_points.len(), 2);
-    assert!(ibis.ramp_dv_dt_rising.is_some());
-
+    // 5. Convergence Pinpointer + Linter
     let diag = pinpoint_convergence_root_cause(
         &doc,
         "doAnalyses: TRAN: Timestep too small; singular matrix: check node OUT",

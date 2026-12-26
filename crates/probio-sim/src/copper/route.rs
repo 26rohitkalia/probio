@@ -170,7 +170,7 @@ fn branches(
 }
 
 /// How far along a line a point is, from 0 to 1, and how far off it.
-fn along(from: Point, to: Point, p: Point) -> (f64, f64) {
+pub(super) fn along(from: Point, to: Point, p: Point) -> (f64, f64) {
     let d = [to[0] - from[0], to[1] - from[1]];
     let square = d[0] * d[0] + d[1] * d[1];
     let k = if square > 0.0 {

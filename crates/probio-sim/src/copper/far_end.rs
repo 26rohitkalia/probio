@@ -17,25 +17,34 @@ pub(super) struct FarEnd {
     pub data: Arc<Measured>,
 }
 
+fn name_of(stored: &str) -> String {
+    let name = Path::new(stored).file_name();
+    name.map_or_else(|| stored.to_string(), |n| n.to_string_lossy().into_owned())
+}
+
+/// Name and text of a file whose path is relative to the project.
+pub(super) fn read_stored(copper: &BoardCopper, stored: &str) -> Result<(String, String), String> {
+    let folder = copper.file.as_ref().and_then(|f| f.0.parent());
+    let path = folder.map_or_else(|| Path::new(stored).to_path_buf(), |f| f.join(stored));
+    let file = name_of(stored);
+    let size = std::fs::metadata(&path).map_err(|_| format!("{file} is not there"))?;
+    if size.len() > MOST_BYTES {
+        return Err(format!("{file} is larger than 64 MB"));
+    }
+    let bytes = std::fs::read(&path).map_err(|e| format!("{file}: {e}"))?;
+    // Comments may be in any encoding.
+    Ok((file, String::from_utf8_lossy(&bytes).into_owned()))
+}
+
 impl FarEnd {
     /// `stored` is relative to the project. An error is for the user to read.
     pub fn open(copper: &BoardCopper, stored: &str) -> Result<Self, String> {
-        let folder = copper.file.as_ref().and_then(|f| f.0.parent());
-        let path = folder.map_or_else(|| Path::new(stored).to_path_buf(), |f| f.join(stored));
-        let file = path
-            .file_name()
-            .map_or_else(|| stored.to_string(), |n| n.to_string_lossy().into_owned());
+        let file = name_of(stored);
         let ports = ports_of(&file);
         if ports.is_none() && !file.to_ascii_lowercase().ends_with(".ts") {
             return Err(format!("{file} is not a Touchstone file (.s2p, .s4p, .ts)"));
         }
-        let size = std::fs::metadata(&path).map_err(|_| format!("{file} is not there"))?;
-        if size.len() > MOST_BYTES {
-            return Err(format!("{file} is larger than 64 MB"));
-        }
-        let bytes = std::fs::read(&path).map_err(|e| format!("{file}: {e}"))?;
-        // Comments may be in any encoding.
-        let text = String::from_utf8_lossy(&bytes);
+        let (file, text) = read_stored(copper, stored)?;
         let data = Touchstone::read(&text, ports)
             .and_then(|t| Measured::new(&t))
             .map_err(|e| format!("{file}: {e}"))?;

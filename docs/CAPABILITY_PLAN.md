@@ -435,6 +435,15 @@ Result of step 3.4:
 | 4.1 IBIS drivers and receivers | new `ibis.rs`, from `analyses.rs` | waveforms in the file are reproduced on their test loads |
 | 4.2 DDR3 and DDR4, as a group in Signals | new `copper/memory.rs` | V5; until then "not validated" |
 
+Result of step 4.1:
+
+- Recorded edges of 207 corners in files of three makers are reproduced with a median error of 0.22 %, 90 % of them within 1.3 %. One
+  corner is 20 % off, because its recording starts in the middle of an edge.
+- Nonlinear ends on the tracks of the board agree with ngspice within 3 % of the supply on a ringing line.
+- Waveform is a tab of Signals, `probio waveform`, and an option of `analyze_impedance`. Without a file, or without the setting of the
+  pin, it gives no verdict.
+- Not covered: pairs, ground bounce, and outputs that switch together.
+
 ### Step 5: Power design (independent)
 
 | Part | Code | Done when |

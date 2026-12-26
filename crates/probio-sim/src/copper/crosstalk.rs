@@ -732,6 +732,7 @@ pub(super) struct Beside {
 }
 
 /// Two ways with their cross-sections, joined where they run side by side.
+#[derive(Default)]
 pub(super) struct Joined {
     pub quiet: Vec<Cell>,
     pub loud: Vec<Cell>,

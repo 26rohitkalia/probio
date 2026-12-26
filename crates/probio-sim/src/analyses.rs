@@ -1,12 +1,12 @@
 //! Engine discovery (`probio doctor`), statistical/reliability/device analysis orchestrators
 //! (Monte Carlo + Yield/Cpk, Tornado, WCA, PVT Corner Matrix, SOA + Foster/Cauer `Tj(t)`,
-//! FMEA, E-Series Goal-Seek Optimizer, Chan Magnetic `B–H` Loop, IBIS `.ibs` parser,
+//! FMEA, E-Series Goal-Seek Optimizer, Chan Magnetic `B–H` Loop,
 //! Plain-English Circuit Linter, and SPICE Convergence Root-Cause Pinpointer).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use probio_core::value::{parse_engineering_value, parse_kicad_component_value};
+use probio_core::value::parse_kicad_component_value;
 use probio_core::ComponentId;
 use probio_kicad::{harvest_ratings, ComponentClass, SchematicComponent, SchematicDocument};
 use serde::{Deserialize, Serialize};
@@ -660,93 +660,6 @@ pub fn simulate_electro_thermal_tj(
         peak_tj_c: peak,
         thermal_runaway: peak > pkg.tj_max_c,
     }
-}
-
-/// `(pulldown_points, pullup_points)` I-V table pair for one IBIS `[Model]` section.
-pub type IbisViTablePair = (Vec<(f64, f64)>, Vec<(f64, f64)>);
-
-/// Parsed IBIS `.ibs` I/O buffer model summary (`FR-SIM-13`), preserving separate tables per `[Model]`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct IbisModel {
-    pub component: String,
-    pub models: Vec<String>,
-    /// Pulldown `(V, I)` points for the first `[Model]` (for quick access).
-    pub pulldown_points: Vec<(f64, f64)>,
-    /// Pullup `(V, I)` points for the first `[Model]` (for quick access).
-    pub pullup_points: Vec<(f64, f64)>,
-    /// Per-`[Model]` `(pulldown, pullup)` I-V tables so multi-model `.ibs` files are NEVER mixed!
-    #[serde(default)]
-    pub per_model_tables: HashMap<String, IbisViTablePair>,
-    pub ramp_dv_dt_rising: Option<String>,
-    pub ramp_dv_dt_falling: Option<String>,
-}
-
-#[must_use]
-pub fn parse_ibis_file(src: &str) -> IbisModel {
-    let mut ibis = IbisModel::default();
-    let mut section = String::new();
-    let mut current_model = String::from("default");
-    for raw in src.lines() {
-        let line = raw.split('|').next().unwrap_or("").trim();
-        if line.is_empty() {
-            continue;
-        }
-        if line.starts_with('[') && line.contains(']') {
-            let end = line.find(']').unwrap_or(line.len());
-            let tag = line[1..end].trim().to_ascii_lowercase();
-            let rest = line[end + 1..].trim();
-            if tag == "component" {
-                ibis.component = rest.to_string();
-            } else if tag == "model" {
-                current_model = rest.to_string();
-                ibis.models.push(current_model.clone());
-                ibis.per_model_tables
-                    .entry(current_model.clone())
-                    .or_default();
-            }
-            section = tag;
-            continue;
-        }
-        match section.as_str() {
-            "pulldown" | "pullup" => {
-                let toks: Vec<&str> = line.split_whitespace().collect();
-                if toks.len() >= 2 {
-                    if let (Ok(v), Ok(i)) = (
-                        parse_engineering_value(toks[0]),
-                        parse_engineering_value(toks[1]),
-                    ) {
-                        let entry = ibis
-                            .per_model_tables
-                            .entry(current_model.clone())
-                            .or_default();
-                        let is_first = ibis.models.len() <= 1
-                            || ibis.models.first().is_some_and(|m| m == &current_model);
-                        if section == "pulldown" {
-                            entry.0.push((v.value, i.value));
-                            if is_first {
-                                ibis.pulldown_points.push((v.value, i.value));
-                            }
-                        } else {
-                            entry.1.push((v.value, i.value));
-                            if is_first {
-                                ibis.pullup_points.push((v.value, i.value));
-                            }
-                        }
-                    }
-                }
-            }
-            "ramp" => {
-                let lower = line.to_ascii_lowercase();
-                if lower.starts_with("dv/dt_r") {
-                    ibis.ramp_dv_dt_rising = Some(line.to_string());
-                } else if lower.starts_with("dv/dt_f") {
-                    ibis.ramp_dv_dt_falling = Some(line.to_string());
-                }
-            }
-            _ => {}
-        }
-    }
-    ibis
 }
 
 /// Plain-English Circuit Linter diagnostic (`FR-DSP-05`).

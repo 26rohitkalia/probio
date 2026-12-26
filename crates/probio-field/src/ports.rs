@@ -354,6 +354,15 @@ impl Edge {
         &self,
         transfer: impl Fn(Complex64) -> Option<[Complex64; N]> + Sync,
     ) -> Option<(f64, [Vec<f64>; N])> {
+        let (dt, all) = self.through_all(|s| transfer(s).map(|v| v.to_vec()))?;
+        Some((dt, all.try_into().ok()?))
+    }
+
+    /// The same for as many functions as `transfer` gives, which has to be the same number each time.
+    pub fn through_all(
+        &self,
+        transfer: impl Fn(Complex64) -> Option<Vec<Complex64>> + Sync,
+    ) -> Option<(f64, Vec<Vec<f64>>)> {
         // Twice as long as asked for, because what is left at the end comes in again at the start.
         // The real part of the frequency damps that.
         let span = 2.0 * self.until_ns;
@@ -362,43 +371,41 @@ impl Edge {
         let highest = (span * 5.0 / self.ramp_ns).ceil().clamp(32.0, 16_384.0) as usize;
         let n = (4 * highest).next_power_of_two();
         // Where each settles is taken out, so that the rest fades.
-        let settled = transfer(Complex64::new(1e-9 / span, 0.0))?.map(|v| v.re);
+        let settled: Vec<f64> = transfer(Complex64::new(1e-9 / span, 0.0))?
+            .iter()
+            .map(|v| v.re)
+            .collect();
         #[allow(clippy::cast_precision_loss)]
-        let one = |k: usize| -> Option<[Complex64; N]> {
+        let one = |k: usize| -> Option<Vec<Complex64>> {
             let s = Complex64::new(damp, TAU * k as f64 / span);
             let values = transfer(s)?;
             let input = self.at(s);
             // The highest third fades out.
             let high = (3.0 * k as f64 / highest as f64 - 2.0).clamp(0.0, 1.0);
             let fade = 0.5 + 0.5 * (PI * high).cos();
-            let mut i = 0;
-            Some(values.map(|v| {
-                i += 1;
-                (v - settled[i - 1]) * input * fade
-            }))
+            let pairs = values.into_iter().zip(&settled);
+            Some(pairs.map(|(v, end)| (v - end) * input * fade).collect())
         };
         let lanes = threads();
-        let found: Vec<Option<Vec<[Complex64; N]>>> = std::thread::scope(|scope| {
+        let found: Vec<Option<Vec<Vec<Complex64>>>> = std::thread::scope(|scope| {
             let one = &one;
             let work: Vec<_> = (0..lanes)
                 .map(|lane| scope.spawn(move || (lane..highest).step_by(lanes).map(one).collect()))
                 .collect();
             work.into_iter().map(|w| w.join().ok().flatten()).collect()
         });
-        let found: Option<Vec<Vec<[Complex64; N]>>> = found.into_iter().collect();
+        let found: Option<Vec<Vec<Vec<Complex64>>>> = found.into_iter().collect();
         let found = found?;
         let back = FftPlanner::new().plan_fft_inverse(n);
         #[allow(clippy::cast_precision_loss)]
         let dt = span / n as f64;
-        let mut which = 0;
-        let out = [(); N].map(|()| {
+        let one = |which: usize| {
             let mut bins = vec![ZERO; n];
             for (k, bin) in bins.iter_mut().enumerate().take(highest) {
                 *bin = found[k % lanes][k / lanes][which] * if k == 0 { 0.5 } else { 1.0 };
             }
             back.process(&mut bins);
             let end = settled[which];
-            which += 1;
             #[allow(clippy::cast_precision_loss)]
             bins.iter()
                 .take(n / 2 + 1)
@@ -408,8 +415,8 @@ impl Edge {
                     2.0 / span * (damp * t).exp() * v.re + end * self.value(t)
                 })
                 .collect()
-        });
-        Some((dt, out))
+        };
+        Some((dt, (0..settled.len()).map(one).collect()))
     }
 }
 

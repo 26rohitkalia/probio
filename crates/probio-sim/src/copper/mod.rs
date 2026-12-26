@@ -33,9 +33,11 @@ pub mod room;
 pub mod route;
 pub mod signal_path;
 pub mod supply;
+mod swing;
 pub mod switching;
 pub mod trial;
 pub mod view;
+pub mod waveform;
 pub mod wiring;
 
 use probio_kicad::layout::{distance, BoardLayout, Pad, Point, Track};

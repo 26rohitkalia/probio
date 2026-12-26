@@ -377,6 +377,8 @@ fn main() {
             heat::run_board_heat,
             emission::study_emissions,
             impedance::judge_impedance,
+            impedance::judge_waveform,
+            impedance::pick_ibis_file,
             crosstalk::judge_crosstalk,
             pairs::judge_pairs,
             pairs::pick_cable_file,

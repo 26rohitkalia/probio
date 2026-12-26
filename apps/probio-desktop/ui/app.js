@@ -5475,6 +5475,8 @@ const instApi = {
   studyEmissions: (question) => invoke('study_emissions', { question }),
   judgePairs: (question) => invoke('judge_pairs', { question }),
   pickCableFile: () => invoke('pick_cable_file'),
+  judgeWaveform: (question) => invoke('judge_waveform', { question }),
+  pickIbisFile: () => invoke('pick_ibis_file'),
   judgeCrosstalk: (question) => invoke('judge_crosstalk', { question }),
   judgeImpedance: (question) => invoke('judge_impedance', { question }),
   /** Make tracks another width without writing to KiCad. It can be undone, and written later. */

@@ -14,6 +14,7 @@ use super::coupled::Ends;
 use super::crosstalk::{join, Joined, LOOSE};
 use super::impedance::{Shape, Slicer};
 use super::route::{Branch, Root};
+use crate::ibis::Lead;
 
 /// One of the two: its nets on the board, track and place of each cell, resistors after some of the
 /// cells, vias before some, and what hangs on it at which cell.
@@ -25,7 +26,31 @@ pub(super) struct Lane {
     pub vias: Vec<(usize, Arc<Via>)>,
     /// Branches of each leg, with the cell that the leg starts at.
     pub branches: Vec<(usize, Vec<Branch>)>,
+    /// Places that something is connected to, by leg.
+    pub taps: Vec<(usize, Root)>,
 }
+
+impl Lane {
+    /// Beside a lane that is alone.
+    pub const NONE: Self = Self {
+        cells: Vec::new(),
+        nets: Vec::new(),
+        series: Vec::new(),
+        vias: Vec::new(),
+        branches: Vec::new(),
+        taps: Vec::new(),
+    };
+}
+
+/// What is connected to a tap: the way from pin to die, and the capacitance there.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(super) struct Port {
+    pub lead: Lead,
+    pub farad: f64,
+}
+
+/// Resistance beside each port for which the lines are solved. The solver of the ends takes it out again.
+pub(super) const PORT_OHM: f64 = 50.0;
 
 /// Lines between nodes: the starts of all, then their ends.
 struct Piece {
@@ -44,6 +69,10 @@ pub(super) struct Channel {
     /// Of both lanes.
     starts: [usize; 2],
     ends: [usize; 2],
+    /// Nodes of the taps of both lanes in their order.
+    taps: Vec<usize>,
+    /// Ports by the nodes of their pin and their die.
+    ports: Vec<([usize; 2], Port)>,
     pub has_loose: bool,
     /// Share of the way on which both run side by side.
     pub together: f64,
@@ -95,16 +124,14 @@ impl Channel {
         pitch: f64,
     ) -> Option<Self> {
         let [first, second] = lanes;
-        let found = join(
-            slicer,
-            layout,
-            [&first.cells, &second.cells],
-            &second.nets,
-            pitch,
-            0.0,
-        )?;
+        let found = if second.cells.is_empty() {
+            Joined::default()
+        } else {
+            let cells: [&[_]; 2] = [&first.cells, &second.cells];
+            join(slicer, layout, cells, &second.nets, pitch, 0.0)?
+        };
         #[allow(clippy::cast_precision_loss)]
-        let together = found.beside.len() as f64 / found.quiet.len() as f64;
+        let together = found.beside.len() as f64 / found.quiet.len().max(1) as f64;
         let mut out = Self {
             nodes: 0,
             pieces: Vec::new(),
@@ -113,6 +140,8 @@ impl Channel {
             files: Vec::new(),
             starts: [0; 2],
             ends: [0; 2],
+            taps: Vec::new(),
+            ports: Vec::new(),
             has_loose: found.has_loose,
             together,
         };
@@ -123,8 +152,10 @@ impl Channel {
             let mut cuts = vec![0, lane.cells.len()];
             cuts.extend(lane.series.iter().map(|s| s.0 + 1));
             cuts.extend(lane.vias.iter().map(|v| v.0));
-            for (from, branches) in &lane.branches {
-                cuts.extend(branches.iter().filter_map(|b| match b.root {
+            for (leg, (from, branches)) in lane.branches.iter().enumerate() {
+                let taps = lane.taps.iter().filter(|t| t.0 == leg).map(|t| t.1);
+                let roots = branches.iter().map(|b| b.root).chain(taps);
+                cuts.extend(roots.filter_map(|r| match r {
                     Root::Way(mm) => Some(cell_at(*from, mm, pitch, lane.cells.len())),
                     Root::Branch(_) => None,
                 }));
@@ -237,6 +268,7 @@ impl Channel {
                     from = to;
                 }
             }
+            let mut tips: Vec<Vec<usize>> = Vec::new();
             for (start, branches) in &lanes[k].branches {
                 let mut ends: Vec<usize> = Vec::with_capacity(branches.len());
                 for b in branches {
@@ -259,6 +291,18 @@ impl Channel {
                     });
                     ends.push(to);
                 }
+                tips.push(ends);
+            }
+            for &(leg, root) in &lanes[k].taps {
+                out.taps.push(match root {
+                    Root::Way(mm) => {
+                        let start = lanes[k].branches.get(leg)?.0;
+                        // The side of a part at which its leg is.
+                        let at = cell_at(start, mm, pitch, lanes[k].cells.len());
+                        node(k, at, usize::from(at == start))?
+                    }
+                    Root::Branch(i) => *tips.get(leg)?.get(i)?,
+                });
             }
         }
         out.number_along();
@@ -286,6 +330,41 @@ impl Channel {
         true
     }
 
+    /// Connect something to each tap, in their order.
+    pub fn connect(&mut self, ports: &[Port]) {
+        self.ports = self
+            .taps
+            .clone()
+            .iter()
+            .zip(ports)
+            .map(|(&pin, port)| ([pin, self.node()], *port))
+            .collect();
+        self.number_along();
+    }
+
+    /// Voltages at the dies for a current of 1 A that rises at each in turn: time step in ns, and `[into][at]` in
+    /// one row. Every port has [`PORT_OHM`] beside it.
+    pub fn seen_from_ports(&self, edge: &Edge) -> Option<(f64, Vec<Vec<f64>>)> {
+        let dies: Vec<usize> = self.ports.iter().map(|p| p.0[1]).collect();
+        edge.through_all(|s| {
+            let mut circuit = self.circuit(s)?;
+            for ([pin, die], port) in &self.ports {
+                // In ns, so that henries and farads are nH and nF.
+                let ohm = s * port.lead.henry * 1e9 + port.lead.ohm.max(0.01);
+                circuit.join(*pin, Some(*die), ohm.inv());
+                circuit.join(*pin, None, s * port.lead.farad * 1e9);
+                circuit.join(*die, None, s * port.farad * 1e9 + 1.0 / PORT_OHM);
+            }
+            // The other lane, if there is none.
+            for n in [self.starts[1], self.ends[1]] {
+                circuit.join(n, None, Complex64::new(1e-9, 0.0));
+            }
+            let volts = circuit.volts(&dies)?;
+            let row = |v: &Vec<Complex64>| dies.iter().map(|&d| v[d]).collect::<Vec<_>>();
+            Some(volts.iter().flat_map(row).collect())
+        })
+    }
+
     fn node(&mut self) -> usize {
         self.nodes += 1;
         self.nodes - 1
@@ -308,7 +387,8 @@ impl Channel {
                     (0..n).map(move |i| (p.nodes[i], p.nodes[n + i], p.mm))
                 })
                 .chain(self.ohms.iter().map(|o| (o.0, o.1, 1e-3)))
-                .chain(self.vias.iter().map(|v| (v.0[0], v.0[1], 1e-3)));
+                .chain(self.vias.iter().map(|v| (v.0[0], v.0[1], 1e-3)))
+                .chain(self.ports.iter().map(|p| (p.0[0], p.0[1], 1e-3)));
             for (a, b, long) in links {
                 for (from, to) in [(a, b), (b, a)] {
                     if mm[from] + long < mm[to] - 1e-12 {
@@ -333,6 +413,8 @@ impl Channel {
             .flat_map(|p| p.nodes.iter_mut())
             .chain(self.ohms.iter_mut().flat_map(|o| [&mut o.0, &mut o.1]))
             .chain(self.vias.iter_mut().flat_map(|v| v.0.iter_mut()))
+            .chain(self.ports.iter_mut().flat_map(|p| p.0.iter_mut()))
+            .chain(self.taps.iter_mut())
             .chain(self.starts.iter_mut())
             .chain(self.ends.iter_mut());
         for n in renamed {
@@ -340,8 +422,8 @@ impl Channel {
         }
     }
 
-    /// Voltages at both ends for 1 V at the source of each lane in turn: `[to][from]` in one row.
-    fn transfer(&self, s: Complex64, ends: Ends) -> Option<[Complex64; 4]> {
+    /// Everything between the ends.
+    fn circuit(&self, s: Complex64) -> Option<Circuit> {
         let real = |v: f64| Complex64::new(v, 0.0);
         let mut circuit = Circuit::new(self.nodes);
         // The same lines come back many times along the way.
@@ -370,6 +452,13 @@ impl Channel {
             }
             circuit.add(&last.as_ref()?.1, nodes);
         }
+        Some(circuit)
+    }
+
+    /// Voltages at both ends for 1 V at the source of each lane in turn: `[to][from]` in one row.
+    fn transfer(&self, s: Complex64, ends: Ends) -> Option<[Complex64; 4]> {
+        let real = |v: f64| Complex64::new(v, 0.0);
+        let mut circuit = self.circuit(s)?;
         let source = 1.0 / ends.source_ohm.max(0.1);
         for k in [0, 1] {
             circuit.join(self.starts[k], None, real(source));
