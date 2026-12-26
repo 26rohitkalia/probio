@@ -122,6 +122,12 @@ Where the grid starts, how the board is turned and how its tracks are cut up cha
 most 3 %, which is what putting the ends of a port in whole cells costs. A trace needs three cells across for
 these figures; with two, its capacitance comes out 5 % low.
 
+Two nets can share a cell of the grid. Each is then a rectangle with the same middle and spread as its copper, and what
+it has less than that rectangle counts as gaps, which keeps two interleaved nets apart. The supply planes of a published
+twelve-layer board [37] come to 818, 833, 850 and 865 pF on grids of 1.7, 1.1, 0.8 and 0.5 mm. A chequerboard of two
+nets that is finer than the grid, the worst case, is 22 % low. Should the charges ever not come to rest, no capacitance
+is given instead of a wrong one.
+
 ### Board copper in a simulation (`crates/probio-sim/src/copper/wiring.rs`)
 
 Each part gets its own node on every net. Between them go the resistances of the copper, up to 24 coupled
@@ -356,6 +362,9 @@ or if it is a pair (USB 90 Ω, CAN and RS-485 120 Ω, others 100 Ω).
 | A measured board [32] | 51.54 Ω | 51.0 Ω |
 | Its effective permittivity | 2.826 and 2.869 by two field solvers, 3.018 measured | 2.826 |
 | An open eight-layer board by Antmicro [36], pairs meant for 85 Ω, on the outside and on In3 and In5 | 85 Ω ± 10 % | 90.8 Ω and 78.5 Ω |
+| An open twelve-layer board by Antmicro [37], DDR5 strobes meant for 80 Ω on four inner layers | 80 Ω ± 10 % | 76.3 to 77.0 Ω |
+| The same, PCI Express meant for 85 Ω, and pairs meant for 100 Ω on the outside and on In6 | 85 and 100 Ω ± 10 % | 87.5, 99.7 and 90.6 Ω |
+| The same, pairs meant for 100 Ω on In2 where they are drawn closer than elsewhere | 100 Ω ± 10 % | 85.2 Ω, outside |
 | Its pairs meant for 100 Ω, on the outside | 100 Ω ± 10 % | 95.1 Ω |
 | The same track on the top and the bottom | equal | equal |
 | The width it proposes, tried on the board | the target | within 1 Ω, 1.5 Ω for a pair |
@@ -425,3 +434,4 @@ What it leaves out, and what is assumed:
 - Vias, branches, connectors, transformers, ESD parts, cables and jitter are not in the eye. Vias and branches are checked on their own.
 - USB on a microcontroller or a serial bridge is taken to be full speed, all other USB high speed, until told otherwise.
 36. Antmicro, *Jetson Orin Baseboard*, KiCad files with stackup and net classes. https://github.com/antmicro/jetson-orin-baseboard
+37. Antmicro, *SO-DIMM DDR5 Tester*, KiCad files of twelve layers with stackup and net classes. https://github.com/antmicro/sodimm-ddr5-tester

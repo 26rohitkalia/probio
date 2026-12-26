@@ -8,8 +8,8 @@ use std::collections::HashMap;
 
 use crate::convolution::Convolution;
 use crate::kernel::{mean_inverse, mean_inverse_of_two};
-use crate::raster::{Conductors, Node};
-use crate::Complex64;
+use crate::raster::{Conductors, Node, FINE};
+use crate::{threads, Complex64, Point};
 
 /// 1 / 4πε₀ in volt-millimetres per picocoulomb.
 const V_MM_PER_PC: f64 = 8.987_551_8;
@@ -61,6 +61,12 @@ pub struct Capacitance {
 }
 
 impl Capacitance {
+    /// Whether the charges came to rest. If not, none of the figures mean anything.
+    #[must_use]
+    pub fn is_settled(&self) -> bool {
+        self.unsettled < 0.05 && self.picofarads.iter().flatten().all(|c| c.is_finite())
+    }
+
     /// Between two nets, or of a net to everything if they are the same.
     #[must_use]
     pub fn between(&self, a: u32, b: u32) -> Option<f64> {
@@ -83,6 +89,11 @@ struct Near {
     to: Vec<(u32, u32)>,
     values: Vec<f64>,
 }
+
+/// Copper in a cell: its middle in cells, and its sides.
+type Look = (Point, Point);
+/// A kind of two sheets, how many cells apart, what is in both, and the gaps of a cell with itself.
+type Wanted = (usize, Point, Look, Look, u32);
 
 impl Near {
     /// Cells this far away get the exact coupling.
@@ -114,6 +125,15 @@ impl Near {
                 n.sides.map(|v| round(v).max(1.0) / 16.0 * h),
             )
         };
+        // Of the small squares that a cell is drawn with, copper of this net has some in its rectangle.
+        // Any two of them are the same one more often than if they were anywhere: in 1024ths.
+        let fine = h / FINE as f64;
+        #[allow(clippy::cast_sign_loss)]
+        let gaps = |n: &Node| -> u32 {
+            let of = |share: f64| 1.0 / (share * (FINE * FINE) as f64);
+            let even = of(n.sides[0] * n.sides[1]);
+            (1024.0 * (of(n.fill) - even)).round().max(0.0) as u32
+        };
         // Two sheets matter by how far the close images are from each other, not by which they are.
         // On a board of many layers most pairs are alike.
         let mut apart: Vec<Vec<(f64, f64)>> = Vec::new();
@@ -138,6 +158,7 @@ impl Near {
             })
             .collect();
         let mut known = HashMap::new();
+        let mut wanted: Vec<Wanted> = Vec::new();
         let mut near = Self {
             start: vec![0],
             to: Vec::new(),
@@ -163,20 +184,11 @@ impl Near {
                                 // Seen from the other one, it is the same again.
                                 let there = (dx as i8, dy as i8, look(a), look(b));
                                 let back = (-dx as i8, -dy as i8, look(b), look(a));
-                                let key = (kind, there.min(back));
+                                let holes = if m == c.node as usize { gaps(a) } else { 0 };
+                                let key = (kind, there.min(back), holes);
                                 let at = *known.entry(key).or_insert_with(|| {
-                                    let ((ma, sa), (mb, sb)) = (shape(a), shape(b));
-                                    let wrong: f64 = apart[kind]
-                                        .iter()
-                                        .map(|&(z, weight)| {
-                                            let (rx, ry) = (dx + mb[0] - ma[0], dy + mb[1] - ma[1]);
-                                            let real =
-                                                mean_inverse_of_two(rx * h, ry * h, z, sa, sb);
-                                            weight * (real - mean_inverse(dx * h, dy * h, z, h, h))
-                                        })
-                                        .sum();
-                                    near.values.push(scale * wrong);
-                                    u32::try_from(near.values.len() - 1).unwrap_or(u32::MAX)
+                                    wanted.push((kind, [dx, dy], shape(a), shape(b), holes));
+                                    u32::try_from(wanted.len() - 1).unwrap_or(u32::MAX)
                                 });
                                 let of_sheet = u32::try_from(sheet - sheets.start).unwrap_or(0);
                                 near.to.push((first[m] + of_sheet, at));
@@ -187,6 +199,33 @@ impl Near {
             }
             near.start.push(near.to.len());
         }
+        // On a coarse grid hardly two cells are alike, and these integrals are most of the work.
+        let wrong = |(kind, [dx, dy], (ma, sa), (mb, sb), holes): &Wanted| -> f64 {
+            let one = |&(z, weight): &(f64, f64)| {
+                let (rx, ry) = (dx + mb[0] - ma[0], dy + mb[1] - ma[1]);
+                let real = mean_inverse_of_two(rx * h, ry * h, z, *sa, *sb);
+                // Copper with gaps is closer to itself than if it were spread out evenly. Without
+                // this, two nets that wind around each other in one cell would be one and the same.
+                let lumps = match holes {
+                    0 => 0.0,
+                    n => f64::from(*n) / 1024.0 * mean_inverse(0.0, 0.0, z, fine, fine),
+                };
+                weight * (real + lumps - mean_inverse(dx * h, dy * h, z, h, h))
+            };
+            scale * apart[*kind].iter().map(one).sum::<f64>()
+        };
+        near.values = vec![0.0; wanted.len()];
+        let size = wanted.len().div_ceil(threads()).max(256);
+        std::thread::scope(|s| {
+            for (values, wanted) in near.values.chunks_mut(size).zip(wanted.chunks(size)) {
+                let wrong = &wrong;
+                s.spawn(move || {
+                    for (v, w) in values.iter_mut().zip(wanted) {
+                        *v = wrong(w);
+                    }
+                });
+            }
+        });
         near
     }
 

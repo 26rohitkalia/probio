@@ -2,6 +2,7 @@
 
 #![allow(clippy::cast_precision_loss)]
 
+use probio_field::capacitance::{self, Laminate};
 use probio_field::peec::{Field, Impedance, Port};
 use probio_field::raster::{Barrel, Conductors, Grid, Layer, Outline, Shape};
 use probio_field::{Point, COPPER_OHM_MM};
@@ -166,4 +167,34 @@ fn planes_spread_current_like_a_cavity() {
     assert!((two.nanohenries[0][0] / ours - 1.0).abs() < 1e-6);
     assert!(fast.steps < 40 && fast.steps == two.steps, "{}", fast.steps);
     assert!((ours / known - 1.0).abs() < 0.04, "{ours} {known}");
+}
+
+#[test]
+fn two_nets_that_share_a_cell_stay_two() {
+    // A chequerboard of two nets close over a plane. On the coarse grid both have the same middle and
+    // the same spread in every cell, which once made them one and the capacitance endless.
+    let size = 12;
+    let mut shapes = vec![bar(3, 1, [0.0, 0.0], [f64::from(size) / 2.0; 2])];
+    for x in 0..size {
+        for y in 0..size {
+            let low = [f64::from(x) / 2.0, f64::from(y) / 2.0];
+            let net = if (x + y) % 2 == 0 { 1 } else { 2 };
+            shapes.push(bar(net, 0, low, low.map(|v| v + 0.5)));
+        }
+    }
+    let laminate = Laminate {
+        top: 0.0,
+        bottom: 1.5,
+        permittivity: 4.4,
+    };
+    let found = [1.0, 0.125].map(|pitch| {
+        let grid = Grid::over([0.0, 0.0], [f64::from(size) / 2.0; 2], pitch, 1 << 20);
+        let c = Conductors::new(grid, layers(&[0.0, 0.1], 0.018), &shapes, &[]);
+        let found = capacitance::solve(&c, laminate, &[1, 2], 0.01);
+        assert!(found.is_settled() && found.steps < 100, "{}", found.steps);
+        found.between(1, 3).unwrap()
+    });
+    // Half of the plate: 0.008854 · 4.4 · 18 / 0.091 is 7.7 pF, and some more at the edges.
+    assert!((7.7..11.0).contains(&found[1]), "{found:?}");
+    assert!((found[0] / found[1] - 1.0).abs() < 0.25, "{found:?}");
 }

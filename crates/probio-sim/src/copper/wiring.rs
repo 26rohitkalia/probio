@@ -390,6 +390,9 @@ impl Wiring {
         };
         let nets: Vec<u32> = asked.iter().map(|a| a.1).collect();
         let found = capacitance::solve(metal, laminate, &nets, ACCURACY);
+        if !found.is_settled() {
+            return;
+        }
         for (row, &(net, board)) in found.picofarads.iter().zip(&asked) {
             // Copper that isn't followed here is taken to be as still as ground.
             let mut still = 0.0;
@@ -720,6 +723,9 @@ pub(super) fn capacitance_to_ground(
         return 0.0;
     };
     let found = capacitance::solve(metal, laminate, &[net], ACCURACY);
+    if !found.is_settled() {
+        return 0.0;
+    }
     let row = found.picofarads.first().into_iter().flatten();
     row.zip(&found.others)
         .filter(|(_, other)| grounds.contains(other))
