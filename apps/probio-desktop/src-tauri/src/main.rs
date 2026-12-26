@@ -349,6 +349,8 @@ fn main() {
             analyses::load_chip_loads,
             assumptions::load_assumptions,
             assumptions::set_assumption,
+            review::finding_standings,
+            review::accept_finding,
             analyses::set_chip_load,
             board::get_board,
             board::get_board_flow,

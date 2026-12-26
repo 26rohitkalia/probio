@@ -440,6 +440,15 @@ window.__TAURI__ = {
         case 'study_emissions':
           if (window.__emissionFails) throw window.__emissionFails;
           return window.__emission(a.question);
+        case 'finding_standings':
+          return a.findings.map((f) => {
+            const known = (window.__accepted ??= []).find((x) => x.finding.source === f.source && x.finding.headline === f.headline);
+            return known ? { reason: known.reason, changed: known.finding.because !== f.because } : null;
+          });
+        case 'accept_finding':
+          window.__accepted = (window.__accepted ??= []).filter((x) => x.finding.headline !== a.finding.headline);
+          if (a.reason) window.__accepted.push(structuredClone(a));
+          return null;
         case 'review_layout':
           return window.__review(a.area);
         case 'judge_pairs':

@@ -712,6 +712,18 @@ export class SchematicCanvas {
     this.renderOverlay();
   }
 
+  /** Where a part, or the longest wire of a net, is on this sheet, in pixels. Null if it isn't. */
+  placeOf({ part = null, net = null }) {
+    if (!this.doc) return null;
+    const comp = part && this.view.components.find((c) => c.reference === part || c.part === part);
+    if (comp) return this.worldToScreen(comp.bbox_max[0], comp.bbox_min[1]);
+    if (!net) return null;
+    const long = (w) => Math.hypot(w.x2 - w.x1, w.y2 - w.y1);
+    const id = this.doc.nets.find((n) => n.name === net)?.id;
+    const best = id == null ? null : this.view.wires.reduce((a, w) => (w.net === id && (!a || long(w) > long(a)) ? w : a), null);
+    return best && this.worldToScreen((best.x1 + best.x2) / 2, (best.y1 + best.y2) / 2);
+  }
+
   worldToScreen(wx, wy) {
     return [
       (wx - this.cam.x) * this.cam.scale + this.width * 0.5,
@@ -1672,6 +1684,7 @@ export class SchematicCanvas {
 
   renderOverlay() {
     if (this.covered) return;
+    this.cb.onDrawn?.();
     const ctx = this.oCtx;
     const t = this._tokens();
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);

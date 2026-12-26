@@ -2852,6 +2852,39 @@ body.reduced-motion .refused { animation-name: probioValFlash; }
 .eng-input[aria-invalid="true"] { border-color: var(--crimson); }
 .inst-notes { display: flex; flex-direction: column; gap: 4px; max-width: 72ch; font-size: var(--fs-sm); color: var(--ink-3); }
 .inst-notes p { margin: 0; }
+/* Findings: pins on the board and the schematic, and the card of the selected one */
+.pin-layer { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 12; }
+.pin, .pin-no {
+  display: grid; place-items: center;
+  min-width: 20px; height: 20px; padding: 0 5px;
+  border: 1px solid var(--ink-3); border-radius: var(--r-pill);
+  background: var(--surface); color: var(--ink-1);
+  font: 500 var(--fs-xs)/1 var(--font-mono);
+}
+.pin { position: absolute; left: -10px; top: -10px; pointer-events: auto; cursor: pointer; }
+.pin.err, .pin-no.err { border-color: var(--crimson); color: var(--crimson); }
+.pin.warn, .pin-no.warn { border-color: var(--amber); color: var(--amber); }
+.pin.on, .pin:hover { background: var(--ink-1); border-color: var(--ink-1); color: var(--ground); }
+.pin sup { position: absolute; left: calc(100% + 2px); top: 1px; font-size: 10px; line-height: 1; color: var(--ink-2); }
+.pin-no { flex: none; }
+.finding-card {
+  position: absolute; left: 12px; bottom: 60px; z-index: 14;
+  width: min(320px, calc(100% - 24px)); padding: 10px 12px;
+  display: flex; flex-direction: column; gap: 6px;
+  background: var(--hud-glass); border: 1px solid var(--hud-border); border-radius: var(--r-md); box-shadow: var(--shadow-float);
+  font-size: var(--fs-sm); line-height: 1.4; color: var(--ink-3);
+}
+.finding-card.hidden { display: none; }
+.finding-card strong { color: var(--ink-1); font-weight: 500; }
+.finding-where, .finding-steps { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-xs); }
+.finding-steps { gap: 2px; }
+.finding-actions { display: flex; gap: 6px; }
+.accept-form { display: flex; flex: 1; gap: 6px; align-items: center; }
+.accept-form .btn-small { margin-top: 0; }
+.accept-form .eng-input { flex: 1; min-width: 0; font-family: inherit; text-align: left; }
+.rv-change { font-size: var(--fs-sm); color: var(--ink-2); }
+#rv-gone, #rv-accepted { max-width: 92ch; }
+.cp-btn b { font-weight: 500; color: var(--ink-3); }
 .rv-list { display: flex; flex-direction: column; gap: 8px; max-width: 92ch; }
 #rv-fine, #rv-left { max-width: 92ch; }
 .ab-test { margin-bottom: 14px; }

@@ -84,6 +84,8 @@ pub struct DesktopRuntime {
     pub loads: Vec<ChipLoad>,
     /// What the user said about a built-in circuit, which has no file to keep it in.
     pub assumptions: Assumptions,
+    /// Findings accepted on a built-in circuit, which has no file for them.
+    pub accepted: Vec<probio_kicad::accepted::Accepted>,
     /// Battery and modes of a built-in circuit, which has no file to keep them in.
     pub battery: crate::commands::supplies::BatterySetup,
     pub board_file: Option<BoardFile>,

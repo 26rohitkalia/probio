@@ -28,6 +28,8 @@ import { createBoardWires } from './board_wires.js';
 import { createKicadLink } from './kicad_link.js';
 import { createCircuitAnswers, effects } from './circuit_answers.js';
 import { createMarks } from './circuit_marks.js';
+import { asFinding, createFindings } from './findings.js';
+import { reviewIsCurrent } from './review_view.js';
 import { powerTreeHtml } from './power_tree.js';
 
 const invoke = (cmd, args = {}) => {
@@ -618,11 +620,14 @@ function queueValueScrub(job) {
   return _valueScrubQueue;
 }
 
+let findings = null; // the pins of the design review, once there is a board view to draw them on
+
 const schCanvas = new SchematicCanvas(
   document.getElementById('sch-canvas-wrap'),
   document.getElementById('sch-static'),
   document.getElementById('sch-overlay'),
   {
+    onDrawn: () => findings?.position(),
     onSelectComponent: (comp, sx, sy) => {
       selectComponent(comp);
       if (comp) {
@@ -1467,6 +1472,7 @@ function applyLoadedProject(payload, saved = null) {
   state.probedNets = new Set(saved?.probes || payload.default_probes || []);
   state.pinnedCallouts = [];
   boardView.forget();
+  findings.set([]);
   boardWires.forget(saved?.wires);
   state.valueOverrides.clear();
   for (const e of saved?.edits || []) state.valueOverrides.set(e.id, e.value);
@@ -1822,6 +1828,7 @@ async function applySimulationSummary(summary, isWarm, setup = null) {
   refreshDecodeNetSelectors();
   if (state.decodeActive) runScopeProtocolDecode();
   if (summary.verdict) boardView.onRun(summary.board);
+  findings.refresh();
   await boardWires.onRun();
   syncRunBeacon(0);
   _countNextFrame = true;
@@ -2513,8 +2520,10 @@ const boardView = createBoardView(invoke, {
   warn: (text) => showToast(text, { tone: 'warn', durationMs: 6000 }),
   menu: (x, y, html, wire) => showContextMenu(x, y, html, (menu) => wire(menu, hideContextMenu)),
   redraw: () => { if (!state.selectedComp && state.selectedNet) renderNetInspector(); },
+  drawn: () => findings?.position(),
   shown: (on) => {
     schCanvas.setCovered(on);
+    findings?.position();
     elFocusCard.classList.remove('visible', 'locked');
     if (on) {
       boardView.canvas.trackpadPanMode = schCanvas.trackpadPanMode;
@@ -2528,6 +2537,40 @@ const boardView = createBoardView(invoke, {
     if (state.selectedNet) renderNetInspector();
   },
 });
+
+/** Finding pins and their card over whichever canvas is in view. */
+findings = createFindings({ layer: document.getElementById('pin-layer'), cardEl: document.getElementById('finding-card'), button: document.getElementById('tool-findings') }, {
+  boardShown: () => boardView.on,
+  placeOnBoard: (r) => {
+    const at = r.place ?? boardView.canvas?.placeOf(r)?.at;
+    return at ? boardView.canvas.worldToScreen(at) : null;
+  },
+  placeOnSheet: (r) => schCanvas.placeOf(r),
+  go: showFinding,
+  open: openFinding,
+  accept: async (r, reason) => {
+    try { await invoke('accept_finding', { finding: asFinding(r), reason }); } catch (err) { showToast(String(err), { tone: 'warn' }); return; }
+    findings.set(findings.rows.filter((one) => one !== r));
+    if (state.activeInstrument === 'review') renderInstrumentView('review', document.getElementById('instrument-root'), state, instApi);
+  },
+  isCurrent: () => reviewIsCurrent(state, instApi),
+});
+
+/** Show what a finding is about, on the canvas in view. */
+function showFinding(r) {
+  if (state.viewMode === 'analysis') setViewMode('bench');
+  const place = boardView.on ? (r.place ? { at: r.place, layer: null } : boardView.canvas.placeOf(r)) : null;
+  if (place) { boardView.showPlace(place.at, place.layer); return; }
+  const comp = r.part && (partNamed(r.part) ?? state.schematic?.components.find((c) => c.part === r.part));
+  if (comp) spotlightComponent(comp); else if (r.net) revealNet(r.net); else openFinding(r);
+}
+
+/** Open the tool with the evidence of a finding. */
+function openFinding(r) {
+  if (r.kind) openInstrument(r.kind, { ...(r.part && { part: r.part }), ...((r.net || r.kind === 'xtalk') && { net: r.net || '' }) });
+  else if (r.part) instApi.showPart(r.part);
+  else openLimits();
+}
 
 const kicadLink = createKicadLink(invoke, {
   changed: async (unsaved) => {
@@ -5363,6 +5406,11 @@ const instApi = {
   chipLoads: () => invoke('load_chip_loads').catch(() => []),
   setChipLoad: (part, net, was, amps) => changeChipLoad(part, net, was, amps),
   openInstrument: (kind, focus) => openInstrument(kind, focus),
+  get findings() { return findings; },
+  openFinding,
+  findingStandings: (list) => invoke('finding_standings', { findings: list }),
+  acceptFinding: (finding, reason) => invoke('accept_finding', { finding, reason }),
+  warn: (text) => showToast(text, { tone: 'warn' }),
   reviewLayout: (area) => invoke('review_layout', { area }),
   boardHash: () => boardView.hash,
   openLimits: () => openLimits(),
@@ -6180,6 +6228,7 @@ function handleEscape() {
     return;
   }
   if (boardView.on && boardView.closeLoops()) return;
+  if (findings.close()) return;
   if (schCanvas.selectedNetName) { schCanvas.selectNet(null); return; }
   if (boardView.on && state.selectedNet) { selectComponent(null); return; }
   if (state.selectedComp) { selectComponent(null); return; }

@@ -564,6 +564,7 @@ export class BoardCanvas {
   renderOverlay() {
     const ctx = this.oCtx;
     if (!this.width) return;
+    this.cb.onDrawn?.();
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.clearRect(0, 0, this.width, this.height);
     if (!this.board) return;
@@ -645,6 +646,17 @@ export class BoardCanvas {
   // -------------------------------------------------------------------------
   // Finding things
   // -------------------------------------------------------------------------
+
+  /** Middle of a part, or of the longest track of a net with its layer. Null if neither is on the board. */
+  placeOf({ part = null, net = null }) {
+    const p = part && this.partNamed(part);
+    if (p) { const b = this._boxOf(p.corners); return { at: [b.x + b.w / 2, b.y + b.h / 2], layer: null }; }
+    const long = (t) => Math.hypot(t.to[0] - t.from[0], t.to[1] - t.from[1]);
+    const n = net ? this.board?.schematic_nets.indexOf(net) ?? -1 : -1;
+    if (n < 0) return null;
+    const best = this.board.tracks.reduce((a, t) => (t.net === n && (!a || long(t) > long(a)) ? t : a), null);
+    return best && { at: [(best.from[0] + best.to[0]) / 2, (best.from[1] + best.to[1]) / 2], layer: best.layer };
+  }
 
   partNamed(reference) { return this.board?.parts.find((p) => p.reference === reference); }
 

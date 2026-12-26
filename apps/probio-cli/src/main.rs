@@ -23,6 +23,7 @@ use probio_core::dsp::{analyze_bode_stability, measure_waveform};
 use probio_core::signal::{PlotData, TraceValues};
 use probio_core::value::{format_engineering, parse_engineering_value};
 use probio_core::Unit;
+use probio_kicad::accepted::Accepted;
 use probio_kicad::{
     audit_component_parameters, load_hierarchical_schematic, Assumptions, ChipLoad,
     ParameterSeverity, ProbioConfig, SchematicDocument, SpecAssertion,
@@ -740,6 +741,17 @@ fn assumptions(sch_path: &Path) -> Result<Assumptions, String> {
     Ok(all)
 }
 
+/// Findings of the review that the project accepts.
+fn accepted_findings(sch_path: &Path) -> Result<Vec<Accepted>, String> {
+    let config = sch_path.with_file_name("probio.toml");
+    if !config.is_file() {
+        return Ok(Vec::new());
+    }
+    ProbioConfig::load(&config)
+        .map(|c| c.accepted)
+        .map_err(|e| format!("{} can't be read: {e}", config.display()))
+}
+
 fn board_facts(sch_path: &Path) -> Result<(Vec<ChipLoad>, Option<BoardCopper>), String> {
     let config = sch_path.with_file_name("probio.toml");
     let loads = if config.is_file() {
@@ -1107,17 +1119,24 @@ fn run() -> ExitCode {
                 let areas = layout
                     .then(|| board::review_layout(&sch, &doc, Some(&run)))
                     .transpose()?;
-                Ok((run, doc.assumed_ground, areas))
+                Ok((run, doc.assumed_ground, areas, accepted_findings(&sch)?))
             });
-            let (run, zero, areas) = match run {
+            let (mut run, zero, mut areas, accepted) = match run {
                 Ok(r) => r,
                 Err(e) => {
                     eprintln!("error: {e}");
                     return ExitCode::from(2);
                 }
             };
+            let had_problem = board::has_problem(&run.checks);
+            let accepted = board::take_accepted(
+                &mut run.checks.findings,
+                areas.as_deref_mut().unwrap_or_default(),
+                &accepted,
+            );
             if json {
                 let mut all = serde_json::to_value(&run.checks).unwrap_or_default();
+                all["accepted"] = serde_json::json!(accepted);
                 if let Some(areas) = &areas {
                     all["layout"] = serde_json::json!(areas);
                 }
@@ -1130,12 +1149,14 @@ fn run() -> ExitCode {
                 if let Some(areas) = &areas {
                     board::print_layout(areas);
                 }
+                board::print_accepted(&accepted);
                 warn_about_models(&run.model_notes);
             }
             let layout = areas.iter().flatten().flat_map(|a| &a.judged);
-            if run.checks.verdict.level == VerdictLevel::Problem
-                || layout.into_iter().any(|j| j.verdict == LoopVerdict::Bad)
-            {
+            // A verdict that no finding explains stands.
+            let failed = run.checks.verdict.level == VerdictLevel::Problem
+                && (board::has_problem(&run.checks) || !had_problem);
+            if failed || layout.into_iter().any(|j| j.verdict == LoopVerdict::Bad) {
                 ExitCode::from(1)
             } else {
                 ExitCode::SUCCESS

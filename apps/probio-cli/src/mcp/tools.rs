@@ -45,7 +45,7 @@ fn list() -> Value {
     json!([
         {
             "name": "review_design",
-            "description": "Start here to judge a whole design. Simulates it, checks it, and has every layout tool judge the .kicad_pcb next to it: pairs, crosstalk, emissions, temperature, switching loops and chip supplies. `found` lists what is wrong or can't be told, worst first, each with its reason, what to do and the tool that has the details and tried fixes. `fine` lists what is in order, `left_out` what was not judged. Takes some seconds.",
+            "description": "Start here to judge a whole design. Simulates it, checks it, and has every layout tool judge the .kicad_pcb next to it: pairs, crosstalk, emissions, temperature, switching loops and chip supplies. `found` lists what is wrong or can't be told, worst first, each with its reason, what to do and the tool that has the details and tried fixes. `accepted` lists findings the project accepts, with the reason. `fine` lists what is in order, `left_out` what was not judged. Takes some seconds.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

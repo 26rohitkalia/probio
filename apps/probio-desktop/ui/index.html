@@ -229,6 +229,8 @@
           </div>
           <div class="board-scale hidden" id="board-scale" role="status"></div>
           <div class="board-scale marks-card hidden" id="sch-marks" role="status"></div>
+          <div class="pin-layer" id="pin-layer"></div>
+          <div class="finding-card hidden" id="finding-card" role="region" aria-label="Finding"></div>
 
           <nav class="sheet-crumbs hidden" id="sheet-crumbs" aria-label="Schematic sheets"></nav>
 
@@ -270,6 +272,7 @@
               <button class="cp-btn" id="board-layer" title="Copper layer to look at"><span>F.Cu</span></button>
               <button class="cp-btn" id="board-fit" title="Fit the board (F)"><span>Fit</span></button>
             </div>
+            <button class="cp-btn hidden" id="tool-findings" title="Findings of the design review"><span>Findings</span><b class="mono"></b></button>
           </div>
 
           <!-- Contextual Frosted Focus Card (enforced max 1 overlay at a time) -->

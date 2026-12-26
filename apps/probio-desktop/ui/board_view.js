@@ -185,7 +185,7 @@ export function createBoardView(invoke, hooks) {
     $('view-board').classList.toggle('on', on);
     $('view-schematic').classList.toggle('on', !on);
     if (on && !canvas) {
-      canvas = new BoardCanvas($('board-canvas-wrap'), $('board-static'), $('board-overlay'), { describe, onPick: pick });
+      canvas = new BoardCanvas($('board-canvas-wrap'), $('board-static'), $('board-overlay'), { describe, onPick: pick, onDrawn: () => hooks.drawn?.() });
       canvas.widths = widthsOf(edits);
       canvas.setBoard(board);
       syncLayer();

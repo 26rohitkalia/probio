@@ -294,6 +294,8 @@ pub struct ProbioConfig {
     #[serde(default)]
     pub assumptions: Assumptions,
     #[serde(default)]
+    pub accepted: Vec<crate::accepted::Accepted>,
+    #[serde(default)]
     pub view_presets: Vec<ScopeViewPreset>,
     #[serde(flatten)]
     pub extra: toml::Table,
@@ -318,6 +320,7 @@ impl Default for ProbioConfig {
             modes: Vec::new(),
             battery: None,
             assumptions: Assumptions::default(),
+            accepted: Vec::new(),
             view_presets: Vec::new(),
             extra: toml::Table::new(),
         }
@@ -509,7 +512,7 @@ impl ProbioConfig {
 }
 
 /// The file as written, or a new one.
-fn open_for_edit(path: &Path) -> Result<toml_edit::DocumentMut, ConfigError> {
+pub(crate) fn open_for_edit(path: &Path) -> Result<toml_edit::DocumentMut, ConfigError> {
     match fs::read_to_string(path) {
         Ok(text) => Ok(text.parse()?),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok("schema_version = 1\n".parse()?),

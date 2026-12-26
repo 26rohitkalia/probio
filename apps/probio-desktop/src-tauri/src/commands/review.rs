@@ -2,11 +2,15 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use probio_kicad::accepted::{accept, standing, Accepted, Finding, Standing};
+use probio_kicad::ProbioConfig;
 use probio_sim::copper::review::{review, Area, AreaReview, Reviewed};
+use serde::Serialize;
 use tauri::State;
 
+use super::analyses::limits_file;
 use super::assumptions;
-use crate::state::{board_facts, AppRuntimeState, STOPPED};
+use crate::state::{board_facts, AppRuntimeState, DesktopRuntime, STOPPED};
 
 /// The last one that was asked for. A newer one ends it.
 static ASKED: AtomicU64 = AtomicU64::new(0);
@@ -47,4 +51,69 @@ pub async fn review_layout(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+fn accepted(rt: &DesktopRuntime) -> Result<Vec<Accepted>, String> {
+    match limits_file(rt) {
+        Some(file) if file.is_file() => ProbioConfig::load(&file)
+            .map(|c| c.accepted)
+            .map_err(|e| format!("{} can't be read: {e}", file.display())),
+        Some(_) => Ok(Vec::new()),
+        None => Ok(rt.accepted.clone()),
+    }
+}
+
+/// Whether a finding was accepted. `changed` if it is no longer what was accepted.
+#[derive(Debug, Serialize)]
+pub struct Stands {
+    reason: String,
+    changed: bool,
+}
+
+/// For each finding, how it stands. Null if it was never accepted.
+#[tauri::command]
+pub fn finding_standings(
+    findings: Vec<Finding>,
+    state: State<'_, AppRuntimeState>,
+) -> Result<Vec<Option<Stands>>, String> {
+    let rt = state
+        .rt
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?;
+    let all = accepted(&rt)?;
+    let stands = |f: &Finding| match standing(&all, f) {
+        Standing::New => None,
+        Standing::Accepted(a) => Some((a, false)),
+        Standing::Changed(a) => Some((a, true)),
+    };
+    Ok(findings
+        .iter()
+        .map(|f| {
+            stands(f).map(|(a, changed)| Stands {
+                reason: a.reason.clone(),
+                changed,
+            })
+        })
+        .collect())
+}
+
+/// Accept a finding for a reason, or withdraw that with an empty one.
+#[tauri::command]
+pub fn accept_finding(
+    finding: Finding,
+    reason: String,
+    state: State<'_, AppRuntimeState>,
+) -> Result<(), String> {
+    let mut rt = state
+        .rt
+        .lock()
+        .map_err(|_| "state lock poisoned".to_string())?;
+    let mut all = accepted(&rt)?;
+    accept(&mut all, finding, &reason);
+    if let Some(file) = limits_file(&rt) {
+        ProbioConfig::save_accepted(&file, &all)
+            .map_err(|e| format!("{} can't be written: {e}", file.display()))?;
+    }
+    rt.accepted = all;
+    Ok(())
 }

@@ -27,7 +27,7 @@ window.__review = async (area) => {
 $('#btn-run').click();
 await wait(500);
 await open();
-check('without a board it reviews the simulation, and says so', asked() === 0 && /there is no board yet/.test($('#rv-verdict').innerText), $('#rv-verdict')?.innerText);
+check('without a board it reviews the simulation, and says so', asked() === 0 && /No board file/.test($('#rv-verdict').innerText), $('#rv-verdict')?.innerText);
 window.__board = {
   file: '/p/t.kicad_pcb', hash: '7', layers: ['F.Cu', 'B.Cu'], nets: ['/vout'], schematic_nets: ['vout'], edges: [[[0, 0], [60, 0]]],
   tracks: [{ net: 0, layer: 0, from: [10, 12], to: [30, 12], width: 0.2, source: 0 }], pads: [], vias: [], fills: [], parts: [],
@@ -40,9 +40,9 @@ release();
 await wait(500);
 const heads = rows();
 check('the worst comes first', /vin disturbs vout/.test(heads.find((h) => !/Checks|Limits/.test(h))) && heads.findIndex((h) => h.includes('R1 gets')) > heads.findIndex((h) => h.includes('vin disturbs')), heads);
-check('what can’t be told is not called fine', heads.at(-1).includes('Not routed yet') && /Can’t tell/i.test(heads.at(-1)));
-check('what is fine is folded away', $('#rv-fine summary').innerText === 'Fine: 1' && !$('#rv-fine').open);
-check('and so is what was not judged', /Not judged: 2/.test($('#rv-left summary').innerText));
+check('what is undetermined does not pass', heads.at(-1).includes('Not routed yet') && /Undetermined/i.test(heads.at(-1)));
+check('what is fine is folded away', $('#rv-fine summary').innerText === 'Pass: 1' && !$('#rv-fine').open);
+check('and so is what was not judged', /Not evaluated: 2/.test($('#rv-left summary').innerText));
 check('the verdict counts', /1 problem/i.test($('#rv-verdict').innerText), $('#rv-verdict').innerText);
 await screenshot('review');
 
@@ -59,5 +59,58 @@ window.__reviewFails = 'heat';
 await open();
 root.querySelector('.inst-form').requestSubmit();
 await wait(500);
-check('one that fails doesn’t end the others', asked() === before + 6 && /Not judged: 3/.test($('#rv-left summary').innerText), $('#rv-left summary').innerText);
+check('one that fails doesn’t end the others', asked() === before + 6 && /Not evaluated: 3/.test($('#rv-left summary').innerText), $('#rv-left summary').innerText);
+
+// Accepting, comparing, and the pins on the canvas.
+delete window.__reviewFails;
+root.querySelector('.inst-form').requestSubmit();
+await wait(500);
+const total = rows().length;
+const rowWith = (text) => [...root.querySelectorAll('.linter-row')].find((r) => r.innerText.includes(text));
+rowWith('R1 gets').querySelector('[data-do="accept"]').click();
+const reason = rowWith('R1 gets').querySelector('.accept-form input');
+check('accepting asks for a reason in place', document.activeElement === reason && state.activeInstrument === 'review');
+rowWith('R1 gets').querySelector('form').requestSubmit();
+check('an empty reason is refused', !window.__accepted?.length);
+reason.value = 'Rated for 155 °C';
+rowWith('R1 gets').querySelector('form').requestSubmit();
+await wait(200);
+check('an accepted finding leaves the list with its reason', rows().length === total - 1 && $('#rv-accepted summary').innerText === 'Accepted: 1' && /155 °C/.test($('#rv-accepted').textContent), rows());
+said.heat[0][0].because = 'Another figure.';
+said.crosstalk[0] = [one('crosstalk', 'risky', 'gate disturbs vout', { net: 'vout' })];
+root.querySelector('.inst-form').requestSubmit();
+await wait(500);
+check('it returns when it changed', rows().some((r) => r.includes('R1 gets') && /Changed since it was accepted: Rated/.test(r)), rows());
+check('the review is compared with the one before', /1 new, 1 resolved/.test($('#rv-change').innerText) && /New/.test(rowWith('gate disturbs').innerText) && /vin disturbs/.test($('#rv-gone').textContent), $('#rv-change').innerText);
+root.querySelector('.inst-form').requestSubmit();
+await wait(500);
+check('the same result again keeps the comparison', /1 new, 1 resolved/.test($('#rv-change').innerText), $('#rv-change').innerText);
+await screenshot('review-changes');
+
+$('[data-view="bench"]').click();
+$('#view-schematic').click();
+await wait(300);
+const pins = () => [...document.querySelectorAll('.pin')];
+check('findings are pinned on the schematic', pins().length > 0 && !$('#tool-findings').classList.contains('hidden'), pins().map((p) => p.innerText));
+$('#view-board').click();
+await wait(400);
+check('and on the board, where its net runs', pins().length === 1, pins().map((p) => p.title));
+const spot = pins()[0].getBoundingClientRect();
+pins()[0].click();
+await wait(200);
+check('a pin opens its finding', !$('#finding-card').classList.contains('hidden') && /gate disturbs vout/.test($('#finding-card').innerText), $('#finding-card').innerText);
+await screenshot('review-pins');
+$('#board-static').dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, clientX: spot.x + 60, clientY: spot.y, deltaX: 40, deltaY: 0 }));
+await wait(200);
+check('pins follow the board', Math.abs(pins()[0].getBoundingClientRect().x - spot.x + 40) < 2, [pins()[0].getBoundingClientRect().x, spot.x]);
+const at = $('#finding-card .mono').innerText;
+$('#finding-card [data-step="1"]').click();
+await wait(300);
+check('the card steps through them', $('#finding-card .mono').innerText !== at, at);
+key('Escape');
+key('Escape');
+await wait(100);
+check('Escape closes the card', $('#finding-card').classList.contains('hidden'));
+$('#tool-findings').click();
+check('the pins can be hidden', !pins().length && !$('#tool-findings').classList.contains('on'));
 check('no script errors', !__errs.length, __errs.join('\n'));

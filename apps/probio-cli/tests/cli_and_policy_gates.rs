@@ -848,3 +848,50 @@ fn a_bare_file_name_means_the_folder_one_is_in() {
     assert!(said.contains("U1") && !said.contains("outside"), "{said}");
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_finding_that_the_project_accepts_is_listed_apart() {
+    let dir = std::env::temp_dir().join(format!("probio-accepted-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/rc-mosfet-test");
+    for end in ["kicad_sch", "kicad_pcb"] {
+        let name = format!("rc-mosfet-test.{end}");
+        fs::copy(example.join(&name), dir.join(&name)).unwrap();
+    }
+    let review = || -> Value {
+        let out = Command::new(probio_bin())
+            .current_dir(&dir)
+            .args(["review", "rc-mosfet-test.kicad_sch", "--layout", "--json"])
+            .output()
+            .unwrap();
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let open = |all: &Value| -> Vec<Value> {
+        let areas = all["layout"].as_array().unwrap().iter();
+        areas
+            .flat_map(|a| a["judged"].as_array().unwrap().clone())
+            .filter(|j| j["verdict"] != "good")
+            .collect()
+    };
+    let before = review();
+    let found = open(&before);
+    let first = found.first().expect("a finding in the layout");
+    let of = |key: &str| first[key].as_str().unwrap().replace('"', "\\\"");
+    let source = match first["area"].as_str().unwrap() {
+        "supplies" => "Supply Impedance",
+        "switching" => "Switching Loop",
+        "heat" => "Board Temperature",
+        "emissions" => "Radiated Emissions",
+        "crosstalk" => "Crosstalk",
+        _ => "Differential Pairs",
+    };
+    let table = format!(
+        "[[accepted]]\nsource = \"{source}\"\nheadline = \"{}\"\nbecause = \"{}\"\nverdict = \"{}\"\nreason = \"Known.\"\n",
+        of("headline"), of("because"), of("verdict"),
+    );
+    fs::write(dir.join("probio.toml"), table).unwrap();
+    let after = review();
+    assert_eq!(open(&after).len(), found.len() - 1, "{after:#}");
+    assert_eq!(after["accepted"][0]["reason"], "Known.");
+    fs::remove_dir_all(&dir).unwrap();
+}

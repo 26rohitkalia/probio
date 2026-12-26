@@ -227,6 +227,7 @@ pub fn load_demo(
     rt.limits.clear();
     rt.loads.clear();
     rt.assumptions = Assumptions::default();
+    rt.accepted.clear();
     rt.mcu_firmware_overrides.clear();
     rt.mcu_uart_rx.clear();
     rt.mcu_watch.clear();
@@ -444,6 +445,7 @@ pub fn load_project(
         rt.limits.clear();
         rt.loads.clear();
         rt.assumptions = Assumptions::default();
+        rt.accepted.clear();
         rt.mcu_firmware_overrides.clear();
         rt.mcu_uart_rx.clear();
         rt.mcu_watch.clear();

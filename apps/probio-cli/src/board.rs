@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
+use probio_kicad::accepted::{standing, Accepted, Finding, Standing};
 use probio_kicad::{load_hierarchical_schematic, SchematicDocument};
 use probio_sim::checks::BoardFlows;
 use probio_sim::copper::cooling::{BoardHeat, Surroundings};
@@ -15,15 +16,15 @@ use probio_sim::copper::impedance::{
     choices, judge, ImpedanceQuestion, ImpedanceReport, NetChoice,
 };
 use probio_sim::copper::pairs::{PairKind, PairQuestion, PairReport};
-use probio_sim::copper::review::{rank, review_all, Area, AreaReview, Reviewed};
+use probio_sim::copper::review::{rank, review_all, Area, AreaReview, Judged, Reviewed};
 use probio_sim::copper::supply::{loads, Load, Need, SupplyCopper};
 use probio_sim::copper::switching::{improve, inspect, rail_volts, stages, Given, LoopVerdict};
 use probio_sim::copper::wiring::{Effort, NetReport, Wiring, WiringReport};
 use probio_sim::magnetics::{loaded_inductors, CoreReport, Question, Winding};
 use probio_sim::yield_bench::{Measure, YieldQuestion, YieldReport};
 use probio_sim::{
-    discover_environment, Bench, BoardCopper, DeckOptions, SanitizePolicy, VirtualBenchElement,
-    WarmWorkerPool,
+    discover_environment, Bench, BoardCopper, BoardReport, CircuitLintFinding, DeckOptions,
+    SanitizePolicy, VirtualBenchElement, WarmWorkerPool,
 };
 use serde_json::{json, Value};
 
@@ -343,6 +344,72 @@ pub fn review_layout(
     Ok(review_all(of))
 }
 
+/// The finding of a check, as the app words it.
+fn of_check(f: &CircuitLintFinding) -> Finding {
+    Finding {
+        source: "Checks".into(),
+        headline: format!("{}: {}", f.reference, f.headline),
+        because: f.explanation.clone(),
+        verdict: if f.severity == "ERROR" {
+            "bad"
+        } else {
+            "risky"
+        }
+        .into(),
+    }
+}
+
+fn of_layout(j: &Judged) -> Finding {
+    Finding {
+        source: j.area.name().into(),
+        headline: j.headline.clone(),
+        because: j.because.clone(),
+        verdict: match j.verdict {
+            LoopVerdict::Bad => "bad",
+            LoopVerdict::Risky => "risky",
+            _ => "open",
+        }
+        .into(),
+    }
+}
+
+pub fn has_problem(checks: &BoardReport) -> bool {
+    checks.findings.iter().any(|f| f.severity == "ERROR")
+}
+
+/// Take out the findings that the project accepts, and give them back.
+pub fn take_accepted(
+    findings: &mut Vec<CircuitLintFinding>,
+    areas: &mut [AreaReview],
+    all: &[Accepted],
+) -> Vec<Accepted> {
+    let mut out = Vec::new();
+    let mut is_accepted = |finding: &Finding| {
+        let Standing::Accepted(a) = standing(all, finding) else {
+            return false;
+        };
+        out.push(a.clone());
+        true
+    };
+    findings.retain(|f| !is_accepted(&of_check(f)));
+    for a in areas {
+        a.judged
+            .retain(|j| j.verdict == LoopVerdict::Good || !is_accepted(&of_layout(j)));
+    }
+    out
+}
+
+pub fn print_accepted(all: &[Accepted]) {
+    if all.is_empty() {
+        return;
+    }
+    println!("\nAccepted:");
+    for a in all {
+        println!("  {}  ({})", a.finding.headline, a.finding.source);
+        println!("        {}", a.reason);
+    }
+}
+
 pub fn print_layout(areas: &[AreaReview]) {
     println!("\nLayout:");
     let mut all: Vec<_> = areas.iter().flat_map(|a| &a.judged).collect();
@@ -391,17 +458,24 @@ fn tool(area: Area) -> &'static str {
 /// The checks of a run and the judgements of the layout in one list, worst first.
 pub fn design_review(sch: &Path, doc: &SchematicDocument, stop: &str) -> Result<Value, String> {
     let ran = crate::run_sim_for_doc(sch, doc, &over_time(stop)?, None, false);
-    let (run, failed) = match ran {
+    let (mut run, failed) = match ran {
         Ok(run) => (Some(run), None),
         Err(e) => (None, Some(e)),
     };
-    let (areas, no_layout) = match review_layout(sch, doc, run.as_ref()) {
+    let (mut areas, no_layout) = match review_layout(sch, doc, run.as_ref()) {
         Ok(areas) => (areas, None),
         Err(e) => (Vec::new(), Some(e)),
     };
     if let (Some(e), Some(_)) = (&failed, &no_layout) {
         return Err(e.clone());
     }
+    let mut nothing = Vec::new();
+    let accepted = take_accepted(
+        run.as_mut()
+            .map_or(&mut nothing, |r| &mut r.checks.findings),
+        &mut areas,
+        &crate::accepted_findings(sch)?,
+    );
     let (mut found, mut fine, mut left_out) = (Vec::new(), Vec::new(), Vec::new());
     for f in run.iter().flat_map(|r| &r.checks.findings) {
         let level = match f.severity.as_str() {
@@ -447,7 +521,7 @@ pub fn design_review(sch: &Path, doc: &SchematicDocument, stop: &str) -> Result<
         "verdict": if bad > 0 { "bad" } else if risky > 0 { "risky" } else if open > 0 || failed.is_some() || no_layout.is_some() { "open" } else { "good" },
         "headline": format!("{bad} problems, {risky} risks, {open} that can't be told, {} fine", fine.len()),
         "found": found.into_iter().map(|(_, row)| row).collect::<Vec<_>>(),
-        "fine": fine, "left_out": left_out,
+        "accepted": accepted, "fine": fine, "left_out": left_out,
         "simulation_failed": failed, "layout_not_judged": no_layout,
         "parts_not_simulated_as_themselves": notes.collect::<Vec<_>>(),
     }))
