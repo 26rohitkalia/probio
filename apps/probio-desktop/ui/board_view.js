@@ -6,6 +6,7 @@
 import { BoardCanvas, readFlow, valueAt } from './board_canvas.js';
 import { escapeHtml, parseEngNumber } from './instrument_kit.js';
 import { formatEngUnit } from './scope_canvas.js';
+import { layerUses, stackupHtml } from './stackup.js';
 
 const MODES = {
   copper: { title: '' },
@@ -37,7 +38,7 @@ export const widthsOf = (edits) => new Map(edits.flatMap((e) => e.sources.map((s
 
 /**
  * `hooks`: `selectPart(reference)`, `selectNet(name)`, `clear()`, `changed()` after an edit, `record(entry)`,
- * `loaded(there)` once it is known whether there is a board, `say(text)`, `warn(text)`, `menu(x, y, html, wire)`, `shown(on)`, `redraw()` for the inspector.
+ * `loaded(there)` once it is known whether there is a board, `say(text)`, `warn(text)`, `shown(on)`, `redraw()` for the inspector.
  */
 export function createBoardView(invoke, hooks) {
   const $ = (id) => document.getElementById(id);
@@ -49,6 +50,7 @@ export function createBoardView(invoke, hooks) {
   let edits = [];
   let token = 0;
   let loops = null;       // { title, options: [{ label, map, outline, layer, at }], chosen }
+  let stack = null;       // what each layer is used for, while the stackup is shown
   let track = null;       // { index, advice } of the selected track
 
   const netNamed = (name) => (name ? board?.schematic_nets.indexOf(name) ?? -1 : -1);
@@ -122,7 +124,7 @@ export function createBoardView(invoke, hooks) {
     const next = await invoke('get_board').catch(() => null);
     if (mine !== token) return;
     const changed = board && next && board.hash !== next.hash;
-    if (!next || changed) closeLoops();
+    if (!next || changed) { closeLoops(); stack = null; }
     board = next;
     flow = null;
     stale = true;
@@ -165,6 +167,8 @@ export function createBoardView(invoke, hooks) {
   function forget() {
     token += 1;
     closeLoops();
+    stack = null;
+    setRuler(false);
     edits = [];
     board = null;
     flow = null;
@@ -202,17 +206,49 @@ export function createBoardView(invoke, hooks) {
     paintScale();
   }
 
-  function setLayer(layer) { canvas.setLayer(layer); syncLayer(); }
+  function setLayer(layer) { canvas.setLayer(layer); syncLayer(); if (stack) paintScale(); }
+
+  /** Look at the next layer up or down. */
+  function stepLayer(by) {
+    if (!on) return;
+    setLayer(Math.max(0, Math.min(board.layers.length - 1, canvas.layer + by)));
+    hooks.say(board.layers[canvas.layer]);
+  }
+
+  function showStackup(next = !stack) {
+    if (next && !on) show(true);
+    if (!on) return;
+    if (next) closeLoops();
+    const [x0, y0, x1, y1] = canvas.bounds;
+    stack = next ? layerUses(board, (x1 - x0) * (y1 - y0)) : null;
+    paintScale();
+  }
+
+  function setRuler(next) {
+    if (next && !on) show(true);
+    if (!canvas) return;
+    canvas.setRuler(next);
+    $('board-ruler').classList.toggle('on', next);
+    $('board-ruler').setAttribute('aria-pressed', String(next));
+  }
+
+  /** Close what Esc closes first: the measurement, the ruler, the stackup, the loops. False if nothing was open. */
+  function escape() {
+    if (canvas?.ruler.on) { if (canvas.ruler.clear()) canvas.renderOverlay(); else setRuler(false); return true; }
+    if (stack) { showStackup(false); return true; }
+    return closeLoops();
+  }
 
   function syncLayer() {
     if (!board) return;
     $('board-layer').querySelector('span').textContent = board.layers[canvas.layer];
-    $('board-layer').classList.toggle('hidden', board.layers.length < 2);
   }
 
   function paintScale() {
     const el = $('board-scale');
-    el.classList.toggle('loop-card', on && !!loops);
+    el.classList.toggle('loop-card', on && !!(loops || stack));
+    $('board-layer').classList.toggle('on', on && !!stack);
+    if (on && stack) { paintStackup(el); return; }
     if (on && loops) { paintLoops(el); return; }
     const mode = MODES[canvas?.mode ?? 'copper'];
     el.classList.toggle('hidden', !on || !mode.title);
@@ -229,6 +265,7 @@ export function createBoardView(invoke, hooks) {
   function showLoops(next, chosen = 0) {
     show(true);
     if (!on) return;
+    stack = null;
     loops = { ...next, chosen };
     hooks.clear();
     if (canvas.mode !== 'copper') setMode('copper');
@@ -250,6 +287,15 @@ export function createBoardView(invoke, hooks) {
     canvas?.setLoop(null);
     paintScale();
     return true;
+  }
+
+  function paintStackup(el) {
+    const focused = el.contains(document.activeElement);
+    el.classList.remove('hidden');
+    el.innerHTML = stackupHtml(board, stack, canvas.layer);
+    el.querySelector('[data-close]').addEventListener('click', () => showStackup(false));
+    el.querySelectorAll('[data-layer]').forEach((b) => b.addEventListener('click', () => setLayer(Number(b.dataset.layer))));
+    if (focused) el.querySelector('.stack-layer.on').focus();
   }
 
   function paintLoops(el) {
@@ -356,17 +402,11 @@ export function createBoardView(invoke, hooks) {
   $('view-board').addEventListener('click', () => show(true));
   for (const b of document.querySelectorAll('[data-board-mode]')) b.addEventListener('click', () => setMode(b.dataset.boardMode));
   $('board-fit').addEventListener('click', () => canvas.fitToView());
-  $('board-layer').addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (board.layers.length === 2) { setLayer(1 - canvas.layer); return; }
-    const r = e.currentTarget.getBoundingClientRect();
-    hooks.menu(r.left, r.top - 8 - board.layers.length * 28, board.layers.map((name, i) => `<button class="ctx-item" data-layer="${i}"><span>${escapeHtml(name)}</span><span>${i === canvas.layer ? '✓' : ''}</span></button>`).join(''), (menu, close) => {
-      menu.querySelectorAll('[data-layer]').forEach((b) => b.addEventListener('click', () => { close(); setLayer(Number(b.dataset.layer)); }));
-    });
-  });
+  $('board-layer').addEventListener('click', () => showStackup());
+  $('board-ruler').addEventListener('click', () => setRuler(!canvas.ruler.on));
 
   return {
-    load, onRun, forget, show, select, showPlace, showLoops, closeLoops, setMode, tryWidth, trackHtml, wireTrack,
+    load, onRun, forget, show, select, showPlace, showLoops, closeLoops, showStackup, setRuler, stepLayer, escape, setMode, tryWidth, trackHtml, wireTrack,
     get on() { return on; },
     get canvas() { return canvas; },
     get available() { return !!board; },

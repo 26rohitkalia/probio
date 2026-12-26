@@ -77,7 +77,7 @@ const COMMAND_KEYS = {
   '=': 'zoom-in', '+': 'zoom-in', '-': 'zoom-out', _: 'zoom-out', 0: 'zoom-fit',
 };
 const PLAIN_KEYS = {
-  g: 'toggle-board', k: 'show-in-kicad', b: 'toggle-bias', l: 'toggle-flow', v: 'probe-mode', f: 'fit', z: 'zoom-selection', w: 'toggle-wipe',
+  g: 'toggle-board', m: 'ruler', pageup: 'layer-up', pagedown: 'layer-down', k: 'show-in-kicad', b: 'toggle-bias', l: 'toggle-flow', v: 'probe-mode', f: 'fit', z: 'zoom-selection', w: 'toggle-wipe',
   '[': 'pop-zoom', '\\': 'peek', '?': 'shortcuts', delete: 'remove', backspace: 'remove',
 };
 

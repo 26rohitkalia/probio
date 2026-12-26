@@ -1126,6 +1126,19 @@ button:disabled {
   color: var(--ink-2); font: inherit; text-align: left; cursor: pointer;
 }
 .loop-option .mono { flex: none; }
+/* A section through the board: its copper layers and what is between them */
+.stack { display: flex; flex-direction: column; }
+.stack-layer { display: grid; grid-template-columns: 26px auto minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 3px 6px; border: 0; border-radius: var(--r-xs); background: none; color: var(--ink-1); font: inherit; text-align: left; cursor: pointer; }
+.stack-layer:hover { background: var(--raised); }
+.stack-layer.on { background: var(--hover); }
+.stack-layer i { height: 3px; background: repeating-linear-gradient(90deg, currentColor 0 5px, transparent 5px 8px); color: var(--board-copper-inner); }
+.stack-layer i.front { color: var(--board-copper); }
+.stack-layer i.back { color: var(--board-copper-back); }
+.stack-layer i.plane { background: currentColor; }
+.stack-layer .mono, .stack-gap { color: var(--ink-3); font-size: var(--fs-xs); }
+.stack-use { color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stack-gap { display: grid; grid-template-columns: 26px 1fr auto; align-items: center; gap: 8px; padding: 0 6px; }
+.stack-gap i { align-self: stretch; background: var(--raised); border-left: 1px solid var(--rule); border-right: 1px solid var(--rule); }
 #sw-parts { display: flex; flex-direction: column; gap: 14px; }
 .loop-option:hover { background: var(--raised); }
 .loop-option.on { border-color: var(--select); color: var(--ink-1); }

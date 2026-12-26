@@ -154,6 +154,8 @@ fn build_native_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri:
         .item(&scale_menu)
         .separator()
         .item(&MenuItemBuilder::with_id("toggle-board", "Schematic or Board").build(app)?)
+        .item(&MenuItemBuilder::with_id("ruler", "Measure on the Board").build(app)?)
+        .item(&MenuItemBuilder::with_id("stackup", "Stackup").build(app)?)
         .item(&MenuItemBuilder::with_id("show-in-kicad", "Show Selection in KiCad").build(app)?)
         .item(&MenuItemBuilder::with_id("toggle-bias", "Net Voltages").build(app)?)
         .item(&MenuItemBuilder::with_id("toggle-flow", "Current Flow").build(app)?)

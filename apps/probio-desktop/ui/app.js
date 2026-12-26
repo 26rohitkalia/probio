@@ -2519,7 +2519,6 @@ const boardView = createBoardView(invoke, {
   record,
   say: setStatus,
   warn: (text) => showToast(text, { tone: 'warn', durationMs: 6000 }),
-  menu: (x, y, html, wire) => showContextMenu(x, y, html, (menu) => wire(menu, hideContextMenu)),
   redraw: () => { if (!state.selectedComp && state.selectedNet) renderNetInspector(); },
   drawn: () => findings?.position(),
   shown: (on) => {
@@ -5232,6 +5231,8 @@ function openCommandPalette({ partsOnly = false } = {}) {
       { label: 'Add “Open in Probio” to KiCad', run: () => addKicadButton() },
       { label: 'Show the Board', hint: 'G', run: () => boardView.show(true) },
       { label: 'Show the Selection in KiCad', hint: 'K', run: () => showSelectionInKicad() },
+      { label: 'Measure on the Board', hint: 'M', run: () => boardView.setRuler(true) },
+      { label: 'Show the Stackup', hint: 'Board', words: 'layers dielectric copper', run: () => boardView.showStackup(true) },
       { label: 'Show the Schematic', hint: 'G', run: () => boardView.show(false) },
       ...[['volts', 'Voltage Lost'], ['amps', 'Current'], ['heat', 'Heat']].map(([mode, name]) => ({ label: `Board: ${name}`, hint: 'Board', run: () => { boardView.show(true); boardView.setMode(mode); } })),
     ] : []),
@@ -5369,6 +5370,7 @@ function openShortcutsModal() {
         <tr><td>⌘1 / ⌘\\ / ⌘3</td><td>Bench, Split, Analysis layout</td></tr>
         <tr><td>⌘B / ⌘I / ⌘O</td><td>Left panel / inspector / open KiCad project</td></tr>
         <tr><td>G</td><td>Schematic or board</td></tr>
+        <tr><td>M / Page Up, Page Down</td><td>Measure on the board / layer above, below</td></tr>
         <tr><td>K</td><td>Show the selected part or net on the board in KiCad</td></tr>
         <tr><td>B / L / ⌥E</td><td>Net voltages / current flow / power</td></tr>
         <tr><td>Scope scroll</td><td>Zoom time. Shift zooms volts, ⌘ zooms both</td></tr>
@@ -5723,6 +5725,8 @@ const MENU_ACTIONS = {
   'export-csv': () => exportScopeCsv(),
   'export-png': () => exportScopePng(),
   'toggle-board': () => KEY_ACTIONS['toggle-board'](),
+  ruler: () => KEY_ACTIONS.ruler(),
+  stackup: () => KEY_ACTIONS.stackup(),
   'show-in-kicad': () => KEY_ACTIONS['show-in-kicad'](),
   'add-button': () => addKicadButton(),
   'toggle-bias': () => KEY_ACTIONS['toggle-bias'](),
@@ -6232,8 +6236,8 @@ function handleEscape() {
     document.getElementById('btn-clear-spotlight').classList.add('hidden');
     return;
   }
-  if (boardView.on && boardView.closeLoops()) return;
   if (findings.close()) return;
+  if (boardView.on && boardView.escape()) return;
   if (schCanvas.selectedNetName) { schCanvas.selectNet(null); return; }
   if (boardView.on && state.selectedNet) { selectComponent(null); return; }
   if (state.selectedComp) { selectComponent(null); return; }
@@ -6333,6 +6337,10 @@ const KEY_ACTIONS = {
   energy: () => toggleEnergyLedger(),
   'sheet-up': () => openSheet(sheetTrail(schCanvas.sheetPath).slice(-2, -1)[0]?.path ?? '/'),
   'toggle-board': () => { if (boardView.available) boardView.show(!boardView.on); else setStatus('This project has no board file yet'); },
+  ruler: () => { if (boardView.available) boardView.setRuler(!(boardView.on && boardView.canvas?.ruler.on)); else setStatus('This project has no board file yet'); },
+  stackup: () => { if (boardView.available) boardView.showStackup(true); else setStatus('This project has no board file yet'); },
+  'layer-up': () => boardView.stepLayer(-1),
+  'layer-down': () => boardView.stepLayer(1),
   'show-in-kicad': () => { if (boardView.available) showSelectionInKicad(); else setStatus('This project has no board file yet'); },
   'toggle-bias': () => (boardView.on ? boardView.setMode('volts') : toggleBias()),
   'toggle-flow': () => (boardView.on ? boardView.setMode('amps') : toggleFlow()),

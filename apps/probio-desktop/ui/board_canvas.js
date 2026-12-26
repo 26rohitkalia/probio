@@ -6,6 +6,7 @@
  * stop. Colours for voltage, current and temperature are laid over the same outlines.
  */
 
+import { createRuler } from './ruler.js';
 import { FONT_MONO_BODY, FONT_UI_BODY, textWidth } from './canvas_type.js';
 import { oncePerFrame, themeCached } from './frame.js';
 import { CLICK_SLOP_PX, wheelPixels, wheelZoomFactor } from './interaction.js';
@@ -160,6 +161,7 @@ export class BoardCanvas {
     this.drawn = 0;              // how often the picture was drawn, for the checks
     this._soon = oncePerFrame(() => { this.render(); this.renderOverlay(); });
     this._overlaySoon = oncePerFrame(() => this.renderOverlay());
+    this.ruler = createRuler(this);
     this._bind();
     this.resize();
     new ResizeObserver(() => this.resize()).observe(wrap);
@@ -176,6 +178,7 @@ export class BoardCanvas {
     this.selected = { part: null, net: null, tracks: null };
     this.mark = null;
     this.hovered = null;
+    this.ruler.clear();
     if (!board) { this._baseCam = null; return; }
     this.layer = Math.min(this.layer, board.layers.length - 1);
     const loops = closedOutlines(board.edges);
@@ -589,6 +592,7 @@ export class BoardCanvas {
       ctx.arc(x, y, 15, 0, Math.PI * 2);
       ctx.stroke();
     }
+    if (this.ruler.on) { this.ruler.draw(ctx, t, (lines, at) => this._note(ctx, t, lines, at)); return; }
     const h = this.hovered;
     if (!h || !this._pointerScreen || this._pan) return;
     if (h.part && h.part !== this.selected.part) this._frame(ctx, h.part, t.dim, 1);
@@ -620,11 +624,10 @@ export class BoardCanvas {
   }
 
   /** What is under the pointer, beside it. */
-  _note(ctx, t, lines) {
+  _note(ctx, t, lines, [sx, sy] = [this._pointerScreen.sx, this._pointerScreen.sy]) {
     const fonts = [FONT_UI_BODY, FONT_MONO_BODY];
     const w = Math.ceil(Math.max(...lines.map((l, i) => textWidth(ctx, fonts[Math.min(i, 1)], l)))) + 18;
     const h = lines.length * 16 + 10;
-    const { sx, sy } = this._pointerScreen;
     const x = sx + 16 + w > this.width - this.rightInset ? sx - w - 12 : sx + 16;
     const y = Math.max(6, Math.min(this.height - h - 6, sy + 14));
     ctx.fillStyle = t.hud;
@@ -694,6 +697,13 @@ export class BoardCanvas {
     const hit = this.oCtx.isPointInPath(path, x, y, 'evenodd');
     this.oCtx.restore();
     return hit;
+  }
+
+  setRuler(on) {
+    this.ruler.set(on);
+    this.hovered = null;
+    this.canvas.style.cursor = on ? 'crosshair' : '';
+    this._overlaySoon();
   }
 
   select({ part = null, net = null, tracks = null }) {
@@ -811,6 +821,7 @@ export class BoardCanvas {
     cv.addEventListener('pointermove', (e) => {
       const [x, y] = at(e);
       this._pointerScreen = { sx: x, sy: y };
+      if (this.ruler.on && !this._pan?.moved && this.board) { this.ruler.move(x, y, e.shiftKey); cv.style.cursor = 'crosshair'; }
       const p = this._pan;
       if (p) {
         if (!p.moved && Math.hypot(x - p.x, y - p.y) < CLICK_SLOP_PX) return;
@@ -823,6 +834,7 @@ export class BoardCanvas {
       }
       this._hoverSoon ??= oncePerFrame(() => {
         if (!this._pointerScreen) return;
+        if (this.ruler.on) { this.renderOverlay(); return; }
         const was = this.hovered;
         this.hovered = this.hitTest(this._pointerScreen.sx, this._pointerScreen.sy);
         if (!this.spaceHeld) cv.style.cursor = this.hovered ? 'pointer' : '';
@@ -833,7 +845,8 @@ export class BoardCanvas {
     const end = (e) => {
       const p = this._pan;
       this._pan = null;
-      cv.style.cursor = this.spaceHeld ? 'grab' : '';
+      cv.style.cursor = this.spaceHeld ? 'grab' : this.ruler.on ? 'crosshair' : '';
+      if (p && !p.moved && p.click && e.type === 'pointerup' && this.ruler.on) { this.ruler.click(...at(e), e.shiftKey); this._overlaySoon(); return; }
       if (p && !p.moved && p.click && e.type === 'pointerup') this.cb.onPick(this.hitTest(...at(e)), e);
     };
     cv.addEventListener('pointerup', end);
@@ -850,6 +863,6 @@ export class BoardCanvas {
         this._soon();
       } else this.zoomBy(wheelZoomFactor(e), x, y);
     }, { passive: false });
-    cv.addEventListener('dblclick', (e) => { if (!this.hitTest(...at(e))) this.fitToView(); });
+    cv.addEventListener('dblclick', (e) => { if (!this.ruler.on && !this.hitTest(...at(e))) this.fitToView(); });
   }
 }

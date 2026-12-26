@@ -16,7 +16,8 @@ const makeBoard = (hash) => {
   const w = 8 + parts.length * 9;
   const ground = doc.nets.findIndex((n) => n.is_ground);
   return {
-    file: '/p/t.kicad_pcb', hash, layers: ['F.Cu', 'B.Cu'], nets: nets.map((n) => `/${n}`), schematic_nets: nets,
+    file: '/p/t.kicad_pcb', hash, has_stackup: true, stackup: [{ name: 'F.Cu', thickness_mm: 0.035, gap_mm: 1.51, permittivity: 4.5 }, { name: 'B.Cu', thickness_mm: 0.035, gap_mm: null }],
+  layers: ['F.Cu', 'B.Cu'], nets: nets.map((n) => `/${n}`), schematic_nets: nets,
     edges: [[[0, 0], [w, 0]], [[w, 30], [w, 0]], [[w, 30], [0, 30]], [[0, 0], [0, 30]]],
     tracks, pads, vias: [{ net: ground, at: [4, 26], size: 0.8, drill: 0.4 }],
     fills: [{ net: ground, layer: 1, outline: [[1, 1], [w - 1, 1], [w - 1, 29], [1, 29]] }],
@@ -119,6 +120,7 @@ check('zooming draws the board once', board.drawn - before <= 2, board.drawn - b
 key('f');
 await wait(500);
 $('#board-layer').click();
+$('.stack-layer[data-layer="1"]').click();
 await wait(200);
 check('the other layer can be looked at', board.layer === 1 && $('#board-layer').textContent.trim() === 'B.Cu');
 await screenshot('board-back');

@@ -68,6 +68,17 @@ pub struct DrawnPart {
     corners: [Point; 4],
 }
 
+/// A copper layer and what is between it and the next one.
+#[derive(Debug, Serialize)]
+pub struct StackedLayer {
+    name: String,
+    thickness_mm: f64,
+    /// Down to the copper of the next layer. None for the last.
+    gap_mm: Option<f64>,
+    permittivity: Option<f64>,
+    loss_tangent: Option<f64>,
+}
+
 /// Everything on the board that never changes with a run.
 #[derive(Debug, Serialize)]
 pub struct BoardDrawing {
@@ -75,6 +86,9 @@ pub struct BoardDrawing {
     /// Tells versions of the file apart. Text, as a number would lose digits on the way.
     hash: String,
     layers: Vec<String>,
+    stackup: Vec<StackedLayer>,
+    /// The file says what the board is made of.
+    has_stackup: bool,
     nets: Vec<String>,
     /// The name of each of these nets on the schematic, if it is there.
     schematic_nets: Vec<Option<String>>,
@@ -136,6 +150,23 @@ pub fn get_board(state: State<'_, AppRuntimeState>) -> Result<Option<BoardDrawin
     Ok(Some(drawing(&copper, schematic_nets)))
 }
 
+fn stacked(board: &BoardLayout) -> Vec<StackedLayer> {
+    let layers = &board.layers;
+    layers
+        .iter()
+        .enumerate()
+        .map(|(i, l)| StackedLayer {
+            name: l.name.clone(),
+            thickness_mm: l.thickness_mm,
+            gap_mm: layers.get(i + 1).map(|n| {
+                (n.depth_mm - l.depth_mm - (l.thickness_mm + n.thickness_mm) / 2.0).max(0.0)
+            }),
+            permittivity: l.below.map(|d| d.permittivity),
+            loss_tangent: l.below.map(|d| d.loss_tangent),
+        })
+        .collect()
+}
+
 fn drawing(copper: &BoardCopper, schematic_nets: Vec<Option<String>>) -> BoardDrawing {
     let (path, hash) = copper.file.clone().unwrap_or_default();
     let board = &copper.layout;
@@ -143,6 +174,8 @@ fn drawing(copper: &BoardCopper, schematic_nets: Vec<Option<String>>) -> BoardDr
         file: path.display().to_string(),
         hash: hash.to_string(),
         layers: board.layers.iter().map(|l| l.name.clone()).collect(),
+        stackup: stacked(board),
+        has_stackup: board.has_stackup,
         nets: board.nets.clone(),
         schematic_nets,
         edges: board.edges.iter().map(|e| short_all(e)).collect(),
