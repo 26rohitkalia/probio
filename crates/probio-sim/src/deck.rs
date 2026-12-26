@@ -25,6 +25,7 @@ use probio_mcu::{
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::converters::{Converter, Corner, Nodes};
 use crate::copper::wiring::Wiring;
 use crate::instruments::strip_source_ac_stimulus;
 use crate::parts;
@@ -460,6 +461,8 @@ pub struct DeckOptions {
     pub supply_case: SupplyCase,
     /// Opens a feedback loop at one pin for small-signal analysis (see `small_signal`).
     pub loop_probe: Option<LoopProbe>,
+    /// A converter that is averaged instead of ideal, for its loop gain.
+    pub converter: Option<(Converter, Corner)>,
 }
 
 /// Generated SPICE netlist deck along with warm-worker parameter bindings, ammeter branch map, & net map.
@@ -538,6 +541,10 @@ fn add_note(notes: &mut Vec<ModelNote>, comp: &SchematicComponent, left_out: boo
         left_out,
         reason,
     });
+}
+
+fn is_averaged(opts: &DeckOptions, comp: &SchematicComponent) -> bool {
+    (opts.converter.as_ref()).is_some_and(|(c, _)| c.reference == comp.reference)
 }
 
 /// Keep a part's nets from floating without letting it affect the circuit.
@@ -1181,10 +1188,19 @@ pub fn build_spice_deck(
                 } else {
                     format!("{{{p_name}}}")
                 };
+                let averaged = opts
+                    .converter
+                    .as_ref()
+                    .filter(|_| class == ComponentClass::Capacitor)
+                    .and_then(|(converter, corner)| converter.capacitor(doc, comp, *corner));
+                let amount =
+                    averaged.map_or(amount, |(share, _)| format!("{{{p_name}*{share:e}}}"));
 
                 // Explicit Sim.Params ESR / DCR / Rser parasitic expansion (`FR-KICAD-07`)
                 let series_r = match class {
-                    ComponentClass::Capacitor => (ratings.esr_ohm.or(ratings.rser_ohm))
+                    ComponentClass::Capacitor => (averaged.map(|(_, ohm)| ohm))
+                        .or(ratings.esr_ohm)
+                        .or(ratings.rser_ohm)
                         .filter(|&r| r > 0.0)
                         .or(opts.wiring.is_some().then_some(LEAST_ESR_OHM)),
                     ComponentClass::Inductor => ratings.dcr_ohm.or(ratings.rser_ohm),
@@ -1313,6 +1329,11 @@ pub fn build_spice_deck(
                     continue;
                 }
                 if let Some(design) = regulators.designs.get(&comp.id) {
+                    if is_averaged(opts, comp) {
+                        // The amplifier's own output is too weak for the resistors of the others.
+                        designed.push((comp, safe_ref));
+                        continue;
+                    }
                     write_left_out(&mut body_lines, &safe_ref, &nodes);
                     designed.push((comp, safe_ref));
                     let set_by = if design.is_fixed() {
@@ -1644,6 +1665,26 @@ pub fn build_spice_deck(
                 .and_then(|n| net_map.get(&n.name))
                 .map_or("0", String::as_str)
         };
+        if let Some((converter, corner)) =
+            opts.converter.as_ref().filter(|_| is_averaged(opts, comp))
+        {
+            let nets = converter.nets;
+            let nodes = Nodes {
+                input: node(Some(nets.input)).to_string(),
+                ground: node(nets.ground).to_string(),
+                switch: node(Some(nets.switch)).to_string(),
+                output: node(Some(nets.output)).to_string(),
+                feedback: LOOP_PIN_NODE.to_string(),
+                comp: node(nets.comp).to_string(),
+            };
+            body_lines.push_str(&converter.card(
+                &safe_ref,
+                design.reference_volts,
+                *corner,
+                &nodes,
+            ));
+            continue;
+        }
         let ohms = |(reference, value): &(String, f64)| {
             param_bindings
                 .get(reference)

@@ -21,6 +21,7 @@ export function loopVerdict(r) {
     return { tone: 'warn', title: 'No verdict', text: last ? 'The loop gain is still above 0 dB at the last frequency. Raise the stop frequency.' : 'The loop gain is already below 0 dB at the first frequency. Lower the start frequency.' };
   }
   const pm = s.phase_margin_deg;
+  if (r.converter) return converterVerdict(r, pm);
   const text = `${pm.toFixed(0)}° of phase margin at ${formatEngUnit(s.gain_crossover_hz, 'Hz')}`;
   if (pm <= 0) return { tone: 'err', title: 'Unstable', text: `${text}. This circuit will oscillate.` };
   if (pm < 30) return { tone: 'err', title: 'Nearly unstable', text: `${text}. Expect long ringing after every step.` };
@@ -28,6 +29,33 @@ export function loopVerdict(r) {
   if (pm < 60) return { tone: 'ok', title: 'Stable', text: `${text}. Expect a little overshoot.` };
   return { tone: 'ok', title: 'Stable', text: `${text}. Expect little or no overshoot.` };
 }
+
+/** The answer for a converter is a range, because its chip and its capacitors are only known within one. */
+function converterVerdict({ stability: s, converter: c }, pm) {
+  const [least, most] = c.margin_deg ?? [pm, pm];
+  const text = `${pm.toFixed(0)}° of phase margin at ${formatEngUnit(s.gain_crossover_hz, 'Hz')} and ${formatEngUnit(c.load_amps, 'A')}, ${least.toFixed(0)}° to ${most.toFixed(0)}° over the usual spread`;
+  if (pm <= 0) return { tone: 'err', title: 'Unstable', text: `${text}. This converter will oscillate.` };
+  if (pm < 30) return { tone: 'err', title: 'Nearly unstable', text: `${text}. Change the compensation.` };
+  if (pm < 45 || least < 30) return { tone: 'warn', title: 'Little margin', text: `${text}. Aim for 45° in the worst case.` };
+  return { tone: 'ok', title: 'Stable', text: `${text}.` };
+}
+
+/** What is entered for a converter, or null where the data sheet's figure is used. */
+function readConverter(root) {
+  const read = (id, name) => {
+    const el = root.querySelector(`#loop-${id}`);
+    const text = el.closest('.hidden') ? '' : el.value.trim();
+    const value = text ? parseEngNumber(text, NaN) : null;
+    if (value !== null && !(value > 0)) throw `The ${name} must be a number above zero.`;
+    return value;
+  };
+  return {
+    loadAmps: read('amps', 'load'), clockHz: read('clock', 'switching frequency'),
+    ampSiemens: read('amp', 'gain of the error amplifier'), powerSiemens: read('power', 'gain of the power stage'),
+  };
+}
+
+const entry = (id, name, placeholder, title) => field(name, `<input id="loop-${id}" class="eng-input" placeholder="${placeholder}" title="${title}" />`);
 
 export async function renderLoopGain(root, state, api, { title }) {
   const inputs = await api.analysisInputs();
@@ -39,6 +67,10 @@ export async function renderLoopGain(root, state, api, { title }) {
   const label = (p) => `${p.reference} pin ${p.pin}${p.pin_name && p.pin_name !== '~' && p.pin_name !== p.pin ? ` (${p.pin_name})` : ''}, ${p.net}`;
   root.innerHTML = card(title,
     field('Open the loop at', select('loop-point', points.map((p, i) => option(i, label(p), i === 0)).join('')))
+      + `<span class="inst-field-set loop-converter">${entry('amps', 'Load', 'Auto', 'Load current. Half of the rated current if empty')}</span>
+        <span class="inst-field-set loop-chip">${entry('clock', 'Clock', 'Hz', 'Switching frequency, from the data sheet')}
+        ${entry('amp', 'Amplifier', 'A/V', 'Transconductance of the error amplifier, from the data sheet')}
+        ${entry('power', 'Power stage', 'A/V', 'Transconductance from COMP to the switch current, from the data sheet')}</span>`
       + range('loop', '1', '100Meg'),
     `<div class="inst-verdict" id="loop-verdict"></div>
      <div class="inst-facts" id="loop-facts"></div>
@@ -46,22 +78,41 @@ export async function renderLoopGain(root, state, api, { title }) {
        ${figure('loop-mag', 'Gain around the loop')}
        ${figure('loop-phase', 'Phase around the loop. At −180° the feedback turns positive')}
      </div>
-     <p class="inst-note">The loop is opened for signals only, so the circuit keeps its real operating point. If the loop has an inner loop, check that one too.</p>`);
+     <p class="inst-note" id="loop-note"></p>`);
+  const chosen = () => points[Number(root.querySelector('#loop-point').value)];
+  const offer = () => {
+    const { converter } = chosen();
+    root.querySelector('.loop-converter').classList.toggle('hidden', converter == null);
+    root.querySelector('.loop-chip').classList.toggle('hidden', converter !== false);
+  };
+  offer();
+  root.querySelector('#loop-point').addEventListener('change', offer);
 
   await wire(root, () => {
-    const p = points[Number(root.querySelector('#loop-point').value)];
-    return api.runLoopGain({ component: p.component, pin: p.pin, ...readRange(root, 'loop') });
+    const p = chosen();
+    return api.runLoopGain({ component: p.component, pin: p.pin, given: readConverter(root), ...readRange(root, 'loop') });
   }, (r) => {
     const v = loopVerdict(r);
     const s = r.stability;
     root.querySelector('#loop-verdict').innerHTML = verdict(v.tone, v.title, v.text);
     for (const el of [root.querySelector('#loop-facts'), root.querySelector('.inst-grid-2'), root.querySelector('.inst-note')]) el.classList.toggle('hidden', !!v.noLoop);
     if (v.noLoop) return;
+    const c = r.converter;
+    const span = (pair, show) => pair && `${show(pair[0])} to ${show(pair[1])}`;
+    root.querySelector('#loop-note').textContent = c
+      ? `The switches are averaged over a period, which holds up to half the clock. The range covers the slope compensation, which makers do not publish, and what is left of the output capacitors at ${formatEngUnit(c.output_volts, 'V')}. Against eight loops measured by the chip maker, the margin is within 18° and the crossover within 45%.`
+      : 'The loop is opened for signals only, so the circuit keeps its real operating point. If the loop has an inner loop, check that one too.';
     root.querySelector('#loop-facts').innerHTML = facts([
       ['Crossover', s.gain_crossover_hz != null && formatEngUnit(s.gain_crossover_hz, 'Hz')],
       ['Phase margin', s.phase_margin_deg != null && `${s.phase_margin_deg.toFixed(1)}°`],
       ['Gain margin', s.gain_margin_db != null && `${s.gain_margin_db.toFixed(1)} dB`],
       ['Low-frequency gain', `${(Math.round(r.mag_db[0] * 10) / 10 || 0).toFixed(1)} dB`],
+      ...(c ? [
+        ['Crossover range', span(c.crossover_hz, (f) => formatEngUnit(f, 'Hz'))],
+        ['Margin range', span(c.margin_deg, (d) => `${d.toFixed(0)}°`)],
+        ['Switching at', formatEngUnit(c.clock_hz, 'Hz')],
+        ['Load', formatEngUnit(c.load_amps, 'A')],
+      ] : []),
     ]);
     const marks = [{ x: s.gain_crossover_hz, label: 'crossover' }];
     drawPlot('loop-mag', { series: [{ name: 'Gain', color: 0, xs: r.freqs_hz, ys: r.mag_db }], xLog: true, xUnit: 'Hz', yUnit: 'dB', marks, levels: [{ y: 0, label: '0 dB' }] });

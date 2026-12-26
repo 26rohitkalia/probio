@@ -85,7 +85,9 @@ fn list() -> Value {
                 "type": "object",
                 "properties": {
                     "project": project.clone(),
-                    "analysis": { "type": "string", "enum": ["op", "tran", "ac"], "default": "tran" },
+                    "analysis": { "type": "string", "enum": ["op", "tran", "ac", "loop"], "default": "tran", "description": "`loop` gives the phase margin of `part`, or of every step-down converter, and nothing else" },
+                    "part": { "type": "string", "description": "For `loop`: a converter or op-amp" },
+                    "load_amps": { "type": "number", "description": "For `loop`: load of the converter, default half of its rated current" },
                     "stop": { "type": "string", "default": "2m" },
                     "f_start": { "type": "string", "default": "10" },
                     "f_stop": { "type": "string", "default": "1Meg" },

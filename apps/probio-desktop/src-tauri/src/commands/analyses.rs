@@ -10,6 +10,7 @@ use probio_kicad::design_block::limits_on_sheets;
 use probio_kicad::{
     parent_dir, ChipLoad, ComponentClass, ProbioConfig, SchematicDocument, SpecAssertion,
 };
+use probio_sim::converters::ConverterGiven;
 use probio_sim::{
     bench_signals, loop_break_points, run_dc_sweep, run_loop_gain, run_noise, source_references,
     DcSweepResult, DeckOptions, LoopBreakPoint, LoopGainResult, NoiseResult, SpecResult,
@@ -149,6 +150,7 @@ pub async fn run_dc_sweep_spice(
 pub async fn run_loop_gain_spice(
     component: u32,
     pin: String,
+    given: ConverterGiven,
     f_start_hz: f64,
     f_stop_hz: f64,
     state: State<'_, AppRuntimeState>,
@@ -161,6 +163,7 @@ pub async fn run_loop_gain_spice(
             opts,
             ComponentId(component),
             &pin,
+            &given,
             range,
             Some(cancel),
         )

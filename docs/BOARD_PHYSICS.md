@@ -286,6 +286,27 @@ What it leaves out, and what is assumed:
 Vias, copper and wider tracks that it suggests are put on a copy of the board, away from other nets, and solved again.
 Only what helps by 5 % of the warming is shown. Nothing is written to KiCad.
 
+### Converter loops (`crates/probio-sim/src/converters.rs`)
+
+The switches of a step-down converter are averaged over a period and solved in ngspice with the coil, the capacitors
+and the compensation of the schematic. This covers continuous and discontinuous conduction, peak current control with the
+resonance at half the clock, and the voltage control inside of the TPS54x0. The gains of the chip come from its data sheet
+or are entered.
+
+| Case | Known answer | Ours |
+|---|---|---|
+| Phase margin of eight boards that TI measured for its data sheets | read from the plots, 45° to 80° | within 12° on seven, 18° on the TPS54620 |
+| Their crossover | 21 to 118 kHz | up to 41 % low, 20 % on average |
+| Range over ramp and capacitors | the same curves | holds 7 of 8 margins and 7 of 8 crossovers |
+| The same converter switched in time, 5 to 100 kHz | our own switched solution | within 0.7 dB and 4° |
+| Power stage of a voltage-mode board, by Rohde & Schwarz and Würth Elektronik | 10 and 20 kHz | within 1 dB and 8° |
+
+- The slope compensation of a chip is not published. It is taken as the rated current per period, and the range covers 0.3 to 2
+  times that. These figures were fitted to the first eight boards above, so those are no independent test of them.
+- Above a fifth of the clock the phase is less certain. Above half of it there is no answer.
+- Refused: step-up converters, chips whose control is not published, and controllers with MOSFETs outside.
+- Light load modes that skip pulses are not modelled.
+
 ### Magnetic cores (`crates/probio-sim/src/magnetics.rs`)
 
 The current of the simulation gives the flux, B = L·I / (N·A). Its last whole cycle is taken apart into one large loop

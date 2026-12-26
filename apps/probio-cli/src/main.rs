@@ -6,6 +6,7 @@
 
 mod board;
 mod library;
+mod loops;
 mod mcp;
 mod revision;
 
@@ -29,6 +30,7 @@ use probio_kicad::{
     audit_component_parameters, load_hierarchical_schematic, Assumptions, ChipLoad,
     ParameterSeverity, ProbioConfig, SchematicDocument, SpecAssertion,
 };
+use probio_sim::converters::ConverterGiven;
 use probio_sim::copper::crosstalk::CrosstalkQuestion;
 use probio_sim::copper::emission::EmissionQuestion;
 use probio_sim::copper::impedance::ImpedanceQuestion;
@@ -274,6 +276,29 @@ enum SubCmd {
         /// A net of the memory
         #[arg(long)]
         net: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Solve the loop gain of the step-down converters: phase margin and crossover, averaged over a
+    /// switching period, with the range that the chip and the capacitors leave open.
+    Loop {
+        /// Path to `.kicad_pro`, `.kicad_sch`, or project directory
+        project: PathBuf,
+        /// Any part with a feedback pin, such as U3 or an op-amp. All step-down converters if not given
+        #[arg(long)]
+        part: Option<String>,
+        /// Load in amps. Half of the rated current if not given
+        #[arg(long)]
+        load: Option<f64>,
+        /// Switching frequency in Hz, if the chip is not known
+        #[arg(long)]
+        clock: Option<f64>,
+        /// Transconductance of the error amplifier in A/V, if the chip is not known
+        #[arg(long)]
+        amplifier: Option<f64>,
+        /// Transconductance from the compensation pin to the switch current in A/V, if the chip is not known
+        #[arg(long)]
+        power: Option<f64>,
         #[arg(long)]
         json: bool,
     },
@@ -1437,6 +1462,36 @@ fn run() -> ExitCode {
                     serde_json::to_string_pretty(&found).unwrap_or_else(|_| "{}".to_string())
                 ),
                 Ok(found) => board::print_waveform(&found),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(2);
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        SubCmd::Loop {
+            project,
+            part,
+            load,
+            clock,
+            amplifier,
+            power,
+            json,
+        } => {
+            let given = ConverterGiven {
+                load_amps: load,
+                clock_hz: clock,
+                amp_siemens: amplifier,
+                power_siemens: power,
+            };
+            let answer = resolve_sch_path(&project)
+                .and_then(|sch| loops::loops(&sch, part.as_deref(), &given));
+            match answer {
+                Ok(found) if json => println!(
+                    "{}",
+                    serde_json::to_string_pretty(&found).unwrap_or_else(|_| "[]".to_string())
+                ),
+                Ok(found) => loops::print_loops(&found),
                 Err(e) => {
                     eprintln!("error: {e}");
                     return ExitCode::from(2);

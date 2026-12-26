@@ -103,7 +103,9 @@ pub(crate) fn switch_net(doc: &SchematicDocument, comp: &SchematicComponent) -> 
 pub(crate) const INPUT: &[&str] = &["VIN", "IN", "VI", "PVIN", "VCC", "VIN1", "+VIN", "VIN+"];
 pub(crate) const OUTPUT: &[&str] = &["VOUT", "OUT", "VO", "+VOUT", "VOUT+"];
 pub(crate) const GROUND: &[&str] = &["GND", "AGND", "PGND", "VSS", "GND/PAD", "COM"];
-const FEEDBACK: &[&str] = &["FB", "VFB", "ADJ", "FBX", "VSENSE", "FEEDBACK"];
+pub(crate) const FEEDBACK: &[&str] = &[
+    "FB", "VFB", "ADJ", "FBX", "VSENSE", "VSNS", "V_SNS", "V_SENSE", "FEEDBACK",
+];
 const SWITCH: &[&str] = &["SW", "LX", "PH", "PHASE", "SWITCH", "VSW", "BOOT_SW"];
 
 pub(crate) fn regulator_input(doc: &SchematicDocument, comp: &SchematicComponent) -> Option<NetId> {

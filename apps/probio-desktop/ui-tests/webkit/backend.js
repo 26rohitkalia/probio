@@ -332,6 +332,7 @@ window.__TAURI__ = {
             mag_db: freqs_hz.map((f) => 20 * Math.log10(dc / Math.hypot(1, f / p1) / Math.hypot(1, f / p2))),
             phase_deg: freqs_hz.map((f) => -(Math.atan(f / p1) + Math.atan(f / p2)) * 180 / Math.PI),
             stability: { cutoff_minus_3db_hz: 10, gain_crossover_hz: 9.1e4, phase_margin_deg: window.__pm ?? 65.5, phase_crossover_hz: null, gain_margin_db: null },
+            converter: window.__converter ?? null,
           };
         }
         case 'run_noise_spice': {

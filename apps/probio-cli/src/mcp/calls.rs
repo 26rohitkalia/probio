@@ -17,6 +17,7 @@ use probio_kicad::{
     ParameterIssue, ParameterSeverity, ProbioConfig, SchematicComponent, SchematicDocument,
     SymbolPatch,
 };
+use probio_sim::converters::ConverterGiven;
 use probio_sim::copper::crosstalk::CrosstalkQuestion;
 use probio_sim::copper::emission::EmissionQuestion;
 use probio_sim::copper::impedance::ImpedanceQuestion;
@@ -400,6 +401,14 @@ pub(super) fn call(workspace_root: &Path, name: &str, args: &Value) -> Result<Va
         }
         "run_simulation" => {
             let sch = project(workspace_root, args)?;
+            if args.get("analysis").and_then(Value::as_str) == Some("loop") {
+                let given = ConverterGiven {
+                    load_amps: args.get("load_amps").and_then(Value::as_f64),
+                    ..ConverterGiven::default()
+                };
+                let part = args.get("part").and_then(Value::as_str);
+                return Ok(json!({ "loops": crate::loops::loops(&sch, part, &given)? }));
+            }
             let doc = load_hierarchical_schematic(&sch).map_err(|e| e.to_string())?;
             let analysis_kind = args
                 .get("analysis")

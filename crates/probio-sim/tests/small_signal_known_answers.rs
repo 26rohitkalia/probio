@@ -1,6 +1,7 @@
 //! Noise, DC sweep and loop gain checked against results that can be worked out by hand.
 
 use probio_kicad::{parse_kicad_sch_str, SchematicDocument};
+use probio_sim::converters::ConverterGiven;
 use probio_sim::{
     bench_signals, build_spice_deck, discover_environment, loop_break_points, run_dc_sweep,
     run_loop_gain, run_noise, AcSweepKind, AnalysisConfig, DeckOptions, FunctionGenWaveform,
@@ -228,6 +229,7 @@ fn crossover(w: &mut WarmWorkerClient, doc: &SchematicDocument) -> (f64, f64, f6
         &DeckOptions::default(),
         at.component,
         &at.pin,
+        &ConverterGiven::default(),
         (0.1, 1e7),
         None,
     )

@@ -42,6 +42,33 @@ root.querySelector('.inst-form').requestSubmit();
 await wait(100);
 check('a backwards range is explained, not run', calls('run_loop_gain_spice').length === 1 && root.querySelector('.inst-message').textContent.includes('below the stop'));
 
+window.__inputs = { sources: [], resistors: ['R1'], has_op_amps: false, loop_points: [
+  { component: 7, reference: 'U2', pin: '5', pin_name: 'FB', net: '/FB', converter: true },
+  { component: 8, reference: 'U3', pin: '4', pin_name: 'FB', net: '/FB2', converter: false },
+] };
+window.__converter = { reference: 'U2', clock_hz: 597e3, load_amps: 1.75, rated_amps: 3.5, output_volts: 5, crossover_hz: [14e3, 30e3], margin_deg: [51, 80] };
+await open('loop');
+check('a converter asks for its load only', !$('.loop-converter').classList.contains('hidden') && $('.loop-chip').classList.contains('hidden'));
+check('its margin is a range', /51° to 80°/.test($('#loop-verdict').innerText) && /14.* to 30/.test($('#loop-facts').innerText), $('#loop-verdict').innerText + $('#loop-facts').innerText);
+check('and how sure that is', /eight loops measured/.test($('#loop-note').innerText), $('#loop-note').innerText);
+await screenshot('loop-converter');
+change('#loop-point', '1');
+check('an unknown chip asks for its figures', !$('.loop-chip').classList.contains('hidden'));
+root.querySelector('#loop-amp').value = '60u';
+root.querySelector('#loop-amps').value = '2';
+root.querySelector('.inst-form').requestSubmit();
+await wait(200);
+{
+  const { given } = calls('run_loop_gain_spice').at(-1);
+  check('which reach the solver', Math.abs(given.ampSiemens - 60e-6) < 1e-12 && given.loadAmps === 2 && given.clockHz === null, JSON.stringify(given));
+}
+await screenshot('loop-unknown-chip');
+window.__converter.margin_deg = [20, 60];
+root.querySelector('.inst-form').requestSubmit();
+await wait(200);
+check('a poor worst case is no pass', $('#loop-verdict').innerText.includes('Little margin'), $('#loop-verdict').innerText);
+window.__converter = null;
+
 window.__inputs = { sources: [], resistors: ['R1'], loop_points: [], has_op_amps: false };
 await open('loop');
 check('a circuit without a loop says so', root.innerText.includes('no loop to open'));

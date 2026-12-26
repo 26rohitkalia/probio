@@ -544,6 +544,15 @@ Result of step 4.2:
 | 5.1 Averaged switching converters in loop gain | `regulators.rs`, `small_signal.rs` | V7, agreement with a switched simulation |
 | 5.2 Board temperature over time, time to limit | `heat.rs`, `cooling.rs` | closed forms, steady state reached |
 
+Result of step 5.1:
+
+- Phase margins of eight boards measured by Texas Instruments are met within 12°, one of them within 18°. The goal for V7, 2 dB
+  and 10°, is met at the crossover for the voltage-mode board of [S21], and by seven of the ranges for the others.
+- Against the same converter switched in time the averaged one is within 0.7 dB and 4°.
+- The unknown is the slope compensation, which makers do not publish. The answer is given as a range.
+- In Loop Gain, `probio loop`, and `run_simulation` with `analysis: loop`.
+- A pin that draws no current gave a wrong loop gain in the existing method. That is corrected.
+
 ### Step 6: 3D window (needs 3)
 
 | Part | Code | Done when |

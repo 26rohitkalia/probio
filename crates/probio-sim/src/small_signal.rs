@@ -9,10 +9,12 @@ use probio_core::{ComponentId, Unit};
 use probio_kicad::{ComponentClass, SchematicComponent, SchematicDocument};
 use serde::{Deserialize, Serialize};
 
+use crate::converters::{is_published, Converter, ConverterGiven, Corner};
 use crate::deck::{
     build_spice_deck, sanitize_node_name, AcSweepKind, AnalysisConfig, DeckOptions, GeneratedDeck,
     VirtualBenchElement,
 };
+use crate::regulators::{feedback_design, pin_name, RegulatorShape, FEEDBACK};
 use crate::worker_client::WarmWorkerClient;
 
 const POINTS_PER_DECADE: usize = 40;
@@ -359,6 +361,9 @@ pub struct LoopBreakPoint {
     pub pin: String,
     pub pin_name: String,
     pub net: String,
+    /// It is the feedback of a step-down converter, which is averaged over a period. True if the
+    /// gains of its chip are known.
+    pub converter: Option<bool>,
 }
 
 /// Which of the two test signals the deck contains.
@@ -394,7 +399,12 @@ pub fn loop_break_points(doc: &SchematicDocument) -> Vec<LoopBreakPoint> {
             let rank = match (class, name.as_str()) {
                 (ComponentClass::OpAmp, "-" | "IN-" | "INN" | "INV") => 0,
                 (ComponentClass::OpAmp, "+" | "IN+" | "INP" | "NONINV") => 1,
-                (ComponentClass::Subcircuit | ComponentClass::Regulator, "FB" | "REF" | "ADJ") => 2,
+                (ComponentClass::Subcircuit, "FB" | "REF" | "ADJ") => 2,
+                (ComponentClass::Regulator, _)
+                    if name == "REF" || FEEDBACK.contains(&pin_name(pin).as_str()) =>
+                {
+                    2
+                }
                 (ComponentClass::Bjt, "B" | "BASE") | (ComponentClass::Mosfet, "G" | "GATE") => 3,
                 _ => continue,
             };
@@ -411,6 +421,11 @@ pub fn loop_break_points(doc: &SchematicDocument) -> Vec<LoopBreakPoint> {
                         pin: pin.number.clone(),
                         pin_name: pin.name.clone(),
                         net: net.name.clone(),
+                        converter: (rank == 2 && class == ComponentClass::Regulator)
+                            .then(|| feedback_design(doc, comp, &HashMap::new()))
+                            .flatten()
+                            .filter(|d| d.shape == RegulatorShape::StepDown)
+                            .map(|_| is_published(comp)),
                     },
                 ));
             }
@@ -427,6 +442,27 @@ pub struct LoopGainResult {
     /// Continuous, 0° for plain negative feedback at low frequency.
     pub phase_deg: Vec<f64>,
     pub stability: BodeStability,
+    /// Of a switching converter: what it was solved with, and how far the answer may be off.
+    pub converter: Option<ConverterLoop>,
+}
+
+/// What isn't known of a converter, and what follows from it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ConverterLoop {
+    #[serde(flatten)]
+    pub model: Converter,
+    /// Least and most over the usual ramps and what may be left of the output capacitors. None if
+    /// the loop gain doesn't fall below 1 in one of the cases.
+    pub crossover_hz: Option<[f64; 2]>,
+    pub margin_deg: Option<[f64; 2]>,
+}
+
+/// Feedback pins of the step-down converters of a circuit.
+#[must_use]
+pub fn converter_loops(doc: &SchematicDocument) -> Vec<LoopBreakPoint> {
+    let mut found = loop_break_points(doc);
+    found.retain(|p| p.converter.is_some());
+    found
 }
 
 /// Loop gain T of the feedback loop through one pin, without disturbing the operating point.
@@ -434,20 +470,72 @@ pub struct LoopGainResult {
 /// Uses Middlebrook's double injection. Voltage injection alone is only right when the pin draws no
 /// current and current injection alone only when its driver is ideal; combining them,
 /// `T = (Tv·Ti - 1) / (Tv + Ti + 2)`, is exact for any impedances.
-#[allow(clippy::many_single_char_names)]
+#[allow(clippy::too_many_arguments)]
 pub fn run_loop_gain(
     worker: &mut WarmWorkerClient,
     doc: &SchematicDocument,
     opts: &DeckOptions,
     component: ComponentId,
     pin: &str,
-    (f_start_hz, f_stop_hz): (f64, f64),
+    given: &ConverterGiven,
+    range: (f64, f64),
     cancel: Option<&AtomicBool>,
 ) -> Result<LoopGainResult, String> {
     let point = loop_break_points(doc)
         .into_iter()
         .find(|p| p.component == component && p.pin == pin)
         .ok_or_else(|| "the loop can't be opened at that pin".to_string())?;
+    let chip = doc
+        .components
+        .iter()
+        .find(|c| c.id == component && point.converter.is_some());
+    let Some(chip) = chip else {
+        return loop_at(worker, doc, opts, &point, range, cancel);
+    };
+    let edits = &opts.value_overrides;
+    let design = feedback_design(doc, chip, edits)
+        .ok_or_else(|| format!("The feedback of {} can't be read", point.reference))?;
+    let model = Converter::read(doc, chip, &design, edits, &given.checked()?)?;
+    // Averaging says nothing about half the clock and above.
+    let stop = range.1.min(model.clock_hz / 2.0);
+    let range = (range.0.min(stop / 10.0), stop);
+    let mut at = |corner| {
+        let mut opts = opts.clone();
+        opts.converter = Some((model.clone(), corner));
+        loop_at(worker, doc, &opts, &point, range, cancel)
+    };
+    let mut middle = at(Corner::MIDDLE)?;
+    let mut all = vec![middle.stability];
+    for corner in Corner::extremes(model.control) {
+        all.push(at(corner)?.stability);
+    }
+    let span = |of: fn(&BodeStability) -> Option<f64>| {
+        let values: Option<Vec<f64>> = all.iter().map(of).collect();
+        values.map(|v| {
+            [
+                v.iter().copied().fold(f64::INFINITY, f64::min),
+                v.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+            ]
+        })
+    };
+    middle.converter = Some(ConverterLoop {
+        crossover_hz: span(|s| s.gain_crossover_hz),
+        margin_deg: span(|s| s.phase_margin_deg),
+        model,
+    });
+    Ok(middle)
+}
+
+#[allow(clippy::many_single_char_names)]
+fn loop_at(
+    worker: &mut WarmWorkerClient,
+    doc: &SchematicDocument,
+    opts: &DeckOptions,
+    point: &LoopBreakPoint,
+    (f_start_hz, f_stop_hz): (f64, f64),
+    cancel: Option<&AtomicBool>,
+) -> Result<LoopGainResult, String> {
+    let (component, pin) = (point.component, &point.pin);
     let analysis = AnalysisConfig::AcSmallSignal {
         sweep: AcSweepKind::Decade,
         points: POINTS_PER_DECADE,
@@ -459,20 +547,25 @@ pub fn run_loop_gain(
         opts.inject_ammeters = false;
         opts.loop_probe = Some(LoopProbe {
             component,
-            pin: pin.to_string(),
+            pin: pin.clone(),
             injection,
         });
         let deck = build_spice_deck(doc, &analysis, &opts).map_err(|e| e.to_string())?;
         let node = node_of(&deck, &point.net)?;
-        if !deck
-            .spice_deck
-            .to_ascii_lowercase()
-            .contains(&format!(" {LOOP_PIN_NODE} "))
-        {
-            return Err(format!(
-                "{} is not simulated, so it has no loop gain",
-                point.reference
-            ));
+        // Something besides the test signal has to be at the pin.
+        let text = deck.spice_deck.to_ascii_lowercase();
+        let is_connected = match point.converter {
+            Some(_) => text.contains("\nb_cvv_"),
+            None => text.lines().any(|l| {
+                !l.contains("_loop_probe ") && l.split_whitespace().any(|w| w == LOOP_PIN_NODE)
+            }),
+        };
+        if !is_connected {
+            let who = &point.reference;
+            return Err(match point.converter {
+                Some(_) => format!("Nothing feeds the input of {who}. Connect a supply to it"),
+                None => format!("{who} is not simulated, so it has no loop gain"),
+            });
         }
         let plot = solve(worker, &deck, "loop_gain", cancel)?
             .into_iter()
@@ -501,10 +594,12 @@ pub fn run_loop_gain(
         .zip(&through)
         .map(|((&y, &x), &i)| {
             let tv = neg(div(y, x));
-            // 1 A enters at the pin: `1 + i` goes into the pin, `-i` back into the driver.
-            let ti = div(neg(i), (1.0 + i.0, i.1));
-            let num = mul(tv, ti);
-            div((num.0 - 1.0, num.1), (tv.0 + ti.0 + 2.0, tv.1 + ti.1))
+            // 1 A enters at the pin: `1 + i` goes into the pin, `-i` back into the driver, so
+            // `Ti = -i / (1 + i)`. Multiplied by `1 + i`, for a pin that draws nothing.
+            let pin = (1.0 + i.0, i.1);
+            let num = mul(tv, neg(i));
+            let den = mul((tv.0 + 2.0, tv.1), pin);
+            div((num.0 - pin.0, num.1 - pin.1), (den.0 - i.0, den.1 - i.1))
         })
         .collect();
     let values = TraceValues::Complex(loop_gain);
@@ -522,6 +617,7 @@ pub fn run_loop_gain(
         mag_db,
         phase_deg,
         stability,
+        converter: None,
     })
 }
 
