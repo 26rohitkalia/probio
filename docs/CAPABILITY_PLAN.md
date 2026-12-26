@@ -89,6 +89,21 @@ Design principles:
 18. **Constraints stop at the report.** Impedance, length and clearance limits found by analysis are not written to KiCad
     net classes and custom rules.
 
+### Safety, tolerance and trust
+
+19. **No creepage or clearance by voltage.** KiCad 10 measures creepage, but only against rules the user writes by hand. Nothing
+    derives the voltages between nets or reports a board that has no such rules.
+20. **Capacitors lose value only under DC voltage, and only in supply impedance.** Temperature, age, loop gain and
+    microphonics are not covered.
+21. **Fixes are judged by the check that proposes them.** A width is tested for clearance. No other effect of a fix on the
+    rest of the board is examined.
+22. **Vendor models are tested for loading and convergence, not for physics.** A hidden path to ground or a passive
+    part that creates energy goes unnoticed.
+23. **Margins of active parts are checked at nominal values, if at all.** Not checked: start-up of crystals, input range,
+    output swing and slew rate, rise time of I²C with the capacitance of its tracks, ringback on clocks.
+24. **The transient simulation has no plane, via or cable.** They are solved over frequency and stay outside of ngspice.
+25. **Only KiCad boards can be read.** Optional.
+
 ## 3. Method for each gap
 
 "Read" states how much of the source was read for this plan. Sources marked *index* were only available as an abstract.
@@ -132,8 +147,8 @@ They are not to be implemented from until the full text has been read.
   refused with the first offending frequency.
 - The channel is linear, its ends are not. Drivers and receivers are solved in time against the step response of the
   channel. No equivalent circuit is needed for that.
-- Later: vector fitting [S9] turns an N-port into a subcircuit for ngspice, for S-parameter parts in the circuit
-  simulation. PRIMA [S10] reduces large board networks. Neither is required by the steps below.
+- Vector fitting [S9] turns an N-port into a subcircuit for ngspice, see step 8. PRIMA [S10] reduces large board networks and
+  is not required by the steps below.
 
 ### Drivers and DDR (gaps 6, 7)
 
@@ -170,6 +185,81 @@ They are not to be implemented from until the full text has been read.
 - Airflow: flat-plate correlation per region, with air heated by the parts upstream. **Open:** no freely available
   measurement with full geometry has been found. This step does not start before one is.
 - Computational fluid dynamics is excluded. A board and enclosure export for OpenFOAM is a later option.
+
+### Safety distances (gap 19)
+
+- KiCad 10 finds creepage paths, but only against distances the user writes as custom rules. It does not know voltages.
+  Probio does: peak and RMS voltage between nets come from the simulation, or from the user for nets it does not cover.
+- Creepage: shortest path over the surface, around slots, cutouts and the board edge and over the edge to the other
+  side. A visibility graph over the outline, on the copper that is already read. Clearance: shortest path through air, which
+  crosses a slot. Grooves narrower than the width given for the pollution degree are bridged and do not count.
+- Required distances: IEC 62368-1 and IEC 60664-1 for creepage and clearance, IPC-2221 for conductor spacing only. They
+  depend on working voltage, pollution degree, material group, overvoltage category, altitude and grade of insulation. These are
+  inputs with stated defaults. Whether the numbers of the standards may be stored is settled before 7.1 begins. If not,
+  the user enters the distance and Probio measures against it.
+- The result is written to KiCad as a creepage rule, so its own rule check holds it from then on. It is a design check, not
+  a certificate.
+
+### Capacitors as built (gap 20)
+
+- Loss of capacitance under DC voltage exists since before this plan (`capacitors.rs`) and is used for supply impedance only.
+  Temperature and age are added, and one value serves supply impedance, loop gain and the transient run.
+- Temperature: the limits of the code (X5R, X7R) give a range. The board temperature narrows it where it is known. Age: a loss per
+  decade of hours after the last soldering. The three are multiplied, which is an approximation, and tested against curves
+  measured under voltage [S23, S24].
+- The result is a range from the weakest to the best part. A verdict that differs within it is "marginal".
+- Class II capacitors on references, high-impedance inputs and filters of analog signals are reported for microphonics and
+  drift. No voltage is claimed, because it depends on mounting and vibration.
+
+### Fixes without side effects (gap 21)
+
+- Every tool that proposes a change gives it to one common function. It applies the change to a copy of the
+  board, runs the checks the change can reach, and compares before and after.
+- What a change can reach is fixed per kind. Value: operating point, part stress, loop gain, supply impedance. Track width or layer:
+  clearance, impedance and crosstalk of the net and its neighbours, voltage drop, temperature. Removed capacitor: supply
+  impedance, loop gain, ripple.
+- A fix that makes another check fail is not recommended. One that costs margin names the cost beside it. A check that
+  could not run is named as well. The full comparison runs when a fix is opened, not for every candidate, to
+  stay within the time budget.
+
+### Vendor models that break physics (gap 22)
+
+- Leak to ground: the part is simulated alone with every pin on the same floating voltage, then shifted by 10 and 100 V. A
+  part without a ground pin has to draw the same currents, and they have to add up to zero. Otherwise it is
+  marked "referred to ground", with the current, and a warning where the circuit uses it on a floating node.
+- Energy: a two-terminal part that is passive by its kind is driven with sine waves and steps. Net energy taken
+  out over a closed cycle is a fault.
+- Many usable models refer to ground on purpose. The test therefore marks and does not refuse. Parts with sources of their own, such as
+  batteries, are left out of the energy test.
+
+### Start-up, headroom and bus waveforms (gap 23)
+
+- Crystal: negative resistance from the transconductance of the oscillator, its load capacitors and the shunt capacitance
+  of the crystal, against five times its series resistance [S25, S26]. Transconductance and resistance come from datasheets
+  and are inputs. Without them the check says what is missing. The load capacitors are checked already.
+- Headroom: input common-mode range, output swing, slew rate against the steepest slope, dropout and gate overdrive, over the corners of
+  supply, temperature and tolerance. The present checks cover dropout and gate voltage at nominal values. Limits come
+  from the model or from fields of the part, never from a guess.
+- I²C: rise time from 30 to 70 % is 0.847 times pull-up times bus capacitance, with 1,000 ns allowed in standard and 300 ns
+  in fast mode [S27]. Capacitance is that of the solved tracks plus that of the pins.
+- Ringback: the waveform at the receiver from the channel of step 3. An edge that crosses back through the band between
+  the two input thresholds is reported for clocks and strobes. For data it counts only within the sampling window.
+
+### N-ports in the circuit simulation (gap 24)
+
+- Vector fitting [S9] with common poles, stable by construction, then a passivity test on the eigenvalues of the
+  Hamiltonian matrix, and correction of the residues until none is left [S28, S29]. The Loewner and AAA methods are tried only if
+  vector fitting needs too many poles.
+- The result is a plain subcircuit of resistors, capacitors and controlled sources. It carries its error against the data
+  and the highest frequency it holds for. It is never handed over if it is not passive or if its error is above the limit.
+- Sources: Touchstone files, supply planes and vias. The DC point is kept exact, because it sets the bias of the circuit.
+
+### Boards from other layout tools (gap 25, optional)
+
+- IPC-2581 first: one documented XML file with stackup, nets, pads and components. ODB++ second, because it is an archive
+  with a format of its own. Both are read into the present layout structure, and nothing after it changes.
+- They contain no simulatable schematic. Tools that need only copper and nets work: voltage drop, impedance, crosstalk,
+  pairs, planes, safety distances. Those that need the circuit say so. Reading only, nothing is written back.
 
 ### Full-wave solver (gap 15)
 
@@ -367,10 +457,41 @@ Result of step 3.4:
 | More behavioural models | `parts/` | each against its datasheet curves |
 | Review of the largest corpus board in 10 s on a 2015 MacBook Air | all of `copper` | operation count in CI |
 
-Order: 0, 1, 2, 3, 4, 5, 6. Step 5 can move forward at any time. The command line and the MCP server get each result together
+### Step 7: Whole-board checks (after 6; 7.2 needs 5.1 for loop gain)
+
+No new tools are added. Each part extends a view, command and MCP tool that exist.
+
+| Part | Code | Where it shows | Done when |
+|---|---|---|---|
+| 7.1 Creepage and clearance around slots, cutouts and edges, by voltage between nets | new `copper/distances.rs` | Design Review, board view, KiCad rule | paths around slots with exact lengths; KiCad's own creepage check gives the same length |
+| 7.2 Capacitors under voltage, temperature and age, in supply impedance, loop gain and transient; class II on sensitive nodes | `capacitors.rs`, `supply.rs`, `small_signal.rs` | Supply Impedance, Loop Gain, Checks | measured curves within the stated range (V9) |
+| 7.3 Side effects of proposed fixes | new `checks/effects.rs` | beside every fix, fix list | for each kind of change, one constructed board where the fix breaks something else, and one where it does not |
+| 7.4 Leaks to ground and energy from passive parts | `vendor/check.rs` | import and self-test | constructed faulty models are found; rate on the corpus of 0.2 is recorded, with false reports examined |
+| 7.5 Crystal start-up margin | `checks/parts.rs` | Checks | worked examples of [S25]; transient start-up in ngspice |
+| 7.6 Headroom over corners | `checks/power.rs`, new `checks/headroom.rs` | Checks, Component Stress | circuits just inside and just outside of each limit |
+| 7.7 I²C rise time and ringback on clocks | `checks/signals.rs`, `channel.rs` | Signals, Checks | closed form of the RC rise; ringback of a mismatched line against its lattice diagram |
+
+7.3 comes first, because every later part proposes fixes.
+
+### Step 8: N-ports in ngspice (needs 2 and 3)
+
+| Part | Code | Done when |
+|---|---|---|
+| 8.1 Rational fit with stable poles | new `probio-field/src/rational.rs` | known rational functions recovered; V3 files within the stated error |
+| 8.2 Passivity test and correction | same | constructed violations are found and removed; no energy gained with random passive ends |
+| 8.3 Subcircuit for ngspice, from Touchstone files, planes and vias | `deck.rs` | AC run gives the N-port back; transient agrees with the channel of 1.2; DC exact |
+
+### Step 9, optional: boards from other layout tools
+
+| Part | Code | Done when |
+|---|---|---|
+| 9.1 IPC-2581 | new `probio-kicad/src/ipc2581.rs` | a KiCad board exported by KiCad and read back gives the same copper, nets and results |
+| 9.2 ODB++ | new module | as 9.1, and public samples |
+
+Order: 0, 1, 2, 3, 4, 5, 6, 7, 8, and 9 if there is demand. Step 5 can move forward at any time, and so can 7.1 and 7.3 to 7.6. The command line and the MCP server get each result together
 with the UI.
 
-Postponed until these are done: enclosure and airflow, small-signal RF, S-parameter parts in ngspice, network reduction. Their
+Postponed until these are done: enclosure and airflow, small-signal RF, network reduction. Their
 methods stay in section 3.
 
 ## 5. Validation
@@ -390,6 +511,7 @@ figure and their source are stored in this repository, never the figure or the p
 | V6 | Plane impedance with resonance and splits | [S13], chapters 2 to 4 | in text | curve | resonance 5 % |
 | V7 | Loop gain of a buck converter | [S21] | values to be extracted | curve | 2 dB, 10° |
 | V8 | Temperatures in a sealed chassis | [S17] | complete, 2D | numerical | 15 % |
+| V9 | Capacitance of X7R parts over 1,000 hours under DC voltage | [S23] | case size and rating given | curve | inside the stated range |
 
 Known problems with this data:
 
@@ -425,6 +547,10 @@ Scope changed by this plan: DDR3, DDR4 and a local full-wave solver were exclude
 | Large switching models are slow or do not converge | Part unusable | Measure in 0.2, offer the averaged model of 5.1 |
 | Full-wave solver exceeds the memory of a 2015 MacBook Air | Step 6 not usable there | 6.1 decides before the solver is written |
 | Too few models | Results cover part of the board only | Step 0 first, further models alongside; coverage is always shown |
+| Distances of safety standards may not be reproduced | 7.1 has no limits of its own | The user enters the distance; Probio measures and writes the rule |
+| Checking side effects takes too long | Fixes appear late | Only checks the change can reach, only for the fix that is opened |
+| Correct vendor models are reported as faulty | Reports are ignored | Mark, never refuse; false reports counted on the corpus |
+| A corrected N-port moves away from its data | Wrong waveform | Error is shown with the part and limited |
 | Validation fails after implementation | Tool stays "not validated" | It gives no verdict until corrected |
 
 ## Sources
@@ -453,6 +579,14 @@ Scope changed by this plan: DDR3, DDR4 and a local full-wave solver were exclude
 | S20 | Antmicro, [Signal Integrity Test Board](https://github.com/antmicro/signal-integrity-test-board) and measurements in [gerber2ems](https://github.com/antmicro/gerber2ems), Apache-2.0 | data checked |
 | S21 | Rohde & Schwarz and Würth Elektronik, [*Loop compensation: buck converter design and measurements*](https://scdn.rohde-schwarz.com/ur/pws/dl_downloads/dl_common_library/dl_brochures_and_datasheets/pdf_1/Oscilloscope_Days_2024_Part_1b_Loop_compensation__Buck_converter_design_and_measurements.pdf), 2024 | in part (slides) |
 | S22 | [ngspice manual, version 46](https://ngspice.sourceforge.io/docs/ngspice-46-manual.pdf), chapters 10 and 12, and its page on compatibility modes | the sections named |
+| S23 | Vishay, [*Time dependent capacitance drift of X7R MLCCs under exposure to a constant DC bias voltage*](https://www.vishay.com/docs/45263/timedepcapdrix7rmlccexptoconstdcbiasvolt.pdf) | index |
+| S24 | Würth Elektronik, [support note SN011](https://www.we-online.com/components/media/o189880v410%20SN011c%20EN.pdf), ageing of ceramic capacitors | index |
+| S25 | STMicroelectronics, [AN2867, *Oscillator design guide*](https://www.st.com/resource/en/application_note/an2867-oscillator-design-guide-for-stm8afals-and-stm32-microcontrollers-stmicroelectronics.pdf) | index |
+| S26 | Texas Instruments, [SLLA549](https://www.ti.com/document-viewer/lit/html/SLLA549/GUID-3E3A6E39-FF15-46D5-BF15-6534AF5B6314), crystal margin of the TCAN455x | index |
+| S27 | NXP, [UM10204, *I²C-bus specification and user manual*](https://www.nxp.com/docs/en/user-guide/UM10204.pdf) | index |
+| S28 | S. Grivet-Talocia, A. Ubolli, [passivity enforcement for large macromodels](https://iris.polito.it/bitstream/11583/1830869/2/jnl-2006-TADVP-LargePassivity-ieeexplore.pdf), IEEE Trans. Advanced Packaging, 2006 | index |
+| S29 | S. Grivet-Talocia, A. Ubolli, [comparison of passivity enforcement schemes](https://iris.polito.it/retrieve/handle/11583/1861486/50514/jnl-2008-tadvp-PassivityMethods-ieeexplore.pdf), IEEE Trans. Advanced Packaging, 2008 | index |
 
-Full texts still to be obtained before their step begins: S5 and S8 (3.1), a measured DDR source (4.2), a measured airflow
+Full texts still to be obtained before their step begins: S23 to S29, IEC 62368-1 and IEC 60664-1 (7.1),
+S5 and S8 (3.1), a measured DDR source (4.2), a measured airflow
 source (airflow), the original of S9 (vector fitting).
