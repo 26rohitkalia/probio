@@ -171,6 +171,17 @@ fn signed_with_side(name: &str) -> Option<f64> {
     power_name_volts(name.trim().split('_').next()?)
 }
 
+/// `VCC3V3`, `VDD1V1`, `AVDD1V8`: the kind of supply and its voltage in one word.
+pub(crate) fn prefixed_volts(word: &str) -> Option<f64> {
+    const KINDS: [&str; 12] = [
+        "VCCIO", "VDDIO", "VCCA", "VDDA", "VBUS", "VSYS", "AVCC", "AVDD", "DVCC", "DVDD", "VCC",
+        "VDD",
+    ];
+    let word = word.to_ascii_uppercase();
+    let rest = KINDS.iter().find_map(|k| word.strip_prefix(k))?;
+    power_name_volts(&format!("+{rest}"))
+}
+
 /// `5V_FB` and `3V3_EN` belong to a supply, but are not at its voltage.
 pub(crate) fn is_signal(name: &str) -> bool {
     const SIGNALS: [&str; 34] = [
@@ -178,9 +189,17 @@ pub(crate) fn is_signal(name: &str) -> bool {
         "COMP", "PHASE", "MODE", "ILIM", "ISET", "FSW", "GATE", "VDRV", "DET", "DIV", "ADC", "MON",
         "FAULT", "PEN", "SDA", "SCL", "TX", "RX", "TXD", "RXD", "INT", "RST",
     ];
-    name.to_ascii_uppercase()
-        .split(['_', '-', '/', ' '])
-        .any(|w| SIGNALS.contains(&w))
+    let upper = name.trim_start_matches('/').to_ascii_uppercase();
+    let words: Vec<&str> = upper.split(['_', '-', '/', ' ']).collect();
+    // `VCC5V0_INT` is an internal supply and no interrupt.
+    let is_supply = prefixed_volts(words[0]).is_some();
+    // `1V1_VIN` is what the converter for 1.1 V is fed with.
+    let is_input = words[1..].contains(&"VIN")
+        && power_name_volts(&format!("+{}", words[0].trim_start_matches('+'))).is_some();
+    is_input
+        || words
+            .iter()
+            .any(|w| SIGNALS.contains(w) && !(is_supply && *w == "INT"))
 }
 
 /// `3V3_SYS`, `VREG_1V8`: a label that chips take their power from. The same with `_EN` or `_SDA` is
@@ -207,6 +226,9 @@ fn label_volts(upper: &str, counted: bool) -> Option<f64> {
     {
         return Some(v); // V3V3
     }
+    if let Some(v) = prefixed_volts(upper) {
+        return Some(v);
+    }
     SHORT_NAMES
         .iter()
         .find(|(short, _)| *short == analog && !counted)
@@ -229,6 +251,10 @@ mod tests {
             ("3V3", 3.3),
             ("+12V_PRI", 12.0),
             ("-15V", -15.0),
+            ("VCC3V3", 3.3),
+            ("VDD1V1", 1.1),
+            ("AVDD1V8", 1.8),
+            ("VCC5V", 5.0),
         ] {
             assert_eq!(label_volts(name, false), Some(volts), "{name}");
         }
@@ -244,6 +270,9 @@ mod tests {
             "5V_EN",
             "VREF",
             "V",
+            "VCC5V0_EN",
+            "VCC1",
+            "VCCINT",
         ] {
             assert_eq!(label_volts(name, false), None, "{name}");
         }
@@ -255,6 +284,13 @@ mod tests {
             ("5V_EN", None),
             ("I2C10_SDA_3V3", None),
             ("3V3_5V_SELECT", None),
+            ("VCC5V0_INT", Some(5.0)),
+            ("VCC3V3_EN", None),
+            ("3V3_INT", None),
+            ("1V1_VIN", None),
+            ("1V1_VCC_INT", None),
+            ("VIN_12V", Some(12.0)),
+            ("12V_IN", Some(12.0)),
         ] {
             assert_eq!(rail_with_side(name), volts, "{name}");
         }

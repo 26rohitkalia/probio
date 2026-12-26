@@ -12,7 +12,7 @@ use probio_kicad::part_data::{fixed_volts, is_three_pin_adjustable, regulator_re
 use probio_kicad::{ComponentClass, PlacedPin, SchematicComponent, SchematicDocument};
 
 use crate::deck::power_name_volts;
-use crate::supply_names::named_supplies;
+use crate::supply_names::{named_supplies, prefixed_volts};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegulatorShape {
@@ -440,7 +440,7 @@ pub(crate) fn design_card(
     )
 }
 
-/// The voltage a supply's name states, with or without a sign: `+3V3`, `5V_USB`, `VCC_1V8`.
+/// The voltage a supply's name states, with or without a sign: `+3V3`, `5V_USB`, `VCC_1V8`, `VCC3V3`.
 #[must_use]
 pub fn stated_volts(net: &str) -> Option<f64> {
     if let Some(v) = power_name_volts(net) {
@@ -450,9 +450,10 @@ pub fn stated_volts(net: &str) -> Option<f64> {
     if name.starts_with('-') {
         return None;
     }
-    let mut found = name
-        .split(['_', '/', ' ', '-'])
-        .filter_map(|word| power_name_volts(&format!("+{}", word.trim_start_matches('+'))));
+    let mut found = name.split(['_', '/', ' ', '-']).filter_map(|word| {
+        power_name_volts(&format!("+{}", word.trim_start_matches('+')))
+            .or_else(|| prefixed_volts(word))
+    });
     let first = found.next()?;
     // `3V3_5V_SELECT` states no voltage.
     found.next().is_none().then_some(first)
