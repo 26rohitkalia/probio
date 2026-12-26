@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
+use crate::vendor::{Library, LibraryError, Shelf};
+
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum SanitizeError {
     #[error("blocked hostile SPICE directive `{directive}` on logical line {line}")]
@@ -26,6 +28,8 @@ pub enum SanitizeError {
         directive: String,
         target: String,
     },
+    #[error("model library: {0}")]
+    Library(#[from] LibraryError),
 }
 
 /// Sanitization policy controlling optional trusted roots and native OSDI loading.
@@ -37,6 +41,27 @@ pub struct SanitizePolicy {
     pub project_dir: Option<PathBuf>,
     /// Explicit opt-in for trusted OpenVAF/OSDI native shared libraries.
     pub allow_osdi: bool,
+}
+
+impl SanitizePolicy {
+    /// Whether a library may include this file. Without roots, only files of its own project count.
+    #[must_use]
+    pub fn may_read(&self, path: &Path) -> bool {
+        let Ok(real) = path.canonicalize() else {
+            return false;
+        };
+        if self.allowed_roots.is_empty() {
+            let base = self
+                .project_dir
+                .clone()
+                .unwrap_or_else(|| PathBuf::from("."));
+            return base.canonicalize().is_ok_and(|b| real.starts_with(b));
+        }
+        self.allowed_roots
+            .iter()
+            .filter_map(|r| r.canonicalize().ok())
+            .any(|root| real.starts_with(root))
+    }
 }
 
 /// Unfold SPICE `+` continuation lines into `(line_no, emitted_statement, collapsed_inspect_statement)`.
@@ -100,6 +125,7 @@ pub fn sanitize_spice_deck(
 
     let logical_lines = unfold_logical_lines(raw_deck);
     let mut clean_lines = Vec::with_capacity(logical_lines.len());
+    let mut shelf = Shelf::default();
 
     // Line 1 in SPICE is always the title line (unless empty), still disallow backticks
     for (idx, (line_no, stmt, inspect_stmt)) in logical_lines.into_iter().enumerate() {
@@ -194,8 +220,7 @@ pub fn sanitize_spice_deck(
             if let Some(target_clean) = extract_include_target(rest) {
                 let expanded = expand_kicad_vars(&target_clean, policy.project_dir.as_deref());
                 validate_include_path(line_no, directive, &expanded, policy)?;
-                let mut rebuilt = format!("{directive} \"{}\"", expanded.replace('"', ""));
-                // Preserve optional `.lib <file> <section>` trailing section name
+                let mut section = None;
                 if first_tok == ".lib" {
                     let after = if rest.starts_with('"') || rest.starts_with('\'') {
                         let q = rest.chars().next().unwrap_or('"');
@@ -205,11 +230,16 @@ pub fn sanitize_spice_deck(
                             .map_or("", |(_, tail)| tail.trim())
                     };
                     if !after.is_empty() {
-                        rebuilt.push(' ');
-                        rebuilt.push_str(after);
+                        section = Some(after.to_string());
                     }
                 }
-                clean_lines.push(rebuilt);
+                // ngspice never opens the file itself: it would run the commands in it.
+                let path = policy
+                    .project_dir
+                    .as_deref()
+                    .map_or_else(|| PathBuf::from(&expanded), |dir| dir.join(&expanded));
+                let may_read = |p: &Path| policy.may_read(p);
+                shelf.add(Library::shared(&path, section.as_deref(), &may_read)?);
                 continue;
             }
         }
@@ -217,6 +247,19 @@ pub fn sanitize_spice_deck(
         clean_lines.push(stmt);
     }
 
+    if !shelf.is_empty() {
+        let deck: Vec<&str> = clean_lines.iter().skip(1).map(String::as_str).collect();
+        let lines = shelf.lines_for(&deck)?;
+        let added = std::iter::once("* parts from libraries".to_string()).chain(lines);
+        // What a library holds is checked like the rest of the deck.
+        let text = added.collect::<Vec<_>>().join("\n");
+        let checked = sanitize_spice_deck(&text, &SanitizePolicy::default())?;
+        let end = clean_lines
+            .iter()
+            .rposition(|l| l.trim().eq_ignore_ascii_case(".end"))
+            .unwrap_or(clean_lines.len());
+        clean_lines.insert(end, checked);
+    }
     Ok(clean_lines.join("\n"))
 }
 

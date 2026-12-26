@@ -32,6 +32,7 @@ use crate::regulators::{design_card, plan as plan_regulators};
 use crate::sanitizer::{sanitize_spice_deck, sanitize_spice_token, SanitizeError, SanitizePolicy};
 use crate::small_signal::{LoopInjection, LoopProbe, LOOP_PIN_NODE};
 use crate::supply_names::{self, named_supplies};
+use crate::vendor::{Library, Shelf};
 use crate::{AnalysisKind, FaultMode};
 
 /// What a capacitor has in series at the least when the board's copper is simulated. No real one has
@@ -422,6 +423,8 @@ pub struct DeckOptions {
     pub gshunt: Option<f64>,
     pub reltol: Option<f64>,
     pub extra_models: Vec<String>,
+    /// Libraries that the user opened, besides those that the schematic names.
+    pub libraries: Vec<Arc<Library>>,
     pub sanitize_policy: SanitizePolicy,
     /// When true, injects zero-volt SPICE ammeters (`V_AM_<REF>`) in series with the primary
     /// current-carrying pin (Drain/Collector/Anode/Pin 1) of every non-source component so
@@ -767,15 +770,17 @@ pub fn build_spice_deck(
         opts.loop_probe.is_some() || matches!(analysis, AnalysisConfig::Noise { .. });
 
     // Collect model/subcircuit names explicitly supplied in schematic text directives or `extra_models`
-    let mut user_defined_models: BTreeSet<String> = BTreeSet::new();
+    let mut on_sheet = OnSheet::default();
     for block in doc.spice_directives.iter().chain(opts.extra_models.iter()) {
         for line in block.lines() {
             let trimmed = line.trim();
             let low = trimmed.to_ascii_lowercase();
             if low.starts_with(".model ") || low.starts_with(".subckt ") {
                 if let Some(mname) = trimmed.split_whitespace().nth(1) {
-                    user_defined_models.insert(mname.to_ascii_uppercase());
+                    on_sheet.models.insert(mname.to_ascii_uppercase());
                 }
+            } else if let Some(set) = low.strip_prefix(".param ") {
+                on_sheet.params.extend(crate::vendor::params_set(set));
             }
         }
     }
@@ -832,8 +837,8 @@ pub fn build_spice_deck(
         resolve_model(
             comp,
             ComponentClass::Regulator,
-            &user_defined_models,
-            &opts.sanitize_policy,
+            &on_sheet,
+            opts,
             &mut BTreeSet::new(),
             &mut BTreeSet::new(),
         )
@@ -842,6 +847,8 @@ pub fn build_spice_deck(
     // Written last, once every resistor has its `.param`.
     let mut designed: Vec<(&SchematicComponent, String)> = Vec::new();
 
+    // Chips of several units whose model holds all of them.
+    let mut whole_parts: BTreeSet<String> = BTreeSet::new();
     let mut used_elem_refs: BTreeSet<String> = BTreeSet::new();
     let names = &net_map;
     for comp in &doc.components {
@@ -1323,15 +1330,36 @@ pub fn build_spice_deck(
                 let resolved = resolve_model(
                     comp,
                     class,
-                    &user_defined_models,
-                    &opts.sanitize_policy,
+                    &on_sheet,
+                    opts,
                     &mut models_needed,
                     &mut includes_needed,
                 )?;
                 if let Some(reason) = resolved.stand_in {
                     add_note(&mut model_notes, comp, false, reason);
                 }
+                let library = resolved.library;
                 let placed = resolved.name.and_then(|model| {
+                    if let Some(found) = library {
+                        match library_card(
+                            doc,
+                            comp,
+                            class,
+                            &net_map,
+                            &safe_ref,
+                            &found,
+                            probe_pin,
+                            &mut whole_parts,
+                        )? {
+                            LibraryCard::Call { card, note } => {
+                                if let Some(note) = note {
+                                    add_note(&mut model_notes, comp, false, note);
+                                }
+                                return Ok(card);
+                            }
+                            LibraryCard::Device => {}
+                        }
+                    }
                     device_card(
                         doc,
                         comp,
@@ -2071,6 +2099,17 @@ pub fn build_spice_deck(
         || doc.components.iter().any(|c| {
             ComponentClass::classify(c) == ComponentClass::Source && source_wave(c).is_some()
         });
+    if !opts.libraries.is_empty() {
+        let mut shelf = Shelf::default();
+        for library in &opts.libraries {
+            shelf.add(Arc::clone(library));
+        }
+        let lines = shelf
+            .lines_for(&deck.lines().skip(1).collect::<Vec<_>>())
+            .map_err(SanitizeError::from)?;
+        let end = deck.rfind("\n.end").unwrap_or(deck.len());
+        deck.insert_str(end, &format!("\n{}", lines.join("\n")));
+    }
     let sanitized = sanitize_spice_deck(&deck, &opts.sanitize_policy)?;
     Ok(GeneratedDeck {
         spice_deck: sanitized,
@@ -2335,6 +2374,13 @@ fn merge_opamp_5_nodes(
     ]
 }
 
+/// What the text on the sheets defines.
+#[derive(Default)]
+struct OnSheet {
+    models: BTreeSet<String>,
+    params: BTreeSet<String>,
+}
+
 struct ResolvedModel {
     /// Model to instantiate, or why the part has to be left out.
     name: Result<String, String>,
@@ -2342,16 +2388,40 @@ struct ResolvedModel {
     pins: Option<usize>,
     /// Set when `name` is similar to the part but not the part itself.
     stand_in: Option<String>,
+    /// The library that has it, and its name there.
+    library: Option<(Arc<Library>, String)>,
+}
+
+impl ResolvedModel {
+    /// A part of a library, or why it can't be simulated.
+    fn from_library(library: Arc<Library>, part: &str, on_sheet: &OnSheet) -> Self {
+        let found = library.part_with(part, &on_sheet.params);
+        let ignored = found.as_ref().map_or(&[][..], |t| &t.ignored);
+        Self {
+            stand_in: (!ignored.is_empty()).then(|| {
+                format!(
+                    "{} in its model has no effect: ngspice does not simulate it",
+                    ignored.join(", ").to_uppercase()
+                )
+            }),
+            name: found
+                .map(|_| library.called(part, false))
+                .map_err(|e| e.to_string()),
+            pins: None,
+            library: Some((library, part.to_string())),
+        }
+    }
 }
 
 fn resolve_model(
     comp: &SchematicComponent,
     class: ComponentClass,
-    user_defined_models: &BTreeSet<String>,
-    policy: &SanitizePolicy,
+    on_sheet: &OnSheet,
+    opts: &DeckOptions,
     models_needed: &mut BTreeSet<String>,
     includes_needed: &mut BTreeSet<String>,
 ) -> Result<ResolvedModel, DeckError> {
+    let policy = &opts.sanitize_policy;
     // KiCad's own library of ideal parts, which its symbols name by a path on the user's computer.
     if let Some(name) = comp.prop("Sim.Name").map(str::trim) {
         if let Some((_, card)) = KICAD_BUILT_IN
@@ -2367,14 +2437,16 @@ fn resolve_model(
                 name: Ok(sanitize_spice_token(&call)?),
                 pins: None,
                 stand_in: None,
+                library: None,
             });
         }
     }
 
     // Emit `.include` for KiCad `Sim.Library` ONLY when the referenced file actually exists inside
     // authorized roots; otherwise gracefully fall back to curated/behavioral models!
-    let mut external_lib_found = false;
     let mut missing_lib = None;
+    let named = comp.prop("Sim.Name").filter(|s| !s.trim().is_empty());
+    let candidate = named.unwrap_or(&comp.value).trim();
     if let Some(lib_path) = comp
         .prop("Sim.Library")
         .map(str::trim)
@@ -2401,29 +2473,53 @@ fn resolve_model(
                         .any(|r| std::fs::canonicalize(r).is_ok_and(|rc| c.starts_with(rc)))
                 }));
         if allowed_hit {
-            includes_needed.insert(format!(".include \"{safe_lib}\""));
-            external_lib_found = true;
+            match Library::shared(&expanded, None, &|p| policy.may_read(p)) {
+                Ok(library) if library.has(candidate) => {
+                    let found = ResolvedModel::from_library(library, candidate, on_sheet);
+                    if found.name.is_ok() {
+                        includes_needed.insert(format!(".include \"{safe_lib}\""));
+                    }
+                    return Ok(found);
+                }
+                Ok(library) => {
+                    missing_lib = Some(format!("`{candidate}` is not in {}", library.file()));
+                }
+                Err(why) => {
+                    return Ok(ResolvedModel {
+                        name: Err(why.to_string()),
+                        pins: None,
+                        stand_in: None,
+                        library: None,
+                    })
+                }
+            }
         } else {
-            missing_lib = Some(safe_lib);
+            missing_lib = Some(format!("model file `{safe_lib}` not found"));
         }
     }
 
-    let named = comp.prop("Sim.Name").filter(|s| !s.trim().is_empty());
-    let candidate = named.unwrap_or(&comp.value);
     let cand_clean = sanitize_node_name(candidate);
 
-    // 1. Explicitly defined in schematic directives, `extra_models`, or verified local `Sim.Library`
-    if user_defined_models.contains(&cand_clean.to_ascii_uppercase()) || external_lib_found {
+    // 1. Explicitly defined in schematic directives or `extra_models`, or in a library the user opened
+    if on_sheet.models.contains(&cand_clean.to_ascii_uppercase()) {
         return Ok(ResolvedModel {
             name: Ok(cand_clean),
             pins: None,
             stand_in: None,
+            library: None,
         });
+    }
+    if let Some(library) = opts.libraries.iter().find(|l| l.has(candidate)) {
+        return Ok(ResolvedModel::from_library(
+            Arc::clone(library),
+            candidate,
+            on_sheet,
+        ));
     }
 
     // 2. Built-in models: exact, or a stand-in whose type is certain. Never a guess.
     let because = |reason: String| match &missing_lib {
-        Some(lib) => format!("model file `{lib}` not found; {reason}"),
+        Some(problem) => format!("{problem}; {reason}"),
         None => reason,
     };
     let sim_device = comp.prop("Sim.Device").unwrap_or("");
@@ -2444,6 +2540,7 @@ fn resolve_model(
                 stand_in: missing_lib
                     .as_ref()
                     .map(|_| because(format!("using the built-in {}", m.name))),
+                library: None,
             }
         }
         ModelMatch::StandIn {
@@ -2457,14 +2554,165 @@ fn resolve_model(
                 name: Ok(name),
                 pins: Some(pins),
                 stand_in: Some(because(format!("simulated as a {reason}"))),
+                library: None,
             }
         }
         ModelMatch::LeftOut { reason } => ResolvedModel {
             name: Err(because(reason)),
             pins: None,
             stand_in: None,
+            library: None,
         },
     })
+}
+
+enum LibraryCard {
+    /// A call of a subcircuit, and what is uncertain about it.
+    Call { card: String, note: Option<String> },
+    /// A single device, which goes by the functions of its pins.
+    Device,
+}
+
+/// Call of a subcircuit from a library, with its pins as `Sim.Pins` of KiCad assigns them.
+#[allow(clippy::too_many_arguments)]
+fn library_card(
+    doc: &SchematicDocument,
+    comp: &SchematicComponent,
+    class: ComponentClass,
+    net_map: &HashMap<String, String>,
+    safe_ref: &str,
+    (library, part): &(Arc<Library>, String),
+    probe_pin: Option<PinId>,
+    whole_parts: &mut BTreeSet<String>,
+) -> Result<LibraryCard, String> {
+    let Some((required, optional)) = library.pins(part) else {
+        return Ok(LibraryCard::Device);
+    };
+    // All units of a chip, for its supply may be drawn as one of its own.
+    let siblings: Vec<(&SchematicComponent, &probio_kicad::PlacedPin)> = doc
+        .components
+        .iter()
+        .filter(|c| c.part == comp.part)
+        .flat_map(|c| c.pins.iter().map(move |p| (c, p)))
+        .filter_map(|(c, p)| Some((c, doc.pins.get(p.0 as usize)?)))
+        .collect();
+    let node = |pin: &probio_kicad::PlacedPin| {
+        if probe_pin == Some(pin.id) {
+            return LOOP_PIN_NODE.to_string();
+        }
+        pin.net
+            .and_then(|n| doc.nets.get(n.0 as usize))
+            .and_then(|n| net_map.get(&n.name))
+            .cloned()
+            .unwrap_or_else(|| {
+                format!(
+                    "nc_{}_{}",
+                    sanitize_node_name(&comp.reference),
+                    sanitize_node_name(&pin.number)
+                )
+            })
+    };
+    let all: Vec<&String> = required.iter().chain(&optional).collect();
+    let mut nodes: Vec<Option<String>> = vec![None; all.len()];
+    let mut note = None;
+    let place = |name: &str| {
+        all.iter()
+            .position(|p| p.eq_ignore_ascii_case(name))
+            .or_else(|| {
+                name.parse::<usize>()
+                    .ok()?
+                    .checked_sub(1)
+                    .filter(|i| *i < all.len())
+            })
+    };
+    let own = |c: &SchematicComponent| c.id == comp.id;
+    let mut whole = false;
+    let stated = comp
+        .prop("Sim.Pins")
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(stated) = stated {
+        for (symbol, model) in stated.split_whitespace().filter_map(|t| t.split_once('=')) {
+            if model == "~" {
+                continue;
+            }
+            let at = place(model).ok_or(format!(
+                "its `Sim.Pins` name `{model}`, which {part} does not have"
+            ))?;
+            let (unit, pin) = siblings
+                .iter()
+                .find(|(_, p)| p.number == symbol)
+                .ok_or(format!(
+                    "its `Sim.Pins` name pin {symbol}, which its symbol does not have"
+                ))?;
+            whole |= !own(unit);
+            nodes[at] = Some(node(pin));
+        }
+    } else {
+        // Pins with the same name on both sides need no assignment.
+        let bare = |s: &str| s.replace(['~', '{', '}'], "").trim().to_ascii_uppercase();
+        for (at, name) in all.iter().enumerate() {
+            let mut same = siblings.iter().filter(|(_, p)| bare(&p.name) == bare(name));
+            if let Some((unit, pin)) = same.next() {
+                let first = node(pin);
+                if same.all(|(_, p)| node(p) == first) {
+                    whole |= !own(unit);
+                    nodes[at] = Some(first);
+                }
+            }
+        }
+        if nodes[..required.len()].iter().any(Option::is_none) {
+            whole = false;
+            let mut ordered = component_pin_nodes(doc, comp, net_map, probe_pin);
+            let amp = matches!(class, ComponentClass::OpAmp | ComponentClass::Comparator);
+            if amp && required.len() == 5 && ordered.len() != 5 {
+                ordered = merge_opamp_5_nodes(doc, comp, net_map, &ordered, probe_pin);
+            }
+            if ordered.len() != required.len() {
+                return Err(format!(
+                    "its pins are not assigned to the {} of the model ({}). Set them with File › Import Model Library",
+                    required.len(),
+                    required.join(" ")
+                ));
+            }
+            nodes = ordered.into_iter().map(Some).collect();
+            nodes.resize(all.len(), None);
+            note = Some(format!(
+                "its pins were taken in the order {} of the model, which nothing confirms",
+                required.join(" ")
+            ));
+        }
+    }
+    if whole && !whole_parts.insert(comp.part.clone()) {
+        return Ok(LibraryCard::Call {
+            card: format!("* {} is part of the model of {}", comp.reference, comp.part),
+            note: None,
+        });
+    }
+    let full = nodes[required.len()..].iter().any(Option::is_some);
+    let count = if full { all.len() } else { required.len() };
+    let nodes: Vec<String> = nodes[..count]
+        .iter()
+        .enumerate()
+        .map(|(i, n)| {
+            n.clone()
+                .unwrap_or_else(|| format!("nc_{safe_ref}_{}", sanitize_node_name(all[i])))
+        })
+        .collect();
+    let mut card = format!(
+        "{} {} {}",
+        ensure_prefix(safe_ref, 'X'),
+        nodes.join(" "),
+        library.called(part, full)
+    );
+    let known = library.params(part);
+    for (name, value) in sim_params(comp.prop("Sim.Params").unwrap_or("")) {
+        if known.contains(&name.to_ascii_lowercase()) {
+            let value = sanitize_spice_token(&value).map_err(|e| e.to_string())?;
+            let _ = write!(card, " {}={value}", sanitize_node_name(&name));
+        }
+    }
+    Ok(LibraryCard::Call { card, note })
 }
 
 /// SPICE line for a semiconductor or subcircuit, or why its pins don't fit the model.
@@ -2569,7 +2817,7 @@ fn device_card(
 /// for BJT, `[A, K]` for Diode/Zener/LED, `[IN+, IN-, VCC, VEE, OUT]` for OpAmp, etc.)!
 ///
 /// Priority order:
-/// 1. Explicit KiCad `Sim.Pins` (`"1=D 2=G 3=S"`, `"1=A 2=K"`, `"1=1 2=2"`) or `Spice_Node_Sequence`.
+/// 1. Explicit KiCad `Sim.Pins` (`"1=D 2=G 3=S"`, `"1=A 2=K"`, `"1=2 2=1"`) or `Spice_Node_Sequence`.
 /// 2. Semantic KiCad pin names (`D`/`G`/`S`, `C`/`B`/`E`, `A`/`K`, `+`/`-`/`V+`/`V-`/`OUT`).
 /// 3. Standard KiCad library symbol pinout conventions (`Device:D` is `1=K, 2=A`; `Q_NMOS_GDS` is `1=G, 2=D, 3=S`).
 /// 4. Numeric pin number order.
@@ -2586,7 +2834,7 @@ pub fn resolve_ordered_pin_ids(doc: &SchematicDocument, comp: &SchematicComponen
 
     let class = ComponentClass::classify(comp);
 
-    // 1. Honor KiCad 8/9 `Sim.Pins` (format: `"1=D 2=G 3=S"` or `"1=1 2=2 3=3"` where LHS is SPICE slot 1..N and RHS is KiCad pin number or name!)
+    // 1. Honor KiCad `Sim.Pins`
     if let Some(sim_pins) = comp
         .prop("Sim.Pins")
         .map(str::trim)
@@ -2595,19 +2843,11 @@ pub fn resolve_ordered_pin_ids(doc: &SchematicDocument, comp: &SchematicComponen
         let mut mapped: Vec<(usize, PinId)> = Vec::new();
         for tok in sim_pins.split_whitespace() {
             if let Some((lhs, rhs)) = tok.split_once('=') {
-                // KiCad 8/9 format is `<spice_seq>=<kicad_pin_num>` (e.g. `1=2 2=1`) OR `<kicad_pin_num>=<spice_role>` (e.g. `1=G 2=D 3=S`)
-                if let Ok(spice_pos) = lhs.parse::<usize>() {
-                    if let Some(pin) = placed.iter().find(|p| p.number == rhs) {
-                        mapped.push((spice_pos, pin.id));
-                        continue;
-                    }
-                    // Also handle `<kicad_pin_num>=<role>` e.g. `1=G 2=D 3=S`
-                    if let (Some(pin), Some(role_slot)) = (
-                        placed.iter().find(|p| p.number == lhs),
-                        spice_role_slot(class, rhs),
-                    ) {
-                        mapped.push((role_slot, pin.id));
-                    }
+                // KiCad writes `<pin of the symbol>=<pin of the model>`, the latter by its place or
+                // its function: `1=2 2=1`, `1=G 2=D 3=S`.
+                let slot = rhs.parse().ok().or_else(|| spice_role_slot(class, rhs));
+                if let (Some(pin), Some(slot)) = (placed.iter().find(|p| p.number == lhs), slot) {
+                    mapped.push((slot, pin.id));
                 }
             }
         }
