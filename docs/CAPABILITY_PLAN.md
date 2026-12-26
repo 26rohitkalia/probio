@@ -1,7 +1,7 @@
-# Capability plan: board design analysis without Cadence
+# Capability plan: board design analysis without a commercial suite
 
-Goal: a KiCad user can design a board from schematic to sign-off analysis without OrCAD X, Allegro, PSpice, Sigrity,
-Celsius, Clarity or AWR. IC design is out of scope. This document lists what is missing, the published method for each
+Goal: a KiCad user can design a board from schematic to sign-off analysis without a commercial
+suite. IC design is out of scope. This document lists what is missing, the published method for each
 gap, the order of work and the data each step will be validated against.
 
 The rules in [BOARD_PHYSICS.md](BOARD_PHYSICS.md) apply: no number is shown unless its method is tested, and a
@@ -20,15 +20,15 @@ Design principles:
 
 ## 1. Position today
 
-| Cadence tool | Purpose | Probio today | Gap |
-|---|---|---|---|
-| OrCAD X Capture, Allegro X | Schematic, layout | KiCad | Constraints do not carry from analysis to layout |
-| PSpice | Circuit simulation | ngspice, yield, corners, stress, loop gain | PSpice libraries; model coverage; loop gain of switching converters |
-| Sigrity (power) | DC drop, supply impedance | Copper resistance, supply impedance, decoupling | Plane resonance; speed |
-| Sigrity (signal) | Reflection, crosstalk, eye, DDR | Impedance, crosstalk, eye of a pair | Vias, branches and connectors in the eye; roughness; IBIS; S-parameters; DDR |
-| Celsius | Heat | Steady state in still air | Airflow, enclosure, heating over time |
-| Clarity 3D | Full-wave fields | None | Everything |
-| AWR | RF circuits | None | S-parameter analysis, matching, noise figure, distortion |
+| Area | Probio today | Gap |
+|---|---|---|
+| Schematic, layout | KiCad | Constraints do not carry from analysis to layout |
+| Circuit simulation | ngspice, yield, corners, stress, loop gain | Vendor libraries; model coverage; loop gain of switching converters |
+| DC drop, supply impedance | Copper resistance, supply impedance, decoupling | Plane resonance; speed |
+| Reflection, crosstalk, eye, DDR | Impedance, crosstalk, eye of a pair | Vias, branches and connectors in the eye; roughness; IBIS; S-parameters; DDR |
+| Heat | Steady state in still air | Airflow, enclosure, heating over time |
+| Full-wave fields | None | Everything |
+| RF circuits | None | S-parameter analysis, matching, noise figure, distortion |
 
 ## 2. Gaps in detail
 
@@ -73,10 +73,10 @@ Design principles:
 ### Models and workflow
 
 17. **Model coverage limits everything else.** On one board of the corpus 33 parts are left out or approximated.
-    Plain-text PSpice libraries are part of the cause. Probio never enables the PSpice mode of ngspice (`ngbehavior`).
+    Plain-text vendor libraries are part of the cause. Probio never enables the compatibility mode of ngspice (`ngbehavior=psa`).
     Tested with small circuits on ngspice 47:
 
-    | Construct | Today | PSpice mode |
+    | Construct | Before step 0 | Compatibility mode |
     |---|---|---|
     | `IF(a & b, …)` | fails | works |
     | `VSWITCH` | fails | works |
@@ -193,7 +193,7 @@ They are not to be implemented from until the full text has been read.
 - Large signal later: harmonic balance needs its own device models. ngspice does not expose them in a form that fits.
   This is a separate decision, not part of this plan.
 
-### Digital parts of PSpice libraries (gap 17)
+### Digital parts of vendor libraries (gap 17)
 
 ngspice converts gates, flip-flops, latches, `LOGICEXP` and `PINDLY` only if a subcircuit contains nothing else, and ignores
 I/O models and `CONSTRAINT` [S22]. Two ways around this were tried on one small mixed part (comparator, NAND gate, output
@@ -216,13 +216,13 @@ used.** A remains as a reference for purely digital parts.
 4. `CONSTRAINT` becomes a report of setup, hold and pulse width violations.
 5. RAM, ROM, PLA and stimulus parts are refused by name until the corpus shows a need.
 
-Limits: typical delays only at first, and the result says so. Unknown states and power-up states can differ from PSpice.
-No PSpice results are available for comparison yet.
+Limits: typical delays only at first, and the result says so. Unknown states and power-up states can differ from the simulator that the
+library was written for. No results of that simulator are available for comparison yet.
 
 ### Models and constraints (gaps 17, 18)
 
-- PSpice libraries: the dialect of each library is detected. PSpice mode is a setting of the whole simulator and
-  changes how `.lib` is read, which breaks HSPICE libraries [S22]. A design that mixes dialects therefore needs its PSpice
+- Vendor libraries: the dialect of each library is detected. The compatibility mode is a setting of the whole simulator and
+  changes how `.lib` is read, which breaks HSPICE libraries [S22]. A design that mixes dialects therefore needs its vendor
   libraries translated before the run, so translation is the main path and the mode is the reference for testing it.
 - Digital `U` parts: own translation, described below.
 - An untranslatable line stops the import and is named. A part is never simulated with a line left out.
@@ -235,17 +235,34 @@ No PSpice results are available for comparison yet.
 
 Each step is merged in parts, each with its tests. A step begins when the one it needs has passed.
 
-### Step 0: PSpice libraries
+### Step 0: vendor libraries
 
 | Part | Code | Done when |
 |---|---|---|
-| 0.1 Fix `LIMIT` and look for other functions with the same name and another meaning | `deck.rs` | each function of the PSpice reference has a test with a known value |
+| 0.1 Fix `LIMIT` and look for other functions with the same name and another meaning | `vendor/expr.rs` | each function of the reference manual has a test with a known value |
 | 0.2 Corpus: a few dozen public plain-text vendor models; count what loads and converges | test tool, models not stored in the repository | rate before and after is recorded |
-| 0.3 Dialect detection and translation | new `probio-kicad/src/dialect.rs` | same results as PSpice mode on the corpus |
-| 0.4a Gates, flip-flops, latches and their analog boundary | new `probio-kicad/src/digital.rs` | truth tables; delays; 5 V and 3.3 V parts in one circuit; same result as ngspice on purely digital parts; latch and oscillator tests |
+| 0.3 Dialect detection and translation | `probio-sim/src/vendor` (`mod.rs`, `dialect.rs`, `expr.rs`, `laplace.rs`) | same results as the compatibility mode on the corpus |
+| 0.4a Gates, flip-flops, latches and their analog boundary | `probio-sim/src/vendor/digital.rs` | truth tables; delays; 5 V and 3.3 V parts in one circuit; same result as ngspice on purely digital parts; latch and oscillator tests |
 | 0.4b Count of digital types used by the corpus | as 0.2 | decides the order of 0.4c |
 | 0.4c `LOGICEXP`, `PINDLY`, `CONSTRAINT` | as 0.4a | logic and delays of datasheets; each violation is reported |
 | 0.5 Import: drop a file, match pins to the symbol, self-test, clear refusal | `model_match.rs`, part model picker | a wrong pin order is noticed |
+
+Result of 0.1 to 0.4, on 2,407 plain-text parts of the public KiCad-Spice-Library with ngspice 47:
+
+| | Loads and solves | Refused with a reason | Fails in ngspice |
+|---|---|---|---|
+| ngspice alone, as before | 1,589 (66 %) | – | 818 |
+| ngspice in its compatibility mode | 1,796 (75 %) | – | 611 |
+| Translation | 2,163 (90 %) | 208 | 36 |
+
+- Operating points of 1,717 analog parts were compared with the compatibility mode. 21 differed by more than 2 mV. Those
+  examined are bistable circuits, or parts that this mode reads wrongly. Not every one was traced to its cause.
+- Outputs of 1,400 digital parts over random input steps were compared with the conversion of ngspice. 880 agree and 5
+  differ, all at states without a defined value. 418 have outputs that let go, which ngspice does not model. 90 are refused,
+  most of them emitter coupled logic. 2 bus transceivers (74LS716, 74AS758) find no operating point.
+- An included library is read and checked by Probio and never opened by ngspice. Before, a `.control` block in it could run
+  commands of the operating system.
+- Open: `CONSTRAINT` is ignored, so setup, hold and pulse width violations are not reported.
 
 ### Step 1: Engine and accurate lines
 
@@ -343,7 +360,7 @@ Known problems with this data:
 - Encrypted vendor models.
 - Library, lifecycle and team data management.
 
-What Cadence still offers after all steps: whole-board and package 3D on clusters, very fast links with vendor equaliser models,
+What a commercial suite still offers after all steps: whole-board and package 3D on clusters, very fast links with vendor equaliser models,
 airflow, RF power design, a large vendor model library, live constraints while routing, team design, and decades of comparison
 with measurements. The target is converters, microcontroller boards, links up to about 5 Gbit/s and DDR3 and DDR4.
 
@@ -355,8 +372,8 @@ Scope changed by this plan: DDR3, DDR4 and a local full-wave solver were exclude
 |---|---|---|
 | Laminate and foil data missing from KiCad files | Loss off by a factor of 2 in copper | Give a range over typical foils, not one value |
 | Via formula used outside its limits | Wrong eye | Detect the listed cases and state "not solved" |
-| A PSpice construct is translated wrongly | Wrong result without an error | Compare with PSpice mode, known values per function, refuse unknown lines |
-| Digital feedback or power-up state differs from PSpice | Wrong start or oscillation | Own tests for latches and oscillators; state the assumed start |
+| A construct is translated wrongly | Wrong result without an error | Compare with the compatibility mode, known values per function, refuse unknown lines |
+| Digital feedback or power-up state differs from the original simulator | Wrong start or oscillation | Own tests for latches and oscillators; state the assumed start |
 | Large switching models are slow or do not converge | Part unusable | Measure in 0.2, offer the averaged model of 5.1 |
 | Full-wave solver exceeds the memory of a 2015 MacBook Air | Step 6 not usable there | 6.1 decides before the solver is written |
 | Too few models | Results cover part of the board only | Step 0 first, further models alongside; coverage is always shown |
@@ -387,7 +404,7 @@ Scope changed by this plan: DDR3, DDR4 and a local full-wave solver were exclude
 | S19 | V. de la Rubia et al., [*Fast a posteriori state error estimation for reliable frequency sweeping in microwave circuits via the reduced-basis method*](https://arxiv.org/abs/2110.05925), 2021 | introduction and results |
 | S20 | Antmicro, [Signal Integrity Test Board](https://github.com/antmicro/signal-integrity-test-board) and measurements in [gerber2ems](https://github.com/antmicro/gerber2ems), Apache-2.0 | data checked |
 | S21 | Rohde & Schwarz and Würth Elektronik, [*Loop compensation: buck converter design and measurements*](https://scdn.rohde-schwarz.com/ur/pws/dl_downloads/dl_common_library/dl_brochures_and_datasheets/pdf_1/Oscilloscope_Days_2024_Part_1b_Loop_compensation__Buck_converter_design_and_measurements.pdf), 2024 | in part (slides) |
-| S22 | [ngspice manual, version 46](https://ngspice.sourceforge.io/docs/ngspice-46-manual.pdf), chapters 10 and 12, and its [page on PSpice mode](https://nmg.gitlab.io/ngspice-manual/startingngspice/compatibility/pspicecompatibilitymode.html) | the sections named |
+| S22 | [ngspice manual, version 46](https://ngspice.sourceforge.io/docs/ngspice-46-manual.pdf), chapters 10 and 12, and its page on compatibility modes | the sections named |
 
 Full texts still to be obtained before their step begins: S5 and S8 (3.1), a measured DDR source (4.2), a measured airflow
 source (airflow), the original of S9 (vector fitting).
