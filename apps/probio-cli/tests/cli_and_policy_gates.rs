@@ -770,6 +770,7 @@ fn mcp_never_answers_another_question_than_the_one_asked() {
         &[
             mcp_call("inspect_schematic", json!({})),
             mcp_call("inspect_schematic", json!({ "part": "R1" })),
+            mcp_call("inspect_schematic", json!({ "matching": "r1" })),
             mcp_call(
                 "run_simulation",
                 json!({ "analysis": "OP", "overrides": { "R1": 4700 } }),
@@ -786,7 +787,11 @@ fn mcp_never_answers_another_question_than_the_one_asked() {
     assert!(pins(around) > 0 && pins(around) < pins(whole), "{around}");
     let text = around["nets"].to_string();
     assert!(text.contains("R1.1") && text.contains("R1.2"), "{text}");
-    let run = &said[2]["result"];
+    let matching = &said[2]["result"]["structuredContent"];
+    let found = matching["components"].as_array().unwrap();
+    assert!(found.iter().any(|c| c["reference"] == "R1"), "{matching}");
+    assert!(matching["component_count"].as_u64() < whole["component_count"].as_u64());
+    let run = &said[3]["result"];
     assert_eq!(run["isError"], false, "{run}");
     let signals = run["structuredContent"]["signals"].as_object().unwrap();
     assert!(signals.values().all(|s| s["value"].is_number()));

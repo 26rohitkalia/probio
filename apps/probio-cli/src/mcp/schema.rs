@@ -182,6 +182,79 @@ fn short_float(v: f64) -> Value {
     }
 }
 
+/// Shorten the longest lists of an answer until it fits, from their ends, and say so in `cut_short`.
+pub(super) fn cut_short(data: &mut Value, most: usize) {
+    /// A list this short is worth more than the space.
+    const KEEP: usize = 20;
+    let rows = |v: &Value| match v {
+        Value::Array(a) => a.len(),
+        Value::Object(o) => o.len(),
+        _ => 0,
+    };
+    let mut cut: Map<String, Value> = Map::new();
+    loop {
+        let size = data.to_string().len();
+        let Some(all) = data.as_object_mut().filter(|_| size > most) else {
+            break;
+        };
+        let longest = all
+            .iter_mut()
+            .filter(|(key, v)| *key != "cut_short" && rows(v) > KEEP)
+            .map(|(key, v)| (v.to_string().len(), key.clone(), v))
+            .max_by_key(|l| l.0);
+        let Some((_, key, list)) = longest else {
+            break;
+        };
+        let had = rows(list);
+        // A tenth at a time, so that two long lists are cut to about the same size.
+        let keep = (had * 9 / 10).max(KEEP);
+        match list {
+            Value::Array(a) => a.truncate(keep),
+            Value::Object(o) => {
+                *o = std::mem::take(o).into_iter().take(keep).collect();
+            }
+            _ => {}
+        }
+        let first = cut.get(&key).and_then(|c| c["of"].as_u64());
+        let of = first.unwrap_or(had as u64);
+        cut.insert(key, json!({ "shown": keep, "of": of }));
+        all.insert("cut_short".into(), Value::Object(cut.clone()));
+    }
+}
+
+#[cfg(test)]
+mod cut_tests {
+    use super::*;
+
+    #[test]
+    fn long_lists_are_cut_and_said_to_be() {
+        let rows: Vec<Value> = (0..900)
+            .map(|k| json!({ "net": format!("N{k}") }))
+            .collect();
+        let nets: Map<String, Value> = (0..900)
+            .map(|k| (format!("N{k:03}"), json!(["U1.1", "R1.2"])))
+            .collect();
+        let whole = json!({ "ready": true, "parts": rows, "nets": nets, "ground": ["GND"] });
+        let mut same = whole.clone();
+        cut_short(&mut same, 1_000_000);
+        assert_eq!(same, whole);
+        let mut short = whole;
+        cut_short(&mut short, 9_000);
+        assert!(short.to_string().len() <= 9_000);
+        assert!(short["ready"] == true && short["ground"] == json!(["GND"]));
+        for key in ["parts", "nets"] {
+            let shown = short["cut_short"][key]["shown"].as_u64().unwrap();
+            assert!(shown > 100 && short["cut_short"][key]["of"] == 900);
+        }
+        // Worst first, so the first ones stay.
+        assert_eq!(short["parts"][0]["net"], "N0");
+        // What can't be cut stays whole.
+        let mut one = json!({ "text": "x".repeat(500) });
+        cut_short(&mut one, 100);
+        assert_eq!(one["text"].as_str().unwrap().len(), 500);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

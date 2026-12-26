@@ -115,6 +115,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Scope Capture and Bring-Up. Probio is for the design, before there is a board to measure.
 
 ### Fixed
+- MCP: answers about large boards stay within what clients take. `cut_short` says which lists were shortened, and `inspect_schematic` finds the rest with `matching`
 - The capacitance between planes no longer runs away on dense boards with many thin layers, where two nets could share a cell of the grid
 - Sense lines of a regulator are no longer judged as a pair that carries data
 - The stackup KiCad starts with, all laminate equally thick, is no longer taken for that of the board. Impedances on it are called a guess

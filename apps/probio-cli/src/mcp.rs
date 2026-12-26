@@ -35,6 +35,7 @@ Start with review_design to judge a whole design, or inspect_schematic to learn 
 `project` may be left out if the workspace holds one project. \
 Answers have a verdict, a headline, because (the evidence) and todo or fixes, each fix solved again to see what it does. \
 Tell the user what is assumed (`assumed`, `notes`, parts_not_simulated_as_themselves, `skipped`) along with the verdict: an answer covers only what was checked. \
+`cut_short` names lists that were too long to show whole: ask for the rest by net or part. \
 What the user knows about nets, parts or the board belongs in probio.toml next to the project, where every tool reads it: \
 [[assumptions]] with net = \"SCK\" or part = \"U3\" (neither for the whole board), figures such as hertz, volts, rise_seconds, ohms, watts, carries, air_c, and note = where it is from. \
 Nothing here writes to a file. propose_kicad_patch returns a diff for the user to apply.";
@@ -233,6 +234,10 @@ fn about() -> Value {
     json!({ "name": "probio-mcp", "title": "Probio", "version": env!("CARGO_PKG_VERSION") })
 }
 
+/// Longest answer. Clients refuse or cut what is over some 25,000 tokens, and names and numbers take
+/// a token for every two or three letters.
+const MOST_BYTES: usize = 48_000;
+
 /// Call a tool. What goes wrong is told as its result, where a model can read it and try again.
 fn call(workspace_root: &Path, tool: &Value, name: &str, arguments: &Value) -> Value {
     let found = schema::checked(&tool["inputSchema"], arguments).and_then(|args| {
@@ -248,6 +253,7 @@ fn call(workspace_root: &Path, tool: &Value, name: &str, arguments: &Value) -> V
     match found {
         Ok(mut data) => {
             schema::tidy(&mut data);
+            schema::cut_short(&mut data, MOST_BYTES);
             json!({
                 "content": [{ "type": "text", "text": data.to_string() }],
                 "structuredContent": data,

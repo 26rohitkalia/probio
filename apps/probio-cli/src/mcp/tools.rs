@@ -62,7 +62,8 @@ fn list() -> Value {
                 "properties": {
                     "project": project.clone(),
                     "part": { "type": "string", "description": "Only this part and the nets on it" },
-                    "net": { "type": "string", "description": "Only this net and the parts on it" }
+                    "net": { "type": "string", "description": "Only this net and the parts on it" },
+                    "matching": { "type": "string", "description": "Only nets with this in their name, and parts with it in their reference or value. For large designs, where `cut_short` says that not all are shown" }
                 }
             }
         },

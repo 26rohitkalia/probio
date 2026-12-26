@@ -125,6 +125,11 @@ fn circuit(
         let pin = doc.pins.get(pin.0 as usize)?;
         Some((pin, doc.components.get(pin.component.0 as usize)?))
     };
+    let wanted = word("matching").map(str::to_lowercase);
+    let fits = |names: &[&str]| {
+        let has = |w: &String| names.iter().any(|n| n.to_lowercase().contains(w));
+        wanted.as_ref().map_or(true, has)
+    };
     let real = |c: &SchematicComponent| {
         !c.is_power_symbol()
             && !c.is_pwr_flag()
@@ -140,7 +145,7 @@ fn circuit(
     let parts = doc
         .components
         .iter()
-        .filter(|c| real(c) && touches(c))
+        .filter(|c| real(c) && touches(c) && fits(&[&c.reference, &c.value]))
         .map(|c| {
             json!({
                 "reference": c.reference,
@@ -153,7 +158,7 @@ fn circuit(
         .collect();
     let mut nets = Map::new();
     for net in &doc.nets {
-        if on.is_some_and(|o| o.id != net.id) {
+        if on.is_some_and(|o| o.id != net.id) || !fits(&[&net.name]) {
             continue;
         }
         let mut pins: Vec<String> = Vec::new();
