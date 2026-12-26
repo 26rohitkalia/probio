@@ -613,6 +613,16 @@ No new tools are added. Each part extends a view, command and MCP tool that exis
 - 0.1 to 9 s for a whole command on open boards on the development machine, the fix itself included. The budget machine is not measured.
 - Open: losses of a switch whose edges are slowed. They are named as not checked.
 
+**Result of 7.1**
+
+- KiCad 10.0.6 gives the same creepage within 0.0002 mm on 24 random boards with up to four slots and round cut-outs, on seven constructed ones, and on eight real boards with isolation.
+- KiCad does not measure over an edge to the other side. That way is checked against closed forms, and through a round hole against every pair of places on its rim, within 0.2 %.
+- No numbers of a standard are stored. The user enters creepage and clearance, across isolation and within a circuit. Without them there is no verdict.
+- Voltages come from the last run, from the names of supplies, or from the user. Isolated circuits follow from transformers, optocouplers, relays and isolated converters, and any part can be marked as one that isolates.
+- 1 to 14 ms on real boards with isolation, up to 0.4 s on the largest open board, on the development machine.
+- In Design Review, on the board, `probio review --layout`, `review_design`. `--write-rules` and a button in Design Review write KiCad rules, which KiCad reads back.
+- Open: distances inside of the board between layers, and over the body of a part.
+
 ### Step 8: N-ports in ngspice (needs 2 and 3)
 
 | Part | Code | Done when |

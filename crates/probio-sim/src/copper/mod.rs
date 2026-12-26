@@ -20,12 +20,14 @@ pub mod classes;
 pub mod cooling;
 pub mod coupled;
 pub mod crosstalk;
+pub mod distances;
 pub mod emission;
 mod far_end;
 mod grid;
 pub mod heat;
 mod holes;
 pub mod impedance;
+pub mod insulation;
 pub mod memory;
 pub mod pairs;
 pub mod patch;
@@ -56,6 +58,8 @@ pub struct BoardCopper {
     pub file: Option<(std::path::PathBuf, u64)>,
     /// Least distance between copper of different nets, from the project's settings.
     pub clearance_mm: f64,
+    /// Width that a cut-out needs to count for creepage, if the project says.
+    pub groove_mm: Option<f64>,
     /// By net: the impedance its net class asks for.
     pub asked: HashMap<usize, classes::Asked>,
     nets: Mutex<HashMap<usize, Arc<Option<NetCopper>>>>,
@@ -70,6 +74,7 @@ impl BoardCopper {
             layout,
             file: None,
             clearance_mm: room::USUAL_CLEARANCE_MM,
+            groove_mm: None,
             asked: HashMap::new(),
             nets: Mutex::default(),
             windows: Mutex::default(),
@@ -95,6 +100,7 @@ impl BoardCopper {
             layout,
             file: self.file.clone(),
             clearance_mm: self.clearance_mm,
+            groove_mm: self.groove_mm,
             asked: self.asked.clone(),
             nets: Mutex::new(nets),
             windows: Mutex::default(),
@@ -107,6 +113,7 @@ impl BoardCopper {
         Self {
             file: self.file.clone(),
             clearance_mm: self.clearance_mm,
+            groove_mm: self.groove_mm,
             asked: self.asked.clone(),
             ..Self::new(layout)
         }
@@ -134,6 +141,7 @@ impl BoardCopper {
             probio_kicad::content_hash_fnv64(source.as_bytes()),
         ));
         board.clearance_mm = room::clearance_beside(path);
+        board.groove_mm = room::groove_beside(path);
         board.asked = classes::asked_beside(path, &board.layout.nets);
         Ok(board)
     }

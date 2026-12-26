@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use probio_kicad::{parse_kicad_sch_str, SchematicDocument};
 use probio_sim::discover_environment;
 
+#[allow(dead_code)] // Not every test runs ngspice.
 pub fn worker_files() -> Option<(PathBuf, PathBuf)> {
     let lib = discover_environment().libngspice_path?;
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent()?.parent()?;
@@ -21,7 +22,7 @@ pub fn worker_files() -> Option<(PathBuf, PathBuf)> {
 }
 
 /// A sheet from one line per part: reference, library symbol, value, then `pin=net`, where a pin
-/// may carry its type (`VDD:power_in=+5V`). `field:Name=Value` adds a field, `x` a no-connect.
+/// may carry its type (`VDD:power_in=+5V`) and stand on the right (`>OUT=NET`). `field:Name=Value` adds a field, `x` a no-connect.
 pub fn sheet(lines: &str) -> SchematicDocument {
     let (mut symbols, mut placed, mut labels) = (String::new(), String::new(), String::new());
     for (k, line) in lines
@@ -46,9 +47,12 @@ pub fn sheet(lines: &str) -> SchematicDocument {
             }
             let (name, kind) = left.split_once(':').unwrap_or((left, "passive"));
             let y = 5 * i;
+            // `>` puts it on the right of the symbol.
+            let (name, out) = name.strip_prefix('>').map_or((name, 0), |n| (n, 20));
+            let x = x + out;
             let _ = write!(
                 pins,
-                "(pin {kind} line (at 0 -{y} 0) (length 0) (name \"{name}\") (number \"{}\"))",
+                "(pin {kind} line (at {out} -{y} 0) (length 0) (name \"{name}\") (number \"{}\"))",
                 i + 1
             );
             if right == "x" {

@@ -9,7 +9,9 @@ const open = async (ms = 400) => {
   await wait(ms);
 };
 const one = (area, verdict, headline, more = {}) => ({ area, part: null, net: null, verdict, headline, because: `${headline}, and why.`, todo: verdict === 'good' ? '' : 'Do this.', ...more });
+const way = { mm: 5, nets: [0, 1], points: [{ at: [10, 12], back: false }, { at: [15, 14], back: false }, { at: [20, 12], back: false }] };
 const said = {
+  distances: [[], ['No nets with 60 V or more between them']],
   pairs: [[], ['No pair is routed on the board']],
   crosstalk: [[one('crosstalk', 'bad', 'vin disturbs vout', { net: 'vout' })], []],
   emissions: [[one('emissions', 'good', 'Nothing stands out')], []],
@@ -35,14 +37,14 @@ window.__board = {
 $('#btn-run').click();
 await wait(500);
 await open(150);
-check('it says what it is doing', /Differential Pairs, 1 of 6/.test(root.querySelector('.inst-message').innerText), root.querySelector('.inst-message').innerText);
+check('it says what it is doing', /Creepage and Clearance, 1 of 7/.test(root.querySelector('.inst-message').innerText), root.querySelector('.inst-message').innerText);
 release();
 await wait(500);
 const heads = rows();
 check('the worst comes first', /vin disturbs vout/.test(heads.find((h) => !/Checks|Limits/.test(h))) && heads.findIndex((h) => h.includes('R1 gets')) > heads.findIndex((h) => h.includes('vin disturbs')), heads);
 check('what is undetermined does not pass', heads.at(-1).includes('Not routed yet') && /Undetermined/i.test(heads.at(-1)));
 check('what is fine is folded away', $('#rv-fine summary').innerText === 'Pass: 1' && !$('#rv-fine').open);
-check('and so is what was not judged', /Not evaluated: 2/.test($('#rv-left summary').innerText));
+check('and so is what was not judged', /Not evaluated: 3/.test($('#rv-left summary').innerText));
 check('the verdict counts', /1 problem/i.test($('#rv-verdict').innerText), $('#rv-verdict').innerText);
 await screenshot('review');
 
@@ -59,7 +61,7 @@ window.__reviewFails = 'heat';
 await open();
 root.querySelector('.inst-form').requestSubmit();
 await wait(500);
-check('one that fails doesn’t end the others', asked() === before + 6 && /Not evaluated: 3/.test($('#rv-left summary').innerText), $('#rv-left summary').innerText);
+check('one that fails doesn’t end the others', asked() === before + 7 && /Not evaluated: 4/.test($('#rv-left summary').innerText), $('#rv-left summary').innerText);
 
 // Accepting, comparing, and the pins on the canvas.
 delete window.__reviewFails;
@@ -95,7 +97,7 @@ await wait(300);
 root.querySelector('.btn-run').click();
 go('Stopped');
 await wait(200);
-check('a stopped review keeps what it has, and says how far it got', /3 of 6 layout areas/.test($('#rv-verdict').innerText) && rows().length > 0 && $('#rv-done').classList.contains('hidden'), $('#rv-verdict').innerText);
+check('a stopped review keeps what it has, and says how far it got', /4 of 7 layout areas/.test($('#rv-verdict').innerText) && rows().length > 0 && $('#rv-done').classList.contains('hidden'), $('#rv-verdict').innerText);
 window.__review = real;
 root.querySelector('.inst-form').requestSubmit();
 await wait(500);
@@ -126,4 +128,36 @@ await wait(100);
 check('Escape closes the card', $('#finding-card').classList.contains('hidden'));
 $('#tool-findings').click();
 check('the pins can be hidden', !pins().length && !$('#tool-findings').classList.contains('on'));
+
+// Creepage: the way over the board, the distances to enter, and the rule for KiCad
+said.distances = [[one('distances', 'bad', 'Isolation across T1: 5.00 mm creepage, 6.40 mm required', { part: 'T1', net: 'vin', way })], []];
+state.projectPath ||= '/p/t.kicad_sch';
+await open();
+root.querySelector('.inst-form').requestSubmit();
+await wait(500);
+check('without a distance there is no rule to write', $('#rv-rules').classList.contains('hidden'));
+const amber = () => {
+  const c = $('#board-overlay');
+  const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+  let n = 0;
+  for (let i = 0; i < d.length; i += 4) n += d[i] > 200 && d[i + 1] > 100 && d[i + 1] < 200 && d[i + 2] < 80 && d[i + 3] > 200;
+  return n;
+};
+rowWith('Isolation across T1').querySelector('[data-do="show"]').click();
+await wait(400);
+check('its way is drawn on the board', amber() > 300, amber());
+await screenshot('review-creepage');
+$('#finding-card [data-open]').click();
+await wait(300);
+const field = root.querySelector('[data-key="isolation_creepage_mm"]');
+check('its tool is where the distance is entered', state.activeInstrument === 'given' && !!field);
+field.value = '6.4';
+field.dispatchEvent(new Event('change', { bubbles: true }));
+await wait(200);
+check('in millimetres', root.querySelector('[data-key="isolation_creepage_mm"]').value === '6.4 mm', root.querySelector('[data-key="isolation_creepage_mm"]').value);
+await open(600);
+check('then the rule can be written', !$('#rv-rules').classList.contains('hidden'));
+$('#rv-rules').click();
+await wait(100);
+check('and is', window.__calls.some(([c]) => c === 'write_distance_rules') && /1 rule written/.test($('#toast-stack').innerText), $('#toast-stack').innerText);
 check('no script errors', !__errs.length, __errs.join('\n'));

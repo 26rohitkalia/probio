@@ -6,9 +6,12 @@ import { badge, card, escapeHtml, verdict, wire } from './instrument_kit.js';
 
 /** Areas in the order they are evaluated, the quick ones first, and the tool behind each. */
 const AREAS = [
+  ['distances', 'Creepage and Clearance', 'given'],
   ['pairs', 'Differential Pairs', 'pair'], ['crosstalk', 'Crosstalk', 'xtalk'], ['emissions', 'Radiated Emissions', 'emc'],
   ['heat', 'Board Temperature', 'heat'], ['switching', 'Switching Loop', 'switching'], ['supplies', 'Supply Impedance', 'pdn'],
 ];
+/** What the distances are held against. Without one of them there is no rule to write. */
+const DISTANCES = ['isolation_creepage_mm', 'isolation_clearance_mm', 'working_creepage_mm', 'working_clearance_mm'];
 const TOOL = Object.fromEntries(AREAS.map(([area, name, kind]) => [area, { name, kind }]));
 
 /** Everything in one list: failed limits and findings of the run, then the layout. */
@@ -17,7 +20,7 @@ export function reviewRows({ findings = [], limits = [], areas = [] }) {
   const found = findings.filter((f) => f.severity !== 'INFO').map((f) => ({
     verdict: f.severity === 'ERROR' ? 'bad' : 'risky', from: 'Checks', part: f.reference, place: f.place, headline: `${f.reference}: ${f.headline}`, because: f.explanation, todo: f.fix,
   }));
-  const judged = areas.flatMap((a) => a.judged.map((j) => ({ ...j, from: TOOL[a.area].name, kind: TOOL[a.area].kind })));
+  const judged = areas.flatMap((a) => a.judged.map((j) => ({ ...j, ...(j.way && { place: j.way.points[0].at }), from: TOOL[a.area].name, kind: TOOL[a.area].kind })));
   return [...failed, ...found, ...judged].sort(byRank);
 }
 
@@ -84,7 +87,7 @@ export async function renderReview(root, state, api, { title }) {
      <details class="check-coverage hidden" id="rv-accepted"><summary></summary><div></div></details>
      <details class="check-coverage hidden" id="rv-fine"><summary></summary><div></div></details>
      <details class="check-coverage hidden" id="rv-left"><summary></summary><div></div></details>
-     <div class="inst-actions hidden" id="rv-done"><button type="button" class="btn-ghost" id="rv-copy">Copy as Text</button></div>
+     <div class="inst-actions hidden" id="rv-done"><button type="button" class="btn-ghost" id="rv-copy">Copy as Text</button><button type="button" class="btn-ghost hidden" id="rv-rules" title="Writes the required creepage and clearance to the custom rules of the board, so KiCad’s own check applies them">Write Distances to KiCad Rules</button></div>
      <div class="inst-notes"><p>Covers everything that needs no input. Select a finding for its evidence and possible fixes.</p></div>`);
   const $ = (id) => root.querySelector(`#${id}`);
   const form = root.querySelector('.inst-form');
@@ -141,6 +144,8 @@ export async function renderReview(root, state, api, { title }) {
       }));
     });
     $('rv-done').classList.toggle('hidden', !isDone);
+    $('rv-rules').classList.toggle('hidden', !isDone || !state.projectPath || !DISTANCES.some((k) => api.given.get({}, k) != null) || !areas.some((a) => a.area === 'distances' && a.judged.length));
+    $('rv-rules').onclick = () => api.writeDistanceRules();
     $('rv-copy').onclick = () => api.copy(reviewText(state.projectTitle, shown, leftOut, accepted), $('rv-copy'));
   };
 

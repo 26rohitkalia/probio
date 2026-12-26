@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use probio_kicad::accepted::{accept, standing, Accepted, Finding, Standing};
 use probio_kicad::ProbioConfig;
+use probio_sim::copper::insulation;
 use probio_sim::copper::review::{review, Area, AreaReview, Reviewed, Tried};
 use serde::Serialize;
 use tauri::State;
@@ -51,6 +52,33 @@ pub async fn review_layout(
             tried: &tried,
         };
         review(area, of, &mut || ASKED.load(Ordering::Relaxed) == mine).ok_or(STOPPED.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Write the distances that the project asks for to the rules of its board. Gives what to tell.
+#[tauri::command]
+pub async fn write_distance_rules(state: State<'_, AppRuntimeState>) -> Result<String, String> {
+    let copper = board_facts(&state.rt)
+        .copper
+        .ok_or("The project has no board")?;
+    let board = copper.file.clone().ok_or("The board has no file")?.0;
+    let (doc, plot, given) = {
+        let rt = state
+            .rt
+            .lock()
+            .map_err(|_| "state lock poisoned".to_string())?;
+        (
+            rt.doc.clone().ok_or("no schematic loaded")?,
+            rt.last_plot.clone(),
+            assumptions::read(&rt)?,
+        )
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let found = insulation::judge_while(&doc, &copper, plot.as_ref(), &given, &mut || true)
+            .ok_or(STOPPED)?;
+        insulation::write_rules(&board.with_extension("kicad_dru"), &found)
     })
     .await
     .map_err(|e| e.to_string())?

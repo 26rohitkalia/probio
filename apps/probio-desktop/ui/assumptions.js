@@ -23,6 +23,7 @@ export const FIGURES = {
   rise_seconds: { of: 'net', name: 'Rise time', unit: 's', used: ['line', 'xtalk', 'emc', 'wave'] },
   ohms: { of: 'net', name: 'Impedance it should have', unit: 'Ω', used: ['line'] },
   may_move_volts: { of: 'net', name: 'May be moved by', unit: 'V', used: ['xtalk'] },
+  peak_volts: { of: 'net', name: 'Highest voltage to ground', unit: 'V', least: -Infinity, used: ['review'] },
   carries: { of: 'net', name: 'Carries', choices: PAIR_KINDS, used: ['pair'] },
   cable_file: { of: 'net', name: 'Cable at its far end', file: 'pickCableFile', used: ['pair'] },
   driven_by: { of: 'net', name: 'Driven by', words: true, used: ['wave'] },
@@ -34,14 +35,21 @@ export const FIGURES = {
   strobe_error_seconds: { of: 'part', name: 'Timing error between strobe and data', unit: 's', used: ['mem'] },
   watts: { of: 'part', name: 'Heat', unit: 'W', least: 0, used: ['heat'] },
   cable: { of: 'part', name: 'Has a cable', choices: [[true, 'Yes'], [false, 'No']], used: ['emc'] },
+  isolates: { of: 'part', name: 'Isolates its two sides', choices: [[true, 'Yes'], [false, 'No']], used: ['review'] },
   air_c: { of: 'board', name: 'Air around the board', unit: '°C', least: -60, usual: 25, used: ['heat'] },
   part_limit_c: { of: 'board', name: 'Parts may reach', unit: '°C', usual: 125, used: ['heat'] },
   neighbour_volts: { of: 'board', name: 'Swing of other nets', unit: 'V', usual: 3.3, used: ['xtalk'] },
   neighbour_rise_seconds: { of: 'board', name: 'Rise time of other nets', unit: 's', usual: 1e-9, used: ['xtalk'] },
+  isolation_creepage_mm: { of: 'board', name: 'Creepage across isolation', unit: 'mm', used: ['review'] },
+  isolation_clearance_mm: { of: 'board', name: 'Clearance across isolation', unit: 'mm', used: ['review'] },
+  working_creepage_mm: { of: 'board', name: 'Creepage within a circuit', unit: 'mm', used: ['review'] },
+  working_clearance_mm: { of: 'board', name: 'Clearance within a circuit', unit: 'mm', used: ['review'] },
+  working_from_volts: { of: 'board', name: 'Distances apply from', unit: 'V', usual: 60, used: ['review'] },
+  groove_mm: { of: 'board', name: 'Narrowest slot that counts', unit: 'mm', usual: 1, used: ['review'] },
   emission_limit: { of: 'board', name: 'Limits for emissions', choices: EMISSION_LIMITS, usual: 'cispr_b', used: ['emc'] },
 };
 
-export const sayFigure = (key, v) => (FIGURES[key].unit === '°C' ? `${+v.toFixed(1)} °C` : formatEngUnit(v, FIGURES[key].unit, 3));
+export const sayFigure = (key, v) => (['°C', 'mm'].includes(FIGURES[key].unit) ? `${+v.toFixed(FIGURES[key].unit === 'mm' ? 3 : 1)} ${FIGURES[key].unit}` : formatEngUnit(v, FIGURES[key].unit, 3));
 
 /** What was typed: null if nothing, undefined if it makes no sense. */
 export function readFigure(key, text) {

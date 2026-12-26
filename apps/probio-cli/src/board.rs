@@ -15,6 +15,7 @@ use probio_sim::copper::emission::{
 use probio_sim::copper::impedance::{
     choices, judge, ImpedanceQuestion, ImpedanceReport, NetChoice,
 };
+use probio_sim::copper::insulation;
 use probio_sim::copper::memory::{MemoryQuestion, MemoryReport};
 use probio_sim::copper::pairs::{PairKind, PairQuestion, PairReport};
 use probio_sim::copper::review::{rank, review_all, Area, AreaReview, Judged, Reviewed, Tried};
@@ -458,7 +459,23 @@ fn tool(area: Area) -> &'static str {
         Area::Heat => "analyze_heat",
         Area::Switching => "analyze_switching",
         Area::Supplies => "analyze_supply",
+        Area::Distances => "review_design",
     }
+}
+
+/// Write the distances that the project asks for to the rules of its board. Says what was written.
+pub fn write_rules(
+    sch: &Path,
+    doc: &SchematicDocument,
+    run: Option<&crate::SimRun>,
+) -> Result<String, String> {
+    let (_, copper) = crate::board_facts(sch)?;
+    let copper = copper.ok_or("there is no board next to this schematic")?;
+    let given = crate::assumptions(sch)?;
+    let plot = run.map(|r| &r.plot);
+    insulation::judge_while(doc, &copper, plot, &given, &mut || true)
+        .ok_or_else(|| "stopped".to_string())
+        .and_then(|found| insulation::write_rules(&sch.with_extension("kicad_dru"), &found))
 }
 
 /// The checks of a run and the judgements of the layout in one list, worst first.

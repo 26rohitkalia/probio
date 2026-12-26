@@ -2612,6 +2612,7 @@ findings = createFindings({ layer: document.getElementById('pin-layer'), cardEl:
 function showFinding(r) {
   if (state.viewMode === 'analysis') setViewMode('bench');
   const place = boardView.on ? (r.place ? { at: r.place, layer: null } : boardView.canvas.placeOf(r)) : null;
+  if (r.way && (boardView.on || boardView.available)) { boardView.showWay(r.way.points); return; }
   if (place) { boardView.showPlace(place.at, place.layer, 40); return; }
   const comp = r.part && (partNamed(r.part) ?? state.schematic?.components.find((c) => c.part === r.part));
   if (comp) spotlightComponent(comp); else if (r.net) revealNet(r.net); else openFinding(r);
@@ -5469,6 +5470,9 @@ const instApi = {
   findingStandings: (list) => invoke('finding_standings', { findings: list }),
   acceptFinding: (finding, reason) => invoke('accept_finding', { finding, reason }),
   warn: (text) => showToast(text, { tone: 'warn' }),
+  writeDistanceRules: async () => {
+    try { showToast(await invoke('write_distance_rules'), { durationMs: 7000 }); } catch (err) { showToast(String(err), { tone: 'warn', durationMs: 7000 }); }
+  },
   reviewLayout: (area, tried = null) => invoke('review_layout', { area, tried }),
   boardHash: () => boardView.hash,
   openLimits: () => openLimits(),

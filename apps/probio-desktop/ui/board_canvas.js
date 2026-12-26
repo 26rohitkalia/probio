@@ -148,6 +148,7 @@ export class BoardCanvas {
     this.cam = { x: 0, y: 0, scale: 8 };
     this.selected = { part: null, net: null, tracks: null };
     this.mark = null;            // a place that a finding is about
+    this.way = null;             // a way over the surface that a finding is about
     this.loop = null;            // { map, outline, layer } of a switching loop
     this.hovered = null;
     this.trackpadPanMode = true;
@@ -177,6 +178,7 @@ export class BoardCanvas {
     this.loop = null;
     this.selected = { part: null, net: null, tracks: null };
     this.mark = null;
+    this.way = null;
     this.hovered = null;
     this.ruler.clear();
     if (!board) { this._baseCam = null; return; }
@@ -584,6 +586,7 @@ export class BoardCanvas {
       ctx.globalAlpha = 1;
     }
     if (this.selected.part) this._frame(ctx, this.selected.part, t.select, 2);
+    if (this.way) this._drawWay(ctx, t);
     if (this.mark) {
       const [x, y] = this.worldToScreen(this.mark);
       ctx.strokeStyle = t.amber;
@@ -610,6 +613,25 @@ export class BoardCanvas {
     ctx.moveTo(...this.worldToScreen(track.from));
     ctx.lineTo(...this.worldToScreen(track.to));
     ctx.stroke();
+  }
+
+  /** Solid on the front, dashed on the back, with a dot at each end. */
+  _drawWay(ctx, t) {
+    const at = this.way.map((p) => this.worldToScreen(p.at));
+    for (const [width, color] of [[6, t.bg], [2.5, t.amber]]) {
+      ctx.lineWidth = width;
+      ctx.strokeStyle = color;
+      at.slice(1).forEach(([x, y], i) => {
+        ctx.setLineDash(this.way[i].back && this.way[i + 1].back ? [6, 6] : []);
+        ctx.beginPath();
+        ctx.moveTo(...at[i]);
+        ctx.lineTo(x, y);
+        ctx.stroke();
+      });
+    }
+    ctx.setLineDash([]);
+    ctx.fillStyle = t.amber;
+    for (const [x, y] of [at[0], at.at(-1)]) { ctx.beginPath(); ctx.arc(x, y, 4.5, 0, Math.PI * 2); ctx.fill(); }
   }
 
   _frame(ctx, reference, color, width) {
@@ -710,6 +732,7 @@ export class BoardCanvas {
     if (this.selected.net !== net) this._baseCam = null;
     this.selected = { part, net, tracks };
     this.mark = null;
+    this.way = null;
     this._soon();
   }
 

@@ -294,6 +294,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             review::review_layout,
+            review::write_distance_rules,
             live::look_at_kicad,
             live::show_in_kicad,
             live::add_kicad_button,

@@ -43,8 +43,8 @@ pub use schematic::{
 };
 pub use sexpr::{
     apply_symbol_patches_in_memory, compute_contextual_diff, content_hash_fnv64, parse_sexpr,
-    write_symbol_patches_atomic, ByteSpan, CstError, DiffLine, DiffLineKind, SexP, SymbolPatch,
-    WriteBackOutcome, ALLOWED_WRITEBACK_PROPERTIES,
+    save_text, write_symbol_patches_atomic, ByteSpan, CstError, DiffLine, DiffLineKind, SexP,
+    SymbolPatch, WriteBackOutcome, ALLOWED_WRITEBACK_PROPERTIES,
 };
 
 pub use sim_fields::{

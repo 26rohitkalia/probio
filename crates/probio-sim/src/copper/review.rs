@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 
 use super::cooling::{BoardHeat, Surroundings};
 use super::crosstalk::{self, CrosstalkQuestion};
+use super::distances::Way;
 use super::emission::{EmissionQuestion, EmissionStudy};
+use super::insulation;
 use super::pairs::{self, PairQuestion};
 use super::supply::{
     loads, Need, SupplyCopper, SupplyVerdict, UP_TO_HZ, USUAL_SHARE, USUAL_STEP_A,
@@ -30,11 +32,13 @@ pub enum Area {
     Pairs,
     Crosstalk,
     Emissions,
+    Distances,
 }
 
 impl Area {
     /// The quick ones first.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
+        Self::Distances,
         Self::Pairs,
         Self::Crosstalk,
         Self::Emissions,
@@ -52,6 +56,7 @@ impl Area {
             Self::Pairs => "Differential Pairs",
             Self::Crosstalk => "Crosstalk",
             Self::Emissions => "Radiated Emissions",
+            Self::Distances => "Creepage and Clearance",
         }
     }
 }
@@ -66,6 +71,9 @@ pub struct Judged {
     pub headline: String,
     pub because: String,
     pub todo: String,
+    /// Where it is on the board, if it is a way over its surface.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub way: Option<Way>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -133,6 +141,7 @@ pub fn review(area: Area, of: Reviewed, go_on: &mut dyn FnMut() -> bool) -> Opti
         Area::Pairs => pairs_of(of, &mut out, go_on)?,
         Area::Crosstalk => crosstalk_of(of, &mut out, go_on)?,
         Area::Emissions => emissions(of, &mut out),
+        Area::Distances => distances_of(of, &mut out, go_on)?,
     }
     out.judged.sort_by_key(|j| rank(j.verdict));
     Some(out)
@@ -183,6 +192,7 @@ fn switching(of: Reviewed, out: &mut AreaReview, go_on: &mut dyn FnMut() -> bool
         };
         let r = inspect(of.doc, Some(of.copper), stage, &given, &mut |_| go_on())?;
         out.judged.push(Judged {
+            way: None,
             area: Area::Switching,
             part: Some(stage.name.clone()),
             net: None,
@@ -215,6 +225,7 @@ fn supplies(of: Reviewed, out: &mut AreaReview, go_on: &mut dyn FnMut() -> bool)
         let r = SupplyCopper::new(of.doc, Some(of.copper), load, load.volts, &mut |_| go_on())?
             .judge(need);
         out.judged.push(Judged {
+            way: None,
             area: Area::Supplies,
             verdict: match r.verdict {
                 SupplyVerdict::Good => LoopVerdict::Good,
@@ -274,6 +285,7 @@ fn heat(of: Reviewed, out: &mut AreaReview) {
         ));
     }
     out.judged.push(Judged {
+        way: None,
         area: Area::Heat,
         part: r.parts.first().map(|p| p.part.clone()),
         net: None,
@@ -295,6 +307,7 @@ fn pairs_of(of: Reviewed, out: &mut AreaReview, go_on: &mut dyn FnMut() -> bool)
         pairs::judge_while(of.doc, of.copper, &question, &mut |_| go_on())
     };
     let said = |row: pairs::PairRow, because: String, todo: String| Judged {
+        way: None,
         area: Area::Pairs,
         part: None,
         net: Some(row.net),
@@ -343,6 +356,7 @@ fn crosstalk_of(of: Reviewed, out: &mut AreaReview, go_on: &mut dyn FnMut() -> b
                 let volts = rest.iter().map(|o| o.volts.abs()).fold(0.0, f64::max);
                 let is_bad = rest.iter().any(|o| o.verdict == LoopVerdict::Bad);
                 Judged {
+                    way: None,
                     area: Area::Crosstalk,
                     part: None,
                     net: None,
@@ -362,6 +376,7 @@ fn crosstalk_of(of: Reviewed, out: &mut AreaReview, go_on: &mut dyn FnMut() -> b
             let others: Vec<Judged> = first
                 .iter()
                 .map(|o| Judged {
+                    way: None,
                     area: Area::Crosstalk,
                     part: None,
                     verdict: o.verdict,
@@ -372,6 +387,7 @@ fn crosstalk_of(of: Reviewed, out: &mut AreaReview, go_on: &mut dyn FnMut() -> b
                 })
                 .collect();
             out.judged.push(Judged {
+                way: None,
                 area: Area::Crosstalk,
                 part: None,
                 net: Some(r.net),
@@ -388,6 +404,25 @@ fn crosstalk_of(of: Reviewed, out: &mut AreaReview, go_on: &mut dyn FnMut() -> b
     go_on().then_some(())
 }
 
+fn distances_of(of: Reviewed, out: &mut AreaReview, go_on: &mut dyn FnMut() -> bool) -> Option<()> {
+    let found = insulation::judge_while(of.doc, of.copper, of.plot, of.given, go_on)?;
+    out.left_out.extend(found.left_out);
+    out.judged.extend(found.gaps.into_iter().map(|g| {
+        let [net, _] = g.nets;
+        Judged {
+            area: Area::Distances,
+            part: g.across.first().cloned(),
+            net: Some(net),
+            verdict: g.verdict,
+            headline: g.headline,
+            because: g.because,
+            todo: g.todo,
+            way: g.creepage.or(g.clearance),
+        }
+    }));
+    Some(())
+}
+
 fn emissions(of: Reviewed, out: &mut AreaReview) {
     let question = EmissionQuestion::default().with(of.given, of.doc);
     match EmissionStudy::new(of.doc, of.copper, of.plot, &question) {
@@ -400,6 +435,7 @@ fn emissions(of: Reviewed, out: &mut AreaReview) {
                 ));
             }
             out.judged.push(Judged {
+                way: None,
                 area: Area::Emissions,
                 part: None,
                 net: r.nets.first().map(|n| n.signal.net.clone()),

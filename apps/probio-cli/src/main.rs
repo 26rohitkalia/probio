@@ -106,10 +106,14 @@ enum SubCmd {
         /// the parts, instead of ideal wires
         #[arg(long)]
         board: bool,
-        /// Also evaluate the board with every layout tool: pairs, crosstalk, emissions, temperature,
+        /// Also evaluate the board with every layout tool: creepage and clearance, pairs, crosstalk, emissions, temperature,
         /// switching loops and supplies. Only a certain problem fails the review.
         #[arg(long)]
         layout: bool,
+        /// Write the creepage and clearance that `probio.toml` asks for to the custom rules of the
+        /// board, so KiCad's own check applies them
+        #[arg(long)]
+        write_rules: bool,
         #[arg(long)]
         json: bool,
     },
@@ -1216,6 +1220,7 @@ fn run() -> ExitCode {
             stop,
             board,
             layout,
+            write_rules,
             json,
         } => {
             let run = resolve_sch_path(&project).and_then(|sch| {
@@ -1234,6 +1239,9 @@ fn run() -> ExitCode {
                 let areas = layout
                     .then(|| board::review_layout(&sch, &doc, Some(&run)))
                     .transpose()?;
+                if write_rules {
+                    eprintln!("{}", board::write_rules(&sch, &doc, Some(&run))?);
+                }
                 Ok((run, doc.assumed_ground, areas, accepted_findings(&sch)?))
             });
             let (mut run, zero, mut areas, accepted) = match run {

@@ -516,6 +516,30 @@ What it leaves out, and what is assumed:
 - Where there is no plane at all, a fixed rough guess of the coupling, on the large side. It says so.
 - A symbol that names no outputs gives no hint of what switches. Any pin of such a chip is taken to be one, and the result is then never called more than risky.
 
+### Creepage and clearance (`crates/probio-sim/src/copper/distances.rs`, `insulation.rs`)
+
+A shortest way over a surface is straight except where it touches a corner. So the search goes over copper, the corners
+of the board, its cut-outs and its holes without copper, and the straight lines between them that stay on the board. Over
+an edge, the side of the board is unrolled into the plane, where the way is straight too. Copper without a net shortens a
+way by its own length. A cut-out narrower than 1 mm, or than the figure in KiCad's board setup, does not count.
+
+| Case | Known answer | Ours |
+|---|---|---|
+| Slot, notch, round cut-out, hole, round pads, copper between, nothing | KiCad 10.0.6 | within 0.03 % |
+| 24 random boards with up to four slots and round cut-outs | KiCad 10.0.6 | within 0.0002 mm |
+| Eight real boards with isolation | KiCad 10.0.6 | the same to 0.01 mm |
+| Over an edge, straight and at an angle | closed form | exact |
+| Through a round hole to the other side, three cases | all pairs of 1440 places on its rim | within 0.2 % |
+
+What it leaves out, and what is assumed:
+
+- The distance required. It follows from a standard, the pollution, the material, the altitude and the grade of insulation. The user enters it.
+- Copper on inner layers, and ways over or under the body of a part. Solder mask does not count as insulation.
+- Through a cut-out to the other side, clearance is the straight line, which is never more than the real way.
+- Cut corners of pads count as if they were not cut, which gives a little less than the real distance.
+- A part isolates if its class, library or description says so. Its two sides are the left and the right of its symbol, or its units. A capacitor between two circuits that are kept apart does not join them.
+- It is a check of a design, not a certificate.
+
 ### Side effects of fixes (`crates/probio-sim/src/checks/effects.rs`, `crates/probio-sim/src/copper/patch.rs`)
 
 A fix is applied to a copy of the design, and each check that the change can reach runs before and after it. Only what

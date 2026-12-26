@@ -31,9 +31,19 @@ pub fn clearance_beside(board: &Path) -> f64 {
 /// The least width of a track that the project of a board allows, if it says.
 #[must_use]
 pub fn narrowest_beside(board: &Path) -> Option<f64> {
+    rule_beside(board, "min_track_width")
+}
+
+/// The width of a cut-out that KiCad counts for creepage, if the project of a board says.
+#[must_use]
+pub fn groove_beside(board: &Path) -> Option<f64> {
+    rule_beside(board, "min_groove_width")
+}
+
+fn rule_beside(board: &Path, name: &str) -> Option<f64> {
     let text = std::fs::read_to_string(board.with_extension("kicad_pro")).ok()?;
     let project: serde_json::Value = serde_json::from_str(&text).ok()?;
-    let least = project["board"]["design_settings"]["rules"]["min_track_width"].as_f64();
+    let least = project["board"]["design_settings"]["rules"][name].as_f64();
     least.filter(|mm| *mm > 0.0)
 }
 

@@ -67,6 +67,8 @@ pub struct Pad {
     angle: f64,
     half: Point,
     round: bool,
+    /// Radius of its corners, if it is a rectangle.
+    corner: f64,
     /// Widest size of its hole, 0 without one.
     pub hole: f64,
     /// From the pad to the die, as the footprint states it. 0 if it does not.
@@ -112,6 +114,8 @@ pub struct BoardLayout {
     pub track_ids: Vec<String>,
     /// The edge of the board and of cut-outs, as separate lines.
     pub edges: Vec<Vec<Point>>,
+    /// Holes without copper in them, as closed outlines.
+    pub bores: Vec<Vec<Point>>,
 }
 
 impl BoardLayout {
@@ -162,6 +166,7 @@ impl BoardLayout {
                     &[p.at[0], p.at[1], p.angle, p.half[0], p.half[1], p.hole],
                 );
                 p.round.hash(h);
+                put(h, &[p.corner]);
                 p.outlines.iter().for_each(|o| put(h, o.as_flattened()));
             });
         }
@@ -179,6 +184,9 @@ impl BoardLayout {
         }
         for e in &self.edges {
             add(6, &|h| put(h, e.as_flattened()));
+        }
+        for b in &self.bores {
+            add(7, &|h| put(h, b.as_flattened()));
         }
         sum
     }
@@ -223,6 +231,7 @@ impl Pad {
             angle: 0.0,
             half,
             round: false,
+            corner: 0.0,
             hole: 0.0,
             die_mm: 0.0,
             outlines: Vec::new(),
@@ -290,13 +299,7 @@ impl Pad {
         let [hx, hy] = self.half;
         let main: Vec<Point> = if self.round {
             let r = hx.min(hy);
-            (0..24)
-                .map(|k| {
-                    let (s, c) = (f64::from(k) * std::f64::consts::TAU / 24.0).sin_cos();
-                    let side = |k: f64, half: f64| if k < 0.0 { r - half } else { half - r };
-                    [side(c, hx) + r * c, side(s, hy) + r * s]
-                })
-                .collect()
+            rounded([hx, hy], r, 24)
         } else {
             vec![[-hx, -hy], [hx, -hy], [hx, hy], [-hx, hy]]
         };
@@ -311,6 +314,34 @@ impl Pad {
                     .collect()
             })
             .collect()
+    }
+
+    /// Lines with a radius that its copper reaches out to: its rim, without any rounding of points.
+    #[must_use]
+    pub fn lines(&self) -> Vec<([Point; 2], f64)> {
+        let place = |p: Point| {
+            let p = turn(p, self.angle);
+            [self.at[0] + p[0], self.at[1] + p[1]]
+        };
+        let around = |o: &[Point]| -> Vec<([Point; 2], f64)> {
+            (0..o.len())
+                .map(|k| ([place(o[k]), place(o[(k + 1) % o.len()])], 0.0))
+                .collect()
+        };
+        let [hx, hy] = self.half;
+        let mut out = if self.round {
+            let r = hx.min(hy);
+            vec![([place([r - hx, r - hy]), place([hx - r, hy - r])], r)]
+        } else {
+            let r = self.corner;
+            let (x, y) = (hx - r, hy - r);
+            around(&[[-x, -y], [x, -y], [x, y], [-x, y]])
+                .into_iter()
+                .map(|(line, _)| (line, r))
+                .collect()
+        };
+        out.extend(self.outlines.iter().flat_map(|o| around(o)));
+        out
     }
 
     /// No point of the pad is further than this from its position.
@@ -562,6 +593,44 @@ fn is_kicads_default(layers: &[CopperLayer]) -> bool {
             .all(|l| l.below.is_some_and(|d| (d.permittivity - 4.5).abs() < 1e-9))
 }
 
+/// Corners around a circle, or two half circles and what is between them.
+fn rounded([hx, hy]: Point, r: f64, count: u32) -> Vec<Point> {
+    (0..count)
+        .map(|k| {
+            let (s, c) = (f64::from(k) * std::f64::consts::TAU / f64::from(count)).sin_cos();
+            let side = |k: f64, half: f64| if k < 0.0 { r - half } else { half - r };
+            [side(c, hx) + r * c, side(s, hy) + r * s]
+        })
+        .collect()
+}
+
+/// The outline of a hole without copper.
+fn read_bore(pad: &SexP, home: (Point, f64)) -> Option<Vec<Point>> {
+    if pad.as_list()?.get(2)?.as_atom()? != "np_thru_hole" {
+        return None;
+    }
+    let place = pad.find_child("at")?;
+    let sizes: Vec<f64> = pad
+        .find_child("drill")?
+        .as_list()?
+        .iter()
+        .filter_map(|d| d.as_atom()?.parse::<f64>().ok())
+        .collect();
+    let (x, y) = (*sizes.first()?, *sizes.get(1).or(sizes.first())?);
+    let moved = turn(point(place)?, home.1);
+    let angle = place.f64_at(3).unwrap_or(0.0);
+    let ring = || {
+        rounded([x / 2.0, y / 2.0], x.min(y) / 2.0, 96)
+            .into_iter()
+            .map(|p| {
+                let p = turn(p, angle);
+                [home.0[0] + moved[0] + p[0], home.0[1] + moved[1] + p[1]]
+            })
+            .collect()
+    };
+    (x > 0.0 && y > 0.0).then(ring)
+}
+
 fn read_pad(
     pad: &SexP,
     reference: &str,
@@ -617,6 +686,9 @@ fn read_pad(
         layers: copper,
         angle,
         half: [size[0] / 2.0, size[1] / 2.0],
+        corner: child_number(pad, "roundrect_rratio")
+            .filter(|_| shape == "roundrect")
+            .map_or(0.0, |share| (share * size[0].min(size[1])).max(0.0)),
         round: matches!(shape, "circle" | "oval") || (shape == "custom" && anchor_round),
         hole: pad
             .find_child("drill")
@@ -889,6 +961,7 @@ pub fn read_layout(source: &str) -> Result<BoardLayout, CstError> {
                         .push(points.into_iter().map(|p| place_at(p, home)).collect());
                 }
                 for pad in node.children_with_head("pad") {
+                    out.bores.extend(read_bore(pad, home));
                     out.pads
                         .extend(read_pad(pad, reference, home, &layers, &mut nets));
                 }

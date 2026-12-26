@@ -104,6 +104,8 @@ pub mod figure {
     pub const RISE_SECONDS: &str = "rise_seconds";
     pub const OHMS: &str = "ohms";
     pub const MAY_MOVE_VOLTS: &str = "may_move_volts";
+    /// Highest voltage to ground.
+    pub const PEAK_VOLTS: &str = "peak_volts";
     pub const CARRIES: &str = "carries";
     /// Touchstone file of the cable or connector at the far end, relative to the project.
     pub const CABLE_FILE: &str = "cable_file";
@@ -112,6 +114,8 @@ pub mod figure {
     pub const DRIVER_MODEL: &str = "driver_model";
     // Of a part.
     pub const WATTS: &str = "watts";
+    /// It keeps the circuits on its two sides apart.
+    pub const ISOLATES: &str = "isolates";
     pub const CABLE: &str = "cable";
     /// Relative to the project.
     pub const IBIS_FILE: &str = "ibis_file";
@@ -129,6 +133,15 @@ pub mod figure {
     pub const EMISSION_LIMIT: &str = "emission_limit";
     pub const NEIGHBOUR_VOLTS: &str = "neighbour_volts";
     pub const NEIGHBOUR_RISE_SECONDS: &str = "neighbour_rise_seconds";
+    /// Least distances over the surface and through the air, across parts that isolate.
+    pub const ISOLATION_CREEPAGE_MM: &str = "isolation_creepage_mm";
+    pub const ISOLATION_CLEARANCE_MM: &str = "isolation_clearance_mm";
+    /// The same between nets of one circuit that differ by a high voltage.
+    pub const WORKING_CREEPAGE_MM: &str = "working_creepage_mm";
+    pub const WORKING_CLEARANCE_MM: &str = "working_clearance_mm";
+    pub const WORKING_FROM_VOLTS: &str = "working_from_volts";
+    /// A cut-out has to be this wide to count.
+    pub const GROOVE_MM: &str = "groove_mm";
     // Of any.
     pub const NOTE: &str = "note";
 }
@@ -138,7 +151,7 @@ impl Figure {
     pub fn check(&self, name: &str) -> Result<(), String> {
         use figure as f;
         let is_right = match (name, self) {
-            (f::CABLE, Self::Flag(_)) => true,
+            (f::CABLE | f::ISOLATES, Self::Flag(_)) => true,
             (
                 f::CARRIES
                 | f::CABLE_FILE
@@ -150,7 +163,7 @@ impl Figure {
                 | f::NOTE,
                 Self::Text(t),
             ) => !t.trim().is_empty(),
-            (f::AIR_C, Self::Number(v)) => v.is_finite(),
+            (f::AIR_C | f::PEAK_VOLTS, Self::Number(v)) => v.is_finite(),
             (f::WATTS, Self::Number(v)) => v.is_finite() && *v >= 0.0,
             (
                 f::HERTZ
@@ -163,7 +176,13 @@ impl Figure {
                 | f::STROBE_ERROR_SECONDS
                 | f::PART_LIMIT_C
                 | f::NEIGHBOUR_VOLTS
-                | f::NEIGHBOUR_RISE_SECONDS,
+                | f::NEIGHBOUR_RISE_SECONDS
+                | f::ISOLATION_CREEPAGE_MM
+                | f::ISOLATION_CLEARANCE_MM
+                | f::WORKING_CREEPAGE_MM
+                | f::WORKING_CLEARANCE_MM
+                | f::WORKING_FROM_VOLTS
+                | f::GROOVE_MM,
                 Self::Number(v),
             ) => v.is_finite() && *v > 0.0,
             _ => false,
@@ -193,6 +212,14 @@ impl Figure {
             f::EMISSION_LIMIT,
             f::NEIGHBOUR_VOLTS,
             f::NEIGHBOUR_RISE_SECONDS,
+            f::PEAK_VOLTS,
+            f::ISOLATES,
+            f::ISOLATION_CREEPAGE_MM,
+            f::ISOLATION_CLEARANCE_MM,
+            f::WORKING_CREEPAGE_MM,
+            f::WORKING_CLEARANCE_MM,
+            f::WORKING_FROM_VOLTS,
+            f::GROOVE_MM,
             f::NOTE,
         ];
         Err(if known.contains(&name) {

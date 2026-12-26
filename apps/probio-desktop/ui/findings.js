@@ -139,7 +139,7 @@ export function createFindings({ layer, cardEl, button }, hooks) {
       ${r.because ? `<span>${escapeHtml(r.because)}</span>` : ''}
       ${r.todo ? `<span class="t-ink">${escapeHtml(r.todo)}</span>` : ''}
       ${hooks.isCurrent() ? '' : '<span class="t-warn">The design was simulated again since this review.</span>'}
-      <div class="finding-actions"><button type="button" class="btn-ghost btn-small" data-open>Open ${escapeHtml(r.kind || !r.part ? r.from : 'Part')}</button><button type="button" class="btn-ghost btn-small" data-accept>Accept…</button></div>`;
+      <div class="finding-actions"><button type="button" class="btn-ghost btn-small" data-open>${r.kind === 'given' ? 'Enter Distances' : `Open ${escapeHtml(r.kind || !r.part ? r.from : 'Part')}`}</button><button type="button" class="btn-ghost btn-small" data-accept>Accept…</button></div>`;
     cardEl.querySelectorAll('[data-step]').forEach((b) => b.addEventListener('click', () => step(Number(b.dataset.step))));
     cardEl.querySelector('[data-close]').addEventListener('click', close);
     cardEl.querySelector('[data-open]').addEventListener('click', () => hooks.open(r));

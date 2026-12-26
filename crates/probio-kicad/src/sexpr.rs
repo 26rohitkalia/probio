@@ -568,6 +568,17 @@ pub(crate) fn replace_with_backup(
 }
 
 /// Replace a file, with a copy of what it was in `.probio/backups`. Gives the path of the copy.
+/// Write a file of a project that may not be there yet. What was in it is kept in `.probio/backups/`.
+pub fn save_text(file: &Path, old_text: Option<&str>, new_text: &str) -> Result<(), CstError> {
+    match old_text {
+        Some(old) => {
+            let folder = file.parent().unwrap_or_else(|| Path::new("."));
+            save_with_backup(file, folder, old, new_text).map(drop)
+        }
+        None => Ok(fs::write(file, new_text)?),
+    }
+}
+
 pub(crate) fn save_with_backup(
     sch_path: &Path,
     project_root: &Path,

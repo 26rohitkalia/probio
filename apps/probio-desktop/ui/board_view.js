@@ -318,6 +318,14 @@ export function createBoardView(invoke, hooks) {
     return true;
   }
 
+  /** The shortest way over the surface between two nets. */
+  function showWay(points) {
+    const [xs, ys] = [0, 1].map((k) => points.map((p) => p.at[k]));
+    const middle = [xs, ys].map((v) => (Math.min(...v) + Math.max(...v)) / 2);
+    const span = Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
+    if (showPlace(middle, points[0].back ? board.layers.length - 1 : 0, Math.max(10, span * 2.5))) { canvas.mark = null; canvas.way = points; }
+  }
+
   // -------------------------------------------------------------------------
   // Track widths
   // -------------------------------------------------------------------------
@@ -423,7 +431,7 @@ export function createBoardView(invoke, hooks) {
   $('board-ruler').addEventListener('click', () => setRuler(!canvas.ruler.on));
 
   return {
-    load, onRun, forget, show, select, showPlace, showLoops, closeLoops, showStackup, setRuler, stepLayer, escape, setMode, tryWidth, trackHtml, wireTrack,
+    load, onRun, forget, show, select, showPlace, showWay, showLoops, closeLoops, showStackup, setRuler, stepLayer, escape, setMode, tryWidth, trackHtml, wireTrack,
     get on() { return on; },
     get canvas() { return canvas; },
     get available() { return !!board; },

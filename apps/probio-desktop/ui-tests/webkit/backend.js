@@ -462,6 +462,8 @@ window.__TAURI__ = {
         case 'stop_tool':
           window.__stopped = (window.__stopped || 0) + 1;
           return null;
+        case 'write_distance_rules':
+          return '1 rule written to t.kicad_dru. KiCad applies it after the board is opened again';
         case 'review_layout':
           return window.__review(a.area, a.tried);
         case 'judge_pairs':
