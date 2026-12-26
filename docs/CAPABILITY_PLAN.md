@@ -193,14 +193,38 @@ They are not to be implemented from until the full text has been read.
 - Large signal later: harmonic balance needs its own device models. ngspice does not expose them in a form that fits.
   This is a separate decision, not part of this plan.
 
+### Digital parts of PSpice libraries (gap 17)
+
+ngspice converts gates, flip-flops, latches, `LOGICEXP` and `PINDLY` only if a subcircuit contains nothing else, and ignores
+I/O models and `CONSTRAINT` [S22]. Two ways around this were tried on one small mixed part (comparator, NAND gate, output
+stage) with ngspice 47:
+
+| | A: gates moved to their own subcircuit, converted by ngspice | B: own translation |
+|---|---|---|
+| Runs | yes | yes |
+| Falling delay, 20 ns gate and RC output | 28 ns, 27 expected | 32 ns, 30 expected |
+| Part supplied with 3.3 V, circuit parameter `vcc` = 5 | **output 4.95 V** | levels follow the supply pin |
+
+A takes one logic level for the whole circuit and is wrong without an error on a board with 5 V and 3.3 V logic. **B is
+used.** A remains as a reference for purely digital parts.
+
+1. Gates, flip-flops and latches map to the event-driven models of ngspice, with their delays.
+2. Where a digital pin meets an analog node, an input threshold and an output with resistance are added. Both refer to the
+   supply pins of the part and take their values from the I/O model of the library. Connections between digital pins
+   stay digital.
+3. `LOGICEXP` and `PINDLY` are broken down into gates and delays. Conditional delays are the hardest part.
+4. `CONSTRAINT` becomes a report of setup, hold and pulse width violations.
+5. RAM, ROM, PLA and stimulus parts are refused by name until the corpus shows a need.
+
+Limits: typical delays only at first, and the result says so. Unknown states and power-up states can differ from PSpice.
+No PSpice results are available for comparison yet.
+
 ### Models and constraints (gaps 17, 18)
 
 - PSpice libraries: the dialect of each library is detected. PSpice mode is a setting of the whole simulator and
   changes how `.lib` is read, which breaks HSPICE libraries [S22]. A design that mixes dialects therefore needs its PSpice
   libraries translated before the run, so translation is the main path and the mode is the reference for testing it.
-- ngspice converts gates, flip-flops, latches, `LOGICEXP` and `PINDLY` if a subcircuit contains nothing else [S22]. Mixed
-  subcircuits are split into a digital and an analog part. RAM, ROM, PLA and stimulus parts are not supported. Thresholds
-  and drive strengths of digital parts are ignored by ngspice and are to be added at the boundary.
+- Digital `U` parts: own translation, described below.
 - An untranslatable line stops the import and is named. A part is never simulated with a line left out.
 - Encrypted libraries are recognised and refused with a clear message.
 - Behavioural models from datasheet values the user confirms, extending the present regulators: op-amps, MOSFETs, gate drivers,
@@ -218,7 +242,9 @@ Each step is merged in parts, each with its tests. A step begins when the one it
 | 0.1 Fix `LIMIT` and look for other functions with the same name and another meaning | `deck.rs` | each function of the PSpice reference has a test with a known value |
 | 0.2 Corpus: a few dozen public plain-text vendor models; count what loads and converges | test tool, models not stored in the repository | rate before and after is recorded |
 | 0.3 Dialect detection and translation | new `probio-kicad/src/dialect.rs` | same results as PSpice mode on the corpus |
-| 0.4 Mixed digital and analog subcircuits | as 0.3 | truth tables and delays of the library |
+| 0.4a Gates, flip-flops, latches and their analog boundary | new `probio-kicad/src/digital.rs` | truth tables; delays; 5 V and 3.3 V parts in one circuit; same result as ngspice on purely digital parts; latch and oscillator tests |
+| 0.4b Count of digital types used by the corpus | as 0.2 | decides the order of 0.4c |
+| 0.4c `LOGICEXP`, `PINDLY`, `CONSTRAINT` | as 0.4a | logic and delays of datasheets; each violation is reported |
 | 0.5 Import: drop a file, match pins to the symbol, self-test, clear refusal | `model_match.rs`, part model picker | a wrong pin order is noticed |
 
 ### Step 1: Engine and accurate lines
@@ -330,6 +356,7 @@ Scope changed by this plan: DDR3, DDR4 and a local full-wave solver were exclude
 | Laminate and foil data missing from KiCad files | Loss off by a factor of 2 in copper | Give a range over typical foils, not one value |
 | Via formula used outside its limits | Wrong eye | Detect the listed cases and state "not solved" |
 | A PSpice construct is translated wrongly | Wrong result without an error | Compare with PSpice mode, known values per function, refuse unknown lines |
+| Digital feedback or power-up state differs from PSpice | Wrong start or oscillation | Own tests for latches and oscillators; state the assumed start |
 | Large switching models are slow or do not converge | Part unusable | Measure in 0.2, offer the averaged model of 5.1 |
 | Full-wave solver exceeds the memory of a 2015 MacBook Air | Step 6 not usable there | 6.1 decides before the solver is written |
 | Too few models | Results cover part of the board only | Step 0 first, further models alongside; coverage is always shown |
