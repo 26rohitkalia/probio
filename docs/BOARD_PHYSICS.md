@@ -383,7 +383,12 @@ Each net is followed from the pad that drives or holds it to the one furthest aw
 the same layer, the cross-section of both is solved as for track impedance, ground between them included. Then an edge
 is sent down the neighbour and both lines are solved in time, cell by cell, with the output resistance, inputs,
 resistors and capacitors at their ends. So a net that only a large resistor holds comes out far worse than one a chip
-drives, and reflections are part of the result. Where either end may drive, the worse case counts.
+drives, and reflections are part of the result. Where either end may drive, the worse case counts. A bus such as I²C
+rests on its resistor when it is disturbed, and is pulled down by a chip when it disturbs others.
+
+To find the worst net of a board, all are ranked by a quick estimate of what their five closest neighbours do together,
+and the first 20 are solved. On five of six open boards [36, 37, 39] this gave the worst of the first 150, and on the
+sixth one that is 4 % less bad. So the worst net can be missed by a little, and any net can be asked about by name.
 
 | Case | Known answer | Ours |
 |---|---|---|
@@ -399,7 +404,7 @@ What it leaves out, and what is assumed:
 
 - Tracks on the next layer without a plane between, branches off the longest way, vias and pads side by side.
 - Neighbours are solved one at a time and their peaks added up, as if all came at the same moment. That is the worst case.
-- 25 Ω inside an output and 5 pF for an input. 3.3 V and 1 ns for a neighbour that no run shows, and 0.3 to 0.6 V at its own speed for half of a fast pair that its name gives away. 400 mV is what a logic input has to spare.
+- 25 Ω inside an output and 5 pF for an input. 3.3 V and 1 ns for a neighbour that no run shows, and 0.3 to 0.6 V at its own speed for half of a fast pair that its name gives away. 12 ns for I²C, the fastest fall its standard allows at 3.3 V in fast mode [38]. 400 mV is what a logic input has to spare.
 - Where there is no plane at all, a fixed rough guess of the coupling, on the large side. It says so.
 - A symbol that names no outputs gives no hint of what switches. Any pin of such a chip is taken to be one, and the result is then never called more than risky.
 
@@ -435,3 +440,5 @@ What it leaves out, and what is assumed:
 - USB on a microcontroller or a serial bridge is taken to be full speed, all other USB high speed, until told otherwise.
 36. Antmicro, *Jetson Orin Baseboard*, KiCad files with stackup and net classes. https://github.com/antmicro/jetson-orin-baseboard
 37. Antmicro, *SO-DIMM DDR5 Tester*, KiCad files of twelve layers with stackup and net classes. https://github.com/antmicro/sodimm-ddr5-tester
+38. NXP, *UM10204 I²C-bus specification and user manual*: fall time in fast mode, at least 20 ns · VDD / 5.5 V. https://www.nxp.com/docs/en/user-guide/UM10204.pdf
+39. Antmicro, KiCad files of the *LPDDR4 Test Board*, *Artix DC-SCM*, *Kria K26 Devboard* and *Jetson Nano Baseboard*. https://github.com/antmicro

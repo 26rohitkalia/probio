@@ -7,23 +7,30 @@ use std::path::Path;
 use probio_core::signal::{PlotData, Trace, TraceValues};
 use probio_core::{TraceId, Unit};
 use probio_kicad::layout::read_layout;
-use probio_kicad::{figure, parse_kicad_sch_str, About, Figure, SchematicDocument};
+use probio_kicad::{figure, parse_kicad_sch_str, About, Assumptions, Figure, SchematicDocument};
 use probio_sim::copper::crosstalk::{
     judge, Change, ChangeKind, CrosstalkQuestion, CrosstalkReport,
 };
+use probio_sim::copper::review::{review, Area, Reviewed};
 use probio_sim::copper::route::route;
 use probio_sim::copper::switching::LoopVerdict;
 use probio_sim::copper::BoardCopper;
 
 /// Each net goes from an output of `U1` to an input of `U2`, or is held by a resistor to ground instead.
+/// A bus has both.
 fn schematic(nets: &[(&str, Option<&str>)]) -> SchematicDocument {
+    schematic_with(nets, "output")
+}
+
+/// `kind` is what the symbol of `U1` says about its pins.
+fn schematic_with(nets: &[(&str, Option<&str>)], kind: &str) -> SchematicDocument {
     let mut symbols = String::new();
     let mut text = String::new();
-    for (chip, kind, x) in [("U1", "output", 100), ("U2", "input", 200)] {
+    for (chip, kind, x) in [("U1", kind, 100), ("U2", "input", 200)] {
         let mut pins =
             String::from(r#"(pin power_in line (at 0 -10 0) (length 0) (name "G") (number "99"))"#);
         for (k, (net, held)) in nets.iter().enumerate() {
-            if held.is_some() && chip == "U1" {
+            if held.is_some() && chip == "U1" && !net.contains("SCL") {
                 continue;
             }
             let y = 10 * k;
@@ -393,5 +400,112 @@ fn the_worst_net_is_the_one_that_all_neighbours_move_most() {
     // The list says the same as a look at the net itself.
     for o in &r.others {
         assert!((o.volts - own(&o.net).volts).abs() < 1e-9, "{o:?}");
+    }
+}
+
+/// A bus rests on its resistor, but its edges come from the chip that pulls it down.
+#[test]
+fn a_bus_on_a_large_resistor_still_disturbs_its_neighbours() {
+    let of = |net: &str, held: Option<&str>| {
+        let doc = schematic(&[(net, held), ("DATA", None)]);
+        let copper = board(&[track(net, 30.0), track("DATA", 30.4)], "");
+        ask(&doc, &copper, &about("DATA"))
+    };
+    let (plain, bus) = (of("CLK", None), of("I3C_SCL", Some("357k")));
+    assert!(plain.volts > 0.1);
+    // Either end of a bus may pull it down, and the worse one counts.
+    let more = bus.volts / plain.volts;
+    assert!((0.99..1.4).contains(&more), "{more}");
+    // I²C falls no faster than its standard allows, so it does less.
+    let slow = of("I2C_SCL", Some("4.7k"));
+    assert!((slow.neighbours[0].edge_s - 12e-9).abs() < 1e-12);
+    assert!(slow.volts < 0.5 * plain.volts);
+}
+
+/// Only some nets are solved when none is asked about, and the worst must be among them.
+#[test]
+fn the_worst_net_is_found_among_many() {
+    let names: Vec<String> = (0..27).map(|k| format!("N{k}")).collect();
+    // Long and loose ones, and short tight groups of three, whose middle has two neighbours.
+    let nets: Vec<(&str, Option<&str>)> = names.iter().map(|n| (n.as_str(), None)).collect();
+    let doc = schematic(&nets);
+    let mut y = 2.0;
+    let tracks: Vec<Track> = names
+        .iter()
+        .enumerate()
+        .map(|(k, n)| {
+            let is_tight = k >= 18;
+            let is_first = if is_tight { k % 3 == 0 } else { k % 2 == 0 };
+            y += match (is_first, is_tight) {
+                (true, _) => 2.5,
+                (false, true) => 0.32,
+                (false, false) => 0.6,
+            };
+            let mut t = track(n, y);
+            if is_tight {
+                t.x = [10.0, 45.0];
+            }
+            t
+        })
+        .collect();
+    let copper = board(&tracks, "");
+    let found = ask(&doc, &copper, &CrosstalkQuestion::default());
+    let most = names
+        .iter()
+        .map(|n| judge(&doc, &copper, None, &about(n)).unwrap().volts)
+        .fold(0.0, f64::max);
+    assert!(most > 0.1);
+    assert!(
+        (found.volts / most - 1.0).abs() < 1e-6,
+        "{} of {most}",
+        found.volts
+    );
+}
+
+/// A bus gives one line for each of the worst nets in the review, and one for all the others.
+#[test]
+fn a_bus_does_not_flood_the_review() {
+    let names: Vec<String> = (0..8).map(|k| format!("D{k}")).collect();
+    let nets: Vec<(&str, Option<&str>)> = names.iter().map(|n| (n.as_str(), None)).collect();
+    let doc = schematic(&nets);
+    let tracks: Vec<Track> = names
+        .iter()
+        .zip(0_u8..)
+        .map(|(n, k)| track(n, 20.0 + 0.35 * f64::from(k)))
+        .collect();
+    let copper = board(&tracks, "");
+    let given = Assumptions::default();
+    let of = Reviewed {
+        doc: &doc,
+        copper: &copper,
+        flows: None,
+        plot: None,
+        given: &given,
+    };
+    let r = review(Area::Crosstalk, of, &mut || true).unwrap();
+    assert_eq!(r.judged.len(), 5);
+    let last = r.judged.last().unwrap();
+    assert!(last.net.is_none() && last.verdict != LoopVerdict::Good);
+    assert_eq!(last.headline, "4 more nets are disturbed");
+}
+
+/// Where a symbol doesn't say which pins are outputs, nothing is worse than risky, in the list too.
+#[test]
+fn an_unknown_driver_is_never_worse_than_risky() {
+    let nets = [("A", None), ("B", None), ("C", None)];
+    let tracks = [track("A", 30.0), track("B", 30.35), track("C", 30.7)];
+    let copper = board(&tracks, "");
+    for (kind, worst) in [
+        ("output", LoopVerdict::Bad),
+        ("passive", LoopVerdict::Risky),
+    ] {
+        let q = CrosstalkQuestion {
+            limit_v: Some(0.05),
+            ..CrosstalkQuestion::default()
+        };
+        let r = ask(&schematic_with(&nets, kind), &copper, &q);
+        assert_eq!(r.verdict, worst);
+        assert_eq!(r.others.len(), 3);
+        assert!(r.others.iter().all(|o| o.verdict == worst));
     }
 }

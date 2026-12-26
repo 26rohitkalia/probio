@@ -88,16 +88,16 @@ program on throttled efficiency cores. That stands in for an old laptop. No 2015
 | `probio impedance` | 0.2 s | 1.5 s | 0.1 s | 0.4 s |
 | `probio emissions` | 0.1 s | 0.2 s | 0.1 s | 0.3 s |
 | `probio pairs` | 0.5 s | 3.9 s | no pairs | |
-| `probio crosstalk` | 0.6 s | 4.3 s | 0.2 s | 1.6 s |
+| `probio crosstalk` | 1.0 s | 7.3 s | 1.0 s | 3.7 s |
 | `probio heat` | 0.9 s | 6.5 s | 0.2 s | 0.9 s |
 | `probio switching` | 2.4 s | 14.9 s | 1.2 s | 7.0 s |
 | `probio supply` | 4.9 s | 30.5 s | 8.8 s | 54.8 s |
-| `probio review --layout` | 3.0 s | 18.6 s | 9.0 s | 56.8 s |
+| `probio review --layout` | 3.3 s | 20.1 s | 6.9 s | 38.6 s |
 
 `supply` and `switching` also try fixes and solve the board again for each, which the review leaves out.
 
 A published board of twelve layers, 727 parts and 32 supplies takes 61 s for the whole review and 198 s for all of
-`supply`, or 10 to 20 s for one chip, on fast cores. It needs up to 1.8 GB of memory for that. Every other tool answers
-within 5 s.
+`supply`, or 10 to 20 s for one chip, on fast cores. It needs up to 1.8 GB of memory for that. Crosstalk takes 7 s,
+and every other tool answers within 5 s.
 On more layers, nearly all time goes into the planes around the six supplies that the review solves. In the
 app this work is done in the background, and the review shows each area as soon as it is judged.

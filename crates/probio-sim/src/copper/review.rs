@@ -303,6 +303,9 @@ fn pairs_of(of: Reviewed, out: &mut AreaReview) {
     }
 }
 
+/// Nets that get a line of their own besides the worst.
+const MOST_NETS: usize = 3;
+
 fn crosstalk_of(of: Reviewed, out: &mut AreaReview) {
     let question = CrosstalkQuestion {
         given: of.given.clone(),
@@ -313,14 +316,41 @@ fn crosstalk_of(of: Reviewed, out: &mut AreaReview) {
             let others = r.others.into_iter().filter(|o| {
                 o.net != r.net && matches!(o.verdict, LoopVerdict::Bad | LoopVerdict::Risky)
             });
-            let others: Vec<Judged> = others
+            let others: Vec<_> = others.collect();
+            // Lines of a bus all disturb each other. The first few tell, and the tool lists the rest.
+            let (first, rest) = others.split_at(others.len().min(MOST_NETS));
+            let more = (!rest.is_empty()).then(|| {
+                let volts = rest.iter().map(|o| o.volts.abs()).fold(0.0, f64::max);
+                let is_bad = rest.iter().any(|o| o.verdict == LoopVerdict::Bad);
+                Judged {
+                    area: Area::Crosstalk,
+                    part: None,
+                    net: None,
+                    verdict: if is_bad {
+                        LoopVerdict::Bad
+                    } else {
+                        LoopVerdict::Risky
+                    },
+                    headline: match rest.len() {
+                        1 => "Another net is disturbed".into(),
+                        n => format!("{n} more nets are disturbed"),
+                    },
+                    because: format!(
+                        "They move by up to {:.0} mV. Crosstalk lists each.",
+                        volts * 1e3
+                    ),
+                    todo: String::new(),
+                }
+            });
+            let others: Vec<Judged> = first
+                .iter()
                 .map(|o| Judged {
                     area: Area::Crosstalk,
                     part: None,
                     verdict: o.verdict,
                     headline: format!("{} disturbs {}", o.by, o.net),
                     because: format!("It moves by up to {:.0} mV.", o.volts.abs() * 1e3),
-                    net: Some(o.net),
+                    net: Some(o.net.clone()),
                     todo: String::new(),
                 })
                 .collect();
@@ -334,6 +364,7 @@ fn crosstalk_of(of: Reviewed, out: &mut AreaReview) {
                 todo: r.todo,
             });
             out.judged.extend(others);
+            out.judged.extend(more);
         }
         Err(e) => out.left_out.push(e),
     }

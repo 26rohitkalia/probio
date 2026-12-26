@@ -4,6 +4,7 @@
 //! edge sent down one of them in time, with what drives, holds and loads each.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use probio_core::signal::PlotData;
 use probio_core::value::parse_kicad_component_value;
@@ -29,14 +30,18 @@ const DRIVER_OHM: f64 = 25.0;
 const INPUT_PF: f64 = 5.0;
 /// Nothing at all holds it.
 const LOOSE_OHM: f64 = 1e7;
+/// Shortest fall of an I²C bus at 3.3 V that its standard allows: 20 ns · Vdd / 5.5 V [38].
+const BUS_EDGE_S: f64 = 12e-9;
 const USUAL_SWING_V: f64 = 3.3;
 /// What a logic input has to spare between the worst output and what it still takes as low.
 pub const USUAL_LIMIT_V: f64 = 0.4;
 /// Tracks further apart than this don't disturb each other by anything that matters.
 const REACH_MM: f64 = 3.0;
-/// Neighbours of a net that are solved, and pairs on the board when no net is asked about.
+/// Neighbours of a net that are solved, and nets on the board that are likely the worst.
 const NEIGHBOURS: usize = 5;
-const PAIRS: usize = 8;
+const NETS: usize = 20;
+/// Of them, if it is another net that was asked about.
+const NETS_BESIDE: usize = 4;
 /// Without a plane there is no cross-section to solve. Two tracks then share about this much.
 const LOOSE: Cell = Cell { c: 0.04, l: 0.9 };
 const LOOSE_SHARE: f64 = 0.4;
@@ -171,6 +176,8 @@ struct Line {
     /// A chip may drive it from either end.
     is_two_way: bool,
     ends: Ends,
+    /// Of what makes its fastest edges. A bus rests on its resistor, and a chip pulls it down.
+    drive_ohm: f64,
     held_by: String,
     /// Swing and edge if something says them. A swing of 0 is a level that stays.
     swing_v: Option<f64>,
@@ -364,12 +371,23 @@ fn line(
             load_pf: INPUT_PF * f64::max(inputs - 1.0, 1.0) + farads * 1e12,
             load_ohm: f64::INFINITY,
         },
+        drive_ohm: if drivers.is_empty() {
+            source_ohm
+        } else {
+            DRIVER_OHM
+        },
         held_by,
         swing_v: wave.map(|w| w.0),
         edge_s: wave.and_then(|w| w.1),
         is_driven: !drivers.is_empty(),
         is_unclear,
     }
+}
+
+/// Its chips pull it down slowly, as its standard asks. Those of I3C don't.
+fn is_i2c(net: &str) -> bool {
+    let name = net.to_ascii_uppercase();
+    (name.contains("SDA") || name.contains("SCL")) && !name.contains("I3C")
 }
 
 /// A chip with pins but no input or output among them.
@@ -439,10 +457,26 @@ fn closeness(layout: &BoardLayout, height: &[f64]) -> BTreeMap<(usize, usize), f
     out
 }
 
+/// About how much of an edge beside it a line follows, to tell which are worth solving. `near` is from
+/// [`closeness`]. Neighbours and ground divide the edge, and what holds the line undoes it in time.
+fn likely_share(quiet: &Line, near: f64, edge_s: f64) -> f64 {
+    /// pF of a mm of track, and the least that a wave on it sees, in ohms.
+    const TRACK: (f64, f64) = (0.12, 30.0);
+    let long = quiet
+        .way
+        .as_ref()
+        .map_or(near, Route::mm)
+        .max(near)
+        .max(1.0);
+    let farads = (TRACK.0 * long + quiet.ends.load_pf) * 1e-12;
+    let settles = quiet.ends.source_ohm.max(TRACK.1) * farads;
+    TRACK.0 * 1e-12 * near / farads * settles / (settles + edge_s)
+}
+
 struct Study<'a> {
     layout: &'a BoardLayout,
     slicer: Slicer<'a>,
-    lines: Vec<Line>,
+    lines: &'a [Line],
     question: &'a CrosstalkQuestion,
 }
 
@@ -453,7 +487,7 @@ struct Found {
     wave: Vec<[f64; 3]>,
 }
 
-impl Study<'_> {
+impl<'a> Study<'a> {
     /// Swing and edge of a neighbour, and which of them are assumed. None if it has no edges.
     fn signal(&self, line: &Line, tried: &[Change]) -> Option<(f64, f64, Vec<&'static str>)> {
         let said = |figure: &str| self.question.given.number(About::Net(&line.name), figure);
@@ -477,7 +511,11 @@ impl Study<'_> {
             .or_else(|| on_board(figure::NEIGHBOUR_RISE_SECONDS))
             .unwrap_or_else(|| {
                 assumed.push("edge");
-                usual.map_or(USUAL_EDGE_S, |u| u.1)
+                match usual {
+                    Some(u) => u.1,
+                    None if is_i2c(&line.name) => BUS_EDGE_S,
+                    None => USUAL_EDGE_S,
+                }
             });
         let slowed = tried
             .iter()
@@ -536,7 +574,10 @@ impl Study<'_> {
                 loud: joined.loud,
                 quiet: joined.quiet,
                 mates: joined.mates,
-                loud_ends: loud.ends,
+                loud_ends: Ends {
+                    source_ohm: loud.drive_ohm,
+                    ..loud.ends
+                },
                 quiet_ends: quiet.ends,
                 loud_series: Vec::new(),
                 quiet_series: Vec::new(),
@@ -568,6 +609,43 @@ impl Study<'_> {
             .map(|c| c.value * 1e12)
             .sum::<f64>();
         Some(found)
+    }
+
+    /// Quiet lines, each with its loud ones, on two threads. The other one needs a slicer of its own.
+    fn solve_all(
+        &self,
+        nets: &[(usize, Vec<usize>)],
+        slicer: impl FnOnce() -> Slicer<'a> + Send,
+    ) -> BTreeMap<(usize, usize), Option<Found>> {
+        let next = AtomicUsize::new(0);
+        let work = |study: &Study| -> Vec<_> {
+            let mut out = Vec::new();
+            while let Some((q, beside)) = nets.get(next.fetch_add(1, Ordering::Relaxed)) {
+                for &l in beside {
+                    out.push(((*q, l), study.solve(*q, l, &study.question.tried)));
+                }
+            }
+            out
+        };
+        let (layout, lines, question) = (self.layout, self.lines, self.question);
+        std::thread::scope(|s| {
+            let other = s.spawn(|| {
+                let study = Study {
+                    layout,
+                    slicer: slicer(),
+                    lines,
+                    question,
+                };
+                work(&study)
+            });
+            let mut all = work(self);
+            all.extend(
+                other
+                    .join()
+                    .unwrap_or_else(|e| std::panic::resume_unwind(e)),
+            );
+            all.into_iter().collect()
+        })
     }
 
     /// The worst that one line does to another, whichever end drives where that isn't clear.
@@ -735,6 +813,14 @@ fn verdict_of(volts: f64, limit: f64) -> LoopVerdict {
     }
 }
 
+/// Never worse than risky if nothing even says that the neighbour drives its net.
+fn verdict_by(volts: f64, limit: f64, is_unclear: bool) -> LoopVerdict {
+    match verdict_of(volts, limit) {
+        LoopVerdict::Bad if is_unclear => LoopVerdict::Risky,
+        v => v,
+    }
+}
+
 fn say_volts(v: f64) -> String {
     let v = v.abs();
     if v >= 0.995 {
@@ -772,13 +858,16 @@ pub fn judge(
     if lines.is_empty() {
         return Err("There are no tracks on the board yet".into());
     }
-    let mut slicer = Slicer::new(layout, &quiet, copper.clearance_mm);
-    // Half a percent is plenty here, and takes a quarter of the time.
-    slicer.fineness = 0.5;
+    let slicer = || {
+        let mut slicer = Slicer::new(layout, &quiet, copper.clearance_mm);
+        // Half a percent is plenty here, and takes a quarter of the time.
+        slicer.fineness = 0.5;
+        slicer
+    };
     let study = Study {
         layout,
-        slicer,
-        lines,
+        slicer: slicer(),
+        lines: &lines,
         question,
     };
     // What a net may take, by what is said about it.
@@ -824,8 +913,7 @@ pub fn judge(
             let Some((volts, edge, _)) = study.signal(&study.lines[l], &question.tried) else {
                 continue;
             };
-            let soft = (study.lines[q].ends.source_ohm / 200.0).clamp(1.0, 6.0);
-            pairs.push((q, l, near * volts * soft / (edge * 1e9).max(0.2)));
+            pairs.push((q, l, volts * likely_share(&study.lines[q], near, edge)));
         }
     }
     pairs.sort_by(|a, b| b.2.total_cmp(&a.2));
@@ -840,10 +928,23 @@ pub fn judge(
         ),
         None => None,
     };
-    let mut solved: BTreeMap<(usize, usize), Option<Found>> = BTreeMap::new();
-    for &(q, l, _) in pairs.iter().take(PAIRS) {
-        solved.insert((q, l), study.solve(q, l, &question.tried));
+    // A net is judged by all its neighbours at once, so that is what picks the nets to solve.
+    let mut likely: BTreeMap<usize, (f64, Vec<usize>)> = BTreeMap::new();
+    for &(q, l, moved) in &pairs {
+        let (sum, beside) = likely.entry(q).or_default();
+        if beside.len() < NEIGHBOURS {
+            *sum += moved / limit_of(&study.lines[q].name);
+            beside.push(l);
+        }
     }
+    let mut likely: Vec<(usize, (f64, Vec<usize>))> = likely.into_iter().collect();
+    likely.sort_by(|a, b| b.1 .0.total_cmp(&a.1 .0));
+    let worth: Vec<(usize, Vec<usize>)> = likely
+        .into_iter()
+        .take(if asked.is_some() { NETS_BESIDE } else { NETS })
+        .map(|(q, (_, beside))| (q, beside))
+        .collect();
+    let mut solved = study.solve_all(&worth, slicer);
     // Each net with its worst neighbour, and what all of them give at once, as it is judged by.
     let mut others: Vec<(usize, usize, f64)> = Vec::new();
     let mut most = 0.0;
@@ -889,13 +990,11 @@ pub fn judge(
     let verdict = if line.way.is_none() && !beside.is_empty() {
         LoopVerdict::Open
     } else {
-        match verdict_of(volts, limit) {
-            // Nothing even says that this neighbour drives its net.
-            LoopVerdict::Bad if found.first().is_some_and(|f| study.lines[f.0].is_unclear) => {
-                LoopVerdict::Risky
-            }
-            v => v,
-        }
+        verdict_by(
+            volts,
+            limit,
+            found.first().is_some_and(|f| study.lines[f.0].is_unclear),
+        )
     };
     let fixes = if matches!(verdict, LoopVerdict::Bad | LoopVerdict::Risky) {
         fixes(&study, net, &found, limit)
@@ -915,8 +1014,13 @@ pub fn judge(
         "Nothing known holds it".to_string()
     } else {
         format!(
-            "{} holds it with {}",
+            "{} {} it with {}",
             line.held_by,
+            if line.held_by.contains(" and ") || line.held_by.ends_with(" resistors") {
+                "hold"
+            } else {
+                "holds"
+            },
             whole_ohms(line.ends.source_ohm)
         )
     };
@@ -986,7 +1090,7 @@ pub fn judge(
     }
     if neighbours.iter().any(|n| !n.assumed.is_empty()) {
         notes.push(format!(
-            "Where no run shows a neighbour, a swing of {USUAL_SWING_V} V and a rise time of 1 ns are assumed unless you give them. For a pair whose name says what it carries, what is usual for that counts."
+            "Where no run shows a neighbour, a swing of {USUAL_SWING_V} V and a rise time of 1 ns are assumed unless you give them. For I²C, or a pair whose name says what it carries, what is usual for that counts."
         ));
     }
     if neighbours.iter().any(|n| n.is_unclear) || line.is_unclear {
@@ -1021,7 +1125,7 @@ pub fn judge(
                 net: study.lines[q].name.clone(),
                 by: study.lines[l].name.clone(),
                 volts: v,
-                verdict: verdict_of(v, limit_of(&study.lines[q].name)),
+                verdict: verdict_by(v, limit_of(&study.lines[q].name), study.lines[l].is_unclear),
             })
             .collect(),
         wave,

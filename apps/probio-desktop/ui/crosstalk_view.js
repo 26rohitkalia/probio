@@ -21,7 +21,8 @@ export async function renderCrosstalk(root, state, api, { title, net }) {
   const project = state.projectPath || state.projectTitle;
   if (state.crosstalk?.of !== project) state.crosstalk = { of: project, net: null, tried: [] };
   const mine = state.crosstalk;
-  if (net) mine.net = net;
+  // Another net than the one before starts from the board as it is. An empty one asks for the worst.
+  if (net != null && (net || null) !== mine.net) Object.assign(mine, { net: net || null, tried: [] });
   const names = getSchematicNets(state).map((n) => n.name);
   root.innerHTML = card(title,
     field('Net', select('xt-net', option('', 'The worst on the board', !mine.net) + names.map((n) => option(n, n, n === mine.net)).join('')))

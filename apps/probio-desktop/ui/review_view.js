@@ -82,7 +82,7 @@ export async function renderReview(root, state, api, { title }) {
     root.querySelectorAll('[data-row]').forEach((el) => {
       const r = rows[Number(el.dataset.row)];
       const go = () => {
-        if (r.kind) api.openInstrument(r.kind, { ...(r.part && { part: r.part }), ...(r.net && { net: r.net }) });
+        if (r.kind) api.openInstrument(r.kind, { ...(r.part && { part: r.part }), ...((r.net || r.kind === 'crosstalk') && { net: r.net || '' }) });
         else if (r.part) api.showPart(r.part);
         else api.openLimits();
       };

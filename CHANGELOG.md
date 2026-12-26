@@ -115,6 +115,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Scope Capture and Bring-Up. Probio is for the design, before there is a board to measure.
 
 ### Fixed
+- Crosstalk: buses such as I²C and I3C that rest on a large resistor now disturb their neighbours as strongly as the chip that pulls them down. They counted as almost silent
+- Crosstalk finds the worst net of dense boards, where it could stop at one that is less bad. Nets are now picked by what all their neighbours do together
+- Crosstalk: a net in the list is no longer called bad where nothing says that its neighbour drives anything. The Design Review names the four worst nets and counts the others, so that a bus does not fill it
 - MCP: answers about large boards stay within what clients take. `cut_short` says which lists were shortened, and `inspect_schematic` finds the rest with `matching`
 - The capacitance between planes no longer runs away on dense boards with many thin layers, where two nets could share a cell of the grid
 - Sense lines of a regulator are no longer judged as a pair that carries data
