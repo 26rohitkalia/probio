@@ -638,6 +638,7 @@ fn tier3_real_avr_atmega328p_adc_pwm_uart_cosim_verified_in_live_libngspice() {
   (symbol (lib_id "power:GND") (at 93.98 55.88 0) (unit 1) (uuid "g4") (property "Reference" "#PWR04" (at 0 0 0)) (property "Value" "GND" (at 0 0 0)))
   (symbol (lib_id "power:GND") (at 86.36 62.23 0) (unit 1) (uuid "g5") (property "Reference" "#PWR05" (at 0 0 0)) (property "Value" "GND" (at 0 0 0)))
   (wire (pts (xy 20.32 45.72) (xy 40.64 45.72)))
+  (junction (at 40.64 50.8))
   (wire (pts (xy 40.64 45.72) (xy 40.64 41.91)))
   (wire (pts (xy 40.64 41.91) (xy 55.88 41.91)))
   (wire (pts (xy 55.88 41.91) (xy 55.88 45.72)))
@@ -1237,6 +1238,7 @@ fn each_unit_of_a_resistor_pack_reports_its_own_current() {
       (wire (pts (xy 20 16.19) (xy 40 16.19)))
       (wire (pts (xy 60 16.19) (xy 80 16.19)))
       (wire (pts (xy 20 23.81) (xy 80 23.81)))
+      (junction (at 40 23.81)) (junction (at 60 23.81))
       (symbol (lib_id "power:GND") (at 20 23.81 0) (uuid "g") (property "Reference" "#PWR01") (property "Value" "GND")))"##;
     let doc =
         probio_kicad::parse_kicad_sch_str(src, std::path::Path::new("pack.kicad_sch")).unwrap();

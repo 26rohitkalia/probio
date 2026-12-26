@@ -137,6 +137,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Scope Capture and Bring-Up. Probio is for the design, before there is a board to measure.
 
 ### Fixed
+- **Nets through buses**: a net that goes from sheet to sheet over a bus (`D[0..7]`, `MEM{DDR}`, bus aliases) is one net now. It was split, without a word. Buses are drawn as well
+- **Wires that touch without a junction** are no longer joined, as in KiCad. Overlapping wires, and a pin in the middle of a wire, were joined and shorted nets on some boards. The nets of 24,000 pins in 98 projects now agree with KiCad's own netlist
 - The sense pins of current monitors such as the INA219 and PAC1954 may be above the supply of the chip
 - Supplies named `VCC3V3`, `VDD1V1` or `AVDD1V8`, the kind and the voltage in one word, are known to be supplies. Boards that use them ran at 0 V
 - `1V1_VIN`, the input of a converter for 1.1 V, is no longer taken to be at 1.1 V, and `VCC5V0_INT` is an internal supply and no interrupt

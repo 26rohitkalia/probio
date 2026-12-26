@@ -1456,9 +1456,12 @@ export class SchematicCanvas {
     ctx.strokeStyle = t.ink3;
     ctx.lineWidth = 1;
     const path = new Path2D();
+    const thick = new Path2D();
     for (const it of outlines) {
       if (it.Polyline) {
-        it.Polyline.points.forEach(([x, y], i) => (i ? path.lineTo(X(x), Y(y)) : path.moveTo(X(x), Y(y))));
+        // Buses, and what else is drawn thick on the sheet.
+        const to = it.Polyline.stroke_width > 0.3 ? thick : path;
+        it.Polyline.points.forEach(([x, y], i) => (i ? to.lineTo(X(x), Y(y)) : to.moveTo(X(x), Y(y))));
       } else if (it.Rectangle) {
         const { x1, y1, x2, y2 } = it.Rectangle;
         path.rect(X(Math.min(x1, x2)), Y(Math.min(y1, y2)), Math.abs(x2 - x1) * scale, Math.abs(y2 - y1) * scale);
@@ -1472,6 +1475,8 @@ export class SchematicCanvas {
       }
     }
     ctx.stroke(path);
+    ctx.lineWidth = Math.max(1.5, 0.3 * scale);
+    ctx.stroke(thick);
     ctx.globalAlpha = alpha;
     ctx.fillStyle = t.ink3;
     ctx.textBaseline = 'middle';

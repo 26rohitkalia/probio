@@ -11,6 +11,7 @@ use probio_core::{ComponentId, NetId, PinId, WireId};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::bus::{self, aliases_of, buses_of, Bus};
 use crate::design_block::limits_in_text;
 use crate::drawing::{
     field_spot, is_hidden, letter_size, sheet_notes, sheet_outlines, SheetNote, TextSpot,
@@ -583,6 +584,11 @@ pub struct SchematicDocument {
     /// Lines and frames around parts of the circuit.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outlines: Vec<SymbolGraphic>,
+    /// Buses of this sheet, until all sheets are joined.
+    #[serde(skip)]
+    pub(crate) buses: Vec<Bus>,
+    #[serde(skip)]
+    pub(crate) bus_aliases: HashMap<String, Vec<String>>,
     #[serde(skip)]
     pub spatial_index: SpatialIndex,
 }
@@ -1006,10 +1012,12 @@ fn parse_sheet(
         total_file_instances: 1,
     }];
 
+    let sheet_symbols = parse_sheet_symbols(&root);
+    let buses = buses_of(&root, &labels, &sheet_symbols, &junctions);
     Ok(SchematicDocument {
         version,
         source_hash: content_hash_fnv64(src.as_bytes()),
-        sheet_symbols: parse_sheet_symbols(&root),
+        sheet_symbols,
         sub_sheets: Vec::new(),
         file_hashes: HashMap::from([(
             source_path.to_path_buf(),
@@ -1030,6 +1038,8 @@ fn parse_sheet(
         limits,
         notes: sheet_notes(&root),
         outlines: sheet_outlines(&root),
+        buses,
+        bus_aliases: aliases_of(&root),
         spatial_index,
     })
 }
@@ -1138,6 +1148,20 @@ pub fn load_hierarchical_schematic(root_sch: &Path) -> Result<SchematicDocument,
         }
     }
 
+    // Nets that turn out to be one, by index.
+    let mut joins: Vec<(usize, usize)> = Vec::new();
+    let mut bus_sheets = vec![bus::Sheet {
+        path: "/".to_string(),
+        buses: std::mem::take(&mut doc.buses),
+        nets: named_nets(&doc.labels),
+    }];
+    // Pins of sheets that no wire leads to: what they touch, by sheet and place.
+    let mut touched: HashMap<(String, (i64, i64)), usize> = HashMap::new();
+    for p in &doc.pins {
+        if let Some(net) = p.net {
+            touched.insert(("/".to_string(), quantize_pt(p.x, p.y)), net.0 as usize);
+        }
+    }
     let mut prefix_by_path: HashMap<String, String> = HashMap::new();
     let mut net_names: HashSet<String> = doc
         .nets
@@ -1180,6 +1204,7 @@ pub fn load_hierarchical_schematic(root_sch: &Path) -> Result<SchematicDocument,
         }
         doc.spice_directives.extend(sub_doc.spice_directives);
         doc.analysis = doc.analysis.or(sub_doc.analysis);
+        doc.bus_aliases.extend(sub_doc.bus_aliases);
 
         // Map each local `sub_doc.nets` index -> unified `doc.nets` index
         let mut sub_net_map: HashMap<usize, usize> = HashMap::new();
@@ -1199,7 +1224,9 @@ pub fn load_hierarchical_schematic(root_sch: &Path) -> Result<SchematicDocument,
                 for l in &sub_doc.labels {
                     if l.kind == LabelKind::Hierarchical && l.name.eq_ignore_ascii_case(pin_name) {
                         if let Some(sub_nid) = l.net {
-                            sub_net_map.insert(sub_nid.0 as usize, p_nid);
+                            // A sheet may join two nets of the one above it.
+                            let first = *sub_net_map.entry(sub_nid.0 as usize).or_insert(p_nid);
+                            joins.push((first, p_nid));
                         }
                     }
                 }
@@ -1211,7 +1238,8 @@ pub fn load_hierarchical_schematic(root_sch: &Path) -> Result<SchematicDocument,
             if l.kind == LabelKind::Global {
                 if let Some(sub_nid) = l.net {
                     if let Some(&g_nid) = global_net_by_key.get(&l.name) {
-                        sub_net_map.entry(sub_nid.0 as usize).or_insert(g_nid);
+                        let first = *sub_net_map.entry(sub_nid.0 as usize).or_insert(g_nid);
+                        joins.push((first, g_nid));
                     }
                 }
             }
@@ -1222,7 +1250,8 @@ pub fn load_hierarchical_schematic(root_sch: &Path) -> Result<SchematicDocument,
                 for &pid in &comp.pins {
                     if let Some(sub_nid) = sub_doc.pins.get(pid.0 as usize).and_then(|p| p.net) {
                         if let Some(&g_nid) = global_net_by_key.get(&key) {
-                            sub_net_map.entry(sub_nid.0 as usize).or_insert(g_nid);
+                            let first = *sub_net_map.entry(sub_nid.0 as usize).or_insert(g_nid);
+                            joins.push((first, g_nid));
                         }
                     }
                 }
@@ -1241,6 +1270,10 @@ pub fn load_hierarchical_schematic(root_sch: &Path) -> Result<SchematicDocument,
             if let Some(&target_nid) = sub_net_map.get(&s_idx) {
                 if s_net.is_ground {
                     doc.nets[target_nid].is_ground = true;
+                    let ground = *global_net_by_key
+                        .entry("0".to_string())
+                        .or_insert(target_nid);
+                    joins.push((ground, target_nid));
                 }
                 continue;
             }
@@ -1323,6 +1356,32 @@ pub fn load_hierarchical_schematic(root_sch: &Path) -> Result<SchematicDocument,
         let mut sheet_symbols = sub_doc.sheet_symbols;
         for s in &mut sheet_symbols {
             s.path = format!("{}{}", sh.uuid_path, s.path);
+        }
+        let mut buses = sub_doc.buses;
+        for (path, _) in buses.iter_mut().flat_map(|b| &mut b.pins) {
+            *path = format!("{}{path}", sh.uuid_path);
+        }
+        bus_sheets.push(bus::Sheet {
+            path: sh.uuid_path.clone(),
+            buses,
+            nets: named_nets(&labels),
+        });
+        for p in &sub_doc.pins {
+            let net = p.net.and_then(|n| sub_net_map.get(&(n.0 as usize)));
+            if let Some(&net) = net {
+                touched.insert((sh.uuid_path.clone(), quantize_pt(p.x, p.y)), net);
+            }
+        }
+        for (name, x, y) in &sh.sheet_pins {
+            let own = labels
+                .iter()
+                .find(|l| l.kind == LabelKind::Hierarchical && l.name.eq_ignore_ascii_case(name))
+                .and_then(|l| l.net);
+            if let Some(own) = own.map(|n| n.0 as usize) {
+                let place = (sh.parent_uuid_path.clone(), quantize_pt(*x, *y));
+                let first = *touched.entry(place).or_insert(own);
+                joins.push((first, own));
+            }
         }
         // The box this sheet is opened through shows what its pins carry.
         let parent_boxes = match doc
@@ -1410,11 +1469,86 @@ pub fn load_hierarchical_schematic(root_sch: &Path) -> Result<SchematicDocument,
             doc.components.push(comp);
         }
     }
+    joins.extend(bus::joins(&bus_sheets, &doc.bus_aliases));
+    merge_nets(&mut doc, &joins);
     name_symbols(&mut doc);
     settle_reference(&mut doc);
     // Update spatial index with merged components
     doc.spatial_index = SpatialIndex::build(&doc.components, &doc.wires);
     Ok(doc)
+}
+
+/// The net behind each label of a sheet.
+fn named_nets(labels: &[NetLabel]) -> HashMap<String, usize> {
+    let known = labels
+        .iter()
+        .filter_map(|l| Some((l.name.clone(), l.net?.0 as usize)));
+    known.collect()
+}
+
+/// Make nets one that are the same, and number what is left without gaps.
+fn merge_nets(doc: &mut SchematicDocument, joins: &[(usize, usize)]) {
+    let count = doc.nets.len();
+    let mut parent: Vec<usize> = (0..count).collect();
+    for &(a, b) in joins {
+        uf_union(&mut parent, a, b);
+    }
+    let roots: Vec<usize> = (0..count).map(|i| uf_find(&mut parent, i)).collect();
+    if roots.iter().enumerate().all(|(i, r)| i == *r) {
+        return;
+    }
+    // A name that somebody gave stays before one that was made up, and that of an upper sheet before a lower one.
+    let mut best: HashMap<usize, usize> = HashMap::new();
+    for (i, &root) in roots.iter().enumerate() {
+        let of = best.entry(root).or_insert(i);
+        if (doc.nets[*of].is_unnamed() && !doc.nets[i].is_unnamed())
+            || (!doc.nets[*of].is_ground && doc.nets[i].is_ground)
+        {
+            *of = i;
+        }
+    }
+    let mut new_of_root: HashMap<usize, usize> = HashMap::new();
+    let mut nets: Vec<ElectricalNet> = Vec::new();
+    let mut new = vec![0; count];
+    for (i, net) in doc.nets.iter().enumerate() {
+        let at = *new_of_root.entry(roots[i]).or_insert_with(|| {
+            let kept = &doc.nets[best[&roots[i]]];
+            nets.push(ElectricalNet {
+                id: NetId(u32::try_from(nets.len()).unwrap_or(u32::MAX)),
+                wires: Vec::new(),
+                pins: Vec::new(),
+                ..kept.clone()
+            });
+            nets.len() - 1
+        });
+        nets[at].is_ground |= net.is_ground;
+        nets[at].is_return |= net.is_return;
+        nets[at].wires.extend(&net.wires);
+        nets[at].pins.extend(&net.pins);
+        new[i] = at;
+    }
+    doc.nets = nets;
+    let renumber = |net: &mut Option<NetId>| {
+        if let Some(n) = net {
+            *n = NetId(u32::try_from(new[n.0 as usize]).unwrap_or(u32::MAX));
+        }
+    };
+    doc.pins.iter_mut().for_each(|p| renumber(&mut p.net));
+    let own = (&mut doc.wires, &mut doc.labels, &mut doc.sheet_symbols);
+    let below = doc
+        .sub_sheets
+        .iter_mut()
+        .map(|v| (&mut v.wires, &mut v.labels, &mut v.sheet_symbols));
+    for (wires, labels, boxes) in std::iter::once(own).chain(below) {
+        for w in wires {
+            renumber(&mut w.net);
+        }
+        for l in labels {
+            renumber(&mut l.net);
+        }
+        let pins = boxes.iter_mut().flat_map(|b| &mut b.pins);
+        pins.for_each(|p| renumber(&mut p.net));
+    }
 }
 
 fn node_uuid(node: &SexP) -> String {
@@ -1845,7 +1979,9 @@ pub(crate) fn parse_fill(node: &SexP) -> bool {
 
 #[allow(clippy::cast_possible_truncation)]
 fn quantize_pt(x: f64, y: f64) -> (i64, i64) {
-    ((x * 100.0).round() as i64, (y * 100.0).round() as i64)
+    // KiCad writes four decimals. A little more than its own step, so that no place is on the edge between two.
+    let of = |v: f64| v.mul_add(1000.0, 0.05).round() as i64;
+    (of(x), of(y))
 }
 
 fn uf_find(parent: &mut [usize], mut i: usize) -> usize {
@@ -1890,38 +2026,19 @@ fn build_electrical_nets(
             }
         }
     }
-    // Connect explicit KiCad junctions to every wire passing through the junction point
+    // A junction joins every wire that passes through it, and a pin there. Without one KiCad joins ends only.
     for &(jx, jy) in junctions {
-        let mut first_wire: Option<usize> = None;
         for (wi, w) in wires.iter().enumerate() {
             if point_to_segment_dist(jx, jy, w.x1, w.y1, w.x2, w.y2) < 0.05 {
-                if let Some(prev) = first_wire {
-                    uf_union(&mut parent, prev, wi);
-                } else {
-                    first_wire = Some(wi);
+                match pt_owner.get(&quantize_pt(jx, jy)) {
+                    Some(&prev) => uf_union(&mut parent, prev, wi),
+                    None => {
+                        pt_owner.insert(quantize_pt(jx, jy), wi);
+                    }
                 }
             }
         }
     }
-    // Connect wire-endpoint T-junctions where a wire endpoint terminates on another wire's interior
-    for (wi, w) in wires.iter().enumerate() {
-        for &(ex, ey) in &[(w.x1, w.y1), (w.x2, w.y2)] {
-            for (wj, w2) in wires.iter().enumerate() {
-                if wi == wj {
-                    continue;
-                }
-                if ex >= w2.x1.min(w2.x2) - 0.05
-                    && ex <= w2.x1.max(w2.x2) + 0.05
-                    && ey >= w2.y1.min(w2.y2) - 0.05
-                    && ey <= w2.y1.max(w2.y2) + 0.05
-                    && point_to_segment_dist(ex, ey, w2.x1, w2.y1, w2.x2, w2.y2) < 0.05
-                {
-                    uf_union(&mut parent, wi, wj);
-                }
-            }
-        }
-    }
-    // Also connect T-junctions where a wire endpoint or pin sits on the interior of a wire
     for (pi, p) in pins.iter().enumerate() {
         let p_node = w_n + pi;
         let q = quantize_pt(p.x, p.y);
@@ -1929,11 +2046,6 @@ fn build_electrical_nets(
             uf_union(&mut parent, prev, p_node);
         } else {
             pt_owner.insert(q, p_node);
-        }
-        for (wi, w) in wires.iter().enumerate() {
-            if point_to_segment_dist(p.x, p.y, w.x1, w.y1, w.x2, w.y2) < 0.05 {
-                uf_union(&mut parent, wi, p_node);
-            }
         }
     }
     // Connect matching label names & power symbol names (e.g., all `GND` symbols share one net)

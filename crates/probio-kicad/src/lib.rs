@@ -4,6 +4,7 @@
 //! and hexagonal IPC sync ports.
 
 pub mod accepted;
+mod bus;
 pub mod design_block;
 pub mod drawing;
 pub mod layout;

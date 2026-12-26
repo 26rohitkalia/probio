@@ -185,6 +185,10 @@ fn box_of(node: &SexP) -> Option<(f64, f64, f64, f64)> {
     Some((x, y, size.f64_at(1)?, size.f64_at(2)?))
 }
 
+/// Width of a bus and of the slanted lines that lead to it.
+const BUS_MM: f64 = 0.3048;
+const ENTRY_MM: f64 = 0.1524;
+
 /// Lines and frames drawn on the sheet, in its coordinates.
 pub(crate) fn sheet_outlines(root: &SexP) -> Vec<SymbolGraphic> {
     let point = |n: &SexP, name: &str| {
@@ -206,6 +210,22 @@ pub(crate) fn sheet_outlines(root: &SexP) -> Vec<SymbolGraphic> {
                 fill: parse_fill(n),
             });
         }
+    }
+    // Buses carry no net of their own. They are drawn as what they are, thicker lines.
+    let entries = root.children_with_head("bus_entry").filter_map(|n| {
+        let ((x, y, _), size) = (parse_at(n.find_child("at")), n.find_child("size")?);
+        Some(vec![(x, y), (x + size.f64_at(1)?, y + size.f64_at(2)?)])
+    });
+    for (points, stroke_width) in crate::bus::lines_of(root)
+        .into_iter()
+        .map(|p| (p, BUS_MM))
+        .chain(entries.map(|p| (p, ENTRY_MM)))
+    {
+        out.push(SymbolGraphic::Polyline {
+            points,
+            stroke_width,
+            fill: false,
+        });
     }
     let frames = root
         .children_with_head("rectangle")

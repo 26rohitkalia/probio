@@ -214,7 +214,7 @@ fn standard_kicad_pinouts_pmos_nmos_bjt_diode_zener_and_opamp_solve_in_live_libn
   (wire (pts (xy 82.54 14.92) (xy 88 14.92))) (label "v5" (at 88 14.92 0))
   (wire (pts (xy 74.92 20) (xy 74.92 40))) (label "cmos_in" (at 74.92 30 0))
   (wire (pts (xy 82.54 25.08) (xy 82.54 34.92)))
-  (wire (pts (xy 82.54 26.19) (xy 95 26.19))) (label "cmos_out" (at 90 26.19 0))
+  (wire (pts (xy 82.54 26.19) (xy 95 26.19))) (junction (at 82.54 26.19)) (label "cmos_out" (at 90 26.19 0))
 
   ;; LM358 Non-Inverting 2x Amplifier (Standard KiCad pinout 1=OUT, 2=-, 3=+, 4=V-, 8=V+!)
   (symbol (lib_id "Amplifier_Operational:LM358") (at 130 60 0) (uuid "u1") (property "Reference" "U1") (property "Value" "LM358"))
