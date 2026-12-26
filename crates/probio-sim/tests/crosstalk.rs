@@ -519,3 +519,71 @@ fn an_unknown_driver_is_never_worse_than_risky() {
         assert!(r.others.iter().all(|o| o.verdict == worst));
     }
 }
+
+/// Six layers with a plane on each that is named, and a track on two of the others, `aside` mm apart.
+fn deep_board(planes: &[usize], on: [usize; 2], aside: f64) -> BoardCopper {
+    let names = ["F.Cu", "In1.Cu", "In2.Cu", "In3.Cu", "In4.Cu", "B.Cu"];
+    let mut stack = String::new();
+    let mut copper = String::new();
+    for (k, name) in names.iter().enumerate() {
+        stack += &format!(r#"(layer "{name}" (type "copper") (thickness 0.035))"#);
+        if k < 5 {
+            stack += &format!(
+                r#"(layer "dielectric {k}" (type "core") (thickness 0.15) (epsilon_r 4.3) (loss_tangent 0.02))"#
+            );
+        }
+        if planes.contains(&k) {
+            copper += &format!(
+                r#"(zone (net "GND") (net_name "GND") (layer "{name}") (filled_polygon (layer "{name}") (pts (xy 0 0) (xy 100 0) (xy 100 60) (xy 0 60))))"#
+            );
+        }
+    }
+    for (k, (net, layer)) in ["CLK", "DATA"].iter().zip(on).enumerate() {
+        let layer = names[layer];
+        #[allow(clippy::cast_precision_loss)]
+        let y = 10.0 + aside * k as f64;
+        for (part, x) in [("U1", 10), ("U2", 90)] {
+            copper += &format!(
+                r#"(footprint "p" (layer "F.Cu") (at {x} {y}) (property "Reference" "{part}") (pad "{}" smd rect (at 0 0) (size 0.2 0.2) (layers "{layer}") (net "{net}")))"#,
+                k + 1
+            );
+        }
+        copper += &format!(
+            r#"(segment (start 10 {y}) (end 90 {y}) (width 0.2) (layer "{layer}") (net "{net}"))"#
+        );
+    }
+    let text = format!(
+        r#"(kicad_pcb (general (thickness 0.96)) (layers (0 "F.Cu" signal) (4 "In1.Cu" signal) (6 "In2.Cu" signal) (8 "In3.Cu" signal) (10 "In4.Cu" signal) (2 "B.Cu" signal))
+        (setup (stackup {stack})) (gr_rect (start 0 0) (end 100 60) (layer "Edge.Cuts")) {copper})"#
+    );
+    BoardCopper::new(read_layout(&text).unwrap())
+}
+
+#[test]
+fn tracks_on_two_layers_couple_unless_a_plane_is_between() {
+    let doc = schematic(&TWO);
+    let volts = |board: &BoardCopper, net: &str| {
+        let r = ask(&doc, board, &about(net));
+        (r.neighbours.first().map_or(0.0, |n| n.volts.abs()), r)
+    };
+    let above = deep_board(&[0, 3, 5], [1, 2], 0.0);
+    let (moved, r) = volts(&above, "DATA");
+    assert_eq!(r.neighbours[0].layer_name, "In2.Cu and In1.Cu");
+    assert!((r.neighbours[0].gap_mm - 0.15).abs() < 1e-6 && r.neighbours[0].beside_mm > 78.0);
+    assert!(r.because.contains("through the laminate"), "{}", r.because);
+    // The drawing is the same from both sides, and so is what one does to the other.
+    let (back, _) = volts(&above, "CLK");
+    assert!(
+        moved > 0.05 && (moved / back - 1.0).abs() < 0.02,
+        "{moved} {back}"
+    );
+    // To the side it fades.
+    let (aside, _) = volts(&deep_board(&[0, 3, 5], [1, 2], 0.6), "DATA");
+    assert!(aside < 0.6 * moved, "{aside}");
+    // A plane between them stops it.
+    let (shielded, _) = volts(&deep_board(&[0, 2, 5], [1, 3], 0.0), "DATA");
+    assert!(shielded < 1e-9, "{shielded}");
+    // With no plane at all nothing is claimed.
+    let (bare, r) = volts(&deep_board(&[], [1, 2], 0.0), "DATA");
+    assert!(bare < 1e-9 && r.notes.iter().any(|n| n.contains("without any plane")));
+}

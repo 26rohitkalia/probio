@@ -431,7 +431,7 @@ Nothing was fitted to these measurements. The figures were read off, with an err
 ### Crosstalk (`crates/probio-sim/src/copper/coupled.rs`, `crosstalk.rs`, `route.rs`)
 
 Each net is followed from the pad that drives or holds it to the one furthest away. Where another net runs beside it on
-the same layer, the cross-section of both is solved as for track impedance, ground between them included. Then an edge
+the same layer, or along it on another with no plane between, the cross-section of both is solved as for track impedance, ground between them included. Then an edge
 is sent down the neighbour and both lines are solved in time, cell by cell, with the output resistance, inputs,
 resistors and capacitors at their ends. So a net that only a large resistor holds comes out far worse than one a chip
 drives, and reflections are part of the result. Where either end may drive, the worse case counts. A bus such as I²C
@@ -448,12 +448,15 @@ sixth one that is 4 % less bad. So the worst net can be missed by a little, and 
 | Equal inductive and capacitive coupling, far end | nothing | below 3 % of the near end |
 | Neighbours that run in opposite directions | near and far end trade places | within 0.1 % |
 | A short track that nothing holds | the divider of its capacitances | within 0.3 % |
+| Tracks on two layers between planes, straight above and to the side | finite differences on a grid of 5 µm | capacitances within 1 % |
+| The same, disturbing and disturbed traded | the same | within 2 % |
 | Cells half as long | the same | within 2 % |
 | More distance, as a change and on a board drawn that way | the same | within 5 % |
 
 What it leaves out, and what is assumed:
 
-- Tracks on the next layer without a plane between, branches off the longest way, vias and pads side by side.
+- Tracks that cross on two layers, branches off the longest way, vias and pads side by side.
+- Tracks on two layers of a board where no plane is above or below them. Those side by side on one layer get the guess below.
 - Neighbours are solved one at a time and their peaks added up, as if all came at the same moment. That is the worst case.
 - 25 Ω inside an output and 5 pF for an input. 3.3 V and 1 ns for a neighbour that no run shows, and 0.3 to 0.6 V at its own speed for half of a fast pair that its name gives away. 12 ns for I²C, the fastest fall its standard allows at 3.3 V in fast mode [38]. 400 mV is what a logic input has to spare.
 - Where there is no plane at all, a fixed rough guess of the coupling, on the large side. It says so.

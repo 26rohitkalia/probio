@@ -195,6 +195,8 @@ struct Meeting {
     beside_mm: f64,
     gap_mm: f64,
     layer: usize,
+    /// Of the disturbing net, at the same place.
+    other_layer: usize,
     at: Point,
     /// Places on the disturbed net with the share of its field that they take.
     places: Vec<(usize, Point, f64, f64)>,
@@ -418,7 +420,13 @@ fn closeness(layout: &BoardLayout, height: &[f64]) -> BTreeMap<(usize, usize), f
         by_layer.entry(t.layer).or_default().push(i);
     }
     let mut out = BTreeMap::new();
-    for (layer, mut on) in by_layer {
+    // Those of each layer, and those of each two neighbours. Between them is no plane.
+    let next: Vec<Vec<usize>> = by_layer
+        .iter()
+        .filter_map(|(layer, on)| Some([on.as_slice(), by_layer.get(&(layer + 1))?].concat()))
+        .collect();
+    let alike = by_layer.into_values().map(|on| (on, true));
+    for (mut on, is_same) in alike.chain(next.into_iter().map(|on| (on, false))) {
         let low = |i: usize| layout.tracks[i].from[0].min(layout.tracks[i].to[0]);
         let high = |i: usize| layout.tracks[i].from[0].max(layout.tracks[i].to[0]);
         on.sort_by(|&a, &b| low(a).total_cmp(&low(b)));
@@ -432,7 +440,7 @@ fn closeness(layout: &BoardLayout, height: &[f64]) -> BTreeMap<(usize, usize), f
             let room = REACH_MM + a.width;
             for &j in on[k + 1..].iter().take_while(|&&j| low(j) < high(i) + room) {
                 let b = &layout.tracks[j];
-                if a.net == b.net {
+                if a.net == b.net || (a.layer == b.layer) != is_same {
                     continue;
                 }
                 let local = |p: Point| {
@@ -447,7 +455,8 @@ fn closeness(layout: &BoardLayout, height: &[f64]) -> BTreeMap<(usize, usize), f
                 let both = p[0].max(q[0]).min(long) - p[0].min(q[0]).max(0.0);
                 let apart = ((p[1] + q[1]) / 2.0).abs();
                 if both > 0.0 && apart < REACH_MM + (a.width + b.width) / 2.0 {
-                    let share = 1.0 / (1.0 + (apart / height[layer]).powi(2));
+                    let up = layout.layers[a.layer].depth_mm - layout.layers[b.layer].depth_mm;
+                    let share = 1.0 / (1.0 + (apart.hypot(up) / height[a.layer]).powi(2));
                     *out.entry((a.net.min(b.net), a.net.max(b.net)))
                         .or_insert(0.0) += both * share;
                 }
@@ -455,6 +464,16 @@ fn closeness(layout: &BoardLayout, height: &[f64]) -> BTreeMap<(usize, usize), f
         }
     }
     out
+}
+
+/// Name of the layer, or of both if the two nets are on different ones.
+fn layers_of(layout: &BoardLayout, m: &Meeting) -> String {
+    let name = |l: usize| layout.layers[l].name.as_str();
+    if m.layer == m.other_layer {
+        name(m.layer).to_string()
+    } else {
+        format!("{} and {}", name(m.layer), name(m.other_layer))
+    }
 }
 
 /// About how much of an edge beside it a line follows, to tell which are worth solving. `near` is from
@@ -585,20 +604,22 @@ impl<'a> Study<'a> {
             beside_mm: 0.0,
             gap_mm: f64::INFINITY,
             layer: 0,
+            other_layer: 0,
             at: [0.0; 2],
             places: Vec::new(),
             has_loose: joined.has_loose,
         };
-        for &(j, gap, share) in &joined.beside {
-            let (track, at) = on_q[j];
+        for b in &joined.beside {
+            let (track, at) = on_q[b.cell];
             let t = &self.layout.tracks[track];
             found.beside_mm += pitch;
-            if gap < found.gap_mm {
-                (found.gap_mm, found.layer, found.at) = (gap, t.layer, at);
+            if b.gap < found.gap_mm {
+                (found.gap_mm, found.layer, found.at) = (b.gap, t.layer, at);
+                found.other_layer = b.layer;
             }
             found
                 .places
-                .push((t.layer, at, (t.width / 2.0).max(0.3), share));
+                .push((t.layer, at, (t.width / 2.0).max(0.3), b.share));
         }
         if found.beside_mm <= 0.0 {
             return None;
@@ -698,6 +719,18 @@ impl<'a> Study<'a> {
     }
 }
 
+/// Where another line runs along the quiet one.
+pub(super) struct Beside {
+    /// Of the quiet line.
+    cell: usize,
+    /// Copper to copper, in mm.
+    gap: f64,
+    /// Share of its field that the other takes.
+    share: f64,
+    /// Of the other one.
+    layer: usize,
+}
+
 /// Two ways with their cross-sections, joined where they run side by side.
 pub(super) struct Joined {
     pub quiet: Vec<Cell>,
@@ -705,8 +738,7 @@ pub(super) struct Joined {
     pub mates: Vec<Option<Mate>>,
     /// The cross-section that a cell of the quiet line shares with its mate, itself first.
     pub kinds: Vec<Option<Shape>>,
-    /// Cell of the quiet line, gap in mm, and the share of its field that the other takes.
-    pub beside: Vec<(usize, f64, f64)>,
+    pub beside: Vec<Beside>,
     /// Somewhere nothing returns the current, and the lines are a guess.
     pub has_loose: bool,
 }
@@ -749,16 +781,17 @@ pub(super) fn join(
     let mut beside = Vec::new();
     for (j, &(track, at)) in on_q.iter().enumerate() {
         let t = &layout.tracks[track];
-        let near = |&net: &usize| slicer.gap(t, at, net).map(|gap| (gap, net));
-        let Some((gap, other)) = others.iter().find_map(near) else {
+        let near = |&net: &usize| slicer.near(t, at, net).map(|n| (n, net));
+        let Some((found, other)) = others.iter().find_map(near) else {
             continue;
         };
         // The cell of the other line that is right across.
         let nearest = (0..on_l.len())
-            .filter(|&i| !taken[i] && layout.tracks[on_l[i].0].layer == t.layer)
+            .filter(|&i| !taken[i] && layout.tracks[on_l[i].0].layer == found.layer)
             .map(|i| (i, distance(on_l[i].1, at)))
             .min_by(|a, b| a.1.total_cmp(&b.1));
         let Some((i, far)) = nearest else { continue };
+        let gap = found.apart;
         let middle = gap + (t.width + layout.tracks[on_l[i].0].width) / 2.0;
         if far > 1.05 * middle + 1.1 * pitch {
             continue;
@@ -793,7 +826,12 @@ pub(super) fn join(
             share
         };
         taken[i] = true;
-        beside.push((j, gap, share));
+        beside.push(Beside {
+            cell: j,
+            gap,
+            share,
+            layer: found.layer,
+        });
     }
     Some(Joined {
         quiet,
@@ -1066,9 +1104,7 @@ pub fn judge_while(
         None if verdict == LoopVerdict::Open => {
             "Its tracks do not join two pads. It is routed by a zone or incomplete.".into()
         }
-        None if asked.is_none() => {
-            "No net with edges runs close beside another on its layer.".into()
-        }
+        None if asked.is_none() => "No net with edges runs close along another.".into(),
         None => "No net with edges runs close beside it.".into(),
         Some((l, f)) => {
             let all = if found.len() > 1 {
@@ -1080,8 +1116,16 @@ pub fn judge_while(
             } else {
                 String::new()
             };
+            let across = if f.meeting.other_layer == f.meeting.layer {
+                String::new()
+            } else {
+                format!(
+                    " through the laminate between {}",
+                    layers_of(layout, &f.meeting)
+                )
+            };
             format!(
-                "An edge of {} couples {} into its receiving end. The limit is {}. They run {:.0} mm together, {:.2} mm apart.{all} {held}.",
+                "An edge of {} couples {} into its receiving end. The limit is {}. They run {:.0} mm together, {:.2} mm apart{across}.{all} {held}.",
                 l.name,
                 say_volts(f.volts),
                 say_volts(limit),
@@ -1111,7 +1155,7 @@ pub fn judge_while(
                 beside_mm: f.meeting.beside_mm,
                 gap_mm: f.meeting.gap_mm,
                 layer: f.meeting.layer,
-                layer_name: layout.layers[f.meeting.layer].name.clone(),
+                layer_name: layers_of(layout, &f.meeting),
                 at: f.meeting.at,
             })
         })
@@ -1137,7 +1181,7 @@ pub fn judge_while(
     if limit_said(name).is_none() {
         notes.push("The default limit of 400 mV is the noise margin of a logic input. Enter a lower limit for an analog input.".into());
     }
-    notes.push("Tracks on the same layer are counted, along the longest way of each net. Those on the next layer without a plane between, and branches, are not.".into());
+    notes.push("Tracks beside each other count, and those along each other on two layers with no plane between, over the longest way of each net. Branches do not, nor tracks that cross, nor two layers without any plane.".into());
     let places: Vec<(usize, Point, f64, f64)> = found
         .iter()
         .flat_map(|f| f.1.meeting.places.iter().copied())

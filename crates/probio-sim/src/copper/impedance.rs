@@ -143,6 +143,18 @@ pub struct ImpedanceReport {
     pub notes: Vec<String>,
 }
 
+/// Another track, seen from one that it runs along.
+pub(super) struct Near {
+    pub layer: usize,
+    pub width: f64,
+    /// Middle to middle along the layers, positive to the right.
+    middle: f64,
+    /// Edge to edge along the layers, negative where one is above the other.
+    beside: f64,
+    /// Copper to copper.
+    pub apart: f64,
+}
+
 /// What a cross-section looks like, in hundredths of a millimetre where it was measured.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct Shape {
@@ -156,6 +168,9 @@ pub(super) struct Shape {
     partner: Option<(i64, i64)>,
     /// From either of the two to ground between them.
     between: Option<i64>,
+    /// In place of a partner beside it, one on another layer with no plane between: layer, middle to
+    /// middle along the layers, and width.
+    across: Option<(usize, i64, i64)>,
 }
 
 #[allow(clippy::cast_possible_truncation)]
@@ -289,6 +304,81 @@ impl<'a> Slicer<'a> {
         (b.depth_mm - a.depth_mm - faces).max(0.02)
     }
 
+    /// The track of another net that runs along this one and is nearest to it, on some layers.
+    fn nearest(
+        &self,
+        t: &Track,
+        at: Point,
+        net: Option<usize>,
+        is_on: impl Fn(usize) -> bool,
+    ) -> Option<Near> {
+        let long = distance(t.from, t.to).max(1e-9);
+        let along = [(t.to[0] - t.from[0]) / long, (t.to[1] - t.from[1]) / long];
+        let d = [-along[1], along[0]];
+        let mut found: Option<Near> = None;
+        for o in self
+            .layout
+            .tracks
+            .iter()
+            .filter(|o| Some(o.net) == net && is_on(o.layer))
+        {
+            let long = distance(o.from, o.to).max(1e-9);
+            let way = [(o.to[0] - o.from[0]) / long, (o.to[1] - o.from[1]) / long];
+            let slant = way[0] * along[0] + way[1] * along[1];
+            if slant.abs() < 0.9 {
+                continue;
+            }
+            // Where the line across this track meets the other.
+            let r = [at[0] - o.from[0], at[1] - o.from[1]];
+            let k = (r[0] * along[0] + r[1] * along[1]) / slant;
+            if !(0.0..=long).contains(&k) {
+                continue;
+            }
+            let hit = [
+                o.from[0] + k * way[0] - at[0],
+                o.from[1] + k * way[1] - at[1],
+            ];
+            let middle = hit[0] * d[0] + hit[1] * d[1];
+            let beside = middle.abs() - (t.width + o.width) / 2.0;
+            let apart = if o.layer == t.layer {
+                beside
+            } else {
+                beside.max(0.0).hypot(self.between(t.layer, o.layer))
+            };
+            if apart > 0.0 && beside < BESIDE_MM && found.as_ref().map_or(true, |f| apart < f.apart)
+            {
+                found = Some(Near {
+                    layer: o.layer,
+                    width: o.width,
+                    middle,
+                    beside,
+                    apart,
+                });
+            }
+        }
+        found
+    }
+
+    /// The nearest track of another net that runs along this one, on its layer or on one with no plane
+    /// between. On another layer something has to return the current of both.
+    fn beside_or_across(&self, t: &Track, at: Point, net: usize) -> Option<Near> {
+        let same = self.nearest(t, at, Some(net), |l| l == t.layer);
+        let is_elsewhere = |o: &Track| o.net == net && o.layer != t.layer;
+        if !self.layout.tracks.iter().any(is_elsewhere) {
+            return same;
+        }
+        let bare = self.shape(t, at, None);
+        if bare.above.or(bare.below).is_none() {
+            return same;
+        }
+        let room = bare.above.map_or(0, |a| a + 1)..bare.below.unwrap_or(self.layout.layers.len());
+        let across = self.nearest(t, at, Some(net), |l| l != t.layer && room.contains(&l));
+        match (same, across) {
+            (Some(a), Some(b)) => Some(if b.apart < a.apart { b } else { a }),
+            (a, b) => a.or(b),
+        }
+    }
+
     fn shape(&self, t: &Track, at: Point, partner: Option<usize>) -> Shape {
         let long = distance(t.from, t.to).max(1e-9);
         let along = [(t.to[0] - t.from[0]) / long, (t.to[1] - t.from[1]) / long];
@@ -309,35 +399,9 @@ impl<'a> Slicer<'a> {
                 ground[0] = Some(ground[0].map_or(gap, |g: i64| g.min(gap)));
             }
         }
-        let mut found: Option<(f64, i64, bool)> = None;
-        for o in self
-            .layout
-            .tracks
-            .iter()
-            .filter(|o| Some(o.net) == partner && o.layer == t.layer)
-        {
-            let long = distance(o.from, o.to).max(1e-9);
-            let way = [(o.to[0] - o.from[0]) / long, (o.to[1] - o.from[1]) / long];
-            let slant = way[0] * along[0] + way[1] * along[1];
-            if slant.abs() < 0.9 {
-                continue;
-            }
-            // Where the line across this track meets the other.
-            let r = [at[0] - o.from[0], at[1] - o.from[1]];
-            let k = (r[0] * along[0] + r[1] * along[1]) / slant;
-            if !(0.0..=long).contains(&k) {
-                continue;
-            }
-            let hit = [
-                o.from[0] + k * way[0] - at[0],
-                o.from[1] + k * way[1] - at[1],
-            ];
-            let far = hit[0] * d[0] + hit[1] * d[1];
-            let gap = far.abs() - half - o.width / 2.0;
-            if gap > 0.0 && gap < BESIDE_MM && found.map_or(true, |f| gap < f.0) {
-                found = Some((gap, round(o.width, FINE), far > 0.0));
-            }
-        }
+        let found = self
+            .nearest(t, at, partner, |l| l == t.layer)
+            .map(|n| (n.beside, round(n.width, FINE), n.middle > 0.0));
         let mut between = None;
         let partner = found.map(|(gap, width, is_right)| {
             // Ground on that side is between the two, if there is room for it. What is beyond the
@@ -362,6 +426,7 @@ impl<'a> Slicer<'a> {
             ground,
             partner,
             between,
+            across: None,
         };
         // Ground further away than this adds nothing to what a plane does.
         if let Some(h) = self.height(&shape) {
@@ -386,7 +451,12 @@ impl<'a> Slicer<'a> {
     }
 
     /// The copper and laminate around some tracks: middle, width and net of each.
-    fn section(&self, s: &Shape, tracks: &[[f64; 2]], grounds: &[[f64; 2]]) -> CrossSection {
+    fn section(
+        &self,
+        s: &Shape,
+        tracks: &[(usize, [f64; 2])],
+        grounds: &[[f64; 2]],
+    ) -> CrossSection {
         let n = self.layout.layers.len();
         // Seen from the plane, which is below or else above.
         let is_up = s.below.is_none() && (s.above.is_some() || s.layer == n - 1);
@@ -402,9 +472,10 @@ impl<'a> Slicer<'a> {
         } else {
             (0..=start).rev().collect()
         };
-        let thick = self.layout.layers[s.layer].thickness_mm.max(0.005);
+        let thick = |l: usize| self.layout.layers[l].thickness_mm.max(0.005);
+        let has_track = |l: usize| tracks.iter().any(|t| t.0 == l);
         let mut y = 0.0;
-        let mut bottom = 0.0;
+        let mut bottoms = vec![0.0; n];
         let mut sheets: Vec<(f64, Material)> = Vec::new();
         let mut top = None;
         for w in way.windows(2) {
@@ -419,33 +490,31 @@ impl<'a> Slicer<'a> {
             } else {
                 sheets.push((y, m));
             }
-            if w[1] == s.layer {
-                bottom = y;
-            }
+            bottoms[w[1]] = y;
             let is_last = Some(w[1]) == ceiling;
             if is_last {
                 top = Some(y);
                 break;
             }
-            if w[1] == s.layer && Some(&w[1]) != way.last() {
+            if has_track(w[1]) && Some(&w[1]) != way.last() {
                 // The laminate above flows around the track.
-                y += thick;
+                y += thick(w[1]);
             }
         }
-        let is_outer = s.layer == 0 || s.layer == n - 1;
-        let bar = |net: usize, [middle, width]: [f64; 2]| Bar {
+        let is_outer = has_track(0) || has_track(n - 1);
+        let bar = |net: usize, layer: usize, [middle, width]: [f64; 2]| Bar {
             net,
             left: middle - width / 2.0,
             right: middle + width / 2.0,
-            bottom,
-            top: bottom + thick,
+            bottom: bottoms[layer],
+            top: bottoms[layer] + thick(layer),
         };
         let mut bars: Vec<Bar> = tracks
             .iter()
             .enumerate()
-            .map(|(i, t)| bar(i + 1, *t))
+            .map(|(i, t)| bar(i + 1, t.0, t.1))
             .collect();
-        bars.extend(grounds.iter().map(|g| bar(0, *g)));
+        bars.extend(grounds.iter().map(|g| bar(0, s.layer, *g)));
         CrossSection {
             has_floor: floor.is_some(),
             ceiling: top,
@@ -465,12 +534,14 @@ impl<'a> Slicer<'a> {
 
     fn cross_section(&self, s: &Shape) -> CrossSection {
         let width = back(s.width, FINE);
-        let mut tracks = vec![[0.0, width]];
+        let mut tracks = vec![(s.layer, [0.0, width])];
         let mut ends = [-width / 2.0, width / 2.0];
         if let Some((gap, other)) = s.partner {
             let (gap, other) = (back(gap, FINE), back(other, FINE));
-            tracks.push([width / 2.0 + gap + other / 2.0, other]);
+            tracks.push((s.layer, [width / 2.0 + gap + other / 2.0, other]));
             ends[1] += gap + other;
+        } else if let Some((layer, middle, other)) = s.across {
+            tracks.push((layer, [back(middle, FINE), back(other, FINE)]));
         }
         let wide = (4.0 * (width + self.height(s).unwrap_or(width))).min(6.0);
         let mut grounds: Vec<[f64; 2]> = s
@@ -512,14 +583,16 @@ impl<'a> Slicer<'a> {
         found
     }
 
-    /// Free copper between a track and the nearest of another net that runs along it on its layer.
-    pub(super) fn gap(&self, t: &Track, at: Point, other: usize) -> Option<f64> {
-        self.shape(t, at, Some(other))
-            .partner
-            .map(|p| back(p.0, FINE))
+    /// The nearest track of another net that runs along this one, if the two couple.
+    pub(super) fn near(&self, t: &Track, at: Point, other: usize) -> Option<Near> {
+        self.beside_or_across(t, at, other).map(|n| Near {
+            // In micrometres, so that places that are alike are equal.
+            apart: back(round(n.apart, FINE), FINE),
+            ..n
+        })
     }
 
-    /// The lines of a track and of another beside it, if one is named, moved to be `at_least` this
+    /// The lines of a track and of another along it, if one is named, moved to be `at_least` this
     /// far apart. None without anything that returns their current.
     pub(super) fn beside(
         &self,
@@ -528,14 +601,36 @@ impl<'a> Slicer<'a> {
         other: Option<usize>,
         at_least: f64,
     ) -> (Shape, Option<Rc<Lines>>) {
-        let mut s = self.shape(t, at, other);
-        if let Some((gap, width)) = s.partner {
-            let gap = back(gap, FINE).max(at_least);
-            // Gaps in steps of 4 %, so that slanted tracks don't need a solution at each place.
-            let step = 1.04_f64.ln();
-            let gap = ((gap / 0.05).ln() / step).round() * step;
-            s.partner = Some((round(0.05 * gap.exp(), FINE), width));
-        }
+        // Distances in steps of 4 %, so that slanted tracks don't need a solution at each place.
+        let step = 1.04_f64.ln();
+        let in_steps = |mm: f64| 0.05 * (((mm / 0.05).ln() / step).round() * step).exp();
+        let across = other
+            .and_then(|net| self.beside_or_across(t, at, net))
+            .filter(|n| n.layer != t.layer);
+        let s = if let Some(near) = across {
+            let mut s = self.shape(t, at, None);
+            // The other always is to the right.
+            if near.middle < 0.0 {
+                s.ground.swap(0, 1);
+            }
+            let clear = near.beside.max(if at_least > 0.0 {
+                at_least
+            } else {
+                near.beside
+            });
+            let middle = clear + (t.width + near.width) / 2.0;
+            // Right above each other, a little to the side changes nothing.
+            let middle = if middle < 0.05 { 0.0 } else { in_steps(middle) };
+            s.across = Some((near.layer, round(middle, FINE), round(near.width, FINE)));
+            s
+        } else {
+            let mut s = self.shape(t, at, other);
+            if let Some((gap, width)) = s.partner {
+                let gap = back(gap, FINE).max(at_least);
+                s.partner = Some((round(in_steps(gap), FINE), width));
+            }
+            s
+        };
         let lines = self.lines(&s);
         (s, lines)
     }

@@ -326,6 +326,12 @@ Result of step 3.2:
 - V3: the filter's transmission is read. Its reflection file is read too, with up to 8 % more power out than in, which is within the
   tolerance for noise.
 
+Result of step 3.3:
+
+- Tracks on two layers without a plane between are solved in one cross-section. A second solver agrees within 1 %, and trading the two gives the
+  same answer within 2 %. Six open boards give the same worst net as before.
+- Vias side by side and tracks that cross stay out, and the result says so.
+
 ### Step 4: Chips and memory (needs 3)
 
 | Part | Code | Done when |
